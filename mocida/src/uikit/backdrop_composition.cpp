@@ -100,15 +100,14 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
             winrt::put_abi(bd->target))));
 
     bd->root = bd->compositor.CreateContainerVisual();
-    // Fill the DesktopWindowTarget; Size alone at 16x16 left HostBackdrop as a
-    // postage stamp and the rest of the window read as black.
-    bd->root.RelativeSizeAdjustment({ 1.0f, 1.0f });
+    // Pixel size is updated every frame via UIBackdropComposition_Resize
+    // (sync_backdrop_companion). RelativeSizeAdjustment on the root fought the
+    // swap-chain content visual and left only the logo card visible.
+    bd->root.Size({ 16.0f, 16.0f });
 
     bd->backdrop = bd->compositor.CreateSpriteVisual();
     bd->backdrop.RelativeSizeAdjustment({ 1.0f, 1.0f });
-    // Tell DWM this HWND will host a HostBackdropBrush (Win10 1809+ /
-    // DWMWA_USE_HOSTBACKDROPBRUSH = 17). Without it, CreateHostBackdropBrush
-    // often samples pure black on NOREDIRECTIONBITMAP composition windows.
+    // Ask DWM to allow HostBackdropBrush sampling on this HWND (Win10 1809+).
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
 #define DWMWA_USE_HOSTBACKDROPBRUSH 17
 #endif
@@ -293,12 +292,7 @@ extern "C" void UIBackdropComposition_Resize(void* handle, int w, int h) {
     if (!handle) return;
     auto bd = static_cast<UICompBackdrop*>(handle);
     try {
-        // Keep an explicit pixel size too — some builds ignore RelativeSizeAdjustment
-        // on DesktopWindowTarget roots until Size is non-zero.
-        if (bd->root) {
-            bd->root.RelativeSizeAdjustment({ 1.0f, 1.0f });
-            bd->root.Size({ (float)(w > 0 ? w : 1), (float)(h > 0 ? h : 1) });
-        }
+        if (bd->root) bd->root.Size({ (float)(w > 0 ? w : 1), (float)(h > 0 ? h : 1) });
     } catch (...) {}
 }
 
