@@ -8,8 +8,25 @@
 
 #ifdef _WIN32
     #define SYSTEM_FONTS_PATH "C:\\Windows\\Fonts\\"
-    // Segoe UI ≈ SF Pro metrics on Windows (Arial looked dated next to Apple chrome).
-    #define DEFAULT_FONT_PATH "C:\\Windows\\Fonts\\segoeui.ttf"
+    // Prefer Segoe UI Variable (Win11) for clearer UI type; fall back to classic Segoe UI.
+    static const char* find_default_windows_font(void) {
+        static const char* candidates[] = {
+            "C:\\Windows\\Fonts\\SegUIVar.ttf",
+            "C:\\Windows\\Fonts\\SegoeUI-VF.ttf",
+            "C:\\Windows\\Fonts\\segoeuivf.ttf",
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            NULL
+        };
+        for (int i = 0; candidates[i] != NULL; i++) {
+            FILE* f = fopen(candidates[i], "r");
+            if (f) {
+                fclose(f);
+                return candidates[i];
+            }
+        }
+        return "C:\\Windows\\Fonts\\segoeui.ttf";
+    }
+    #define DEFAULT_FONT_PATH find_default_windows_font()
 
 #elif defined(__APPLE__)
 // Modern macOS keeps almost nothing in /Library/Fonts: system faces live

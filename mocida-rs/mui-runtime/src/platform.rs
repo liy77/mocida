@@ -118,6 +118,14 @@ pub fn member(field: &str) -> Option<String> {
         }),
         "isMobile" => flag(mobile || ios || android),
         "isConsole" => flag(console),
+        "inputFamily" => match os.as_str() {
+            "playstation" => "playstation",
+            "xbox" => "xbox",
+            "switch" => "nintendo",
+            _ if touch => "touch",
+            _ => "keyboard",
+        }
+        .to_string(),
         "isDesktop" => flag(!mobile && !ios && !android && !console && !cfg!(target_arch = "wasm32")),
         "isTouch" => flag(touch),
         "isIOS" => flag(ios),

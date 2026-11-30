@@ -42,7 +42,6 @@ typedef struct FontCacheEntry {
     char *path;
     float size;
     TTF_Font *font;
-    TTF_Font *fallback;
     struct FontCacheEntry *next;
 } FontCacheEntry;
 
@@ -1417,7 +1416,6 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
         if (window->sdlWindow) {
             UIBackdrop_Apply(window->sdlWindow, UI_BACKDROP_NONE, tint, tintOpacity);
             if (UIWindow_WantsTransparent()) {
-                UIBackdropCompanion_Disable();
                 UIBackdropCompanion_Enable(window->sdlWindow, UI_BACKDROP_NONE, tint, 0.0f);
             } else {
                 UIBackdropCompanion_Disable();
@@ -1437,7 +1435,6 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
         if (UIWindow_WantsTransparent() &&
             (material == UI_BACKDROP_ACRYLIC || material == UI_BACKDROP_ACRYLIC_LEGACY ||
              material == UI_BACKDROP_MICA || material == UI_BACKDROP_MICA_ALT)) {
-            UIBackdropCompanion_Disable();
             if (UIBackdropCompanion_Enable(window->sdlWindow, material, tint, tintOpacity)) {
                 native = 1;
             }
@@ -1489,6 +1486,7 @@ void UIWindow_SetEventCallback(UIWindow* window, UI_EVENT event, UIEventCallback
 
 void UIWindow_Destroy(UIWindow* window) {
     if (!window) return;
+    UIBackdropCompanion_Detach(window->sdlWindow);
     UIWindow_DisableDeviceSimulator(window);
 
     // Clean smooth texture
@@ -1501,11 +1499,7 @@ void UIWindow_Destroy(UIWindow* window) {
     // Free font cache
     FontCacheEntry *e = g_fontCache;
     while (e) {
-        if (e->font) {
-            if (e->fallback) TTF_RemoveFallbackFont(e->font, e->fallback);
-            TTF_CloseFont(e->font);
-        }
-        if (e->fallback) TTF_CloseFont(e->fallback);
+        if (e->font) TTF_CloseFont(e->font);
         free(e->path);
         FontCacheEntry *n = e->next;
         free(e);

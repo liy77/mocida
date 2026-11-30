@@ -147,8 +147,34 @@ static TTF_Font* GetFont(const char *path, float size) {
     // on every frame, which can rebuild internal glyph caches inside
     // SDL_ttf. Setting it once at load time and relying on persistence
     // removes that cost across the entire text-heavy hot path.
-    TTF_SetFontHinting(f, TTF_HINTING_LIGHT);
+    TTF_SetFontHinting(f, TTF_HINTING_LIGHT_SUBPIXEL);
     return f;
+}
+
+// Retain the ink offset with the cached label texture. Metric boxes include
+// space for ascenders and descenders even when a label doesn't use them.
+static bool TextRowHasInk(SDL_Surface* surface, int y) {
+    for (int x = 0; x < surface->w; x++) {
+        Uint8 alpha = 0;
+        if (SDL_ReadSurfacePixel(surface, x, y, NULL, NULL, NULL, &alpha) && alpha >= 32) return true;
+    }
+    return false;
+}
+
+static float TextInkShift(SDL_Surface* surface) {
+    int top = 0;
+    while (top < surface->h && !TextRowHasInk(surface, top)) top++;
+    if (top == surface->h) return 0.0f;
+    int bottom = surface->h - 1;
+    while (bottom > top && !TextRowHasInk(surface, bottom)) bottom--;
+    return 0.5f * (surface->h - (top + bottom + 1));
+}
+
+static const char* TEXT_INK_SHIFT = "mocida.text.ink_shift";
+
+static float SnapTextPixel(float value) {
+    const float density = g_drawDensity > 0.0f ? g_drawDensity : 1.0f;
+    return roundf(value * density) / density;
 }
 
 // Build a text texture from a freshly-rendered glyph surface WITHOUT using
@@ -175,6 +201,14 @@ static SDL_Texture* MakeTextTexture(SDL_Renderer* r, SDL_Surface* surf) {
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
     }
     return tex;
+}
+
+static SDL_Texture* MakeCenteredTextTexture(SDL_Renderer* renderer, SDL_Surface* surface) {
+    if (!surface) return NULL;
+    const float shift = TextInkShift(surface);
+    SDL_Texture* texture = MakeTextTexture(renderer, surface);
+    if (texture) SDL_SetFloatProperty(SDL_GetTextureProperties(texture), TEXT_INK_SHIFT, shift);
+    return texture;
 }
 
 UI_FORCE_INLINE void ApplyMargins(SDL_FRect* r, float ml, float mt, float mr, float mb) {

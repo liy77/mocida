@@ -25,8 +25,11 @@ extern void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain,
                                                   int wantBlur);
 extern void  UIBackdropComposition_Resize(void* handle, int w, int h);
 extern void  UIBackdropComposition_Destroy(void* handle);
+extern void  UIBackdropComposition_Update(void* handle, unsigned int tintRGB,
+                                            float tintOpacity, int wantBlur);
 
 static void* g_comp = NULL; // single instance (Mocidad is single-window)
+static SDL_Window* g_owner = NULL;
 
 static HWND sdl_hwnd(SDL_Window* w) {
     if (!w) return NULL;
@@ -36,8 +39,16 @@ static HWND sdl_hwnd(SDL_Window* w) {
 
 int UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
                                UIColor tint, float tintOpacity) {
-    (void)material;
-    if (g_comp) return 1;
+    if (!owner) return 0;
+    if (g_comp && g_owner != owner) UIBackdropCompanion_Disable();
+    unsigned int tintRGB = (((unsigned)tint.r & 0xFF) << 16) |
+                           (((unsigned)tint.g & 0xFF) << 8) |
+                           ((unsigned)tint.b & 0xFF);
+    int wantBlur = material != UI_BACKDROP_NONE;
+    if (g_comp) {
+        UIBackdropComposition_Update(g_comp, tintRGB, tintOpacity, wantBlur);
+        return 1;
+    }
     HWND hwnd = sdl_hwnd(owner);
     if (!hwnd) return 0;
 
@@ -54,18 +65,17 @@ int UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
     }
     if (!swapchain) return 0; // renderer has no DXGI swap chain — no acrylic
 
-    unsigned int tintRGB = (((unsigned)tint.r & 0xFF) << 16) |
-                           (((unsigned)tint.g & 0xFF) << 8)  |
-                           ((unsigned)tint.b & 0xFF);
-    int wantBlur = (material != UI_BACKDROP_NONE) ? 1 : 0;
     g_comp = UIBackdropComposition_AttachToWindow(hwnd, swapchain, d3d12Queue,
                                                   tintRGB, tintOpacity, wantBlur);
-    if (g_comp) UIBackdropCompanion_Sync(owner);
+    if (g_comp) {
+        g_owner = owner;
+        UIBackdropCompanion_Sync(owner);
+    }
     return g_comp ? 1 : 0;
 }
 
 void UIBackdropCompanion_Sync(SDL_Window* owner) {
-    if (!g_comp || !owner) return;
+    if (!g_comp || owner != g_owner) return;
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(owner, &w, &h);
     UIBackdropComposition_Resize(g_comp, w, h);
@@ -75,7 +85,12 @@ void UIBackdropCompanion_Disable(void) {
     if (g_comp) {
         UIBackdropComposition_Destroy(g_comp);
         g_comp = NULL;
+        g_owner = NULL;
     }
+}
+
+void UIBackdropCompanion_Detach(SDL_Window* owner) {
+    if (owner && owner == g_owner) UIBackdropCompanion_Disable();
 }
 
 #else // !_WIN32 — no-op everywhere else
@@ -85,6 +100,7 @@ int  UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
     (void)owner; (void)material; (void)tint; (void)tintOpacity; return 0;
 }
 void UIBackdropCompanion_Sync(SDL_Window* owner) { (void)owner; }
+void UIBackdropCompanion_Detach(SDL_Window* owner) { (void)owner; }
 void UIBackdropCompanion_Disable(void) {}
 
 #endif // _WIN32

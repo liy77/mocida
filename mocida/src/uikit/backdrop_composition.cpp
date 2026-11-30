@@ -78,23 +78,30 @@ static wux::Color make_color(unsigned int tintRGB, float tintOpacity) {
     return col;
 }
 
+static void set_appearance(UICompBackdrop* bd, unsigned int tintRGB, float tintOpacity, bool visible) {
+    bd->tint.Brush().as<wuc::CompositionColorBrush>().Color(make_color(tintRGB, tintOpacity));
+    bd->backdrop.IsVisible(visible);
+    bd->tint.IsVisible(visible);
+}
+
 // Path (A): full WUC tree with host-backdrop acrylic. Throws on failure.
 // `d3d12Queue` is optional — for D3D12 composition swap chains, D3D11On12 must
 // wrap the same command queue the swap chain was created with, otherwise
 // CreateCompositionSurfaceForSwapChain returns DXGI_ERROR_UNSUPPORTED.
-static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
-                       void* d3d12Queue, unsigned int tintRGB, float tintOpacity) {
-    DispatcherQueueOptions dqOpts{ sizeof(DispatcherQueueOptions),
-                                   DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE };
-    typedef HRESULT(WINAPI* PFN_CDQC)(
-        DispatcherQueueOptions, ABI::Windows::System::IDispatcherQueueController**);
-    HMODULE coreMsg = LoadLibraryW(L"CoreMessaging.dll");
-    PFN_CDQC createDqc = coreMsg
-        ? (PFN_CDQC)GetProcAddress(coreMsg, "CreateDispatcherQueueController") : nullptr;
-    if (!createDqc) throw winrt::hresult_error(E_FAIL);
-    winrt::check_hresult(createDqc(dqOpts,
-        reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(
-            winrt::put_abi(bd->dqc))));
+static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain, void* d3d12Queue) {
+    if (!wsys::DispatcherQueue::GetForCurrentThread()) {
+        DispatcherQueueOptions dqOpts{ sizeof(DispatcherQueueOptions),
+                                       DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE };
+        typedef HRESULT(WINAPI* PFN_CDQC)(
+            DispatcherQueueOptions, ABI::Windows::System::IDispatcherQueueController**);
+        HMODULE coreMsg = LoadLibraryW(L"CoreMessaging.dll");
+        PFN_CDQC createDqc = coreMsg
+            ? (PFN_CDQC)GetProcAddress(coreMsg, "CreateDispatcherQueueController") : nullptr;
+        if (!createDqc) throw winrt::hresult_error(E_FAIL);
+        winrt::check_hresult(createDqc(dqOpts,
+            reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(
+                winrt::put_abi(bd->dqc))));
+    }
 
     bd->compositor = wuc::Compositor();
 
@@ -130,7 +137,7 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
 
     bd->tint = bd->compositor.CreateSpriteVisual();
     bd->tint.RelativeSizeAdjustment({ 1.0f, 1.0f });
-    bd->tint.Brush(bd->compositor.CreateColorBrush(make_color(tintRGB, tintOpacity)));
+    bd->tint.Brush(bd->compositor.CreateColorBrush(wux::Color{}));
 
     auto compInterop = bd->compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
     // The compositor has to know the device that owns the swap chain. D3D11 is
@@ -283,13 +290,15 @@ extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain
 
     auto bd = new UICompBackdrop();
 
-    // (A) Real acrylic. Skipped when the caller only needs the swap chain on
-    // screen (glass turned off, window still transparent).
-    if (wantBlur) {
+    // Keep the composition target even when acrylic is off. Toggling only
+    // changes the backdrop and tint visuals behind the existing swap chain.
+    {
         try {
-            attach_wuc(bd, hwnd, swapchain, d3d12Queue, tintRGB, tintOpacity);
+            attach_wuc(bd, hwnd, swapchain, d3d12Queue);
+            set_appearance(bd, tintRGB, tintOpacity, wantBlur != 0);
             bd->usedWuc = true;
-            fprintf(stderr, "[backdrop/comp] WUC host-backdrop acrylic attached\n"); fflush(stderr);
+            fprintf(stderr, "[backdrop/comp] WUC host-backdrop attached (acrylic %s)\n", wantBlur ? "on" : "off");
+            fflush(stderr);
             return bd;
         } catch (winrt::hresult_error const& e) {
             fprintf(stderr, "[backdrop/comp] WUC path failed hr=0x%08X (%ls) — falling back to DComp\n",
@@ -323,6 +332,20 @@ extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain
     fprintf(stderr, "[backdrop/comp] both paths failed\n"); fflush(stderr);
     UIBackdropComposition_Destroy(bd); // declared below; safe (releases what's set)
     return nullptr;
+}
+
+extern "C" void UIBackdropComposition_Update(void* handle, unsigned int tintRGB,
+                                              float tintOpacity, int wantBlur) {
+    if (!handle) return;
+    auto bd = static_cast<UICompBackdrop*>(handle);
+    if (!bd->usedWuc) return;
+    try {
+        set_appearance(bd, tintRGB, tintOpacity, wantBlur != 0);
+        fprintf(stderr, "[backdrop/comp] acrylic %s on existing WUC target\n", wantBlur ? "on" : "off");
+        fflush(stderr);
+    } catch (winrt::hresult_error const& e) {
+        fprintf(stderr, "[backdrop/comp] acrylic update failed hr=0x%08X\n", (unsigned)e.code());
+    }
 }
 
 extern "C" void UIBackdropComposition_Resize(void* handle, int w, int h) {

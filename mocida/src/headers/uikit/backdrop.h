@@ -45,23 +45,14 @@ int UIBackdrop_Apply(SDL_Window* window, UIBackdropMaterial material,
                      UIColor tint, float tintOpacity);
 
 /**
- * Backdrop "companion" window (Windows only; no-op elsewhere).
- *
- * Some renderers (SDL's D3D11/Vulkan swapchain) can't host a real DWM acrylic
- * blur in their own client — the system backdrop renders sharp or flat there.
- * The workaround used by several SDL/GL apps: a separate borderless helper
- * window that DOES carry a clean DWM acrylic (Explorer-style), kept exactly
- * behind the main window. Where the main window is transparent (alpha-0 holes —
- * e.g. glass sidebars), the companion's acrylic shows through. Where it's opaque
- * it's covered, so the companion is invisible except through the holes.
- *
- * Lifecycle: Enable once (creates + shows the helper behind `owner`), call Sync
- * every frame (it matches the owner's screen rect and parks itself directly
- * below the owner in z-order), Disable to tear it down. Single instance.
+ * Hosts the SDL composition swap chain and backdrop on the owning Windows HWND.
+ * Enable attaches the target or updates its material. Sync updates its size.
+ * Detach releases the target when the owner is destroyed. No-op elsewhere.
  */
 int  UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
                                 UIColor tint, float tintOpacity);
 void UIBackdropCompanion_Sync(SDL_Window* owner);
+void UIBackdropCompanion_Detach(SDL_Window* owner);
 void UIBackdropCompanion_Disable(void);
 
 #ifdef __cplusplus

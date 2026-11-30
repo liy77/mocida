@@ -1382,9 +1382,10 @@ static void AccumLight(const UIScene3D* scene, float x, float y, float z,
     if (strcmp(prog, "hd2d") == 0) {
         r += 0.08f; g += 0.07f; b += 0.10f;
     }
-    if (r > 1.5f) r = 1.5f;
-    if (g > 1.5f) g = 1.5f;
-    if (b > 1.5f) b = 1.5f;
+    /* Cap softer — high omni intensity was burning furniture into facet stripes. */
+    if (r > 1.15f) r = 1.15f;
+    if (g > 1.15f) g = 1.15f;
+    if (b > 1.15f) b = 1.15f;
     *outR = r; *outG = g; *outB = b;
 }
 
@@ -1662,6 +1663,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     }
     if (!tryGpuFill)
         qsort(order, (size_t)nTri, sizeof(MeshTriKey), CmpMeshTriKey);
+    {
+        static int softMeshLogged = 0;
+        if (!softMeshLogged && scene->meshCount > 0) {
+            UI_INFO(UI_CAT_RENDER,
+                    "Scene3D soft: meshes=%d tris=%d mode=%d depth=%d gpu=%d cam=(%.0f,%.0f,%.0f) size=%.0fx%.0f",
+                    scene->meshCount, nTri, (int)scene->mode, depthMode, wantGpu,
+                    cam->x, cam->y, cam->z, scene->width, scene->height);
+            softMeshLogged = 1;
+        }
+    }
     static int gpuFillLogged = 0;
     if (tryGpuFill && !gpuFillLogged) {
         UI_INFO(UI_CAT_RENDER, "GPU mesh DEFAULT on (%s) — soft if MOCIDA_SOFT_3D=1",
@@ -1696,11 +1707,6 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 i2 = (uint32_t)(t * 3 + 2);
             }
 
-            float lr, lg, lb;
-            AccumLight(scene, m->x, m->y, m->z, &lr, &lg, &lb);
-            float fr = fminf(1.0f, ((float)m->color.r / 255.0f) * lr);
-            float fg = fminf(1.0f, ((float)m->color.g / 255.0f) * lg);
-            float fb = fminf(1.0f, ((float)m->color.b / 255.0f) * lb);
             float fa = faceA;
 
             const float my = m->yaw * 0.01745329252f;
@@ -1807,9 +1813,28 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float ex = maxx - minx, ey = maxy - miny, ez = maxz - minz;
                 float span = fmaxf(ex, fmaxf(ey, ez));
                 float thin = span * 0.02f + 0.5f;
-                /* Crown/skirt/baseboard strips: axis-thin + upright (≥0.45m) = wall lighting. */
-                isFlatWall = (ex < thin || ez < thin) && ey > 45.0f;
-                isFlatCeil = (ey < thin) && ex > span * 0.35f && ez > span * 0.35f;
+                /* Axis-thin upright skins = wall lighting (baseboards ~0.10m local /
+                   10wu after scale; was 45 and blew short trim to atlas-white). */
+                isFlatWall = (ex < thin || ez < thin) && ey > 8.0f;
+                /* Horizontal skins: permissive so subdivided ceil never hits point lights. */
+                float hThin = fmaxf(thin, 6.0f);
+                isFlatCeil = (ey < hThin) && ex > 18.0f && ez > 18.0f;
+            }
+            /* Mesh tint: flat plaster skips AccumLight (shade path owns daylight). */
+            float fr, fg, fb;
+            {
+                float cr = (float)m->color.r / 255.0f;
+                float cg = (float)m->color.g / 255.0f;
+                float cb = (float)m->color.b / 255.0f;
+                if (isFlatWall || isFlatCeil) {
+                    fr = cr; fg = cg; fb = cb;
+                } else {
+                    float lr, lg, lb;
+                    AccumLight(scene, m->x, m->y, m->z, &lr, &lg, &lb);
+                    fr = fminf(1.0f, cr * lr);
+                    fg = fminf(1.0f, cg * lg);
+                    fb = fminf(1.0f, cb * lb);
+                }
             }
             if (nlen > 1e-4f) {
                 nx /= nlen; ny /= nlen; nz /= nlen;
@@ -1874,8 +1899,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 int isFloor = isFlatCeil && scene->fps.enabled
                     && fabsf(cyw - scene->fps.floorY) < 40.0f;
                 if (isFloor) {
-                    /* Deep power-out fill — pools from windows carry the look. */
-                    hem = 0.038f + 0.016f * fmaxf(0.0f, ny);
+                    /* Readable fill — window gradient carries Lebombo contrast. */
+                    hem = 0.085f + 0.020f * fmaxf(0.0f, ny);
                     float wallProx = 1.0f;
                     if (cxw < 230.0f) wallProx = fminf(wallProx, (cxw - 150.0f) / 80.0f);
                     if (cxw > 1170.0f) wallProx = fminf(wallProx, (1250.0f - cxw) / 80.0f);
@@ -1883,34 +1908,33 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                     if (czw > 320.0f) wallProx = fminf(wallProx, (400.0f - czw) / 80.0f);
                     if (wallProx < 0.0f) wallProx = 0.0f;
                     if (wallProx > 1.0f) wallProx = 1.0f;
-                    hem *= 0.48f + 0.52f * wallProx;
+                    hem *= 0.55f + 0.45f * wallProx;
                 } else if (isFlatCeil) {
-                    /* Plaster ceil — slightly dimmer so wall/ceil seam matches. */
-                    hem = 0.30f + 0.05f * fmaxf(0.0f, -ny);
-                    /* Soft AO near walls (world room ~150..1250 x, -400..400 z). */
+                    /* Bright cream plaster ceil — match real dawn interiors. */
+                    hem = 0.72f + 0.04f * fmaxf(0.0f, -ny);
                     float wp = 1.0f;
                     if (cxw < 220.0f) wp = fminf(wp, (cxw - 140.0f) / 80.0f);
                     if (cxw > 1180.0f) wp = fminf(wp, (1260.0f - cxw) / 80.0f);
                     if (czw < -320.0f) wp = fminf(wp, (czw + 400.0f) / 80.0f);
                     if (czw > 320.0f) wp = fminf(wp, (400.0f - czw) / 80.0f);
-                    if (wp < 0.35f) wp = 0.35f;
-                    hem *= 0.55f + 0.45f * wp;
+                    if (wp < 0.55f) wp = 0.55f;
+                    hem *= 0.86f + 0.14f * wp;
                 } else {
-                    /* Cream plaster — keep mid so GPU white-atlas tint doesn't blow out. */
-                    hem = 0.18f + 0.03f * fmaxf(0.0f, ny)
+                    /* Cream plaster — bright near windows, softer far side. */
+                    hem = 0.62f + 0.04f * fmaxf(0.0f, ny)
                         + 0.02f * fabsf(nx) + 0.015f * fabsf(nz);
-                    if (cxw > 1050.0f) hem += 0.05f;
+                    if (cxw > 1050.0f) hem += 0.14f;
+                    if (cxw < 400.0f) hem *= 0.88f;
                     float edge = 1.0f;
                     if (cyw > 460.0f) edge = fminf(edge, (520.0f - cyw) / 60.0f);
-                    if (edge < 0.45f) edge = 0.45f;
+                    if (edge < 0.62f) edge = 0.62f;
                     hem *= edge;
-                    /* Brighten into ceil tone near top — kills dark hairline seam. */
-                    if (cyw < 260.0f) {
-                        float t = (260.0f - cyw) / 160.0f;
+                    /* Match ceil hem exactly near top — kill hairline step. */
+                    if (cyw < 280.0f) {
+                        float t = (280.0f - cyw) / 160.0f;
                         if (t > 1.0f) t = 1.0f;
                         if (t < 0.0f) t = 0.0f;
-                        float target = 0.30f;
-                        hem = hem + (target - hem) * (t * 0.90f);
+                        hem = hem + (0.72f - hem) * (t * 1.00f);
                     }
                 }
                 /* Cool dawn shafts — wide bays centered z≈±145 (1.6..3.5 / 4.5..6.4). */
@@ -1921,8 +1945,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float bayA = tA * tA * (3.0f - 2.0f * tA);
                 float bayB = tB * tB * (3.0f - 2.0f * tB);
                 float winZ = fmaxf(bayA, bayB);
-                /* Soft blend across bays — avoid hard diagonal wall shadow. */
-                winZ = 0.35f + 0.65f * winZ;
+                /* Very soft bay blend — hard diagonals looked like broken walls. */
+                winZ = 0.55f + 0.45f * winZ;
                 float shaft = winFace * winDist * winZ;
                 if (isFloor) {
                     /* Pools carry floor lighting — shaft only as gentle warm bias. */
@@ -1965,65 +1989,87 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 /* Cool window shaft + dim warm bounce (no electric practicals). */
                 if (isFlatCeil && !isFloor) {
                     /* Flat plaster ceiling — ignore pools (kills fan tris). */
-                    shadeR = fminf(0.58f, hem * 1.05f);
-                    shadeG = fminf(0.56f, hem * 1.02f);
-                    shadeB = fminf(0.54f, hem * 0.98f);
+                    shadeR = fminf(0.92f, hem * 1.04f);
+                    shadeG = fminf(0.90f, hem * 1.01f);
+                    shadeB = fminf(0.86f, hem * 0.96f);
                 } else if (!isFloor) {
-                    /* Walls: soft pool wash + gentle window-face lift (inward normals). */
-                    float poolScale = 0.48f;
-                    if (cxw > 1050.0f) poolScale = 0.38f;
-                    float faceLift = shaft * 0.28f;
-                    shadeR = fminf(0.82f, hem * 1.05f + poolR * poolScale + faceLift * 0.70f);
-                    shadeG = fminf(0.80f, hem * 1.02f + poolG * poolScale + faceLift * 0.88f);
-                    shadeB = fminf(0.86f, hem * 0.98f + poolB * (poolScale + 0.04f) + faceLift * 1.10f);
+                    /* Walls: tiny pool wash — large pools + AccumLight blew plaster white. */
+                    float poolScale = 0.12f;
+                    if (cxw > 1050.0f) poolScale = 0.08f;
+                    float faceLift = shaft * 0.22f;
+                    shadeR = fminf(0.94f, hem * 1.03f + poolR * poolScale + faceLift * 0.55f);
+                    shadeG = fminf(0.92f, hem * 1.01f + poolG * poolScale + faceLift * 0.70f);
+                    shadeB = fminf(0.96f, hem * 0.97f + poolB * (poolScale + 0.03f) + faceLift * 0.95f);
                 } else {
                     float poolScale = 1.05f;
                     float shaftScale = 0.70f;
-                    shadeR = fminf(1.18f, hem * 0.95f + poolR * poolScale + shaft * shaftScale * 0.72f);
-                    shadeG = fminf(1.16f, hem * 0.92f + poolG * poolScale + shaft * shaftScale * 0.90f);
-                    shadeB = fminf(1.22f, hem * 0.88f + poolB * (poolScale + 0.05f) + shaft * shaftScale * 1.15f);
+                    shadeR = fminf(1.28f, hem * 0.95f + poolR * poolScale + shaft * shaftScale * 0.72f);
+                    shadeG = fminf(1.24f, hem * 0.92f + poolG * poolScale + shaft * shaftScale * 0.90f);
+                    shadeB = fminf(1.30f, hem * 0.88f + poolB * (poolScale + 0.05f) + shaft * shaftScale * 1.15f);
                 }
                 vShadeR[0] = vShadeR[1] = vShadeR[2] = shadeR;
                 vShadeG[0] = vShadeG[1] = vShadeG[2] = shadeG;
                 vShadeB[0] = vShadeB[1] = vShadeB[2] = shadeB;
+                /* Per-vertex wall shade — large wall quads need Y-blend at ceil seam. */
+                if (isFlatWall && !isFloor) {
+                    useVertShade = 1;
+                    for (int vi = 0; vi < 3; vi++) {
+                        float py = wy[vi];
+                        float px = wx[vi];
+                        float hemV = 0.62f + 0.02f * fabsf(nx) + 0.015f * fabsf(nz);
+                        if (px > 1050.0f) hemV += 0.14f;
+                        if (px < 400.0f) hemV *= 0.88f;
+                        float edge = 1.0f;
+                        if (py > 450.0f) edge = fminf(edge, (520.0f - py) / 70.0f);
+                        if (edge < 0.55f) edge = 0.55f;
+                        hemV *= edge;
+                        if (py < 240.0f) {
+                            float t = (240.0f - py) / 120.0f;
+                            if (t > 1.0f) t = 1.0f;
+                            if (t < 0.0f) t = 0.0f;
+                            hemV = hemV + (0.72f - hemV) * (t * 0.95f);
+                        }
+                        /* Cool lift near +X windows — soft dawn wall wash. */
+                        float winLift = 0.0f;
+                        if (px > 850.0f) {
+                            winLift = fminf(0.18f, (px - 850.0f) / 2200.0f);
+                        }
+                        float sr = fminf(0.96f, hemV * 1.03f + winLift * 0.75f);
+                        float sg = fminf(0.94f, hemV * 1.01f + winLift * 0.90f);
+                        float sb = fminf(0.98f, hemV * 0.97f + winLift * 1.15f);
+                        vShadeR[vi] = sr; vShadeG[vi] = sg; vShadeB[vi] = sb;
+                    }
+                    shadeR = (vShadeR[0] + vShadeR[1] + vShadeR[2]) * (1.0f / 3.0f);
+                    shadeG = (vShadeG[0] + vShadeG[1] + vShadeG[2]) * (1.0f / 3.0f);
+                    shadeB = (vShadeB[0] + vShadeB[1] + vShadeB[2]) * (1.0f / 3.0f);
+                }
                 /* Analytic per-vertex floor shade — continuous soft dawn pools, no light facets. */
                 if (isFloor) {
                     useVertShade = 1;
                     for (int vi = 0; vi < 3; vi++) {
                         float px = wx[vi], pz = wz[vi];
                         /* Wide analytic dawn — keep spatial freq << floor texel size. */
-                        /* Lebombo-like: dark far wall, hot pools under window bays. */
-                        float hemV = 0.028f;
+                        /* Smooth X-gradient dawn only — no localized pools (those
+                           painted triangle edges onto the wood). */
+                        /* Far side darker, window side hotter — Lebombo contrast. */
+                        float hemV = 0.10f;
                         float wp = 1.0f;
-                        if (px < 280.0f) wp = fminf(wp, (px - 140.0f) / 140.0f);
-                        if (px > 1120.0f) wp = fminf(wp, (1260.0f - px) / 140.0f);
-                        if (pz < -280.0f) wp = fminf(wp, (pz + 410.0f) / 130.0f);
-                        if (pz > 280.0f) wp = fminf(wp, (410.0f - pz) / 130.0f);
+                        if (px < 320.0f) wp = fminf(wp, (px - 140.0f) / 180.0f);
+                        if (px > 1100.0f) wp = fminf(wp, (1260.0f - px) / 160.0f);
+                        if (pz < -260.0f) wp = fminf(wp, (pz + 410.0f) / 150.0f);
+                        if (pz > 260.0f) wp = fminf(wp, (410.0f - pz) / 150.0f);
                         if (wp < 0.0f) wp = 0.0f;
                         if (wp > 1.0f) wp = 1.0f;
                         hemV *= 0.40f + 0.60f * wp;
-                        float reach = fmaxf(0.0f, fminf(1.0f, (px - 220.0f) / 920.0f));
+                        float reach = fmaxf(0.0f, fminf(1.0f, (px - 100.0f) / 1050.0f));
                         reach = reach * reach * (3.0f - 2.0f * reach);
-                        float dxA = (px - 1080.0f) / 380.0f;
-                        float dzA = (pz - 145.0f) / 220.0f;
-                        float dxB = (px - 1080.0f) / 380.0f;
-                        float dzB = (pz + 145.0f) / 220.0f;
-                        float rA = dxA * dxA + dzA * dzA;
-                        float rB = dxB * dxB + dzB * dzB;
-                        float poolA = fmaxf(0.0f, 1.0f - rA);
-                        float poolB = fmaxf(0.0f, 1.0f - rB);
-                        poolA = poolA * poolA * (3.0f - 2.0f * poolA);
-                        poolB = poolB * poolB * (3.0f - 2.0f * poolB);
-                        float pool = fmaxf(poolA, poolB);
-                        /* Elongated dawn shafts into room (low sun). */
-                        float shaftX = fmaxf(0.0f, 1.0f - fabsf(px - 900.0f) / 420.0f);
-                        float shaftZ = fmaxf(poolA, poolB);
-                        float shaftL = shaftX * shaftX * (0.55f + 0.45f * shaftZ) * reach;
-                        float wash = reach * 0.38f;
-                        float lit = hemV + wash + pool * 0.95f + shaftL * 0.55f;
-                        vShadeR[vi] = fminf(1.12f, lit * 1.02f + pool * 0.14f);
-                        vShadeG[vi] = fminf(1.10f, lit * 1.00f + pool * 0.16f);
-                        vShadeB[vi] = fminf(1.18f, lit * 1.06f + pool * 0.28f);
+                        float bay = 0.30f + 0.70f * fmaxf(
+                            fmaxf(0.0f, 1.0f - fabsf(pz - 145.0f) / 340.0f),
+                            fmaxf(0.0f, 1.0f - fabsf(pz + 145.0f) / 340.0f));
+                        float lit = hemV + reach * 1.70f * bay;
+                        vShadeR[vi] = fminf(1.50f, lit * 1.16f);
+                        vShadeG[vi] = fminf(1.42f, lit * 1.09f);
+                        vShadeB[vi] = fminf(1.30f, lit * 1.00f);
                     }
                     shadeR = (vShadeR[0] + vShadeR[1] + vShadeR[2]) * (1.0f / 3.0f);
                     shadeG = (vShadeG[0] + vShadeG[1] + vShadeG[2]) * (1.0f / 3.0f);
@@ -2044,7 +2090,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                     specStrength = (1.0f - rough) * (0.04f + 0.35f * m->metallic);
                 }
                 /* Power-out fill: enough bounce so Kenney furniture reads in shadow. */
-                float ambient = (scene->fps.enabled ? 0.22f : 0.08f) * aoMap;
+                float ambient = (scene->fps.enabled ? 0.34f : 0.08f) * aoMap;
                 float diffAcc = 0.0f, specAcc = 0.0f;
                 float lrAcc = 0.0f, lgAcc = 0.0f, lbAcc = 0.0f;
                 /* Pick up to 6 strongest lights by atten*intensity (not list order). */
@@ -2104,22 +2150,25 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float lightTint = (lrAcc + lgAcc + lbAcc) * (1.0f / 3.0f);
                 if (lightTint < 0.15f) lightTint = 0.15f;
                 /* Extra window shaft on furniture facing the openings (+X). */
-                float propShaft = fmaxf(0.0f, -nx) * fmaxf(0.0f, (cxw - 700.0f) / 550.0f);
-                shadeR = ambient + diffAcc * 0.55f * (lrAcc / lightTint) + specAcc
-                    + propShaft * 0.28f;
-                shadeG = ambient + diffAcc * 0.55f * (lgAcc / lightTint) + specAcc
-                    + propShaft * 0.34f;
-                shadeB = ambient + diffAcc * 0.55f * (lbAcc / lightTint) + specAcc
-                    + propShaft * 0.48f;
+                float propShaft = fmaxf(0.0f, -nx) * fmaxf(0.0f, (cxw - 650.0f) / 600.0f);
+                /* Soft positional wash near window wall even on backfaces. */
+                float nearWin = fmaxf(0.0f, fminf(1.0f, (cxw - 780.0f) / 420.0f));
+                float winWash = nearWin * 0.22f;
+                shadeR = ambient + diffAcc * 0.62f * (lrAcc / lightTint) + specAcc
+                    + propShaft * 0.38f + winWash * 0.85f;
+                shadeG = ambient + diffAcc * 0.62f * (lgAcc / lightTint) + specAcc
+                    + propShaft * 0.46f + winWash * 0.95f;
+                shadeB = ambient + diffAcc * 0.62f * (lbAcc / lightTint) + specAcc
+                    + propShaft * 0.55f + winWash * 1.10f;
                 /* No view-depth shading — Godot albedo stays fixed while looking around. */
                 if (scene->fps.enabled) {
                     float fy = (wy[0] + wy[1] + wy[2]) * (1.0f / 3.0f);
                     float floorProx = scene->fps.floorY - fy;
-                    if (floorProx > -8.0f && floorProx < 55.0f) {
-                        float ao = floorProx / 55.0f;
+                    if (floorProx > -8.0f && floorProx < 70.0f) {
+                        float ao = floorProx / 70.0f;
                         if (ao < 0.0f) ao = 0.0f;
                         if (ao > 1.0f) ao = 1.0f;
-                        float contact = 0.84f + 0.16f * ao;
+                        float contact = 0.72f + 0.28f * ao;
                         shadeR *= contact; shadeG *= contact; shadeB *= contact;
                     }
                 }
@@ -2266,6 +2315,22 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                        !isAlpha, isAlpha, depthBias);
                     }
                 } else {
+                    /* Soft 25D path: D3D11/12 often drops NULL-texture
+                       RenderGeometry — bind a 1×1 white tex so vertex color shows. */
+                    static SDL_Texture* softWhite = NULL;
+                    static SDL_Renderer* softWhiteR = NULL;
+                    if (!softWhite || softWhiteR != renderer) {
+                        if (softWhite) { SDL_DestroyTexture(softWhite); softWhite = NULL; }
+                        softWhite = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                                      SDL_TEXTUREACCESS_STATIC, 1, 1);
+                        if (softWhite) {
+                            const Uint32 px = 0xFFFFFFFFu;
+                            SDL_UpdateTexture(softWhite, NULL, &px, 4);
+                            SDL_SetTextureBlendMode(softWhite, SDL_BLENDMODE_BLEND);
+                            softWhiteR = renderer;
+                        }
+                    }
+                    SDL_Texture* tex = m->albedo ? m->albedo : softWhite;
                     SDL_FColor face = { outR, outG, outB, fa };
                     SDL_Vertex gv[3];
                     for (int v = 0; v < 3; v++) {
@@ -2274,7 +2339,12 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                         gv[v].tex_coord.x = fv[v].u;
                         gv[v].tex_coord.y = fv[v].v;
                     }
-                    SDL_RenderGeometry(renderer, m->albedo, gv, 3, NULL, 0);
+                    if (tex) {
+                        SDL_SetTextureColorMod(tex, 255, 255, 255);
+                        SDL_SetTextureAlphaMod(tex, 255);
+                        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+                        SDL_RenderGeometry(renderer, tex, gv, 3, NULL, 0);
+                    }
                 }
             }
     }

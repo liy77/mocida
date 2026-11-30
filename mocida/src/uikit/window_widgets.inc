@@ -1354,6 +1354,7 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
                     // (without it, a half-texel sample at the boundary
                     // would average a tiny sliver of (0,0,0,0) and
                     // produce a faint white ring around the glyph).
+                    const float inkShift = twid->vAlign == UI_TEXT_VALIGN_CENTER ? TextInkShift(surf) : 0.0f;
                     const int padHi = TEXT_TEX_PAD * ss;
                     SDL_Surface *psurf = SDL_CreateSurface(
                         surf->w + 2 * padHi, surf->h + 2 * padHi,
@@ -1368,6 +1369,10 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
                     }
                     twid->__SDL_textTexture = SDL_CreateTextureFromSurface(
                         window->sdlRenderer, surf);
+                    if (twid->__SDL_textTexture && inkShift != 0.0f) {
+                        SDL_SetFloatProperty(SDL_GetTextureProperties(twid->__SDL_textTexture),
+                                             TEXT_INK_SHIFT, inkShift);
+                    }
                     SDL_DestroySurface(surf);
                 }
             }
@@ -1404,11 +1409,9 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
         // src-rect clipping below and for gradient UV remapping.
         float raw_w, raw_h;
         SDL_GetTextureSize(twid->__SDL_textTexture, &raw_w, &raw_h);
-        // Bring to logical units: round to the nearest integer so the dst
-        // rect is always integer-sized (SDL_ttf can return odd-pixel widths
-        // that would make the division fractional, which LINEAR blurs).
-        float txw = roundf(raw_w / (float)g_textSS) - 2 * TEXT_TEX_PAD;
-        float txh = roundf(raw_h / (float)g_textSS) - 2 * TEXT_TEX_PAD;
+        // Preserve the raster scale, including a half-pixel logical extent.
+        float txw = raw_w / (float)g_textSS - 2 * TEXT_TEX_PAD;
+        float txh = raw_h / (float)g_textSS - 2 * TEXT_TEX_PAD;
         // The texture was rasterized with TEXT_TEX_PAD*g_textSS px of
         // transparent padding on each side (so the LINEAR AA sampler has
         // bleed room). Drawing that FULL padded texture into a dst that
@@ -1506,28 +1509,12 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
         // Apply opacity to the glyph texture via alpha mod.
         SDL_SetTextureAlphaMod(twid->__SDL_textTexture, (Uint8)(op * 255.0f + 0.5f));
 
-        // Snap the glyph texture to integer pixels. It's blitted 1:1 (dst ==
-        // texel size) with LINEAR filtering; at a fractional dst.x/y the edge
-        // rows/cols sample half into the transparent border and look shaved —
-        // the long-standing "top/bottom of the font is slightly cut" artifact.
-        // Rounding the origin makes the 1:1 blit land on exact texel centers.
-        // Draw the FULL padded texture, offset back by the border so the glyph
-        // lands exactly at the (pixel-snapped) logical origin. The transparent
-        // border then sits just outside the glyph box, giving a scaled blit a
-        // margin to bleed into instead of shaving the glyph's top/edge.
-        // Blit the glyph texture 1:1 at the logical origin. No
-        // TEXT_TEX_PAD border, no offset: the texture is the glyph box
-        // exactly, the widget is the glyph box + padding, and the two
-        // coincide. The pad-around-the-glyph (formerly 3 px on each side)
-        // was originally there to give the AA sampler transparent margin
-        // so the linear filter would not pull alpha 0 across the edge —
-        // but with NN scaling (which is what the texture's SCALEMODE_LINEAR
-        // does here, see SDL_SetTextureScaleMode below) the half-texel
-        // sampling at the border draws half-transparent pixels INWARD from
-        // the edge, which is exactly the "halo" the user sees. The
-        // simplest fix is no border and no offset: the glyph is the box.
-        g_tempRect2.x = floorf(g_tempRect1.x + twid->paddingLeft + 0.5f);
-        g_tempRect2.y = floorf(g_tempRect1.y + twid->paddingTop  + 0.5f);
+        const float inkShift = twid->vAlign == UI_TEXT_VALIGN_CENTER && srcGlyph.h > 0.0f
+            ? SDL_GetFloatProperty(SDL_GetTextureProperties(twid->__SDL_textTexture), TEXT_INK_SHIFT, 0.0f)
+                * txh / srcGlyph.h
+            : 0.0f;
+        g_tempRect2.x = SnapTextPixel(g_tempRect1.x + twid->paddingLeft);
+        g_tempRect2.y = SnapTextPixel(g_tempRect1.y + twid->paddingTop + inkShift);
         g_tempRect2.w = txw;
         g_tempRect2.h = txh;
 
@@ -1654,7 +1641,7 @@ static void RenderWidget_Button(UIWindow* window, UIWidget* el,
                         font, btn->label->text, btn->label->textLength, white);
                     if (surf) {
                         btn->label->__SDL_textTexture =
-                            MakeTextTexture(window->sdlRenderer, surf);
+                            MakeCenteredTextTexture(window->sdlRenderer, surf);
                     }
                 }
             }
@@ -1668,36 +1655,12 @@ static void RenderWidget_Button(UIWindow* window, UIWidget* el,
                                        (Uint8)SDL_clamp((int)(textC.a * 255.0f), 0, 255));
                 float txw = 0.0f, txh = 0.0f;
                 SDL_GetTextureSize(btn->label->__SDL_textTexture, &txw, &txh);
-                // Round to integer before dividing — same rationale as
-                // RenderWidget_Text: odd SDL_ttf texture widths cause a
-                // fractional dst rect which blurs glyphs under LINEAR mode.
-                txw = roundf(txw / (float)g_textSS);
-                txh = roundf(txh / (float)g_textSS);
+                txw /= g_textSS;
+                txh /= g_textSS;
                 const float pressOffset = (btn->state == UI_BUTTON_STATE_PRESSED) ? 1.0f : 0.0f;
+                const float inkShift = SDL_GetFloatProperty(
+                    SDL_GetTextureProperties(btn->label->__SDL_textTexture), TEXT_INK_SHIFT, 0.0f) / g_textSS;
 
-                // Optical centring: SDL_ttf surfaces are ascent + descent
-                // tall regardless of which glyphs are in them, so a
-                // string like "Browse..." (no descenders) leaves an
-                // empty band at the bottom of the bbox. Geometric centre
-                // of the bbox therefore sits below the visual centre of
-                // the ink — the text reads as drifting low. We pull it
-                // back up by |descent|/2 to align the optical centre
-                // with the button's vertical middle.
-                float opticalShift = 0.0f;
-                {
-                    TTF_Font* metricFont = GetFont(btn->label->fontFamily,
-                                                   btn->label->fontSize);
-                    if (metricFont) {
-                        int descent = TTF_GetFontDescent(metricFont); // negative
-                        if (descent < 0) opticalShift = (float)(-descent) * 0.5f;
-                    }
-                }
-
-                // Snap to the integer pixel grid. Centring an odd-width
-                // glyph block in an even-width button lands the text on
-                // a half-pixel, and LINEAR sampling then softens every
-                // glyph. floor(... + 0.5) rounds to nearest int so the
-                // blit is pixel-perfect regardless of widths.
                 float labelX;
                 if (btn->textAlign == 1) {          // left
                     labelX = g_tempRect1.x + btn->textInset;
@@ -1706,9 +1669,9 @@ static void RenderWidget_Button(UIWindow* window, UIWidget* el,
                 } else {                            // center
                     labelX = g_tempRect1.x + (g_tempRect1.w - txw) * 0.5f;
                 }
-                g_tempRect2.x = floorf(labelX + 0.5f);
-                g_tempRect2.y = floorf(g_tempRect1.y + (g_tempRect1.h - txh) * 0.5f
-                                       - opticalShift + pressOffset + 0.5f);
+                g_tempRect2.x = SnapTextPixel(labelX);
+                g_tempRect2.y = SnapTextPixel(g_tempRect1.y + (g_tempRect1.h - txh) * 0.5f
+                                             + inkShift + pressOffset);
                 g_tempRect2.w = txw;
                 g_tempRect2.h = txh;
                 if (el->rotation != 0.0f) {
@@ -2915,7 +2878,7 @@ static void RenderWidget_TextField(UIWindow* window, UIWidget* el,
                     : NULL;
                 if (surf) {
                     tf->__SDL_textTexture =
-                        MakeTextTexture(window->sdlRenderer, surf);
+                        MakeCenteredTextTexture(window->sdlRenderer, surf);
                 }
             }
             tf->__cachedTextLen = renderLen;
@@ -3008,8 +2971,10 @@ static void RenderWidget_TextField(UIWindow* window, UIWidget* el,
             float tw = 0.0f, th = 0.0f;
             SDL_GetTextureSize(tf->__SDL_textTexture, &tw, &th);
             tw /= g_textSS; th /= g_textSS;   // texture is g_textSS× — logical
-            const float tx = bounds.x + tf->paddingLeft;
-            const float ty = bounds.y + (bounds.h - th) * 0.5f;
+            const float inkShift = SDL_GetFloatProperty(SDL_GetTextureProperties(tf->__SDL_textTexture),
+                                                        TEXT_INK_SHIFT, 0.0f) / g_textSS;
+            const float tx = SnapTextPixel(bounds.x + tf->paddingLeft);
+            const float ty = SnapTextPixel(bounds.y + (bounds.h - th) * 0.5f + inkShift);
             SDL_FRect dst = { tx, ty, tw, th };
 
             /* Placeholder pulse: only when the field is empty, unfocused,

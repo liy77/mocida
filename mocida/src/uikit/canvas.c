@@ -1016,7 +1016,9 @@ void UICanvas_SetOnKeyDown(UICanvas* canvas, UICanvasKeyCallback cb, void* userd
 static int CanvasHitTest(UIWidget* w, float x, float y) {
     if (!w || !w->visible || !w->width || !w->height) return 0;
     return (x >= w->x && x < w->x + *w->width &&
-            y >= w->y && y < w->y + *w->height);
+            y >= w->y && y < w->y + *w->height &&
+            // Overlay controls retain focus even when they cover a canvas.
+            UIWidget_EventOcclusionAllows(w));
 }
 
 static void CanvasDispatchToWidget(UIWidget* w, float x, float y,

@@ -2101,7 +2101,7 @@ fn build_group(ctx: &mut Ctx, nodes: &[Node], layout: &mut Layout) -> Result<Opt
 /// into a vertical Stack. Reactivity comes from `push_list`/`set_list` flagging
 /// the tree dirty (the host rebuilds with the new item count).
 /// Bind one `for`-loop item's fields into the env: the loop var = key, and the
-/// eight aux vars (`_label`/`_kind`/`_depth`/`_icon`/`_data1`..`_data4`) = the
+/// aux vars (`_label`/`_kind`/`_depth`/`_icon`/`_data1`..`_data5`) = the
 /// ␁-separated remainder. A plain string (no ␁) binds only the loop var.
 fn bind_loop_item(ctx: &mut Ctx, pattern: &str, aux: &[String], item: &str) {
     match item.split_once('\u{1}') {
@@ -2116,6 +2116,9 @@ fn bind_loop_item(ctx: &mut Ctx, pattern: &str, aux: &[String], item: &str) {
             ctx.env.vars.insert(aux[5].clone(), f.next().unwrap_or("").to_string());
             ctx.env.vars.insert(aux[6].clone(), f.next().unwrap_or("").to_string());
             ctx.env.vars.insert(aux[7].clone(), f.next().unwrap_or("").to_string());
+            if aux.len() > 8 {
+                ctx.env.vars.insert(aux[8].clone(), f.next().unwrap_or("").to_string());
+            }
         }
         None => {
             ctx.env.vars.insert(pattern.to_string(), item.to_string());
@@ -2195,12 +2198,13 @@ fn build_for(
         format!("{pattern}_kind"),
         format!("{pattern}_depth"),
         format!("{pattern}_icon"),
-        // Fields 6-9: generic data slots for dense per-row payloads (canvas nodes,
-        // shape lists, etc.) without requiring a separate signal per property.
+        // Fields 6-10: generic data slots for dense per-row payloads (canvas nodes,
+        // shape lists, hierarchy visibility, etc.) without a separate signal per property.
         format!("{pattern}_data1"),
         format!("{pattern}_data2"),
         format!("{pattern}_data3"),
         format!("{pattern}_data4"),
+        format!("{pattern}_data5"),
     ];
 
     // `flow: grid` — lay items in a wrapping grid (GridView) instead of a stack.
@@ -2212,7 +2216,7 @@ fn build_for(
         .unwrap_or(false);
     if grid {
         let cols = body_root
-            .and_then(|el| style::f32_prop(el, "columns"))
+            .and_then(|el| dim_prop(ctx, el, "columns"))
             .map(|c| (c as i32).max(1))
             .unwrap_or(4);
         let cell_w = body_root.and_then(|el| style::f32_prop(el, "cellWidth")).unwrap_or(120.0);
@@ -3550,6 +3554,8 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     }
     if let Some(a) = style::enum_member(el, "vAlign").and_then(|s| text_v_align(&s)) {
         text = text.v_align(a);
+    } else if ctx.parent_horizontal == Some(true) {
+        text = text.v_align(mocida::text::TextVAlign::Center);
     }
     if let Some(wm) = style::enum_member(el, "wrap").and_then(|s| wrap_from(&s)) {
         // `wrap_to_bounds` makes the wrap width follow the widget's own `width:`
@@ -6228,6 +6234,281 @@ fn mesh3d_primitive(shape: &str) -> Option<(Vec<f32>, Vec<u32>)> {
     }
 }
 
+
+/// Walk Scene3D children, expanding `if` / `for` so scene meshes can be driven
+/// by list signals (e.g. `for mesh in scene3d_meshes { Mesh3D(...) }`).
+fn scene3d_walk_nodes(
+    ctx: &mut Ctx,
+    nodes: &[Node],
+    scene: &mut Scene3D,
+    lib: &mut ShaderLibrary,
+    mesh_yaw_binds: &mut Vec<(Element, usize, Option<String>, Option<String>)>,
+) -> Result<()> {
+    for node in nodes {
+        match node {
+            Node::Element(child) => {
+                scene3d_add_element(ctx, child, scene, lib, mesh_yaw_binds)?;
+            }
+            Node::If {
+                cond_raw,
+                then,
+                els,
+                ..
+            } => {
+                if eval_condition(ctx, cond_raw) {
+                    scene3d_walk_nodes(ctx, then, scene, lib, mesh_yaw_binds)?;
+                } else if let Some(els) = els {
+                    scene3d_walk_nodes(ctx, els, scene, lib, mesh_yaw_binds)?;
+                }
+            }
+            Node::For {
+                pattern,
+                iter,
+                body,
+                ..
+            } => {
+                let ExprKind::Ident(name) = &iter.kind else {
+                    continue;
+                };
+                let items: Vec<String> = ctx
+                    .list_signal(name)
+                    .map(|l| l.borrow().clone())
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    continue;
+                }
+                let aux = [
+                    format!("{pattern}_label"),
+                    format!("{pattern}_kind"),
+                    format!("{pattern}_depth"),
+                    format!("{pattern}_icon"),
+                    format!("{pattern}_data1"),
+                    format!("{pattern}_data2"),
+                    format!("{pattern}_data3"),
+                    format!("{pattern}_data4"),
+                    format!("{pattern}_data5"),
+                ];
+                let saved = ctx.env.vars.get(pattern).cloned();
+                for item in &items {
+                    bind_loop_item(ctx, pattern, &aux, item);
+                    scene3d_walk_nodes(ctx, body, scene, lib, mesh_yaw_binds)?;
+                }
+                match saved {
+                    Some(v) => {
+                        ctx.env.vars.insert(pattern.to_string(), v);
+                    }
+                    None => {
+                        ctx.env.vars.remove(pattern);
+                    }
+                }
+                for a in &aux {
+                    ctx.env.vars.remove(a);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn scene3d_mesh_color(ctx: &Ctx, child: &Element) -> Option<Rgba> {
+    style::color_prop(child, "color")
+        .or_else(|| style::color_prop(child, "tint"))
+        .or_else(|| {
+            find_prop(child, "color")
+                .or_else(|| find_prop(child, "tint"))
+                .and_then(|p| match &p.value {
+                    PropValue::Expr(e) => color_from_expr(e, &ctx.env),
+                    _ => None,
+                })
+        })
+}
+
+fn scene3d_add_element(
+    ctx: &mut Ctx,
+    child: &Element,
+    scene: &mut Scene3D,
+    lib: &mut ShaderLibrary,
+    mesh_yaw_binds: &mut Vec<(Element, usize, Option<String>, Option<String>)>,
+) -> Result<()> {
+    match child.name.as_str() {
+        "Sprite3D" | "Sprite" => {
+            let source = child
+                .positional
+                .as_ref()
+                .map(|e| render_text_expr(e, ctx))
+                .filter(|s| !s.is_empty())
+                .or_else(|| prop_string_value(ctx, child, "source"))
+                .or_else(|| prop_string_value(ctx, child, "src"))
+                .unwrap_or_default();
+            if source.is_empty() {
+                return Ok(());
+            }
+            let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+            let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
+            let z = dim_prop(ctx, child, "z")
+                .or_else(|| dim_prop(ctx, child, "depth"))
+                .unwrap_or(0.0);
+            let sw = dim_prop(ctx, child, "width").unwrap_or(32.0);
+            let sh = dim_prop(ctx, child, "height").unwrap_or(32.0);
+            let idx = scene.add_sprite(&source, x, y, z, sw, sh)?;
+            let billboard = style::enum_member(child, "billboard").unwrap_or_default();
+            let bm = match billboard.to_ascii_lowercase().as_str() {
+                "none" => BillboardMode::None,
+                "spherical" => BillboardMode::Spherical,
+                _ => BillboardMode::YAxis,
+            };
+            scene.sprite_billboard(idx, bm);
+            if prop_bool(child, "castsShadow").unwrap_or(false)
+                || prop_bool(child, "casts_shadow").unwrap_or(false)
+            {
+                scene.sprite_casts_shadow(idx, true);
+            }
+        }
+        "Mesh3D" | "Mesh" => {
+            let shape = child
+                .positional
+                .as_ref()
+                .map(|e| render_text_expr(e, ctx))
+                .filter(|s| !s.is_empty())
+                .or_else(|| prop_string_value(ctx, child, "source"))
+                .or_else(|| prop_string_value(ctx, child, "src"))
+                .or_else(|| prop_string_value(ctx, child, "shape"))
+                .or_else(|| prop_string_value(ctx, child, "primitive"))
+                .or_else(|| style::enum_member(child, "shape"))
+                .unwrap_or_else(|| "box".into());
+            let part = prop_string_value(ctx, child, "part")
+                .or_else(|| prop_string_value(ctx, child, "node"));
+            let Some(geom) = mesh3d_resolve_geometry(&shape, part.as_deref()) else {
+                return Ok(());
+            };
+            let clip = prop_string_value(ctx, child, "clip")
+                .or_else(|| prop_string_value(ctx, child, "anim"));
+            let clip_path = if clip.is_some() {
+                mesh3d_find_file(&shape).filter(|p| p.to_ascii_lowercase().ends_with(".glb"))
+            } else {
+                None
+            };
+            let idx = scene.add_mesh(&geom.positions, Some(&geom.indices))?;
+            let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+            let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
+            let z = dim_prop(ctx, child, "z")
+                .or_else(|| dim_prop(ctx, child, "depth"))
+                .unwrap_or(0.0);
+            let scale = dim_prop(ctx, child, "scale").unwrap_or(48.0);
+            let yaw = dim_prop(ctx, child, "yaw")
+                .or_else(|| dim_prop(ctx, child, "rotation"))
+                .unwrap_or(0.0);
+            let pitch = dim_prop(ctx, child, "pitch").unwrap_or(0.0);
+            scene
+                .mesh_position(idx, x, y, z)
+                .mesh_scale(idx, scale)
+                .mesh_yaw(idx, yaw)
+                .mesh_pitch(idx, pitch);
+            if geom.uvs.len() == geom.positions.len() / 3 * 2 && !geom.uvs.is_empty() {
+                scene.mesh_uvs(idx, &geom.uvs);
+            }
+            if let Some(albedo) = prop_string_value(ctx, child, "albedo") {
+                scene.mesh_albedo(idx, &albedo);
+            } else if part.as_deref().is_some_and(|p| p.contains("wood")) {
+                scene.mesh_albedo(idx, "assets/textures/door_wood.jpg");
+            }
+            if let Some(n) = prop_string_value(ctx, child, "normal")
+                .or_else(|| prop_string_value(ctx, child, "normalMap"))
+            {
+                scene.mesh_normal(idx, &n);
+            }
+            if let Some(r) = prop_string_value(ctx, child, "roughness")
+                .or_else(|| prop_string_value(ctx, child, "roughnessMap"))
+            {
+                scene.mesh_roughness(idx, &r);
+            }
+            if let Some(a) = prop_string_value(ctx, child, "ao")
+                .or_else(|| prop_string_value(ctx, child, "aoMap"))
+            {
+                scene.mesh_ao(idx, &a);
+            }
+            if let Some(met) = dim_prop(ctx, child, "metallic") {
+                scene.mesh_metallic(idx, met);
+            }
+            if let Some(c) = scene3d_mesh_color(ctx, child) {
+                scene.mesh_color(idx, to_color(c));
+            } else if let Some((r, g, b)) = geom.color {
+                scene.mesh_color(idx, Color::rgb(r as i32, g as i32, b as i32));
+            }
+            if prop_bool(child, "visible").unwrap_or(true) == false {
+                scene.mesh_visible(idx, false);
+            }
+            mesh_yaw_binds.push((child.clone(), idx, clip, clip_path));
+        }
+        "PointLight" | "Light" => {
+            let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+            let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
+            let z = dim_prop(ctx, child, "z").unwrap_or(0.0);
+            let radius = dim_prop(ctx, child, "radius").unwrap_or(220.0);
+            let intensity = dim_prop(ctx, child, "intensity").unwrap_or(1.0);
+            let color = scene3d_mesh_color(ctx, child)
+                .map(to_color)
+                .unwrap_or(Color::WHITE);
+            let _ = scene.add_point_light(x, y, z, radius, intensity, color)?;
+        }
+        "Collider3D" | "Collider" | "BoxCollider" => {
+            let min_x = dim_prop(ctx, child, "minX")
+                .or_else(|| dim_prop(ctx, child, "x"))
+                .unwrap_or(0.0);
+            let min_y = dim_prop(ctx, child, "minY")
+                .or_else(|| dim_prop(ctx, child, "y"))
+                .unwrap_or(0.0);
+            let min_z = dim_prop(ctx, child, "minZ")
+                .or_else(|| dim_prop(ctx, child, "z"))
+                .unwrap_or(0.0);
+            let max_x = dim_prop(ctx, child, "maxX")
+                .or_else(|| dim_prop(ctx, child, "width").map(|w| min_x + w))
+                .unwrap_or(min_x + 40.0);
+            let max_y = dim_prop(ctx, child, "maxY")
+                .or_else(|| dim_prop(ctx, child, "height").map(|h| min_y + h))
+                .unwrap_or(min_y + 200.0);
+            let max_z = dim_prop(ctx, child, "maxZ")
+                .or_else(|| dim_prop(ctx, child, "depth").map(|d| min_z + d))
+                .unwrap_or(min_z + 40.0);
+            let _ = scene.add_collider(min_x, min_y, min_z, max_x, max_y, max_z)?;
+        }
+        "ShaderPass" => {
+            let name = child
+                .positional
+                .as_ref()
+                .map(|e| render_text_expr(e, ctx))
+                .filter(|s| !s.is_empty())
+                .or_else(|| prop_string_value(ctx, child, "name"))
+                .unwrap_or_default();
+            if name.is_empty() {
+                return Ok(());
+            }
+            let vert = prop_string_value(ctx, child, "vertex")
+                .or_else(|| prop_string_value(ctx, child, "vert"));
+            let frag = prop_string_value(ctx, child, "fragment")
+                .or_else(|| prop_string_value(ctx, child, "frag"));
+            let comp = prop_string_value(ctx, child, "compute");
+            let requires_compute = prop_bool(child, "requiresCompute").unwrap_or(false)
+                || prop_bool(child, "requires_compute").unwrap_or(false)
+                || comp.is_some();
+            let requires_rt = prop_bool(child, "requiresRt").unwrap_or(false)
+                || prop_bool(child, "requires_rt").unwrap_or(false);
+            let _ = lib.register_pass(
+                &name,
+                vert.as_deref(),
+                frag.as_deref(),
+                comp.as_deref(),
+                ShaderLang::Auto,
+                requires_compute,
+                requires_rt,
+            );
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// `Scene3D` / `Scene25D` — native 2.5D scene (mocida `UIScene3D`).
 ///
 /// Children (not regular widgets):
@@ -6267,196 +6548,7 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
 
     let mut lib = ShaderLibrary::new(None)?;
     let mut mesh_yaw_binds: Vec<(Element, usize, Option<String>, Option<String>)> = Vec::new();
-    for node in &el.children {
-        let Node::Element(child) = node else {
-            continue;
-        };
-        match child.name.as_str() {
-            "Sprite3D" | "Sprite" => {
-                let source = child
-                    .positional
-                    .as_ref()
-                    .map(|e| render_text_expr(e, ctx))
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| prop_string_value(ctx, child, "source"))
-                    .or_else(|| prop_string_value(ctx, child, "src"))
-                    .unwrap_or_default();
-                if source.is_empty() {
-                    continue;
-                }
-                let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
-                let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
-                let z = dim_prop(ctx, child, "z")
-                    .or_else(|| dim_prop(ctx, child, "depth"))
-                    .unwrap_or(0.0);
-                let sw = dim_prop(ctx, child, "width").unwrap_or(32.0);
-                let sh = dim_prop(ctx, child, "height").unwrap_or(32.0);
-                let idx = scene.add_sprite(&source, x, y, z, sw, sh)?;
-                let billboard = style::enum_member(child, "billboard").unwrap_or_default();
-                let bm = match billboard.to_ascii_lowercase().as_str() {
-                    "none" => BillboardMode::None,
-                    "spherical" => BillboardMode::Spherical,
-                    _ => BillboardMode::YAxis,
-                };
-                scene.sprite_billboard(idx, bm);
-                if prop_bool(child, "castsShadow").unwrap_or(false)
-                    || prop_bool(child, "casts_shadow").unwrap_or(false)
-                {
-                    scene.sprite_casts_shadow(idx, true);
-                }
-            }
-            "Mesh3D" | "Mesh" => {
-                let shape = child
-                    .positional
-                    .as_ref()
-                    .map(|e| render_text_expr(e, ctx))
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| prop_string_value(ctx, child, "source"))
-                    .or_else(|| prop_string_value(ctx, child, "src"))
-                    .or_else(|| prop_string_value(ctx, child, "shape"))
-                    .or_else(|| prop_string_value(ctx, child, "primitive"))
-                    .or_else(|| style::enum_member(child, "shape"))
-                    .unwrap_or_else(|| "box".into());
-                let part = prop_string_value(ctx, child, "part")
-                    .or_else(|| prop_string_value(ctx, child, "node"));
-                let Some(geom) = mesh3d_resolve_geometry(&shape, part.as_deref()) else {
-                    continue;
-                };
-                let clip = prop_string_value(ctx, child, "clip")
-                    .or_else(|| prop_string_value(ctx, child, "anim"));
-                let clip_path = if clip.is_some() {
-                    mesh3d_find_file(&shape).filter(|p| p.to_ascii_lowercase().ends_with(".glb"))
-                } else {
-                    None
-                };
-                let idx = scene.add_mesh(&geom.positions, Some(&geom.indices))?;
-                let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
-                let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
-                let z = dim_prop(ctx, child, "z")
-                    .or_else(|| dim_prop(ctx, child, "depth"))
-                    .unwrap_or(0.0);
-                let scale = dim_prop(ctx, child, "scale").unwrap_or(48.0);
-                // Static demos often pass yaw/pitch as numbers; animated doors
-                // bind `yaw: doorYaw` and update live via subscribe below.
-                let yaw = dim_prop(ctx, child, "yaw")
-                    .or_else(|| dim_prop(ctx, child, "rotation"))
-                    .unwrap_or(0.0);
-                let pitch = dim_prop(ctx, child, "pitch").unwrap_or(0.0);
-                scene
-                    .mesh_position(idx, x, y, z)
-                    .mesh_scale(idx, scale)
-                    .mesh_yaw(idx, yaw)
-                    .mesh_pitch(idx, pitch);
-                if geom.uvs.len() == geom.positions.len() / 3 * 2 && !geom.uvs.is_empty() {
-                    scene.mesh_uvs(idx, &geom.uvs);
-                }
-                if let Some(albedo) = prop_string_value(ctx, child, "albedo") {
-                    scene.mesh_albedo(idx, &albedo);
-                } else if part.as_deref().is_some_and(|p| p.contains("wood")) {
-                    scene.mesh_albedo(idx, "assets/textures/door_wood.jpg");
-                }
-                if let Some(n) = prop_string_value(ctx, child, "normal")
-                    .or_else(|| prop_string_value(ctx, child, "normalMap"))
-                {
-                    scene.mesh_normal(idx, &n);
-                }
-                if let Some(r) = prop_string_value(ctx, child, "roughness")
-                    .or_else(|| prop_string_value(ctx, child, "roughnessMap"))
-                {
-                    scene.mesh_roughness(idx, &r);
-                }
-                if let Some(a) = prop_string_value(ctx, child, "ao")
-                    .or_else(|| prop_string_value(ctx, child, "aoMap"))
-                {
-                    scene.mesh_ao(idx, &a);
-                }
-                if let Some(met) = dim_prop(ctx, child, "metallic") {
-                    scene.mesh_metallic(idx, met);
-                }
-                if let Some(c) = style::color_prop(child, "color")
-                    .or_else(|| style::color_prop(child, "tint"))
-                {
-                    scene.mesh_color(idx, to_color(c));
-                } else if let Some((r, g, b)) = geom.color {
-                    scene.mesh_color(idx, Color::rgb(r as i32, g as i32, b as i32));
-                }
-                if prop_bool(child, "visible").unwrap_or(true) == false {
-                    scene.mesh_visible(idx, false);
-                }
-                mesh_yaw_binds.push((child.clone(), idx, clip, clip_path));
-            }
-            "PointLight" | "Light" => {
-                let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
-                let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
-                let z = dim_prop(ctx, child, "z").unwrap_or(0.0);
-                let radius = dim_prop(ctx, child, "radius").unwrap_or(220.0);
-                let intensity = dim_prop(ctx, child, "intensity").unwrap_or(1.0);
-                let color = style::color_prop(child, "color")
-                    .map(to_color)
-                    .unwrap_or(Color::WHITE);
-                let _ = scene.add_point_light(x, y, z, radius, intensity, color)?;
-            }
-            "Collider3D" | "Collider" | "BoxCollider" => {
-                let min_x = dim_prop(ctx, child, "minX")
-                    .or_else(|| dim_prop(ctx, child, "x"))
-                    .unwrap_or(0.0);
-                let min_y = dim_prop(ctx, child, "minY")
-                    .or_else(|| dim_prop(ctx, child, "y"))
-                    .unwrap_or(0.0);
-                let min_z = dim_prop(ctx, child, "minZ")
-                    .or_else(|| dim_prop(ctx, child, "z"))
-                    .unwrap_or(0.0);
-                let max_x = dim_prop(ctx, child, "maxX")
-                    .or_else(|| {
-                        dim_prop(ctx, child, "width").map(|w| min_x + w)
-                    })
-                    .unwrap_or(min_x + 40.0);
-                let max_y = dim_prop(ctx, child, "maxY")
-                    .or_else(|| {
-                        dim_prop(ctx, child, "height").map(|h| min_y + h)
-                    })
-                    .unwrap_or(min_y + 200.0);
-                let max_z = dim_prop(ctx, child, "maxZ")
-                    .or_else(|| {
-                        dim_prop(ctx, child, "depth").map(|d| min_z + d)
-                    })
-                    .unwrap_or(min_z + 40.0);
-                let _ = scene.add_collider(min_x, min_y, min_z, max_x, max_y, max_z)?;
-            }
-            "ShaderPass" => {
-                let name = child
-                    .positional
-                    .as_ref()
-                    .map(|e| render_text_expr(e, ctx))
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| prop_string_value(ctx, child, "name"))
-                    .unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
-                let vert = prop_string_value(ctx, child, "vertex")
-                    .or_else(|| prop_string_value(ctx, child, "vert"));
-                let frag = prop_string_value(ctx, child, "fragment")
-                    .or_else(|| prop_string_value(ctx, child, "frag"));
-                let comp = prop_string_value(ctx, child, "compute");
-                let requires_compute = prop_bool(child, "requiresCompute").unwrap_or(false)
-                    || prop_bool(child, "requires_compute").unwrap_or(false)
-                    || comp.is_some();
-                let requires_rt = prop_bool(child, "requiresRt").unwrap_or(false)
-                    || prop_bool(child, "requires_rt").unwrap_or(false);
-                let _ = lib.register_pass(
-                    &name,
-                    vert.as_deref(),
-                    frag.as_deref(),
-                    comp.as_deref(),
-                    ShaderLang::Auto,
-                    requires_compute,
-                    requires_rt,
-                );
-            }
-            _ => {}
-        }
-    }
+    scene3d_walk_nodes(ctx, &el.children, &mut scene, &mut lib, &mut mesh_yaw_binds)?;
 
     let shader_raw = prop_string_value(ctx, el, "shader")
         .or_else(|| style::enum_member(el, "shader").map(|s| s.to_string()))
@@ -6681,9 +6773,10 @@ fn build_canvas(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     let font_size = style::f32_prop(el, "fontSize").unwrap_or(11.5);
 
 
-    // Parsed per-tab (active, dirty, chip accent) + the raw signal bytes.
+    // Parsed per-tab (active, dirty|pinned, chip accent) + the raw signal bytes.
+    // mark field: `d` = unsaved dot, `p` = pinned (no close mark), else ×.
     let mut tabs_raw: Vec<u8> = Vec::new();
-    let mut tabs: Vec<(bool, bool, Color)> = Vec::new();
+    let mut tabs: Vec<(bool, u8, Color)> = Vec::new();
 
     let canvas = Canvas::new(w, h)?.on_frame(move |d| {
         let cw = d.width();
@@ -6717,21 +6810,21 @@ fn build_canvas(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
             tabs_raw.clear();
             tabs_raw.extend_from_slice(raw);
             tabs.clear();
-            // Each row: `flag\x1Flabel\x1Fdirty\x1F#rrggbb\x1Fmocida://icon`
-            // (flag a|i, dirty d|""); chip color is the per-type theme accent.
+            // Each row: `flag\x1Flabel\x1Fmark\x1F#rrggbb\x1Fmocida://icon`
+            // (flag a|i; mark d=dirty, p=pinned/no-close, else close ×).
             if !raw.is_empty() {
                 for row in raw.split(|&c| c == b'\n') {
                     let mut it = row.split(|&c| c == 0x1f);
                     let active = it.next().is_some_and(|f| f.first() == Some(&b'a'));
                     let _label = it.next();
-                    let dirty = it.next().is_some_and(|f| f.first() == Some(&b'd'));
+                    let mark = it.next().and_then(|f| f.first().copied()).unwrap_or(0);
                     let chip = it
                         .next()
                         .and_then(|b| std::str::from_utf8(b).ok())
                         .and_then(parse_hex_color)
                         .map(to_color)
                         .unwrap_or(accent_fallback);
-                    tabs.push((active, dirty, chip));
+                    tabs.push((active, mark, chip));
                 }
             }
         }
@@ -6819,19 +6912,23 @@ fn build_canvas(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
             d.fill_rect(x + 10.0, base_y - accent_h, (tab_w - 20.0).max(8.0), accent_h);
         }
 
-        // Pass 3: close mark (or the unsaved dot). Icon and filename are real
-        // widgets in the hit strip — canvas text rebuilt a texture every frame.
+        // Pass 3: close mark (or the unsaved dot). Pinned workspace tabs (`p`)
+        // draw nothing — Scene/Game stay fixed. Icon and filename are real
+        // widgets in the hit strip.
         let close_box = 16.0_f32;
         let pad_right = 8.0_f32;
         let _ = (font_size, &font_family, label_c);
-        for (i, &(_, dirty, _)) in tabs.iter().enumerate() {
+        for (i, &(_, mark, _)) in tabs.iter().enumerate() {
             let x = leading + (i as f32) * tab_w - scroll_x;
             if x + tab_w < -2.0 || x > cw + 2.0 {
                 continue;
             }
+            if mark == b'p' {
+                continue;
+            }
             let cx = x + tab_w - pad_right - close_box * 0.5;
             let cy = top_y + tab_h * 0.5;
-            if dirty {
+            if mark == b'd' {
                 d.set_fill(label_active_c);
                 d.begin_path();
                 d.arc(cx, cy, 3.5, 0.0, std::f32::consts::TAU);
@@ -8871,6 +8968,7 @@ fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> 
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let locals = ctx.env.vars.clone();
     Some(Box::new(move || {
         let kc = KeyEvalCtx {
             param: "_",
@@ -8878,6 +8976,7 @@ fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> 
             mods: 0,
             ints: &ints,
             strs: &strs,
+            locals: &locals,
         };
         run_key_block(&block, &kc);
     }))
@@ -9021,6 +9120,7 @@ struct KeyEvalCtx<'a> {
     mods: i32, // SDL keymod bitmask for this press (`event.ctrl`/`.shift`/`.alt`)
     ints: &'a HashMap<String, Rc<RefCell<Signal<i32>>>>,
     strs: &'a HashMap<String, Rc<RefCell<Signal<String>>>>,
+    locals: &'a HashMap<String, String>,
 }
 
 /// Build a per-key-press handler from `onKeyInput: { |event| ... }`. The body is
@@ -9056,6 +9156,7 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let locals = ctx.env.vars.clone();
     Some(Box::new(move |key: &str, mods: i32| {
         let kc = KeyEvalCtx {
             param: &param,
@@ -9063,6 +9164,7 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
             mods,
             ints: &ints,
             strs: &strs,
+            locals: &locals,
         };
         // Run the WHOLE handler — stmts *and* the tail. A trailing
         // `println!(event.key)` (or any last expression with no `;`) lands in
@@ -9270,8 +9372,7 @@ fn render_str_template(t: &StrTemplate, kc: &KeyEvalCtx) -> String {
     s
 }
 
-/// Resolve a bare name to its string value: the handler param (the pressed key)
-/// or a signal's current value. Empty when unknown.
+/// Resolve the handler parameter, a live signal, or a captured view binding.
 fn key_lookup_ident(name: &str, kc: &KeyEvalCtx) -> String {
     if name == kc.param {
         kc.key.to_string()
@@ -9280,7 +9381,7 @@ fn key_lookup_ident(name: &str, kc: &KeyEvalCtx) -> String {
     } else if let Some(s) = kc.strs.get(name) {
         s.borrow().get()
     } else {
-        String::new()
+        kc.locals.get(name).cloned().unwrap_or_default()
     }
 }
 
@@ -9358,24 +9459,14 @@ fn key_eval_cond(e: &Expr, kc: &KeyEvalCtx) -> bool {
 
 /// Resolve an expression to a string for comparison/assignment. `event` (the
 /// param) and `event.key` both resolve to the pressed key; idents resolve to
-/// their signal's current value.
+/// a current signal value or a captured view binding.
 fn key_eval_str(e: &Expr, kc: &KeyEvalCtx) -> String {
     match &e.kind {
         ExprKind::Literal(Literal::Int(i)) => i.to_string(),
         ExprKind::Literal(Literal::Float(f)) => f.to_string(),
         ExprKind::Literal(Literal::Bool(b)) => if *b { "1" } else { "0" }.to_string(),
         ExprKind::Literal(Literal::Str(t)) => str_template_lit(t),
-        ExprKind::Ident(name) => {
-            if name == kc.param {
-                kc.key.to_string()
-            } else if let Some(s) = kc.ints.get(name) {
-                s.borrow().get().to_string()
-            } else if let Some(s) = kc.strs.get(name) {
-                s.borrow().get()
-            } else {
-                String::new()
-            }
-        }
+        ExprKind::Ident(name) => key_lookup_ident(name, kc),
         ExprKind::Member { base, field, .. } => {
             if let ExprKind::Ident(b) = &base.kind {
                 if b == kc.param || field == "key" {
@@ -11397,12 +11488,14 @@ mod tests {
         // `{}` is filled from `event.key`, which resolves to the pressed key.
         let ints = HashMap::new();
         let strs = HashMap::new();
+        let locals = HashMap::new();
         let kc = KeyEvalCtx {
             param: "event",
             key: "R",
             mods: 0,
             ints: &ints,
             strs: &strs,
+            locals: &locals,
         };
         assert_eq!(key_format_args(args, &kc), "Key pressed: R");
 
@@ -11414,6 +11507,25 @@ mod tests {
             panic!("call");
         };
         assert_eq!(key_format_args(a2, &kc2), "a {} Space b");
+    }
+
+    #[test]
+    fn block_handler_reads_captured_row_value() {
+        let selected = Rc::new(RefCell::new(Signal::new(String::new()).unwrap()));
+        let ints = HashMap::new();
+        let strs = HashMap::from([("selected_file".to_owned(), selected.clone())]);
+        let locals = HashMap::from([("row".to_owned(), "scripts/main.mika".to_owned())]);
+        let kc = KeyEvalCtx {
+            param: "_",
+            key: "",
+            mods: 0,
+            ints: &ints,
+            strs: &strs,
+            locals: &locals,
+        };
+        let (block, _) = copper_syntax::expr::parse_stmts("selected_file = row");
+        run_key_block(&block, &kc);
+        assert_eq!(selected.borrow().get(), "scripts/main.mika");
     }
 
     /// `score = 0` in a handler parses as a `Stmt::Let` (Copper has no `let`
