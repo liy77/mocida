@@ -1254,14 +1254,25 @@ static HRESULT D3D12_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     swapChainDesc.SampleDesc.Quality = 0;
     swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swapChainDesc.BufferCount = 2; // Use double-buffering to minimize latency.
-    if (WIN_IsWindows8OrGreater()) {
+    // A transparent window cannot use an HWND flip chain (no alpha). Host it in a
+    // composition swap chain instead so DComp / Windows.UI.Composition can show
+    // acrylic through pixels the app leaves at alpha 0. ALLOW_TEARING is illegal
+    // on a composition swap chain.
+    const bool transparent = (SDL_GetWindowFlags(renderer->window) & SDL_WINDOW_TRANSPARENT) != 0;
+    if (transparent) {
+        swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
+        swapChainDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        swapChainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    } else if (WIN_IsWindows8OrGreater()) {
         swapChainDesc.Scaling = DXGI_SCALING_NONE;
+        swapChainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
+                              DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     } else {
         swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
+        swapChainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
+                              DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
     swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;               // All Windows Store apps must use this SwapEffect.
-    swapChainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | // To support SetMaximumFrameLatency
-                          DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;                  // To support presenting with allow tearing on
 
     HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(renderer->window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     if (!hwnd) {
@@ -1270,16 +1281,28 @@ static HRESULT D3D12_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         goto done;
     }
 
-    result = IDXGIFactory2_CreateSwapChainForHwnd(data->dxgiFactory,
-                      (IUnknown *)data->commandQueue,
-                      hwnd,
-                      &swapChainDesc,
-                      NULL,
-                      NULL, // Allow on all displays.
-                      &swapChain);
-    if (FAILED(result)) {
-        WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForHwnd"), result);
-        goto done;
+    if (transparent) {
+        result = IDXGIFactory2_CreateSwapChainForComposition(data->dxgiFactory,
+                          (IUnknown *)data->commandQueue,
+                          &swapChainDesc,
+                          NULL,
+                          &swapChain);
+        if (FAILED(result)) {
+            WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForComposition"), result);
+            goto done;
+        }
+    } else {
+        result = IDXGIFactory2_CreateSwapChainForHwnd(data->dxgiFactory,
+                          (IUnknown *)data->commandQueue,
+                          hwnd,
+                          &swapChainDesc,
+                          NULL,
+                          NULL, // Allow on all displays.
+                          &swapChain);
+        if (FAILED(result)) {
+            WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForHwnd"), result);
+            goto done;
+        }
     }
 
     IDXGIFactory6_MakeWindowAssociation(data->dxgiFactory, hwnd, DXGI_MWA_NO_WINDOW_CHANGES);
@@ -3202,7 +3225,12 @@ static bool D3D12_SetVSync(SDL_Renderer *renderer, const int vsync)
         data->presentFlags = 0;
     } else {
         data->syncInterval = 0;
-        data->presentFlags = DXGI_PRESENT_ALLOW_TEARING;
+        // Composition swap chains reject DXGI_PRESENT_ALLOW_TEARING.
+        if (renderer->window && (SDL_GetWindowFlags(renderer->window) & SDL_WINDOW_TRANSPARENT)) {
+            data->presentFlags = 0;
+        } else {
+            data->presentFlags = DXGI_PRESENT_ALLOW_TEARING;
+        }
     }
     return true;
 }
@@ -3216,10 +3244,8 @@ bool D3D12_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Proper
         return SDL_SetError("Couldn't get window handle");
     }
 
-    if (SDL_GetWindowFlags(window) & SDL_WINDOW_TRANSPARENT) {
-		// D3D12 removed the swap effect needed to support transparent windows, use D3D11 instead
-		return SDL_SetError("The direct3d12 renderer doesn't work with transparent windows");
-	}
+    // Transparent windows use a composition swap chain (see D3D12_CreateSwapChain)
+    // so acrylic can show through alpha-0 pixels. HWND flip chains stay opaque.
 
     SDL_SetupRendererColorspace(renderer, create_props);
 
@@ -3276,7 +3302,11 @@ bool D3D12_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Proper
     SDL_SetNumberProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
 
     data->syncInterval = 0;
-    data->presentFlags = DXGI_PRESENT_ALLOW_TEARING;
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_TRANSPARENT) {
+        data->presentFlags = 0;
+    } else {
+        data->presentFlags = DXGI_PRESENT_ALLOW_TEARING;
+    }
 
     /* HACK: make sure the SDL_Renderer references the SDL_Window data now, in
      * order to give init functions access to the underlying window handle:

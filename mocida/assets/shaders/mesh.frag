@@ -1,0 +1,21 @@
+#version 450
+layout(set=2, binding=0) uniform sampler2D albedoAtlas;
+layout(location=0) in vec3 vColor;
+layout(location=1) in vec2 vUV;
+layout(location=0) out vec4 outColor;
+void main() {
+  vec3 tex = texture(albedoAtlas, vUV).rgb;
+  /* Micro-contrast for photographic Poly Haven albedos. */
+  tex = (tex - vec3(0.5)) * 1.30 + vec3(0.5);
+  float luma = dot(tex, vec3(0.299, 0.587, 0.114));
+  tex = mix(vec3(luma), tex, 1.10);
+  /* vColor carries CPU window-daylight shade (cool shaft, no electric lamps). */
+  vec3 lit = vColor;
+  /* Nudge bright faces toward dawn-sky (window spill) without washing midtones. */
+  float lift = clamp(dot(lit, vec3(0.333)) - 0.42, 0.0, 0.55);
+  lit += vec3(-0.02, 0.01, 0.06) * lift;
+  vec3 c = lit * tex;
+  c = (c - vec3(0.5)) * 1.03 + vec3(0.5);
+  c = clamp(c, 0.0, 1.0);
+  outColor = vec4(c, 1.0);
+}

@@ -5,6 +5,9 @@ static Uint8 g_mouse[8];
 static SDL_Gamepad* g_pad = NULL;
 static float g_rumbleScale = 1.0f;
 static char g_padKind[32] = "";
+static float g_mouseDx = 0.0f;
+static float g_mouseDy = 0.0f;
+static int g_relativeMouse = 0;
 
 static float Clamp01(float v) {
     if (v < 0.0f) return 0.0f;
@@ -46,6 +49,33 @@ void UIInput_SetKey(const char* name, int down) {
 void UIInput_Clear(void) {
     SDL_memset(g_keys, 0, sizeof(g_keys));
     SDL_memset(g_mouse, 0, sizeof(g_mouse));
+    g_mouseDx = 0.0f;
+    g_mouseDy = 0.0f;
+}
+
+void UIInput_ConsumeMouseDelta(float* dx, float* dy) {
+    if (dx) *dx = g_mouseDx;
+    if (dy) *dy = g_mouseDy;
+    g_mouseDx = 0.0f;
+    g_mouseDy = 0.0f;
+}
+
+int UIInput_SetRelativeMouse(int enabled) {
+    SDL_Window* w = SDL_GetMouseFocus();
+    if (!w) w = SDL_GetKeyboardFocus();
+    if (!w) return 0;
+    const bool on = enabled ? true : false;
+    if (!SDL_SetWindowRelativeMouseMode(w, on)) return 0;
+    g_relativeMouse = enabled ? 1 : 0;
+    if (!enabled) {
+        g_mouseDx = 0.0f;
+        g_mouseDy = 0.0f;
+    }
+    return 1;
+}
+
+int UIInput_RelativeMouse(void) {
+    return g_relativeMouse;
 }
 
 void UIInput__OnEvent(const SDL_Event* e) {
@@ -55,12 +85,19 @@ void UIInput__OnEvent(const SDL_Event* e) {
             if (e->key.scancode > SDL_SCANCODE_UNKNOWN && e->key.scancode < SDL_SCANCODE_COUNT)
                 g_keys[e->key.scancode] = e->key.down ? 1 : 0;
             break;
+        case SDL_EVENT_MOUSE_MOTION:
+            g_mouseDx += e->motion.xrel;
+            g_mouseDy += e->motion.yrel;
+            break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e->button.button < 8) g_mouse[e->button.button] = e->button.down ? 1 : 0;
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             UIInput_Clear();
+            if (g_relativeMouse) {
+                UIInput_SetRelativeMouse(0);
+            }
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
             if (g_pad && SDL_GetGamepadID(g_pad) == e->gdevice.which) {

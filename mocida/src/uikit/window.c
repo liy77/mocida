@@ -1215,24 +1215,24 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     //            order on Linux already favours Vulkan, but on WSLg
     //            it's worth being explicit since the wsl pulled-in
     //            opengl loader sometimes races ahead.
-    //   Windows: Direct3D 12 by default (ray tracing / DXR). When the
-    //            window is transparent (acrylic / glass sidebars), force
-    //            Direct3D 11 instead — WUC CreateCompositionSurfaceForSwapChain
-    //            only shares a D3D11 composition swap chain; D3D12 falls back
-    //            to DComp-without-blur and the punched sidebars go black.
+    //   Windows: Direct3D 12 by default (ray tracing / DXR), including
+    //            transparent/acrylic windows — HostBackdrop attaches via
+    //            D3D11On12 wrapping the D3D12 command queue. Direct3D 11 stays
+    //            as a fallback for glass if D3D12 is unavailable.
     //   macOS:   Metal is the only sensible choice; SDL picks it
     //            first anyway.
     //
     // Honour an existing hint (set by UIApp_SetRenderDriver or the
     // SDL_RENDER_DRIVER env var) — SDL_SetHintWithPriority at
     // SDL_HINT_DEFAULT means "set only if not already set by the
-    // user or env". Windows uses OVERRIDE so the acrylic/D3D12 choice wins.
+    // user or env". Windows uses OVERRIDE so the D3D12 choice wins unless
+    // the host already pinned a driver (e.g. prefer_renderer → d3d11).
 #if defined(__linux__)
     SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "vulkan,opengl,software",
                             SDL_HINT_DEFAULT);
 #elif defined(_WIN32)
     if (g_wantTransparent) {
-        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d11",
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d12,direct3d11",
                                 SDL_HINT_OVERRIDE);
     } else {
         SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d12",
@@ -1283,7 +1283,7 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     // Prefer the hint chain (NULL). If that fails — broken GPU, WebGL
     // blocked, driver missing — walk an explicit list so weak / no-GPU
     // machines still get a window instead of a black abort.
-    // Windows opaque: D3D12 (DXR). Windows transparent/acrylic: D3D11.
+    // Windows: D3D12 first (DXR); transparent also allows D3D11 acrylic fallback.
     SDL_Renderer* sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
     if (!sdlRenderer) {
         static const char* const kFallbackOpaque[] = {
@@ -1300,7 +1300,7 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
         };
 #if defined(_WIN32)
         static const char* const kFallbackGlass[] = {
-            "direct3d11", "direct3d12", NULL
+            "direct3d12", "direct3d11", NULL
         };
         const char* const* kFallback = g_wantTransparent ? kFallbackGlass
                                                          : kFallbackOpaque;
@@ -1321,7 +1321,7 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
 #if defined(_WIN32)
         UI_ERROR(UI_CAT_RENDER,
                  g_wantTransparent
-                     ? "Direct3D 11 is required for translucent (acrylic) windows."
+                     ? "Direct3D 12 (or Direct3D 11 fallback) is required for translucent windows."
                      : "Direct3D 12 is required (ray tracing).");
 #endif
         SDL_DestroyWindow(sdlWindow);
@@ -1338,17 +1338,17 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
         const char* drvName = SDL_GetRendererName(sdlRenderer);
         UI_INFO(UI_CAT_RENDER, "SDL renderer: %s", drvName ? drvName : "(unknown)");
 #if defined(_WIN32)
-        // Opaque: D3D12 only (DXR). Transparent/acrylic: D3D11 (WUC host-
-        // backdrop). Accept either matching the g_wantTransparent choice.
-        const int ok = g_wantTransparent
-            ? (drvName && SDL_strcasecmp(drvName, "direct3d11") == 0)
-            : (drvName && SDL_strcasecmp(drvName, "direct3d12") == 0);
+        // Opaque: D3D12 only (DXR). Transparent/acrylic: D3D12 preferred;
+        // D3D11 allowed (existing HostBackdrop path) as a fallback.
+        const int is12 = drvName && SDL_strcasecmp(drvName, "direct3d12") == 0;
+        const int is11 = drvName && SDL_strcasecmp(drvName, "direct3d11") == 0;
+        const int ok = g_wantTransparent ? (is12 || is11) : is12;
         if (!ok) {
             UI_ERROR(UI_CAT_RENDER,
                      "refusing to run with renderer '%s' — Windows %s requires %s",
                      drvName ? drvName : "(unknown)",
                      g_wantTransparent ? "acrylic/transparent windows" : "opaque windows",
-                     g_wantTransparent ? "Direct3D 11" : "Direct3D 12");
+                     g_wantTransparent ? "Direct3D 12 (or Direct3D 11)" : "Direct3D 12");
             SDL_DestroyRenderer(sdlRenderer);
             SDL_DestroyWindow(sdlWindow);
             free(window->events);

@@ -55,6 +55,23 @@ static int TryLoadWav(const char* path, SDL_AudioSpec* spec,
             LoadWavCandidate(abs, spec, out, outLen)) return 1;
     }
 #else
+    /* Project root from the host (Play / game preview). Relative
+       assets/audio/*.wav resolve here even if the process CWD is wrong. */
+    {
+        const char* root = SDL_getenv("MOCIDA_ASSET_ROOT");
+        if (root && root[0] && path[0] != '/' && path[0] != '\\'
+            && !(path[0] && path[1] == ':')) {
+            char buf[SOUND_PATH_BUF];
+            int n = snprintf(buf, sizeof(buf), "%s/%s", root, path);
+            if (n > 0 && n < (int)sizeof(buf) &&
+                LoadWavCandidate(buf, spec, out, outLen)) return 1;
+#ifdef _WIN32
+            n = snprintf(buf, sizeof(buf), "%s\\%s", root, path);
+            if (n > 0 && n < (int)sizeof(buf) &&
+                LoadWavCandidate(buf, spec, out, outLen)) return 1;
+#endif
+        }
+    }
     const char* base = SDL_GetBasePath();
     if (base) {
         char buf[SOUND_PATH_BUF];

@@ -3,9 +3,10 @@
 //
 // Two paths:
 //   (A) Windows.UI.Composition with a HOST-BACKDROP brush behind the SDL content
-//       → real blurred-desktop acrylic. Requires bridging SDL's swap chain into a
-//       WUC surface (CreateCompositionSurfaceForSwapChain), which currently fails
-//       with DXGI_ERROR_UNSUPPORTED on this stack (device-share). Kept; tried first.
+//       → real blurred-desktop acrylic. Bridges the composition swap chain via
+//       CreateCompositionSurfaceForSwapChain. D3D11 devices are shared directly;
+//       D3D12 uses D3D11On12 wrapping the swap chain's command queue (required —
+//       wrapping the device alone yields DXGI_ERROR_UNSUPPORTED).
 //   (B) Fallback: DirectComposition hosting the swap chain via SetContent (the
 //       battle-tested path). No host-backdrop, so the transparent holes show the
 //       desktop sharp — but the window shows content instead of black.
@@ -23,9 +24,12 @@
 #include <stdio.h>
 #pragma comment(lib, "dwmapi.lib")
 
-// ID3D12Device, without pulling in d3d12.h. GetDevice + D3D11On12 only need the IID.
+// ID3D12Device / ID3D12CommandQueue IIDs — avoid pulling in d3d12.h.
 static const GUID kIID_ID3D12Device = {
     0x189819f1, 0x1db6, 0x4b57, { 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7 }
+};
+static const GUID kIID_ID3D12CommandQueue = {
+    0x0ec870a6, 0x5d7e, 0x4c22, { 0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0x63 }
 };
 
 #include <winrt/Windows.Foundation.h>
@@ -75,8 +79,11 @@ static wux::Color make_color(unsigned int tintRGB, float tintOpacity) {
 }
 
 // Path (A): full WUC tree with host-backdrop acrylic. Throws on failure.
+// `d3d12Queue` is optional — for D3D12 composition swap chains, D3D11On12 must
+// wrap the same command queue the swap chain was created with, otherwise
+// CreateCompositionSurfaceForSwapChain returns DXGI_ERROR_UNSUPPORTED.
 static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
-                       unsigned int tintRGB, float tintOpacity) {
+                       void* d3d12Queue, unsigned int tintRGB, float tintOpacity) {
     DispatcherQueueOptions dqOpts{ sizeof(DispatcherQueueOptions),
                                    DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE };
     typedef HRESULT(WINAPI* PFN_CDQC)(
@@ -128,7 +135,9 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
     auto compInterop = bd->compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
     // The compositor has to know the device that owns the swap chain. D3D11 is
     // handed over directly. D3D12 is wrapped with D3D11On12 first — CreateGraphicsDevice
-    // only accepts a D3D11/D2D device, and an HWND swap chain fails this call
+    // only accepts a D3D11/D2D device. The wrapped queues MUST include the queue
+    // the composition swap chain was created with (CreateSwapChainForComposition
+    // takes an ID3D12CommandQueue), or CreateCompositionSurfaceForSwapChain fails
     // with DXGI_ERROR_UNSUPPORTED.
     {
         IDXGISwapChain1* sc = (IDXGISwapChain1*)swapchain;
@@ -141,7 +150,7 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
         fflush(stderr);
 
         ID3D11Device* d3d11 = nullptr;
-        IUnknown* d3d12 = nullptr;
+        IUnknown* d3d12dev = nullptr;
         if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d11)) && d3d11) {
             bd->d3dDevice = d3d11; // keep alive; ownership transferred to bd
             // Composition runs on a different thread — force multithread.
@@ -150,20 +159,47 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
                 mt->SetMultithreadProtected(TRUE);
                 mt->Release();
             }
-        } else if (SUCCEEDED(sc->GetDevice(kIID_ID3D12Device, (void**)&d3d12)) && d3d12) {
+        } else if (SUCCEEDED(sc->GetDevice(kIID_ID3D12Device, (void**)&d3d12dev)) && d3d12dev) {
+            IUnknown* queueUnk = (IUnknown*)d3d12Queue;
+            IUnknown* queueFromSc = nullptr;
+            if (!queueUnk) {
+                // Prefer the queue DXGI associated with the swap chain.
+                if (SUCCEEDED(sc->GetDevice(kIID_ID3D12CommandQueue, (void**)&queueFromSc))
+                    && queueFromSc) {
+                    queueUnk = queueFromSc;
+                }
+            }
             HMODULE dll = LoadLibraryW(L"d3d11.dll");
             typedef HRESULT(WINAPI* PFN_ON12)(IUnknown*, UINT, const D3D_FEATURE_LEVEL*, UINT,
                                               IUnknown* const*, UINT, UINT, ID3D11Device**,
                                               ID3D11DeviceContext**, D3D_FEATURE_LEVEL*);
             PFN_ON12 on12 = dll ? (PFN_ON12)GetProcAddress(dll, "D3D11On12CreateDevice") : nullptr;
             ID3D11Device* wrapped = nullptr;
-            HRESULT ohr = on12 ? on12(d3d12, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                       nullptr, 0, nullptr, 0, 0, &wrapped, nullptr, nullptr)
-                               : E_FAIL;
-            fprintf(stderr, "[backdrop/comp] D3D11On12CreateDevice hr=0x%08X\n", (unsigned)ohr);
+            HRESULT ohr = E_FAIL;
+            if (on12 && queueUnk) {
+                IUnknown* queues[1] = { queueUnk };
+                ohr = on12(d3d12dev, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                           nullptr, 0, queues, 1, 0, &wrapped, nullptr, nullptr);
+            } else if (on12) {
+                // Last resort — no queue available (will likely fail surface share).
+                ohr = on12(d3d12dev, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                           nullptr, 0, nullptr, 0, 0, &wrapped, nullptr, nullptr);
+            }
+            fprintf(stderr,
+                    "[backdrop/comp] D3D11On12CreateDevice hr=0x%08X queue=%p\n",
+                    (unsigned)ohr, (void*)queueUnk);
             fflush(stderr);
-            d3d12->Release();
-            if (SUCCEEDED(ohr) && wrapped) bd->d3dDevice = wrapped;
+            if (queueFromSc) queueFromSc->Release();
+            d3d12dev->Release();
+            if (SUCCEEDED(ohr) && wrapped) {
+                bd->d3dDevice = wrapped;
+                ID3D11Multithread* mt = nullptr;
+                if (SUCCEEDED(wrapped->QueryInterface(__uuidof(ID3D11Multithread), (void**)&mt))
+                    && mt) {
+                    mt->SetMultithreadProtected(TRUE);
+                    mt->Release();
+                }
+            }
         }
         if (bd->d3dDevice) {
             HRESULT ghr = compInterop->CreateGraphicsDevice(
@@ -237,6 +273,7 @@ static bool attach_dcomp(UICompBackdrop* bd, HWND hwnd, void* swapchain) {
 }
 
 extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain,
+                                                      void* d3d12Queue,
                                                       unsigned int tintRGB,
                                                       float tintOpacity,
                                                       int wantBlur) {
@@ -250,7 +287,7 @@ extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain
     // screen (glass turned off, window still transparent).
     if (wantBlur) {
         try {
-            attach_wuc(bd, hwnd, swapchain, tintRGB, tintOpacity);
+            attach_wuc(bd, hwnd, swapchain, d3d12Queue, tintRGB, tintOpacity);
             bd->usedWuc = true;
             fprintf(stderr, "[backdrop/comp] WUC host-backdrop acrylic attached\n"); fflush(stderr);
             return bd;

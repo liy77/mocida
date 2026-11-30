@@ -70,4 +70,20 @@ void UIInput_SetKey(const char* name, int down);
 /** Releases every key and mouse button (focus lost). */
 void UIInput_Clear(void);
 
+/**
+ * Accumulated mouse motion since the last consume (SDL xrel/yrel).
+ * Writes into `dx`/`dy` (nullable) then clears the accumulator.
+ */
+void UIInput_ConsumeMouseDelta(float* dx, float* dy);
+
+/**
+ * Enable/disable relative mouse mode on the focused window (FPS look).
+ * Returns 1 on success. When enabled, the OS cursor is hidden and motion
+ * is reported as deltas via `UIInput_ConsumeMouseDelta`.
+ */
+int UIInput_SetRelativeMouse(int enabled);
+
+/** 1 while relative mouse mode is active. */
+int UIInput_RelativeMouse(void);
+
 #endif // UIKIT_INPUT_H

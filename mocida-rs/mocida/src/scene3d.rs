@@ -3,7 +3,7 @@
 //! Depth-sorted sprites, point lights, camera, optional meshes, and a
 //! shader library — the host surface Mocidad games and MUI share.
 
-use std::ffi::CString;
+use std::ffi::{c_char, CString};
 use std::ptr;
 
 use mocida_sys as sys;
@@ -12,6 +12,24 @@ use crate::color::Color;
 use crate::error::{Error, Result};
 use crate::shader::ShaderLibrary;
 use crate::widget::Widget;
+
+/* New PBR setters — declared here until mocida-sys bindgen is regenerated. */
+unsafe extern "C" {
+    fn UIScene3D_MeshSetNormal(mesh: *mut sys::UIMesh3D, path: *const c_char);
+    fn UIScene3D_MeshSetRoughness(mesh: *mut sys::UIMesh3D, path: *const c_char);
+    fn UIScene3D_MeshSetAO(mesh: *mut sys::UIMesh3D, path: *const c_char);
+    fn UIScene3D_MeshSetMetallic(mesh: *mut sys::UIMesh3D, metallic: f32);
+    fn UIScene3D_FpsSetAdvanced(
+        scene: *mut sys::UIScene3D,
+        sprint_speed: f32,
+        accel: f32,
+        decel: f32,
+        air_control: f32,
+        pitch_min: f32,
+        pitch_max: f32,
+        step_interval: f32,
+    );
+}
 
 /// Render mode shared with the Mocidad graphics API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,11 +211,91 @@ impl Scene3D {
         self
     }
 
+    /// Planar UVs, two floats per vertex, same order as positions.
+    pub fn mesh_uvs(&mut self, index: usize, uvs: &[f32]) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() && uvs.len() >= 2 && uvs.len() % 2 == 0 {
+            unsafe { sys::UIScene3D_MeshSetUVs(m, uvs.as_ptr(), (uvs.len() / 2) as i32) };
+        }
+        self
+    }
+
+    /// Photographic albedo. The path is resolved like a sprite source.
+    pub fn mesh_albedo(&mut self, index: usize, path: &str) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            if let Ok(c) = CString::new(path) {
+                unsafe { sys::UIScene3D_MeshSetAlbedo(m, c.as_ptr()) };
+            }
+        }
+        self
+    }
+
+    /// Tangent-space normal map (OpenGL +Y). Sampled on CPU into face lighting.
+    pub fn mesh_normal(&mut self, index: usize, path: &str) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            if let Ok(c) = CString::new(path) {
+                unsafe { UIScene3D_MeshSetNormal(m, c.as_ptr()) };
+            }
+        }
+        self
+    }
+
+    /// Roughness map (R channel) — drives Blinn-Phong shininess.
+    pub fn mesh_roughness(&mut self, index: usize, path: &str) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            if let Ok(c) = CString::new(path) {
+                unsafe { UIScene3D_MeshSetRoughness(m, c.as_ptr()) };
+            }
+        }
+        self
+    }
+
+    /// Ambient occlusion map (R channel).
+    pub fn mesh_ao(&mut self, index: usize, path: &str) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            if let Ok(c) = CString::new(path) {
+                unsafe { UIScene3D_MeshSetAO(m, c.as_ptr()) };
+            }
+        }
+        self
+    }
+
+    /// Metallic factor 0..1.
+    pub fn mesh_metallic(&mut self, index: usize, metallic: f32) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            unsafe { UIScene3D_MeshSetMetallic(m, metallic) };
+        }
+        self
+    }
+
     /// Flat fill / wire tint of a mesh by index.
     pub fn mesh_color(&mut self, index: usize, color: Color) -> &mut Self {
         let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
         if !m.is_null() {
             unsafe { (*m).color = color.into_raw() };
+        }
+        self
+    }
+
+    /// Local yaw (degrees) of a mesh — live-animatable (door hinge, etc.).
+    pub fn mesh_yaw(&mut self, index: usize, yaw_deg: f32) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            unsafe { (*m).yaw = yaw_deg };
+        }
+        self
+    }
+
+    /// Local pitch (degrees) of a mesh.
+    pub fn mesh_pitch(&mut self, index: usize, pitch_deg: f32) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            unsafe { (*m).pitch = pitch_deg };
         }
         self
     }
@@ -230,6 +328,110 @@ impl Scene3D {
             (*cam).pitch = pitch;
             (*cam).zoom = zoom;
         }
+    }
+
+    /// Axis-aligned solid collider for the first-person controller.
+    pub fn add_collider(
+        &mut self,
+        min_x: f32,
+        min_y: f32,
+        min_z: f32,
+        max_x: f32,
+        max_y: f32,
+        max_z: f32,
+    ) -> Result<usize> {
+        let c = unsafe {
+            sys::UIScene3D_AddCollider(self.ptr, min_x, min_y, min_z, max_x, max_y, max_z)
+        };
+        if c.is_null() {
+            return Err(Error::Null("UIScene3D_AddCollider"));
+        }
+        Ok(unsafe { sys::UIScene3D_ColliderCount(self.ptr) as usize - 1 })
+    }
+
+    /// Enable first-person WASD + mouse look at `(x, z)` facing `yaw_deg`.
+    pub fn enable_fps(&mut self, x: f32, z: f32, yaw_deg: f32) -> &mut Self {
+        unsafe { sys::UIScene3D_EnableFps(self.ptr, x, z, yaw_deg) };
+        self
+    }
+
+    /// Disable FPS and release relative mouse.
+    pub fn disable_fps(&mut self) -> &mut Self {
+        unsafe { sys::UIScene3D_DisableFps(self.ptr) };
+        self
+    }
+
+    /// Configure FPS tuning knobs (no-op fields left as `None`).
+    pub fn configure_fps(
+        &mut self,
+        eye_height: Option<f32>,
+        radius: Option<f32>,
+        move_speed: Option<f32>,
+        mouse_sens: Option<f32>,
+        gravity: Option<f32>,
+        jump_speed: Option<f32>,
+        floor_y: Option<f32>,
+        near_exit_z: Option<f32>,
+    ) -> &mut Self {
+        let fp = unsafe { sys::UIScene3D_Fps(self.ptr) };
+        if fp.is_null() {
+            return self;
+        }
+        unsafe {
+            if let Some(v) = eye_height {
+                (*fp).eyeHeight = v;
+            }
+            if let Some(v) = radius {
+                (*fp).radius = v;
+            }
+            if let Some(v) = move_speed {
+                (*fp).moveSpeed = v;
+            }
+            if let Some(v) = mouse_sens {
+                (*fp).mouseSens = v;
+            }
+            if let Some(v) = gravity {
+                (*fp).gravity = v;
+            }
+            if let Some(v) = jump_speed {
+                (*fp).jumpSpeed = v;
+            }
+            if let Some(v) = floor_y {
+                (*fp).floorY = v;
+            }
+            if let Some(v) = near_exit_z {
+                (*fp).nearExitZ = v;
+            }
+        }
+        self
+    }
+
+    /// Configure extended FPS knobs through a stable C ABI.
+    /// Any `None` value keeps the existing setting.
+    pub fn configure_fps_advanced(
+        &mut self,
+        sprint_speed: Option<f32>,
+        accel: Option<f32>,
+        decel: Option<f32>,
+        air_control: Option<f32>,
+        pitch_min: Option<f32>,
+        pitch_max: Option<f32>,
+        step_interval: Option<f32>,
+    ) -> &mut Self {
+        let keep = f32::NAN;
+        unsafe {
+            UIScene3D_FpsSetAdvanced(
+                self.ptr,
+                sprint_speed.unwrap_or(keep),
+                accel.unwrap_or(keep),
+                decel.unwrap_or(keep),
+                air_control.unwrap_or(keep),
+                pitch_min.unwrap_or(keep),
+                pitch_max.unwrap_or(keep),
+                step_interval.unwrap_or(keep),
+            );
+        }
+        self
     }
 
     /// Consume into a sized [`Widget`].

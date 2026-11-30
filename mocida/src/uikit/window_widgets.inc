@@ -21,6 +21,41 @@ static float StackFlowSize(const UIWidget* item, int horizontal) {
     return box;
 }
 
+// freeLayout keeps window-absolute x/y after paint so hit-testing matches the
+// pixels. Recover the authored local from the copy saved last frame, unless
+// something (a signal, place()) wrote a new local over that absolute.
+// Re-deriving local as (absolute - current parent) breaks when the parent
+// moves: a scroll shoves the stale absolute outside the new box, that value
+// is then treated as a local and added to the new origin, and the row's
+// text/icons fly off while the row box itself stays put.
+static void FreeLayoutTakeLocal(const UIWidget* item, float* localX, float* localY) {
+    float lx = item->x;
+    float ly = item->y;
+    if (item->freeLocalSet) {
+        float dx = item->x - item->freeAbsX;
+        float dy = item->y - item->freeAbsY;
+        if (dx < 0.0f) dx = -dx;
+        if (dy < 0.0f) dy = -dy;
+        if (dx <= 0.5f && dy <= 0.5f) {
+            lx = item->freeLocalX;
+            ly = item->freeLocalY;
+        }
+    }
+    *localX = lx;
+    *localY = ly;
+}
+
+static void FreeLayoutCommit(UIWidget* item, float originX, float originY,
+                             float localX, float localY) {
+    item->freeLocalX = localX;
+    item->freeLocalY = localY;
+    item->freeLocalSet = 1;
+    item->x = originX + localX;
+    item->y = originY + localY;
+    item->freeAbsX = item->x;
+    item->freeAbsY = item->y;
+}
+
 static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
                                 UIWidgetBase* base, float op) {
 
@@ -119,8 +154,8 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             // Save/restore so we don't mutate authored local coords across frames
             // (would accumulate) and hit-tests see the same absolute box we drew.
             if (s->freeLayout) {
-                float localX = item->x;
-                float localY = item->y;
+                float localX, localY;
+                FreeLayoutTakeLocal(item, &localX, &localY);
                 // Resolve parent-relative anchors against THIS stack (`el`),
                 // not a possibly-stale/NULL alignment target. Nested
                 // `anchor: center` inside freeLayout (MouseArea cards, HUD
@@ -163,8 +198,8 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
                         default: break;
                     }
                 }
-                item->x = el->x + s->paddingLeft + localX;
-                item->y = el->y + s->paddingTop + localY;
+                FreeLayoutCommit(item, el->x + s->paddingLeft, el->y + s->paddingTop,
+                                 localX, localY);
                 // Draw without re-running Align (would use absolute parent
                 // coords that we already applied as local→abs above).
                 {
@@ -173,8 +208,9 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
                     RenderSingleWidget(window, item);
                     item->alignment = saved;
                 }
-                item->x = localX;
-                item->y = localY;
+                // Keep ABSOLUTE x/y for hit-testing between frames. Restoring
+                // local here left MouseArea hit surfaces at (0,0) and stole
+                // every toolbar/sidebar click (freeLayout cards pile at origin).
                 continue;
             }
             const float iw = item->width  ? *item->width  : 0.0f;
@@ -443,18 +479,12 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
             if (!item || !item->visible) continue;
             // Same parent-local freeLayout contract as UIStack (see above).
             if (g->freeLayout) {
-                const float localX = item->x;
-                const float localY = item->y;
-                item->x = el->x + g->paddingLeft + localX;
-                item->y = el->y + g->paddingTop + localY;
+                float localX, localY;
+                FreeLayoutTakeLocal(item, &localX, &localY);
+                FreeLayoutCommit(item, el->x + g->paddingLeft, el->y + g->paddingTop,
+                                 localX, localY);
                 RenderSingleWidget(window, item);
-                if (item->alignment) {
-                    item->x = item->x - el->x - g->paddingLeft;
-                    item->y = item->y - el->y - g->paddingTop;
-                } else {
-                    item->x = localX;
-                    item->y = localY;
-                }
+                // Keep absolute for hit-testing (same as UIStack freeLayout).
                 continue;
             }
             const float iw = item->width  ? *item->width  : 0.0f;

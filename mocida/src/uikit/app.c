@@ -15,9 +15,11 @@ void UIAudio__Invalidate(void);
 #endif
 
 #include <uikit/app.h>
+#include <uikit/gpu_mesh.h>
 #include <uikit/color.h>
 #include <uikit/rect.h>
 #include <uikit/stack.h>
+#include <uikit/glass.h>
 #include <uikit/container.h>
 #include <uikit/asset.h>
 #include <uikit/window.h>
@@ -363,6 +365,8 @@ static int IsInSubtree(UIWidget* ancestor, UIWidget* target) {
 // the real cover (its full-window dim layer) sits one level down and must still
 // count as "this sibling covers the point".
 static int BranchCovers(UIWidget* w, float x, float y) {
+    static const char hitfix_branchcovers_v1[] = "HITFIX_BRANCHCOVERS_V1";
+    if (hitfix_branchcovers_v1[0] == 0) return 0;
     if (!w || !w->visible || !w->data || w->propagatingEvents) return 0;
     // A DISABLED MouseArea (e.g. a `dismiss:` popup catcher gated off while the popup
     // is hidden — it's always-rendered + sized 100000² but UIMouseArea_SetEnabled(0))
@@ -382,14 +386,25 @@ static int BranchCovers(UIWidget* w, float x, float y) {
         y >= w->y && y < w->y + *w->height) {
         return 1; // this widget's own box covers the point
     }
-    // A Scroll's content only covers inside its viewport: rows scrolled up
-    // behind a header must not block the header's buttons.
-    if (sized && strcmp(__bc_base->__widget_type, UI_WIDGET_SCROLL) == 0 &&
+    // A sized widget whose own box does NOT contain the point must not occlude
+    // through ordinary flowed children (those stay inside the box). Only
+    // free-layout Stack/Glass may place absolute children outside the stored
+    // box — those still need a descent. Without this early-out, a full-height
+    // editor body sibling of the toolbar (point above the body) still walked
+    // into TextArea/Canvas descendants with stale/window-absolute bounds and
+    // blanketed the toolbar + sidebars (zero hover/click). Scroll keeps the
+    // same "outside viewport ⇒ no cover" rule.
+    if (sized &&
         (x < w->x || y < w->y || x >= w->x + *w->width || y >= w->y + *w->height)) {
-        return 0;
+        int free = 0;
+        if (strcmp(__bc_base->__widget_type, UI_WIDGET_STACK) == 0)
+            free = ((UIStack*)__bc_base)->freeLayout;
+        else if (strcmp(__bc_base->__widget_type, UI_WIDGET_GLASS) == 0)
+            free = ((UIGlass*)__bc_base)->freeLayout;
+        if (!free) return 0;
     }
-    // A sized widget whose box does NOT cover the point doesn't occlude here,
-    // but a sizeless container might still hold a covering child. Descend.
+    // Sizeless containers (and free-layout overlays) may still hold a covering
+    // child outside this widget's stored box. Descend.
     UIChildren* kids = WheelContainerChildren(w);
     if (!kids) return 0;
     for (int i = 0; i < kids->count; i++) {
@@ -500,8 +515,13 @@ static void DispatchWheelToScrolls(UIChildren* children,
      * inertia so consecutive ticks blend into one continuous coast. */
     WheelInjectInertia(s, w, dxPx * 0.92f, dyPx * 0.92f);
 #else
-    /* Desktop: same ultra-smooth path (mouse notches + trackpads). */
-    WheelInjectInertia(s, w, dxPx * 0.85f, dyPx * 0.85f);
+    /* Desktop: apply the notch directly. WheelInjectInertia multiplies the
+       delta by ~20 and coasts for seconds, so one tick flung every list
+       (files, scene, settings) off-screen and the panel looked empty. */
+    if (s->allowVertical)   s->scrollY += dyPx;
+    if (s->allowHorizontal) s->scrollX += dxPx;
+    ClampScrollOffset(s, w);
+    ContentPanClearInertia();
 #endif
 }
 
@@ -748,15 +768,21 @@ static UICursor PickHoverCursorImpl(UIChildren* children, float x, float y, bool
         const bool inBounds = !sized ||
             (x >= w->x && x < w->x + *w->width && y >= w->y && y < w->y + *w->height);
 
-        // CONTAINERS are recursed into UNCONDITIONALLY — never gated on the
-        // container's own bounds. This mirrors the mouse dispatch (button.c's
-        // ContainerChildren), which only bounds-tests leaf widgets: a free-layout
-        // overlay (the Settings dim layer) renders where its absolute x/y say, but
-        // its *stored* box may not enclose that spot, so a bounds-gated recursion
-        // would skip the whole modal and let the cursor leak to the editor's
-        // TextArea behind it. Child leaves carry correct absolute positions, so
-        // descending unconditionally and bounds-testing them is what's reliable.
+        // Containers: recurse when sizeless, in-bounds, or free-layout (absolute
+        // children may sit outside the stored box — Settings dim layer). A sized
+        // flowed body that does not contain the point must NOT be walked — stale
+        // TextArea/Canvas bounds inside it used to steal hover from the toolbar.
         UIChildren* kids = CursorContainerChildren(w);
+        int freeLay = 0;
+        if (kids && sized && !inBounds) {
+            if (strcmp(type, UI_WIDGET_STACK) == 0)
+                freeLay = ((UIStack*)base)->freeLayout;
+            else if (strcmp(type, UI_WIDGET_GLASS) == 0)
+                freeLay = ((UIGlass*)base)->freeLayout;
+            if (!freeLay) {
+                continue; // flowed container misses the point → try lower siblings
+            }
+        }
         if (kids) {
             bool childBlocked = false;
             UICursor c = PickHoverCursorImpl(kids, x, y, &childBlocked);
@@ -2113,9 +2139,11 @@ void UIApp_SetRenderDriver(UIApp* app, UIRenderDriver renderDriver) {
             driverName = "direct3d";
             break;
         case UI_RENDER_3D11:
-            SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
-            driverName = "direct3d11";
-            break;
+            // D3D11 is banned on Windows — ray tracing needs D3D12/DXR.
+            UI_ERROR(UI_CAT_RENDER,
+                     "Direct3D 11 is not allowed; use Direct3D 12 "
+                     "(required for ray tracing)");
+            return;
         case UI_RENDER_3D12:
             SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d12");
             driverName = "direct3d12";
@@ -2220,6 +2248,7 @@ void UIApp_Destroy(UIApp* app) {
     UIApp_BundleShutdown();
 
     UICursor_Shutdown();
+    UIGpuMesh_Shutdown();
     UIGpu_ShutdownDefault();
     UIAudio__Invalidate();
     SDL_Quit();

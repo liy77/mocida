@@ -13,8 +13,46 @@
 // Local helpers
 // ---------------------------------------------------------------------
 
+/* Hidden ancestors (e.g. `visible: show_editor` while on the menu) leave
+ * children with stale absolute boxes. Treat those as outside so they cannot
+ * steal hover/clicks or arm tooltips over another screen. */
+static int AncestorHidden(const UIWidget* w) {
+    for (const UIWidget* p = w; p; p = (const UIWidget*)p->parent) {
+        if (!p->visible) return 1;
+    }
+    return 0;
+}
+
+// Sized flowed ancestors clip hit-testing: a child with a stale/wrong absolute
+// box (e.g. scene-preview stuck at 0,0 before layout) must not steal clicks
+// from the toolbar sitting above the editor body. Free-layout ancestors may
+// place children outside their stored box, so they do not clip.
+static int OutsideSizedAncestor(const UIWidget* w, float x, float y) {
+    for (const UIWidget* p = w ? (const UIWidget*)w->parent : NULL; p;
+         p = (const UIWidget*)p->parent) {
+        if (!p->visible || !p->data || !p->width || !p->height) continue;
+        UIWidgetBase* base = (UIWidgetBase*)p->data;
+        const char* t = base->__widget_type;
+        int free = 0;
+        if (strcmp(t, UI_WIDGET_STACK) == 0)
+            free = ((UIStack*)base)->freeLayout;
+        else if (strcmp(t, UI_WIDGET_GLASS) == 0)
+            free = ((UIGlass*)base)->freeLayout;
+        else if (strcmp(t, UI_WIDGET_SCROLL) != 0 &&
+                 strcmp(t, UI_WIDGET_RECTANGLE) != 0)
+            continue;
+        if (!free &&
+            (x < p->x || y < p->y ||
+             x >= p->x + *p->width || y >= p->y + *p->height))
+            return 1;
+    }
+    return 0;
+}
+
 static int InsideWidget(const UIWidget* w, float x, float y) {
     if (!w || !w->visible || !w->width || !w->height) return 0;
+    if (AncestorHidden(w)) return 0;
+    if (OutsideSizedAncestor(w, x, y)) return 0;
     const float ww = *w->width;
     const float hh = *w->height;
     return (x >= w->x && x < w->x + ww &&
@@ -56,13 +94,27 @@ static UIChildren* ContainerChildren(UIWidget* w) {
 
 // A press only reaches a Scroll's content inside the scroll's viewport, so
 // rows scrolled (or clipped) out of view can't catch clicks meant for the
-// panels around them.
+// panels around them. Same clip for sized flowed Stack/Glass/Rectangle: the
+// editor body must not be walked for a toolbar click above it, or a child with
+// a stale (0,0) box (scene-preview) steals the press.
 static UIChildren* PressChildren(UIWidget* w, float x, float y) {
-    if (w && w->visible && w->data &&
-        strcmp(((UIWidgetBase*)w->data)->__widget_type, UI_WIDGET_SCROLL) == 0) {
-        const float sw = w->width ? *w->width : 0.0f;
-        const float sh = w->height ? *w->height : 0.0f;
-        if (x < w->x || y < w->y || x >= w->x + sw || y >= w->y + sh) return NULL;
+    if (w && w->visible && w->data && w->width && w->height) {
+        UIWidgetBase* base = (UIWidgetBase*)w->data;
+        const char* t = base->__widget_type;
+        int free = 0;
+        if (strcmp(t, UI_WIDGET_SCROLL) == 0) {
+            free = 0;
+        } else if (strcmp(t, UI_WIDGET_STACK) == 0) {
+            free = ((UIStack*)base)->freeLayout;
+        } else if (strcmp(t, UI_WIDGET_GLASS) == 0) {
+            free = ((UIGlass*)base)->freeLayout;
+        } else if (strcmp(t, UI_WIDGET_RECTANGLE) != 0) {
+            return ContainerChildren(w);
+        }
+        if (!free &&
+            (x < w->x || y < w->y ||
+             x >= w->x + *w->width || y >= w->y + *w->height))
+            return NULL;
     }
     return ContainerChildren(w);
 }

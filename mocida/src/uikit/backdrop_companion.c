@@ -17,7 +17,10 @@
 #include <SDL3/SDL.h>
 
 // Implemented in backdrop_composition.cpp (C++/WinRT).
+// d3d12Queue: optional ID3D12CommandQueue* that owns the composition swap chain
+// (required for D3D11On12 + CreateCompositionSurfaceForSwapChain).
 extern void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain,
+                                                  void* d3d12Queue,
                                                   unsigned int tintRGB, float tintOpacity,
                                                   int wantBlur);
 extern void  UIBackdropComposition_Resize(void* handle, int w, int h);
@@ -43,8 +46,11 @@ int UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
     if (!r) return 0;
     SDL_PropertiesID props = SDL_GetRendererProperties(r);
     void* swapchain = SDL_GetPointerProperty(props, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, NULL);
+    void* d3d12Queue = NULL;
     if (!swapchain) {
         swapchain = SDL_GetPointerProperty(props, SDL_PROP_RENDERER_D3D12_SWAPCHAIN_POINTER, NULL);
+        d3d12Queue = SDL_GetPointerProperty(props,
+                                            SDL_PROP_RENDERER_D3D12_COMMAND_QUEUE_POINTER, NULL);
     }
     if (!swapchain) return 0; // renderer has no DXGI swap chain — no acrylic
 
@@ -52,7 +58,8 @@ int UIBackdropCompanion_Enable(SDL_Window* owner, UIBackdropMaterial material,
                            (((unsigned)tint.g & 0xFF) << 8)  |
                            ((unsigned)tint.b & 0xFF);
     int wantBlur = (material != UI_BACKDROP_NONE) ? 1 : 0;
-    g_comp = UIBackdropComposition_AttachToWindow(hwnd, swapchain, tintRGB, tintOpacity, wantBlur);
+    g_comp = UIBackdropComposition_AttachToWindow(hwnd, swapchain, d3d12Queue,
+                                                  tintRGB, tintOpacity, wantBlur);
     if (g_comp) UIBackdropCompanion_Sync(owner);
     return g_comp ? 1 : 0;
 }

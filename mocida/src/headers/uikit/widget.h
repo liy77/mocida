@@ -134,6 +134,20 @@ typedef struct {
     void* onKeyDownUserdata;
 
     UIWidgetData data; /**< Concrete widget payload (UIRectangle*, UIText*, ...). */
+
+    /**
+     * Authored position inside a freeLayout parent. After the first paint,
+     * x/y are window-absolute (hit-testing reads them between frames).
+     * freeAbs* is the absolute this parent last wrote; if x/y still match it,
+     * freeLocal* is the offset to reapply when the parent moves (scroll).
+     * A signal or place() that overwrites x/y is a new local and is recaptured.
+     * Appended so existing field offsets stay stable for already-built hosts.
+     */
+    float freeLocalX;
+    float freeLocalY;
+    float freeAbsX;
+    float freeAbsY;
+    int   freeLocalSet;
 } UIWidget;
 
 /**

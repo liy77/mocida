@@ -34,11 +34,23 @@ static UIChildren* ContainerChildren(UIWidget* w) {
 }
 
 static UIChildren* PressChildren(UIWidget* w, float x, float y) {
-    if (w && w->visible && w->data &&
-        strcmp(((UIWidgetBase*)w->data)->__widget_type, UI_WIDGET_SCROLL) == 0) {
-        const float sw = w->width ? *w->width : 0.0f;
-        const float sh = w->height ? *w->height : 0.0f;
-        if (x < w->x || y < w->y || x >= w->x + sw || y >= w->y + sh) return NULL;
+    if (w && w->visible && w->data && w->width && w->height) {
+        UIWidgetBase* base = (UIWidgetBase*)w->data;
+        const char* t = base->__widget_type;
+        int free = 0;
+        if (strcmp(t, UI_WIDGET_SCROLL) == 0) {
+            free = 0;
+        } else if (strcmp(t, UI_WIDGET_STACK) == 0) {
+            free = ((UIStack*)base)->freeLayout;
+        } else if (strcmp(t, UI_WIDGET_GLASS) == 0) {
+            free = ((UIGlass*)base)->freeLayout;
+        } else if (strcmp(t, UI_WIDGET_RECTANGLE) != 0) {
+            return ContainerChildren(w);
+        }
+        if (!free &&
+            (x < w->x || y < w->y ||
+             x >= w->x + *w->width || y >= w->y + *w->height))
+            return NULL;
     }
     return ContainerChildren(w);
 }

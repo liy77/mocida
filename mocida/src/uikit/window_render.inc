@@ -107,16 +107,19 @@ static void RenderScroll(UIWindow* window, UIWidget* el, UIScroll* s) {
     // they may be rendered against the wrong scissor.
     FlushRenderBatch(window->sdlRenderer);
 
-    // Save the caller's clip and INTERSECT the viewport with it, so a Scroll
-    // nested inside another Scroll (or a clipping panel) stays inside its
-    // parent's region; restore the caller's clip afterwards (not NULL, which
-    // would let widgets following this Scroll overflow the outer viewport).
+    // Clip in LOGICAL pixels. SDL_SetRenderClipRect stores this rect and
+    // UpdatePixelClipRect multiplies it by the current render scale (SSAA is
+    // 2x). Pre-multiplying here shifted the scissor off the viewport, so a
+    // wheel tick moved every row out of the clip and the list looked empty
+    // while the scrollbar (drawn after the clip is popped) still moved.
     const bool __scHadClip = SDL_RenderClipEnabled(window->sdlRenderer);
     SDL_Rect __scPrevClip = {0,0,0,0};
     if (__scHadClip) SDL_GetRenderClipRect(window->sdlRenderer, &__scPrevClip);
     SDL_Rect clip = {
-        (int)viewport.x, (int)viewport.y,
-        (int)ceilf(viewport.w), (int)ceilf(viewport.h)
+        (int)floorf(viewport.x),
+        (int)floorf(viewport.y),
+        (int)ceilf(viewport.w),
+        (int)ceilf(viewport.h)
     };
     if (__scHadClip) {
         SDL_Rect isect;
@@ -153,13 +156,20 @@ static void RenderScroll(UIWindow* window, UIWidget* el, UIScroll* s) {
                 if (horiz) s->contentW = extent;
                 else       s->contentH = extent;
             }
-            // Cross-axis: a vertical stack of wide rows (docs code lines) must
-            // widen contentW so horizontal Scroll can pan; flowExtent only
-            // tracks the main axis.
-            if (s->content->width && *s->content->width > s->contentW)
+            // Cross-axis only. Copying the widget's stretched height back onto
+            // contentH undid flowExtent and left a phantom range: the thumb
+            // moved, the rows stayed at the top, and a short scroll showed blank.
+            if (horiz) {
+                if (s->content->height && *s->content->height > s->contentH)
+                    s->contentH = *s->content->height;
+            } else if (s->content->width && *s->content->width > s->contentW) {
                 s->contentW = *s->content->width;
-            if (s->content->height && *s->content->height > s->contentH)
-                s->contentH = *s->content->height;
+            }
+            {
+                float maxY = s->contentH - viewport.h;
+                if (maxY < 0.0f) maxY = 0.0f;
+                if (s->scrollY > maxY) s->scrollY = maxY;
+            }
         } else if (s->content->width && s->content->height) {
             if (*s->content->width  > s->contentW) s->contentW = *s->content->width;
             if (*s->content->height > s->contentH) s->contentH = *s->content->height;

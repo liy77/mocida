@@ -71,6 +71,11 @@ UIWidget* UIWidget_Create(UIWidgetData data)  {
     widget->marginBottom = 0.0f;
     widget->onKeyDown = NULL;
     widget->onKeyDownUserdata = NULL;
+    widget->freeLocalX = 0.0f;
+    widget->freeLocalY = 0.0f;
+    widget->freeAbsX = 0.0f;
+    widget->freeAbsY = 0.0f;
+    widget->freeLocalSet = 0;
 
     return widget;
 }

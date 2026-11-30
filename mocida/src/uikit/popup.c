@@ -253,6 +253,16 @@ static void GetMenuRect(UIMenu* m, float* outX, float* outY, float* outW, float*
     if (outH) *outH = h;
 }
 
+/* True when `tgt` or any UIWidget parent is hidden — tooltips float at the
+ * root, so without this check a `visible: show_editor` screen still arms
+ * editor tooltips over the menu (and those hit-boxes feel like "dead" UI). */
+static int TargetOrAncestorHidden(const UIWidget* tgt) {
+    for (const UIWidget* w = tgt; w; w = (const UIWidget*)w->parent) {
+        if (!w->visible) return 1;
+    }
+    return 0;
+}
+
 void UIPopup_DispatchMouseMotion(UIChildren* children, float x, float y) {
     if (!children) return;
     for (int i = 0; i < children->count; i++) {
@@ -262,6 +272,7 @@ void UIPopup_DispatchMouseMotion(UIChildren* children, float x, float y) {
         if (tt) {
             const UIWidget* tgt = tt->target;
             const int inside = (tgt && tgt->width && tgt->height &&
+                                !TargetOrAncestorHidden(tgt) &&
                                 InsideRect(x, y, tgt->x, tgt->y, *tgt->width, *tgt->height) &&
                                 UIWidget_EventOcclusionAllows(tgt));
             if (inside) {
