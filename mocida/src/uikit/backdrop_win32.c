@@ -140,11 +140,11 @@ int UIBackdrop_Apply(SDL_Window* window, UIBackdropMaterial material,
         return 0;
     }
 
-    // TEST: a transparent SDL window (clear {0,0,0,0}) is genuinely see-through on
-    // its own (SDL issue #12410) — DWM blur-behind enabled the per-pixel alpha at
-    // window creation. Don't apply a DWM system backdrop here (DWMSBT + frame
-    // extend turns the whole blt swap chain black). Just report native so the clear
-    // stays zeroed; the holes show the desktop. Blur handled separately.
+    // Transparent windows host a composition swap chain. The companion
+    // (backdrop_composition.cpp) attaches WUC HostBackdropBrush behind the
+    // SDL content. Do NOT also set DWMSBT / Accent here — combining DWM system
+    // backdrop with a WUC DesktopWindowTarget turns the acrylic region black.
+    // Companion attach in UIWindow_SetBackdrop is what actually hosts the chain.
     if ((material == UI_BACKDROP_ACRYLIC || material == UI_BACKDROP_ACRYLIC_LEGACY)
         && UIWindow_WantsTransparent()) {
         return 1;

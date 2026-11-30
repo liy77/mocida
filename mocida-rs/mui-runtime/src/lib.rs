@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
 
 use crate::device_profiles::DeviceProfile;
 use crate::device_simulator::DeviceOrientation;
@@ -315,6 +316,11 @@ struct TimerEntry {
     /// tick/tock on wall-clock time while the Timer is running (independent of
     /// game-second `tickEvery`). Classic grandfather ≈ 500–700.
     tick_period_ms: u64,
+    /// Optional int signal (`tickWhen: flag`). Pendulum audio plays only while
+    /// the signal is non-zero. The timer itself still advances on `running`.
+    tick_when: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Optional int signal (`tickVol: n`, 0..10). Live master gain for the tick.
+    tick_vol: Option<Rc<RefCell<Signal<i32>>>>,
     /// 0 = next SFX is tick, 1 = tock.
     sfx_phase: Cell<u32>,
     last_sfx_ms: Cell<u64>,
@@ -527,12 +533,39 @@ pub struct Reactive {
     _click_slots: Vec<Rc<RefCell<(Option<Sound>, String, f32)>>>,
     /// Active `Timer` entries (polled by the host each frame).
     timers: Vec<TimerEntry>,
+    /// Scene3D FPS binders — sync pause / nearExit / camZ each frame.
+    fps_binds: Vec<FpsBindEntry>,
     /// Active `Gamepad` pollers (hotplug + edge-triggered buttons each frame).
     gamepads: Vec<RefCell<GamepadEntry>>,
+    /// Preloaded wood footstep one-shots (Kenney-style / synthesized).
+    footstep_wood: RefCell<Vec<Sound>>,
+    /// Preloaded carpet footstep one-shots.
+    footstep_carpet: RefCell<Vec<Sound>>,
+    /// Soft room ambience (looped by re-triggering when idle).
+    room_ambience: RefCell<Option<Sound>>,
     /// Flipped whenever a *structural* signal (one read by an `if`/`for`) changes,
     /// so a host loop knows to rebuild + swap the tree. Shared so the per-signal
     /// subscriptions can set it.
     dirty: Rc<std::cell::Cell<bool>>,
+}
+
+/// Live link between a Scene3D FPS controller and Mikasa int signals.
+struct FpsBindEntry {
+    scene: *mut mocida::sys::UIScene3D,
+    /// When set and value==0, FPS is paused (menus / dialogue).
+    pause_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Written each frame from `UIFpsController.nearExit`.
+    near_exit_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Written each frame from camera Z (for debug / proximity scripts).
+    out_z_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Written each frame from camera X.
+    out_x_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Written when a footstep fires (`UIFpsController.stepPulse`) — optional.
+    step_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    /// Last observed stepPulse (engine-side footstep playback, no tree dirty).
+    last_step: std::cell::Cell<i32>,
+    /// Lightweight cadence for optional FPS telemetry.
+    trace_tick: std::cell::Cell<i32>,
 }
 
 impl Reactive {
@@ -549,8 +582,41 @@ impl Reactive {
             _sounds: Vec::new(),
             _click_slots: Vec::new(),
             timers: Vec::new(),
+            fps_binds: Vec::new(),
             gamepads: Vec::new(),
+            footstep_wood: RefCell::new(Vec::new()),
+            footstep_carpet: RefCell::new(Vec::new()),
+            room_ambience: RefCell::new(None),
             dirty: Rc::new(std::cell::Cell::new(false)),
+        }
+    }
+
+    fn ensure_footsteps(&self) {
+        if self.footstep_wood.borrow().is_empty() {
+            let mut v = self.footstep_wood.borrow_mut();
+            for i in 0..5 {
+                let path = format!("assets/audio/footstep_wood_{i:03}.wav");
+                if let Ok(mut s) = Sound::load_wav(&path) {
+                    s.set_gain(0.92);
+                    v.push(s);
+                }
+            }
+        }
+        if self.footstep_carpet.borrow().is_empty() {
+            let mut v = self.footstep_carpet.borrow_mut();
+            for i in 0..3 {
+                let path = format!("assets/audio/footstep_carpet_{i:03}.wav");
+                if let Ok(mut s) = Sound::load_wav(&path) {
+                    s.set_gain(0.62);
+                    v.push(s);
+                }
+            }
+        }
+        if self.room_ambience.borrow().is_none() {
+            if let Ok(mut s) = Sound::load_wav("assets/audio/room_ambience.wav") {
+                s.set_gain(0.18);
+                *self.room_ambience.borrow_mut() = Some(s);
+            }
         }
     }
 
@@ -629,6 +695,10 @@ impl Reactive {
                 }
             }
             if let Some(snd) = g.as_mut() {
+                if let Some(sig) = &t.tick_vol {
+                    let steps = sig.borrow().get().clamp(0, 10);
+                    snd.set_gain(steps as f32 / 10.0);
+                }
                 snd.play();
             }
         }
@@ -637,6 +707,7 @@ impl Reactive {
     /// Fire due `Timer` entries. Call once per UI frame from the host loop
     /// (before checking [`Reactive::take_dirty`]). Safe to call when empty.
     pub fn poll_timers(&self) {
+        self.poll_fps_binds();
         let now = unsafe { mocida::sys::SDL_GetTicks() } as u64;
         for t in &self.timers {
             let running = if let Some(sig) = &t.running_sig {
@@ -736,7 +807,11 @@ impl Reactive {
                     };
                 // tickEvery-gated SFX (typewriter / sparse ticks). Skipped when
                 // tickPeriodMs drives a real-time pendulum instead.
-                if play_sfx && t.tick_period_ms == 0 {
+                let hear = match &t.tick_when {
+                    Some(sig) => sig.borrow().get() != 0,
+                    None => true,
+                };
+                if play_sfx && hear && t.tick_period_ms == 0 {
                     Self::play_timer_tick_sfx(t, /*tock=*/ false);
                 }
             }
@@ -746,7 +821,11 @@ impl Reactive {
                     Some(sig) => sig.borrow().get() != 0,
                     None => t.running,
                 };
-                if running_now {
+                let hear = match &t.tick_when {
+                    Some(sig) => sig.borrow().get() != 0,
+                    None => true,
+                };
+                if running_now && hear {
                     let last = t.last_sfx_ms.get();
                     if now.wrapping_sub(last) >= t.tick_period_ms {
                         t.last_sfx_ms.set(now);
@@ -765,6 +844,99 @@ impl Reactive {
         }
         // Gamepads share the host frame poll (web + desktop) — hotplug + buttons.
         self.poll_gamepads();
+    }
+
+    /// Sync Scene3D FPS → Mikasa signals (pause gate, nearExit, cam X/Z).
+    fn poll_fps_binds(&self) {
+        for b in &self.fps_binds {
+            if b.scene.is_null() {
+                continue;
+            }
+            let fp = unsafe { mocida::sys::UIScene3D_Fps(b.scene) };
+            let cam = unsafe { mocida::sys::UIScene3D_Camera(b.scene) };
+            if fp.is_null() || cam.is_null() {
+                continue;
+            }
+            if let Some(sig) = &b.pause_sig {
+                let paused = if sig.borrow().get() == 0 { 1 } else { 0 };
+                unsafe { (*fp).paused = paused };
+            }
+            if let Some(sig) = &b.near_exit_sig {
+                let v = unsafe { (*fp).nearExit };
+                if sig.borrow().get() != v {
+                    let _ = sig.borrow_mut().set(v);
+                }
+            }
+            let pulse = unsafe { (*fp).stepPulse };
+            if let Some(sig) = &b.step_sig {
+                if sig.borrow().get() != pulse {
+                    let _ = sig.borrow_mut().set(pulse);
+                }
+            }
+            /* Engine-side footsteps — no tree dirty / no Scene3D rebuild. */
+            if pulse != b.last_step.get() {
+                b.last_step.set(pulse);
+                self.ensure_footsteps();
+                let surface = unsafe { (*fp).surface };
+                let mut bank = if surface == 1 {
+                    self.footstep_carpet.borrow_mut()
+                } else {
+                    self.footstep_wood.borrow_mut()
+                };
+                if !bank.is_empty() {
+                    let idx = (pulse.unsigned_abs() as usize) % bank.len();
+                    bank[idx].play();
+                }
+                let cx = unsafe { (*cam).x };
+                let cz = unsafe { (*cam).z };
+                let vx = unsafe { (*fp).vx };
+                let vz = unsafe { (*fp).vz };
+                let speed = (vx * vx + vz * vz).sqrt();
+                fps_trace(&format!(
+                    "step pulse={} surface={} x={:.1} z={:.1} speed={:.2} grounded={} nearExit={}",
+                    pulse,
+                    surface,
+                    cx,
+                    cz,
+                    speed,
+                    unsafe { (*fp).grounded },
+                    unsafe { (*fp).nearExit }
+                ));
+            }
+            if unsafe { (*fp).enabled == 1 && (*fp).paused == 0 } {
+                self.ensure_footsteps();
+                if let Some(amb) = self.room_ambience.borrow_mut().as_mut() {
+                    if !amb.is_playing() {
+                        amb.play();
+                    }
+                }
+                let tick = b.trace_tick.get() + 1;
+                b.trace_tick.set(tick);
+                if tick % 20 == 0 {
+                    let cx = unsafe { (*cam).x };
+                    let cz = unsafe { (*cam).z };
+                    let vx = unsafe { (*fp).vx };
+                    let vz = unsafe { (*fp).vz };
+                    let speed = (vx * vx + vz * vz).sqrt();
+                    fps_trace(&format!(
+                        "tick x={:.1} z={:.1} vx={:.2} vz={:.2} speed={:.2} grounded={} surface={} nearExit={} pulse={}",
+                        cx,
+                        cz,
+                        vx,
+                        vz,
+                        speed,
+                        unsafe { (*fp).grounded },
+                        unsafe { (*fp).surface },
+                        unsafe { (*fp).nearExit },
+                        unsafe { (*fp).stepPulse }
+                    ));
+                }
+            }
+            /* Do NOT write walkX/walkZ every frame — Signal::set dirties the
+               MUI tree, rebuilds Scene3D, and EnableFps resets capture/pitch
+               so you can never actually walk. */
+            let _ = (&b.out_z_sig, &b.out_x_sig, cam);
+        }
     }
 
     /// Poll connected pads (PS / Xbox / Switch via SDL). Edge-triggers
@@ -1046,15 +1218,42 @@ fn renderer_sdl_name(r: &str) -> Option<&'static str> {
 /// created. The driver can't be swapped after the renderer exists (SDL ties one
 /// renderer to a window), so this sets the `SDL_RENDER_DRIVER` env var that SDL
 /// reads when it creates the renderer. Call before `App::new`.
+///
+/// On Windows: Direct3D 12 for opaque windows (ray tracing / DXR). Direct3D 11
+/// is allowed when the config explicitly asks for it — used for acrylic /
+/// transparent windows (`request_transparent` + composition swap chain). The C
+/// window layer still OVERRIDE-picks D3D11 when transparent was requested.
 pub fn prefer_renderer(cfg: &WindowConfig) {
-    // Honour the .mui's per-OS choice (rendererWindows/Macos/Linux) else its
-    // cross-platform `renderer`. The document is authoritative.
-    if let Some(name) = cfg
-        .resolved_renderer()
-        .as_deref()
-        .and_then(renderer_sdl_name)
+    #[cfg(target_os = "windows")]
     {
-        std::env::set_var("SDL_RENDER_DRIVER", name);
+        let requested = cfg
+            .resolved_renderer()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let want_d3d11 = requested.contains("direct3d11")
+            || requested == "d3d11"
+            || requested == "direct3d";
+        if want_d3d11 {
+            eprintln!(
+                "[mocida] using Direct3D 11 (acrylic / composition swap chain)"
+            );
+            std::env::set_var("SDL_RENDER_DRIVER", "direct3d11");
+        } else {
+            std::env::set_var("SDL_RENDER_DRIVER", "direct3d12");
+        }
+        return;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Honour the .mui's per-OS choice (rendererWindows/Macos/Linux) else its
+        // cross-platform `renderer`. The document is authoritative.
+        if let Some(name) = cfg
+            .resolved_renderer()
+            .as_deref()
+            .and_then(renderer_sdl_name)
+        {
+            std::env::set_var("SDL_RENDER_DRIVER", name);
+        }
     }
 }
 
@@ -1306,6 +1505,32 @@ fn trace_dirty(what: &str) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("MUI_TRACE_DIRTY").is_some()) {
         eprintln!("[mui] structural change: {what}");
+    }
+}
+
+/// Optional FPS telemetry dump target. Set `MUI_FPS_TRACE=<absolute-path.log>`.
+fn fps_trace_path() -> Option<&'static str> {
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        std::env::var("MUI_FPS_TRACE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
+    .as_deref()
+}
+
+/// Append one FPS telemetry line when `MUI_FPS_TRACE` is configured.
+fn fps_trace(line: &str) {
+    use std::io::Write;
+    if let Some(path) = fps_trace_path() {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
     }
 }
 
@@ -1854,8 +2079,14 @@ fn build_group(ctx: &mut Ctx, nodes: &[Node], layout: &mut Layout) -> Result<Opt
                 let stripped = (content_h - layout::ROW_GAP * n as f32).max(0.0);
                 (stripped + gap * n.saturating_sub(1) as f32).max(1.0)
             };
+            // Horizontal wrappers must include inter-item gaps in the reported
+            // width. Omitting them undersized the box so the next sibling (e.g.
+            // toolbar Agents after an `if { File…Settings }`) sat under the
+            // last child of the group.
             let gw = if absolute {
                 abs_r.max(1.0)
+            } else if horizontal {
+                (content_w + gap * n.saturating_sub(1) as f32).max(1.0)
             } else {
                 content_w.max(1.0)
             };
@@ -3337,7 +3568,14 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
         text = text.margins(l, t, r, b);
     }
     let text_ptr = text.as_ptr();
-    let (x, y) = place(el, layout, w, h);
+    // `place` only honors literal x/y. HUD text uses `y: Window.height - 56`.
+    let (mut x, mut y) = place(el, layout, w, h);
+    if let Some(px) = dim_prop(ctx, el, "x") {
+        x = px;
+    }
+    if let Some(py) = dim_prop(ctx, el, "y") {
+        y = py;
+    }
     let widget = text.into_widget_sized(w, h)?.position(x, y);
 
     if !reads.is_empty() {
@@ -3719,16 +3957,18 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
         ctx.reactive._click_slots.push(s);
     }
 
-    // Wire onClick to the recognised state mutations (int `x += 1` + string
-    // sets `x = "lit"` / `x = otherSignal`). Prefer the Button's own handler;
-    // otherwise consume a call-site handler forwarded via `pending_click`
-    // (`GameBtn("OK", onClick: { … })`).
+    // Prefer the full-block interpreter so `onClick: { if x == 1 { … } }` works
+    // (flat HandlerAction parse silently drops `if` — broke VN choice buttons).
+    // Fall back to flat apply; then consume call-site `pending_click` from
+    // custom components (`GameBtn("OK", onClick: { … })`).
     let pending = if find_prop(el, "onClick").is_none() {
         ctx.pending_click.take()
     } else {
         None
     };
-    let click_handler = handler_apply_closure(ctx, el, "onClick")
+    let click_handler = handler_block_closure(ctx, el, "onClick")
+        .or_else(|| handler_apply_closure(ctx, el, "onClick"))
+        .or_else(|| pending.as_ref().and_then(|h| handler_block_from(ctx, h)))
         .or_else(|| pending.as_ref().and_then(|h| handler_apply_from(ctx, h)));
     if click_handler.is_some() || click_slot.is_some() {
         let mut f = click_handler;
@@ -5133,27 +5373,747 @@ fn build_video(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     Ok(finish_placed(ctx, el, widget))
 }
 
-/// Bake yaw/pitch (degrees) into a unit-space vertex. `UIMesh3D` has no
-/// rotation fields — oriented demos rotate vertices at build time.
-fn mesh3d_rotate(p: [f32; 3], yaw_deg: f32, pitch_deg: f32) -> [f32; 3] {
-    let yr = yaw_deg.to_radians();
-    let pr = pitch_deg.to_radians();
-    let (ys, yc) = (yr.sin(), yr.cos());
-    let (ps, pc) = (pr.sin(), pr.cos());
-    // Yaw around Y, then pitch around X.
-    let x1 = p[0] * yc + p[2] * ys;
-    let z1 = -p[0] * ys + p[2] * yc;
-    let y2 = p[1] * pc - z1 * ps;
-    let z2 = p[1] * ps + z1 * pc;
-    [x1, y2, z2]
+/// Named unit primitives → interleaved xyz + triangle indices.
+/// Orientation lives on `UIMesh3D.yaw` / `.pitch` (live-animatable), not baked
+/// into vertices — so a door leaf can swing without rebuilding the mesh.
+/// Load a Wavefront OBJ (positions + triangle faces only) from disk.
+/// Paths are resolved from the process cwd (game project root under mikasa).
+fn mesh3d_load_obj(path: &str) -> Option<(Vec<f32>, Vec<u32>, Vec<f32>)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mui-runtime: Mesh3D OBJ open failed '{path}': {e}");
+            return None;
+        }
+    };
+    let mut src_pos: Vec<[f32; 3]> = Vec::new();
+    let mut src_uv: Vec<[f32; 2]> = Vec::new();
+    let mut positions: Vec<f32> = Vec::new();
+    let mut uvs: Vec<f32> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(tag) = parts.next() else { continue };
+        match tag {
+            "v" => {
+                let x: f32 = parts.next()?.parse().ok()?;
+                let y: f32 = parts.next()?.parse().ok()?;
+                let z: f32 = parts.next()?.parse().ok()?;
+                src_pos.push([x, y, z]);
+            }
+            "vt" => {
+                let u: f32 = parts.next()?.parse().ok()?;
+                let v: f32 = parts.next()?.parse().ok()?;
+                src_uv.push([u, v]);
+            }
+            "f" => {
+                let mut face: Vec<(u32, u32)> = Vec::new();
+                for tok in parts {
+                    let mut it = tok.split('/');
+                    let raw: i32 = it.next()?.parse().ok()?;
+                    let uv_raw: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let nverts = src_pos.len() as i32;
+                    let idx = if raw < 0 { nverts + raw } else { raw - 1 };
+                    if idx < 0 {
+                        return None;
+                    }
+                    let nuv = src_uv.len() as i32;
+                    let uidx = if uv_raw == 0 {
+                        0
+                    } else if uv_raw < 0 {
+                        nuv + uv_raw
+                    } else {
+                        uv_raw - 1
+                    };
+                    face.push((idx as u32, uidx.max(0) as u32));
+                }
+                if face.len() < 3 {
+                    continue;
+                }
+                // One vertex per corner so a shared position can carry its own UV.
+                let mut corner: Vec<u32> = Vec::new();
+                for (pi, ui) in &face {
+                    let p = src_pos.get(*pi as usize)?;
+                    let uv = src_uv.get(*ui as usize).copied().unwrap_or([0.0, 0.0]);
+                    let n = (positions.len() / 3) as u32;
+                    positions.extend_from_slice(p);
+                    uvs.extend_from_slice(&uv);
+                    corner.push(n);
+                }
+                for i in 1..corner.len() - 1 {
+                    indices.extend_from_slice(&[corner[0], corner[i], corner[i + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+    if positions.is_empty() || indices.is_empty() {
+        return None;
+    }
+    if src_uv.is_empty() {
+        uvs.clear();
+    }
+    Some((positions, indices, uvs))
 }
 
-/// Named unit primitives → interleaved xyz + triangle indices.
-fn mesh3d_primitive(shape: &str, yaw: f32, pitch: f32) -> Option<(Vec<f32>, Vec<u32>)> {
-    let rot = |p: [f32; 3]| mesh3d_rotate(p, yaw, pitch);
+/// Minimal GLB loader: first mesh POSITION (float3) + indices.
+/// Skinned clips are ignored — Mesh3D yaw/pitch still animates the mesh.
+fn mesh3d_json_u32(obj: &str, key: &str) -> Option<u32> {
+    let k = format!("\"{key}\"");
+    let i = obj.find(&k)?;
+    let after = &obj[i + k.len()..];
+    let colon = after.find(':')?;
+    let rest = after[colon + 1..].trim_start();
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+fn mesh3d_nth_object<'a>(json: &'a str, array_key: &str, index: usize) -> Option<&'a str> {
+    let key = format!("\"{array_key}\"");
+    let a0 = json.find(&key)?;
+    let br = json[a0..].find('[')?;
+    let mut depth = 0i32;
+    let mut found = 0usize;
+    let mut obj_start = None;
+    for (i, ch) in json[a0 + br..].char_indices() {
+        let abs = a0 + br + i;
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            '{' => {
+                if depth == 1 {
+                    obj_start = Some(abs);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 1 {
+                    if found == index {
+                        return Some(&json[obj_start?..=abs]);
+                    }
+                    found += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn mesh3d_load_glb(path: &str) -> Option<(Vec<f32>, Vec<u32>)> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("mui-runtime: Mesh3D GLB open failed '{path}': {e}");
+            return None;
+        }
+    };
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return None;
+    }
+    let mut o = 12usize;
+    let mut json: Option<&str> = None;
+    let mut bin: &[u8] = &[];
+    while o + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[o..o + 4].try_into().ok()?) as usize;
+        let ty = &bytes[o + 4..o + 8];
+        let start = o + 8;
+        let end = start.checked_add(len)?;
+        if end > bytes.len() {
+            break;
+        }
+        if ty == b"JSON" {
+            json = std::str::from_utf8(&bytes[start..end]).ok();
+        } else if ty == b"BIN\0" {
+            bin = &bytes[start..end];
+        }
+        o = end;
+    }
+    let json = json?;
+    let read_acc = |acc_i: usize| -> Option<(usize, usize, u32)> {
+        let acc = mesh3d_nth_object(json, "accessors", acc_i)?;
+        let view_i = mesh3d_json_u32(acc, "bufferView")? as usize;
+        let count = mesh3d_json_u32(acc, "count")? as usize;
+        let comp = mesh3d_json_u32(acc, "componentType")?;
+        let acc_off = mesh3d_json_u32(acc, "byteOffset").unwrap_or(0) as usize;
+        let view = mesh3d_nth_object(json, "bufferViews", view_i)?;
+        let view_off = mesh3d_json_u32(view, "byteOffset").unwrap_or(0) as usize;
+        Some((view_off + acc_off, count, comp))
+    };
+    let parse_index = |after: &str| -> Option<usize> {
+        let colon = after.find(':')?;
+        let rest = after[colon + 1..].trim_start();
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        rest[..end].parse::<usize>().ok()
+    };
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let mut base = 0u32;
+    let mut search = 0usize;
+    while let Some(rel) = json[search..].find("\"POSITION\"") {
+        let at = search + rel;
+        let Some(pos_acc) = parse_index(&json[at + "\"POSITION\"".len()..]) else {
+            break;
+        };
+        let next_pos = json[at + 10..].find("\"POSITION\"").map(|n| at + 10 + n).unwrap_or(json.len());
+        let idx_acc = json[at..next_pos].find("\"indices\"").and_then(|n| {
+            parse_index(&json[at + n + "\"indices\"".len()..])
+        });
+        search = at + 10;
+        let Some((pos_off, pos_count, comp)) = read_acc(pos_acc) else {
+            continue;
+        };
+        if comp != 5126 || pos_count == 0 {
+            continue;
+        }
+        if pos_off.checked_add(pos_count.checked_mul(12)?)? > bin.len() {
+            continue;
+        }
+        for i in 0..pos_count {
+            let p = pos_off + i * 12;
+            positions.push(f32::from_le_bytes(bin[p..p + 4].try_into().ok()?));
+            // glTF Y-up. This renderer draws +Y downward, so the mesh stands up.
+            positions.push(-f32::from_le_bytes(bin[p + 4..p + 8].try_into().ok()?));
+            positions.push(f32::from_le_bytes(bin[p + 8..p + 12].try_into().ok()?));
+        }
+        if let Some(ia) = idx_acc {
+            let Some((ioff, icount, icomp)) = read_acc(ia) else {
+                base += pos_count as u32;
+                continue;
+            };
+            let stride = match icomp {
+                5121 => 1usize,
+                5123 => 2,
+                5125 => 4,
+                _ => {
+                    base += pos_count as u32;
+                    continue;
+                }
+            };
+            if ioff.checked_add(icount * stride)? <= bin.len() {
+                for i in 0..icount {
+                    let p = ioff + i * stride;
+                    let local = match stride {
+                        1 => bin[p] as u32,
+                        2 => u16::from_le_bytes(bin[p..p + 2].try_into().ok()?) as u32,
+                        _ => u32::from_le_bytes(bin[p..p + 4].try_into().ok()?),
+                    };
+                    indices.push(base + local);
+                }
+            }
+        } else {
+            indices.extend(base..base + pos_count as u32);
+        }
+        base += pos_count as u32;
+    }
+    if positions.is_empty() || indices.len() < 3 {
+        return None;
+    }
+    Some((positions, indices))
+}
+
+struct MeshGeom {
+    positions: Vec<f32>,
+    indices: Vec<u32>,
+    uvs: Vec<f32>,
+    color: Option<(u8, u8, u8)>,
+}
+
+struct GltfDoor {
+    parts: HashMap<String, MeshGeom>,
+    clips: HashMap<String, Vec<(f32, f32)>>,
+}
+
+fn gltf_door_cache() -> &'static Mutex<HashMap<String, GltfDoor>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, GltfDoor>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn json_string_field(obj: &str, key: &str) -> Option<String> {
+    let k = format!("\"{key}\"");
+    let i = obj.find(&k)?;
+    let after = &obj[i + k.len()..];
+    let colon = after.find(':')?;
+    let rest = after[colon + 1..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn json_f32_array(obj: &str, key: &str) -> Option<Vec<f32>> {
+    let k = format!("\"{key}\"");
+    let i = obj.find(&k)?;
+    let after = &obj[i + k.len()..];
+    let b = after.find('[')?;
+    let e = after[b..].find(']')?;
+    let inner = &after[b + 1..b + e];
+    let nums: Vec<f32> = inner
+        .split(',')
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .collect();
+    if nums.is_empty() {
+        None
+    } else {
+        Some(nums)
+    }
+}
+
+fn json_u32_array(obj: &str, key: &str) -> Vec<u32> {
+    let k = format!("\"{key}\"");
+    let Some(i) = obj.find(&k) else {
+        return Vec::new();
+    };
+    let after = &obj[i + k.len()..];
+    let Some(b) = after.find('[') else {
+        return Vec::new();
+    };
+    let Some(e) = after[b..].find(']') else {
+        return Vec::new();
+    };
+    after[b + 1..b + e]
+        .split(',')
+        .filter_map(|s| s.trim().parse::<u32>().ok())
+        .collect()
+}
+
+fn glb_chunks(bytes: &[u8]) -> Option<(&str, &[u8])> {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return None;
+    }
+    let mut o = 12usize;
+    let mut json = None;
+    let mut bin: &[u8] = &[];
+    while o + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[o..o + 4].try_into().ok()?) as usize;
+        let ty = &bytes[o + 4..o + 8];
+        let start = o + 8;
+        let end = start.checked_add(len)?;
+        if end > bytes.len() {
+            break;
+        }
+        if ty == b"JSON" {
+            json = std::str::from_utf8(&bytes[start..end]).ok();
+        } else if ty == b"BIN\0" {
+            bin = &bytes[start..end];
+        }
+        o = end;
+    }
+    Some((json?, bin))
+}
+
+fn read_accessor_vec3(json: &str, bin: &[u8], acc_i: usize) -> Option<Vec<[f32; 3]>> {
+    let acc = mesh3d_nth_object(json, "accessors", acc_i)?;
+    let view_i = mesh3d_json_u32(acc, "bufferView")? as usize;
+    let count = mesh3d_json_u32(acc, "count")? as usize;
+    let comp = mesh3d_json_u32(acc, "componentType")?;
+    let acc_off = mesh3d_json_u32(acc, "byteOffset").unwrap_or(0) as usize;
+    let normalized = acc.contains("\"normalized\":true");
+    let view = mesh3d_nth_object(json, "bufferViews", view_i)?;
+    let view_off = mesh3d_json_u32(view, "byteOffset").unwrap_or(0) as usize;
+    let tight = if comp == 5126 { 12usize } else { 6usize };
+    let stride = mesh3d_json_u32(view, "byteStride").unwrap_or(tight as u32) as usize;
+    let base = view_off + acc_off;
+    if count == 0 || base.checked_add(count.saturating_sub(1) * stride + tight)? > bin.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let p = base + i * stride;
+        let v = if comp == 5126 {
+            [
+                f32::from_le_bytes(bin[p..p + 4].try_into().ok()?),
+                f32::from_le_bytes(bin[p + 4..p + 8].try_into().ok()?),
+                f32::from_le_bytes(bin[p + 8..p + 12].try_into().ok()?),
+            ]
+        } else if comp == 5122 && normalized {
+            let x = i16::from_le_bytes(bin[p..p + 2].try_into().ok()?) as f32 / 32767.0;
+            let y = i16::from_le_bytes(bin[p + 2..p + 4].try_into().ok()?) as f32 / 32767.0;
+            let z = i16::from_le_bytes(bin[p + 4..p + 6].try_into().ok()?) as f32 / 32767.0;
+            [x, y, z]
+        } else {
+            return None;
+        };
+        out.push(v);
+    }
+    Some(out)
+}
+
+fn read_accessor_f32s(json: &str, bin: &[u8], acc_i: usize, width: usize) -> Option<Vec<f32>> {
+    let acc = mesh3d_nth_object(json, "accessors", acc_i)?;
+    let view_i = mesh3d_json_u32(acc, "bufferView")? as usize;
+    let count = mesh3d_json_u32(acc, "count")? as usize;
+    let comp = mesh3d_json_u32(acc, "componentType")?;
+    if comp != 5126 {
+        return None;
+    }
+    let acc_off = mesh3d_json_u32(acc, "byteOffset").unwrap_or(0) as usize;
+    let view = mesh3d_nth_object(json, "bufferViews", view_i)?;
+    let view_off = mesh3d_json_u32(view, "byteOffset").unwrap_or(0) as usize;
+    let stride = mesh3d_json_u32(view, "byteStride").unwrap_or((width * 4) as u32) as usize;
+    let base = view_off + acc_off;
+    let bytes = count * width * 4;
+    if stride == width * 4 {
+        if base.checked_add(bytes)? > bin.len() {
+            return None;
+        }
+    } else if count > 0 && base + (count - 1) * stride + width * 4 > bin.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count * width);
+    for i in 0..count {
+        let p = base + i * stride;
+        for k in 0..width {
+            let q = p + k * 4;
+            out.push(f32::from_le_bytes(bin[q..q + 4].try_into().ok()?));
+        }
+    }
+    Some(out)
+}
+
+/// Yaw in degrees for our hinge: positive swings the free edge inward
+/// (the glTF clip stores the opposite sign).
+fn quat_hinge_yaw(x: f32, y: f32, z: f32, w: f32) -> f32 {
+    let sy = 2.0 * (w * y - z * x);
+    let cy = 1.0 - 2.0 * (x * x + y * y);
+    -sy.atan2(cy).to_degrees()
+}
+
+fn push_part(
+    parts: &mut HashMap<String, MeshGeom>,
+    key: &str,
+    pos: Vec<f32>,
+    uvs: Vec<f32>,
+    color: (u8, u8, u8),
+) {
+    let n = (pos.len() / 3) as u32;
+    let idx: Vec<u32> = (0..n).collect();
+    if let Some(existing) = parts.get_mut(key) {
+        let base = (existing.positions.len() / 3) as u32;
+        existing.positions.extend(pos);
+        existing.uvs.extend(uvs);
+        existing.indices.extend(idx.into_iter().map(|i| i + base));
+    } else {
+        parts.insert(
+            key.to_string(),
+            MeshGeom {
+                positions: pos,
+                indices: idx,
+                uvs,
+                color: Some(color),
+            },
+        );
+    }
+}
+
+fn load_gltf_door(path: &str) -> Option<GltfDoor> {
+    if let Ok(cache) = gltf_door_cache().lock() {
+        if let Some(hit) = cache.get(path) {
+            return Some(GltfDoor {
+                parts: hit
+                    .parts
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            MeshGeom {
+                                positions: v.positions.clone(),
+                                indices: v.indices.clone(),
+                                uvs: v.uvs.clone(),
+                                color: v.color,
+                            },
+                        )
+                    })
+                    .collect(),
+                clips: hit.clips.clone(),
+            });
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (json, bin) = glb_chunks(&bytes)?;
+    let mut nodes = Vec::new();
+    for i in 0..64 {
+        let Some(obj) = mesh3d_nth_object(json, "nodes", i) else {
+            break;
+        };
+        let t = json_f32_array(obj, "translation").unwrap_or_else(|| vec![0.0, 0.0, 0.0]);
+        let s = json_f32_array(obj, "scale").unwrap_or_else(|| vec![1.0, 1.0, 1.0]);
+        nodes.push((
+            json_string_field(obj, "name").unwrap_or_default(),
+            mesh3d_json_u32(obj, "mesh").map(|n| n as usize),
+            json_u32_array(obj, "children"),
+            [t.first().copied().unwrap_or(0.0), t.get(1).copied().unwrap_or(0.0), t.get(2).copied().unwrap_or(0.0)],
+            [s.first().copied().unwrap_or(1.0), s.get(1).copied().unwrap_or(1.0), s.get(2).copied().unwrap_or(1.0)],
+        ));
+    }
+    if nodes.is_empty() {
+        return None;
+    }
+    let mut parent = vec![None; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        for c in &n.2 {
+            if (*c as usize) < parent.len() {
+                parent[*c as usize] = Some(i);
+            }
+        }
+    }
+    let mut hinge: Option<usize> = None;
+    let mut clips: HashMap<String, Vec<(f32, f32)>> = HashMap::new();
+    for i in 0..8 {
+        let Some(anim) = mesh3d_nth_object(json, "animations", i) else {
+            break;
+        };
+        let name = json_string_field(anim, "name").unwrap_or_else(|| format!("clip{i}"));
+        let input = mesh3d_json_u32(anim, "input")? as usize;
+        let output = mesh3d_json_u32(anim, "output")? as usize;
+        if hinge.is_none() {
+            hinge = mesh3d_json_u32(anim, "node").map(|n| n as usize);
+        }
+        let times = read_accessor_f32s(json, bin, input, 1)?;
+        let quats = read_accessor_f32s(json, bin, output, 4)?;
+        let mut keys = Vec::new();
+        let n = times.len().min(quats.len() / 4);
+        for k in 0..n {
+            let q = &quats[k * 4..k * 4 + 4];
+            keys.push((times[k], quat_hinge_yaw(q[0], q[1], q[2], q[3])));
+        }
+        clips.insert(name, keys);
+    }
+    let hinge_i = hinge.unwrap_or(usize::MAX);
+    fn world(nodes: &[(String, Option<usize>, Vec<u32>, [f32; 3], [f32; 3])], parent: &[Option<usize>], i: usize) -> ([f32; 3], [f32; 3]) {
+        let t = nodes[i].3;
+        let s = nodes[i].4;
+        if let Some(p) = parent[i] {
+            let (pt, ps) = world(nodes, parent, p);
+            (
+                [pt[0] + ps[0] * t[0], pt[1] + ps[1] * t[1], pt[2] + ps[2] * t[2]],
+                [ps[0] * s[0], ps[1] * s[1], ps[2] * s[2]],
+            )
+        } else {
+            (t, s)
+        }
+    }
+    let hinge_t = if hinge_i < nodes.len() {
+        world(&nodes, &parent, hinge_i).0
+    } else {
+        [0.0, 0.0, 0.0]
+    };
+    let mut mats: Vec<(u8, u8, u8, String)> = Vec::new();
+    for i in 0..16 {
+        let Some(mat) = mesh3d_nth_object(json, "materials", i) else {
+            break;
+        };
+        let name = json_string_field(mat, "name").unwrap_or_else(|| "part".into());
+        let f = json_f32_array(mat, "baseColorFactor").unwrap_or_else(|| vec![0.55, 0.38, 0.22, 1.0]);
+        let c = |i: usize| (f.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0) * 255.0) as u8;
+        mats.push((c(0), c(1), c(2), name));
+    }
+    let mut parts: HashMap<String, MeshGeom> = HashMap::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let Some(mesh_i) = node.1 else { continue };
+        let Some(mesh) = mesh3d_nth_object(json, "meshes", mesh_i) else { continue };
+        let pos_acc = {
+            let tag = "\"POSITION\"";
+            let Some(p) = mesh.find(tag) else { continue };
+            let after = &mesh[p + tag.len()..];
+            let Some(colon) = after.find(':') else { continue };
+            let rest = after[colon + 1..].trim_start();
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            let Ok(n) = rest[..end].parse::<usize>() else { continue };
+            n
+        };
+        let Some(raw) = read_accessor_vec3(json, bin, pos_acc) else { continue };
+        let mat_i = mesh3d_json_u32(mesh, "material").unwrap_or(0) as usize;
+        let (cr, cg, cb, mat_name) = mats.get(mat_i).cloned().unwrap_or((140, 96, 56, "part".into()));
+        let (wt, ws) = world(&nodes, &parent, i);
+        let mut under = false;
+        let mut c = Some(i);
+        while let Some(k) = c {
+            if k == hinge_i {
+                under = true;
+                break;
+            }
+            c = parent[k];
+        }
+        let mut pos = Vec::with_capacity(raw.len() * 3);
+        let mut uvs = Vec::with_capacity(raw.len() * 2);
+        for v in &raw {
+            let wx = wt[0] + ws[0] * v[0];
+            let wy = wt[1] + ws[1] * v[1];
+            let wz = wt[2] + ws[2] * v[2];
+            let (x, y, z) = if under {
+                (wx - hinge_t[0], -(wy - hinge_t[1]), wz - hinge_t[2])
+            } else {
+                (wx, -wy, wz)
+            };
+            pos.extend_from_slice(&[x, y, z]);
+            let u = ((wx + 0.72) / 1.44).clamp(0.0, 1.0);
+            let vv = (1.0 - (wy / 2.45)).clamp(0.0, 1.0);
+            uvs.extend_from_slice(&[u, vv]);
+        }
+        let group = if under { "door" } else { "frame" };
+        let color = (cr, cg, cb);
+        push_part(&mut parts, &format!("{group}/{mat_name}"), pos.clone(), uvs.clone(), color);
+        push_part(&mut parts, group, pos, uvs, color);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    eprintln!(
+        "mui-runtime: door '{path}' parts {} clips {}",
+        parts.len(),
+        clips.len()
+    );
+    let stored = GltfDoor {
+        parts: parts
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    MeshGeom {
+                        positions: v.positions.clone(),
+                        indices: v.indices.clone(),
+                        uvs: v.uvs.clone(),
+                        color: v.color,
+                    },
+                )
+            })
+            .collect(),
+        clips: clips.clone(),
+    };
+    if let Ok(mut cache) = gltf_door_cache().lock() {
+        cache.insert(path.to_string(), stored);
+    }
+    Some(GltfDoor { parts, clips })
+}
+
+fn mesh3d_find_file(shape: &str) -> Option<String> {
+    let s = shape.trim();
+    let mut candidates = vec![s.to_string(), format!("assets/models/{s}")];
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(s).to_string_lossy().into_owned());
+        candidates.push(cwd.join("assets/models").join(s).to_string_lossy().into_owned());
+    }
+    if let Ok(root) = std::env::var("MOCIDAD_PROJECT") {
+        let root = std::path::PathBuf::from(root);
+        candidates.push(root.join(s).to_string_lossy().into_owned());
+        candidates.push(root.join("assets/models").join(s).to_string_lossy().into_owned());
+    }
+    candidates.into_iter().find(|p| std::path::Path::new(p).is_file())
+}
+
+fn mesh3d_clip_yaw(path: &str, clip: &str, time_ms: f32) -> Option<f32> {
+    let cache = gltf_door_cache().lock().ok()?;
+    let asset = cache.get(path)?;
+    let keys = asset.clips.get(clip).or_else(|| asset.clips.values().next())?;
+    if keys.is_empty() {
+        return Some(0.0);
+    }
+    let t = time_ms / 1000.0;
+    if t <= keys[0].0 {
+        return Some(keys[0].1);
+    }
+    for w in keys.windows(2) {
+        if t <= w[1].0 {
+            let span = w[1].0 - w[0].0;
+            let u = if span > 0.0001 { (t - w[0].0) / span } else { 0.0 };
+            return Some(w[0].1 + (w[1].1 - w[0].1) * u);
+        }
+    }
+    Some(keys.last().map(|k| k.1).unwrap_or(0.0))
+}
+
+fn mesh3d_resolve_geometry(shape: &str, part: Option<&str>) -> Option<MeshGeom> {
+    let s = shape.trim();
+    let lower = s.to_ascii_lowercase();
+    if let Some(part_name) = part {
+        if let Some(path) = mesh3d_find_file(s) {
+            if path.to_ascii_lowercase().ends_with(".glb") {
+                if let Some(asset) = load_gltf_door(&path) {
+                    if let Some(geom) = asset.parts.get(part_name) {
+                        return Some(MeshGeom {
+                            positions: geom.positions.clone(),
+                            indices: geom.indices.clone(),
+                            uvs: geom.uvs.clone(),
+                            color: geom.color,
+                        });
+                    }
+                    eprintln!("mui-runtime: Mesh3D part '{part_name}' missing in '{path}'");
+                }
+            }
+        }
+    }
+    let is_mesh_file = lower.ends_with(".obj")
+        || lower.ends_with(".glb")
+        || lower.ends_with(".gltf")
+        || lower == "interior_door"
+        || lower == "kenney_doorway";
+    if is_mesh_file {
+        let mut candidates: Vec<String> = match lower.as_str() {
+            "interior_door" => vec![
+                "assets/models/interior_door.obj".into(),
+                "assets/models/interior_door.glb".into(),
+            ],
+            "kenney_doorway" => vec![
+                "assets/models/kenney_doorway.obj".into(),
+                "assets/models/kenney_doorway.glb".into(),
+            ],
+            _ => vec![s.to_string(), format!("assets/models/{s}")],
+        };
+        if let Ok(cwd) = std::env::current_dir() {
+            for rel in [
+                "assets/models/kenney_doorway.obj",
+                "assets/models/interior_door.obj",
+                s,
+                &format!("assets/models/{s}"),
+            ] {
+                candidates.push(cwd.join(rel).to_string_lossy().into_owned());
+            }
+        }
+        for path in candidates {
+            let pl = path.to_ascii_lowercase();
+            let loaded = if pl.ends_with(".glb") {
+                mesh3d_load_glb(&path).map(|(p, i)| (p, i, Vec::new()))
+            } else if pl.ends_with(".gltf") {
+                None // external .gltf+bin not supported yet — use .glb or .obj
+            } else {
+                mesh3d_load_obj(&path)
+            };
+            if let Some(mesh) = loaded {
+                eprintln!(
+                    "mui-runtime: Mesh3D loaded '{path}' ({} floats)",
+                    mesh.0.len()
+                );
+                return Some(MeshGeom {
+                    positions: mesh.0,
+                    indices: mesh.1,
+                    uvs: mesh.2,
+                    color: None,
+                });
+            }
+        }
+        eprintln!("mui-runtime: Mesh3D asset not found for shape '{s}'");
+    }
+    mesh3d_primitive(s).map(|(positions, indices)| MeshGeom {
+        positions,
+        indices,
+        uvs: Vec::new(),
+        color: None,
+    })
+}
+
+fn mesh3d_primitive(shape: &str) -> Option<(Vec<f32>, Vec<u32>)> {
     let push = |out: &mut Vec<f32>, p: [f32; 3]| {
-        let q = rot(p);
-        out.extend_from_slice(&q);
+        out.extend_from_slice(&p);
     };
     match shape.to_ascii_lowercase().as_str() {
         "box" | "cube" => {
@@ -5179,6 +6139,32 @@ fn mesh3d_primitive(shape: &str, yaw: f32, pitch: f32) -> Option<(Vec<f32>, Vec<
                 1, 5, 6, 1, 6, 2, // +X
                 3, 2, 6, 3, 6, 7, // +Y
                 4, 5, 1, 4, 1, 0, // -Y
+            ];
+            Some((pos, idx))
+        }
+        // Door leaf hinged on X=0 (left edge) — yaw swings it open.
+        "door" | "door_leaf" | "doorleaf" => {
+            let c: [[f32; 3]; 8] = [
+                [0.0, -0.5, -0.035],
+                [1.0, -0.5, -0.035],
+                [1.0, 0.5, -0.035],
+                [0.0, 0.5, -0.035],
+                [0.0, -0.5, 0.035],
+                [1.0, -0.5, 0.035],
+                [1.0, 0.5, 0.035],
+                [0.0, 0.5, 0.035],
+            ];
+            let mut pos = Vec::with_capacity(24);
+            for p in c {
+                push(&mut pos, p);
+            }
+            let idx = vec![
+                0, 1, 2, 0, 2, 3, // -Z face
+                5, 4, 7, 5, 7, 6, // +Z face
+                4, 0, 3, 4, 3, 7, // hinge (-X)
+                1, 5, 6, 1, 6, 2, // latch (+X)
+                3, 2, 6, 3, 6, 7, // top
+                4, 5, 1, 4, 1, 0, // bottom
             ];
             Some((pos, idx))
         }
@@ -5246,19 +6232,28 @@ fn mesh3d_primitive(shape: &str, yaw: f32, pitch: f32) -> Option<(Vec<f32>, Vec<
 ///
 /// Children (not regular widgets):
 ///   `Sprite3D(source, x:, y:, z:, width:, height:, billboard:, castsShadow:)`
-///   `Mesh3D(shape: "box"|"cube"|"pyramid"|"plane"|"octahedron", x:, y:, z:, scale:, color:, yaw:, pitch:)`
+///   `Mesh3D(shape: "box"|"cube"|"pyramid"|"plane"|"octahedron"|"door", x:, y:, z:, scale:, color:, yaw:, pitch:)`
 ///   `PointLight(x:, y:, z:, radius:, intensity:, color:)`
+///   `Collider3D(minX:, minY:, minZ:, maxX:, maxY:, maxZ:)` — FPS solid AABB
 ///   `ShaderPass(name, vertex:, fragment:, compute:)` — custom GPU pass
 ///
 /// Props: `width`/`height`, `shader:` (`hd2d` / `lit_sprite` / `unlit` / custom),
-/// `mode:` (`2d` / `25d` / `3d`), `background:`.
+/// `mode:` (`2d` / `25d` / `3d`), `background:`,
+/// `fps: true` + `moveSpeed`/`mouseSens`/`eyeHeight`/`gravity`/`jumpSpeed`/`floorY`/`radius`/`nearExitZ`,
+/// `fpsActive:` int signal (0 pauses), `fpsNearExit:` / `fpsOutX:` / `fpsOutZ:` out signals.
 fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let w = dim_prop(ctx, el, "width").unwrap_or(ctx.avail_w.max(320.0));
     let h = dim_prop(ctx, el, "height").unwrap_or(ctx.avail_h.max(240.0));
     let mut scene = Scene3D::new(w, h)?;
 
-    let mode = style::enum_member(el, "mode").unwrap_or_default();
-    let mode = match mode.to_ascii_lowercase().as_str() {
+    let mode_raw = style::enum_member(el, "mode")
+        .or_else(|| prop_string_value(ctx, el, "mode"))
+        .unwrap_or_default();
+    let mode = match mode_raw
+        .trim_matches(|c| c == '{' || c == '}')
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "2d" | "mode2d" => GfxMode::Mode2D,
         "3d" | "3daux" | "mode3daux" => GfxMode::Mode3DAux,
         _ => GfxMode::Mode25D,
@@ -5271,6 +6266,7 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
     }
 
     let mut lib = ShaderLibrary::new(None)?;
+    let mut mesh_yaw_binds: Vec<(Element, usize, Option<String>, Option<String>)> = Vec::new();
     for node in &el.children {
         let Node::Element(child) = node else {
             continue;
@@ -5315,33 +6311,79 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                     .as_ref()
                     .map(|e| render_text_expr(e, ctx))
                     .filter(|s| !s.is_empty())
+                    .or_else(|| prop_string_value(ctx, child, "source"))
+                    .or_else(|| prop_string_value(ctx, child, "src"))
                     .or_else(|| prop_string_value(ctx, child, "shape"))
                     .or_else(|| prop_string_value(ctx, child, "primitive"))
                     .or_else(|| style::enum_member(child, "shape"))
                     .unwrap_or_else(|| "box".into());
-                let yaw = dim_prop(ctx, child, "yaw")
-                    .or_else(|| dim_prop(ctx, child, "rotation"))
-                    .unwrap_or(35.0);
-                let pitch = dim_prop(ctx, child, "pitch").unwrap_or(-22.0);
-                let Some((positions, indices)) = mesh3d_primitive(&shape, yaw, pitch) else {
+                let part = prop_string_value(ctx, child, "part")
+                    .or_else(|| prop_string_value(ctx, child, "node"));
+                let Some(geom) = mesh3d_resolve_geometry(&shape, part.as_deref()) else {
                     continue;
                 };
-                let idx = scene.add_mesh(&positions, Some(&indices))?;
+                let clip = prop_string_value(ctx, child, "clip")
+                    .or_else(|| prop_string_value(ctx, child, "anim"));
+                let clip_path = if clip.is_some() {
+                    mesh3d_find_file(&shape).filter(|p| p.to_ascii_lowercase().ends_with(".glb"))
+                } else {
+                    None
+                };
+                let idx = scene.add_mesh(&geom.positions, Some(&geom.indices))?;
                 let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
                 let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
                 let z = dim_prop(ctx, child, "z")
                     .or_else(|| dim_prop(ctx, child, "depth"))
                     .unwrap_or(0.0);
                 let scale = dim_prop(ctx, child, "scale").unwrap_or(48.0);
-                scene.mesh_position(idx, x, y, z).mesh_scale(idx, scale);
+                // Static demos often pass yaw/pitch as numbers; animated doors
+                // bind `yaw: doorYaw` and update live via subscribe below.
+                let yaw = dim_prop(ctx, child, "yaw")
+                    .or_else(|| dim_prop(ctx, child, "rotation"))
+                    .unwrap_or(0.0);
+                let pitch = dim_prop(ctx, child, "pitch").unwrap_or(0.0);
+                scene
+                    .mesh_position(idx, x, y, z)
+                    .mesh_scale(idx, scale)
+                    .mesh_yaw(idx, yaw)
+                    .mesh_pitch(idx, pitch);
+                if geom.uvs.len() == geom.positions.len() / 3 * 2 && !geom.uvs.is_empty() {
+                    scene.mesh_uvs(idx, &geom.uvs);
+                }
+                if let Some(albedo) = prop_string_value(ctx, child, "albedo") {
+                    scene.mesh_albedo(idx, &albedo);
+                } else if part.as_deref().is_some_and(|p| p.contains("wood")) {
+                    scene.mesh_albedo(idx, "assets/textures/door_wood.jpg");
+                }
+                if let Some(n) = prop_string_value(ctx, child, "normal")
+                    .or_else(|| prop_string_value(ctx, child, "normalMap"))
+                {
+                    scene.mesh_normal(idx, &n);
+                }
+                if let Some(r) = prop_string_value(ctx, child, "roughness")
+                    .or_else(|| prop_string_value(ctx, child, "roughnessMap"))
+                {
+                    scene.mesh_roughness(idx, &r);
+                }
+                if let Some(a) = prop_string_value(ctx, child, "ao")
+                    .or_else(|| prop_string_value(ctx, child, "aoMap"))
+                {
+                    scene.mesh_ao(idx, &a);
+                }
+                if let Some(met) = dim_prop(ctx, child, "metallic") {
+                    scene.mesh_metallic(idx, met);
+                }
                 if let Some(c) = style::color_prop(child, "color")
                     .or_else(|| style::color_prop(child, "tint"))
                 {
                     scene.mesh_color(idx, to_color(c));
+                } else if let Some((r, g, b)) = geom.color {
+                    scene.mesh_color(idx, Color::rgb(r as i32, g as i32, b as i32));
                 }
                 if prop_bool(child, "visible").unwrap_or(true) == false {
                     scene.mesh_visible(idx, false);
                 }
+                mesh_yaw_binds.push((child.clone(), idx, clip, clip_path));
             }
             "PointLight" | "Light" => {
                 let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
@@ -5353,6 +6395,33 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                     .map(to_color)
                     .unwrap_or(Color::WHITE);
                 let _ = scene.add_point_light(x, y, z, radius, intensity, color)?;
+            }
+            "Collider3D" | "Collider" | "BoxCollider" => {
+                let min_x = dim_prop(ctx, child, "minX")
+                    .or_else(|| dim_prop(ctx, child, "x"))
+                    .unwrap_or(0.0);
+                let min_y = dim_prop(ctx, child, "minY")
+                    .or_else(|| dim_prop(ctx, child, "y"))
+                    .unwrap_or(0.0);
+                let min_z = dim_prop(ctx, child, "minZ")
+                    .or_else(|| dim_prop(ctx, child, "z"))
+                    .unwrap_or(0.0);
+                let max_x = dim_prop(ctx, child, "maxX")
+                    .or_else(|| {
+                        dim_prop(ctx, child, "width").map(|w| min_x + w)
+                    })
+                    .unwrap_or(min_x + 40.0);
+                let max_y = dim_prop(ctx, child, "maxY")
+                    .or_else(|| {
+                        dim_prop(ctx, child, "height").map(|h| min_y + h)
+                    })
+                    .unwrap_or(min_y + 200.0);
+                let max_z = dim_prop(ctx, child, "maxZ")
+                    .or_else(|| {
+                        dim_prop(ctx, child, "depth").map(|d| min_z + d)
+                    })
+                    .unwrap_or(min_z + 40.0);
+                let _ = scene.add_collider(min_x, min_y, min_z, max_x, max_y, max_z)?;
             }
             "ShaderPass" => {
                 let name = child
@@ -5389,9 +6458,16 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         }
     }
 
-    let shader = prop_string_value(ctx, el, "shader")
+    let shader_raw = prop_string_value(ctx, el, "shader")
+        .or_else(|| style::enum_member(el, "shader").map(|s| s.to_string()))
         .or_else(|| prop_string_value(ctx, el, "useShader"))
         .unwrap_or_else(|| "hd2d".into());
+    // Enum props sometimes stringify as `{hd2d}` — strip braces for the C API.
+    let shader = shader_raw
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .to_string();
     scene = scene.own_shader_library(lib).use_shader(&shader)?;
 
     // Camera: static props + optional live signal-bound yaw/pitch/zoom (orbit drag).
@@ -5409,7 +6485,94 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         .unwrap_or(0.0);
     scene.camera_look(cam_x, cam_y, cam_z, yaw, pitch, zoom);
     let scene_ptr = scene.as_ptr();
-    subscribe_reactive_scene_camera(ctx, el, scene_ptr);
+
+    let want_fps = prop_bool(el, "fps").unwrap_or(false)
+        || prop_bool(el, "firstPerson").unwrap_or(false)
+        || prop_bool(el, "fpsController").unwrap_or(false);
+    if want_fps {
+        let eye = dim_prop(ctx, el, "eyeHeight").unwrap_or(200.0);
+        let radius = dim_prop(ctx, el, "radius")
+            .or_else(|| dim_prop(ctx, el, "colliderRadius"))
+            .unwrap_or(22.0);
+        let move_speed = dim_prop(ctx, el, "moveSpeed")
+            .or_else(|| dim_prop(ctx, el, "walkSpeed"))
+            .unwrap_or(220.0);
+        let mouse_sens = dim_prop(ctx, el, "mouseSens")
+            .or_else(|| dim_prop(ctx, el, "mouseSensitivity"))
+            .or_else(|| dim_prop(ctx, el, "sensitivity"))
+            .unwrap_or(0.12);
+        let gravity = dim_prop(ctx, el, "gravity").unwrap_or(1400.0);
+        let jump_speed = dim_prop(ctx, el, "jumpSpeed")
+            .or_else(|| dim_prop(ctx, el, "jumpForce"))
+            .unwrap_or(420.0);
+        let floor_y = dim_prop(ctx, el, "floorY").unwrap_or(500.0);
+        let near_exit_z = dim_prop(ctx, el, "nearExitZ").unwrap_or(-105.0);
+        let spawn_x = dim_prop(ctx, el, "fpsX").unwrap_or(cam_x);
+        let spawn_z = dim_prop(ctx, el, "fpsZ").unwrap_or(cam_z);
+        let spawn_yaw = dim_prop(ctx, el, "fpsYaw").unwrap_or(yaw);
+        scene
+            .configure_fps(
+                Some(eye),
+                Some(radius),
+                Some(move_speed),
+                Some(mouse_sens),
+                Some(gravity),
+                Some(jump_speed),
+                Some(floor_y),
+                Some(near_exit_z),
+            )
+            .configure_fps_advanced(
+                dim_prop(ctx, el, "sprintSpeed"),
+                dim_prop(ctx, el, "accel"),
+                dim_prop(ctx, el, "decel").or_else(|| dim_prop(ctx, el, "deceleration")),
+                dim_prop(ctx, el, "airControl"),
+                dim_prop(ctx, el, "pitchMin"),
+                dim_prop(ctx, el, "pitchMax"),
+                dim_prop(ctx, el, "stepInterval"),
+            )
+            .enable_fps(spawn_x, spawn_z, spawn_yaw);
+
+        let pause_sig = int_signal_prop(ctx, el, "fpsActive")
+            .or_else(|| int_signal_prop(ctx, el, "exploreOn"));
+        let near_exit_sig = int_signal_prop(ctx, el, "fpsNearExit")
+            .or_else(|| int_signal_prop(ctx, el, "nearExit"));
+        let out_z_sig = int_signal_prop(ctx, el, "fpsOutZ")
+            .or_else(|| int_signal_prop(ctx, el, "walkZ"));
+        let out_x_sig = int_signal_prop(ctx, el, "fpsOutX")
+            .or_else(|| int_signal_prop(ctx, el, "walkX"));
+        let step_sig = int_signal_prop(ctx, el, "fpsStep")
+            .or_else(|| int_signal_prop(ctx, el, "stepPulse"));
+        if pause_sig.is_some()
+            || near_exit_sig.is_some()
+            || out_z_sig.is_some()
+            || out_x_sig.is_some()
+            || step_sig.is_some()
+        {
+            ctx.reactive.fps_binds.push(FpsBindEntry {
+                scene: scene_ptr,
+                pause_sig,
+                near_exit_sig,
+                out_z_sig,
+                out_x_sig,
+                step_sig,
+                last_step: std::cell::Cell::new(0),
+                trace_tick: std::cell::Cell::new(0),
+            });
+            ctx.reactive.ensure_footsteps();
+        }
+    } else {
+        subscribe_reactive_scene_camera(ctx, el, scene_ptr);
+    }
+    for (mesh_el, mesh_idx, clip, clip_path) in &mesh_yaw_binds {
+        subscribe_reactive_mesh_orient(
+            ctx,
+            mesh_el,
+            scene_ptr,
+            *mesh_idx,
+            clip.clone(),
+            clip_path.clone(),
+        );
+    }
 
     let (x, y) = place(el, layout, w, h);
     let widget = scene.into_widget_sized(w, h)?.position(x, y);
@@ -6035,6 +7198,8 @@ fn build_timer(ctx: &mut Ctx, el: &Element) -> Result<()> {
         .or_else(|| style::f32_prop(el, "pendulumMs"))
         .map(|v| v.max(0.0) as u64)
         .unwrap_or(0);
+    let tick_when = int_signal_prop(ctx, el, "tickWhen");
+    let tick_vol = int_signal_prop(ctx, el, "tickVol");
     // hourHand/minHand alone still need orbitSeconds as the time source.
     if clock.is_none()
         && on_tick.is_none()
@@ -6090,6 +7255,8 @@ fn build_timer(ctx: &mut Ctx, el: &Element) -> Result<()> {
         tick_text,
         tick_every,
         tick_period_ms,
+        tick_when,
+        tick_vol,
         sfx_phase: Cell::new(0),
         last_sfx_ms: Cell::new(now.wrapping_sub(tick_period_ms.max(1))),
         stop_when,
@@ -6227,7 +7394,10 @@ fn build_audio(ctx: &mut Ctx, el: &Element) -> Result<()> {
             return Ok(());
         }
     };
-    if let Some(g) = style::f32_prop(el, "volume").or_else(|| style::f32_prop(el, "gain")) {
+    if let Some(sig) = int_signal_prop(ctx, el, "volStep") {
+        let steps = sig.borrow().get().clamp(0, 10);
+        sound.set_gain(steps as f32 / 10.0);
+    } else if let Some(g) = style::f32_prop(el, "volume").or_else(|| style::f32_prop(el, "gain")) {
         sound.set_gain(g);
     }
     if prop_bool(el, "autoplay").unwrap_or(true) {
@@ -6665,32 +7835,39 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
     let mut rc_handler = handler_apply_closure(ctx, el, "onRightClick");
     let has_right = rc_handler.is_some() || rc_x_sig.is_some() || rc_y_sig.is_some();
 
+    // Forward call-site onClick from custom components (GameBtn → MouseArea).
+    let pending_ma = if find_prop(el, "onClick").is_none()
+        && find_prop(el, "onRelease").is_none()
+        && find_prop(el, "onMouseUp").is_none()
+    {
+        ctx.pending_click.take()
+    } else {
+        None
+    };
+    let left_click = handler_block_closure(ctx, el, "onClick")
+        .or_else(|| handler_apply_closure(ctx, el, "onClick"))
+        .or_else(|| handler_block_closure(ctx, el, "onRelease"))
+        .or_else(|| handler_apply_closure(ctx, el, "onRelease"))
+        .or_else(|| handler_block_closure(ctx, el, "onMouseUp"))
+        .or_else(|| handler_apply_closure(ctx, el, "onMouseUp"))
+        .or_else(|| pending_ma.as_ref().and_then(|h| handler_block_from(ctx, h)))
+        .or_else(|| pending_ma.as_ref().and_then(|h| handler_apply_from(ctx, h)));
+
     let mut up_taken = false;
     for (prop, ev) in EVENTS {
-        // MouseUp is handled below when an onRightClick is present (so the two
-        // can share the single slot); skip the plain registration here.
-        if has_right && *ev == MouseAreaEvent::MouseUp {
+        // MouseUp is handled below (merged with pending / right-click).
+        if *ev == MouseAreaEvent::MouseUp {
             continue;
         }
-        if let Some(mut f) = handler_apply_closure(ctx, el, prop) {
-            if *ev == MouseAreaEvent::MouseUp {
-                let release = release.clone();
-                area = area.on(*ev, move |_| {
-                    release();
-                    f()
-                });
-                up_taken = true;
-            } else {
-                area = area.on(*ev, move |_| f());
-            }
+        if let Some(mut f) = handler_block_closure(ctx, el, prop)
+            .or_else(|| handler_apply_closure(ctx, el, prop))
+        {
+            area = area.on(*ev, move |_| f());
         }
     }
 
     if has_right {
-        // The left-button release handler (onClick/onRelease/onMouseUp), if any.
-        let mut up = handler_apply_closure(ctx, el, "onClick")
-            .or_else(|| handler_apply_closure(ctx, el, "onRelease"))
-            .or_else(|| handler_apply_closure(ctx, el, "onMouseUp"));
+        let mut up = left_click;
         let release = release.clone();
         up_taken = true;
         area = area.on(MouseAreaEvent::MouseUp, move |ev| {
@@ -6708,6 +7885,13 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
             } else if let Some(f) = &mut up {
                 f();
             }
+        });
+    } else if let Some(mut f) = left_click {
+        let release = release.clone();
+        up_taken = true;
+        area = area.on(MouseAreaEvent::MouseUp, move |_| {
+            release();
+            f();
         });
     }
     if pressed_sig.is_some() && !up_taken {
@@ -7665,6 +8849,12 @@ fn handler_block_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn 
         PropValue::Handler(h) => h,
         _ => return None,
     };
+    handler_block_from(ctx, handler)
+}
+
+/// Full-block `if` / `+=` interpreter from an already-resolved [`Handler`]
+/// (call-site `onClick` forwarded onto `GameBtn` → inner `Button`).
+fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> {
     let (block, _) = copper_syntax::expr::parse_stmts(&handler.raw);
     if block.stmts.is_empty() && block.tail.is_none() {
         return None;
@@ -7848,7 +9038,12 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
         .first()
         .cloned()
         .unwrap_or_else(|| "key".to_string());
-    let (block, _) = copper_syntax::expr::parse_stmts(&handler.raw);
+    // The MUI handler capture keeps the `|event|` parameter list in `raw`.
+    // Re-parsing that makes the first statement a closure, which this
+    // interpreter does not run — so the first `if` of every key handler
+    // (Escape opening settings) never executed.
+    let body = strip_handler_params(&handler.raw);
+    let (block, _) = copper_syntax::expr::parse_stmts(body);
     let ints: HashMap<String, Rc<RefCell<Signal<i32>>>> = ctx
         .reactive
         .signals
@@ -7879,6 +9074,19 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
 /// Run a block: each statement, then its tail expression (a block's last
 /// expression with no trailing `;` lands in `tail`, not `stmts` — that's where
 /// `if k == "A" { count += 1 }`'s `count += 1` lives).
+/// Drop a leading `|param|` from a MUI handler body. The capture keeps the
+/// parameter tokens in the raw text, and the statement parser would otherwise
+/// treat `|event| if ...` as a closure expression and skip it.
+fn strip_handler_params(raw: &str) -> &str {
+    let t = raw.trim_start();
+    if let Some(rest) = t.strip_prefix('|') {
+        if let Some(end) = rest.find('|') {
+            return rest[end + 1..].trim_start();
+        }
+    }
+    t
+}
+
 fn run_key_block(b: &copper_syntax::expr::Block, kc: &KeyEvalCtx) {
     for st in &b.stmts {
         run_key_stmt(st, kc);
@@ -8170,9 +9378,13 @@ fn key_eval_str(e: &Expr, kc: &KeyEvalCtx) -> String {
         }
         ExprKind::Member { base, field, .. } => {
             if let ExprKind::Ident(b) = &base.kind {
-                if b == kc.param {
+                if b == kc.param || field == "key" {
                     // `event.key` + the modifier flags (`event.ctrl`/`.shift`/
                     // `.alt`/`.cmd`) as "1"/"0" so a handler can gate on them.
+                    // `.key` is accepted on any base: the MUI capture sometimes
+                    // leaves `|event|` in the raw and the param list empty, so
+                    // the bound name is the default `key` while the body says
+                    // `event.key`.
                     match field.as_str() {
                         "key" => return kc.key.to_string(),
                         "ctrl" => return if kc.mods & 0x00C0 != 0 { "1" } else { "0" }.into(),
@@ -8677,6 +9889,140 @@ fn eval_f32_live(e: &Expr, vals: &HashMap<String, f32>) -> Option<f32> {
 /// - scene_h`), subscribe to those signals and, on change, re-evaluate the
 /// dimension and write it straight into the widget's `*mut f32` size pointer.
 /// mocida re-lays-out from child sizes every render frame, so the change applies
+/// Live Mesh3D yaw/pitch: signal-bound props write into `UIMesh3D` without a
+/// rebuild — used for animated doors (`Mesh3D(shape: "door", yaw: doorYaw)`).
+fn subscribe_reactive_mesh_orient(
+    ctx: &mut Ctx,
+    el: &Element,
+    scene: *mut mocida::sys::UIScene3D,
+    mesh_idx: usize,
+    clip: Option<String>,
+    clip_path: Option<String>,
+) {
+    if scene.is_null() {
+        return;
+    }
+    let expr_of = |name: &str| match find_prop(el, name).map(|p| &p.value) {
+        Some(PropValue::Expr(e)) => Some(e.clone()),
+        _ => None,
+    };
+    let yaw_expr = expr_of("yaw").or_else(|| expr_of("rotation"));
+    let pitch_expr = expr_of("pitch");
+    let time_expr = expr_of("time").or_else(|| expr_of("animTime"));
+    let x_expr = expr_of("x");
+    let y_expr = expr_of("y");
+    let z_expr = expr_of("z");
+    if yaw_expr.is_none()
+        && pitch_expr.is_none()
+        && time_expr.is_none()
+        && x_expr.is_none()
+        && y_expr.is_none()
+        && z_expr.is_none()
+    {
+        return;
+    }
+    let mut reads: Vec<String> = Vec::new();
+    for e in [&yaw_expr, &pitch_expr, &time_expr, &x_expr, &y_expr, &z_expr] {
+        if let Some(e) = e {
+            reads.extend(names_read(e));
+        }
+    }
+    reads.retain(|n| ctx.signal(n).is_some() || ctx.string_signal(n).is_some());
+    reads.sort();
+    reads.dedup();
+    if reads.is_empty() {
+        return;
+    }
+    let baked: HashMap<String, f32> = ctx
+        .env
+        .vars
+        .iter()
+        .filter_map(|(k, v)| v.parse::<f32>().ok().map(|f| (k.clone(), f)))
+        .collect();
+    let int_ptrs: Vec<(String, *mut mocida::sys::UISignal)> = reads
+        .iter()
+        .filter_map(|n| ctx.signal(n).map(|s| (n.clone(), s.borrow().as_ptr())))
+        .collect();
+    let str_ptrs: Vec<(String, *mut mocida::sys::UISignal)> = reads
+        .iter()
+        .filter_map(|n| {
+            ctx.string_signal(n)
+                .map(|s| (n.clone(), s.borrow().as_ptr()))
+        })
+        .collect();
+    let updater = move || {
+        let mut vals = baked.clone();
+        for (n, p) in &int_ptrs {
+            vals.insert(n.clone(), unsafe { mocida::sys::UISignal_GetInt(*p) } as f32);
+        }
+        for (n, p) in &str_ptrs {
+            if let Ok(f) = unsafe { str_from_signal(*p) }.parse::<f32>() {
+                vals.insert(n.clone(), f);
+            }
+        }
+        let m = unsafe { mocida::sys::UIScene3D_MeshAt(scene, mesh_idx as i32) };
+        if m.is_null() {
+            return;
+        }
+        unsafe {
+            let mut yaw = 0.0f32;
+            let mut have_yaw = false;
+            if let (Some(path), Some(name), Some(e)) = (&clip_path, &clip, &time_expr) {
+                if let Some(ms) = eval_f32_live(e, &vals) {
+                    if let Some(sample) = mesh3d_clip_yaw(path, name, ms) {
+                        yaw += sample;
+                        have_yaw = true;
+                    }
+                }
+            }
+            if let Some(e) = &yaw_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    yaw += v;
+                    have_yaw = true;
+                }
+            }
+            if have_yaw {
+                (*m).yaw = yaw;
+            }
+            if let Some(e) = &pitch_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*m).pitch = v;
+                }
+            }
+            if let Some(e) = &x_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*m).x = v;
+                }
+            }
+            if let Some(e) = &y_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*m).y = v;
+                }
+            }
+            if let Some(e) = &z_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*m).z = v;
+                }
+            }
+        }
+    };
+    updater();
+    let mut subs = Vec::new();
+    for n in &reads {
+        let u = updater.clone();
+        if let Some(sig) = ctx.signal(n) {
+            if let Ok(sub) = sig.borrow_mut().subscribe(move |_| u()) {
+                subs.push(sub);
+            }
+        } else if let Some(sig) = ctx.string_signal(n) {
+            if let Ok(sub) = sig.borrow_mut().subscribe(move |_| u()) {
+                subs.push(sub);
+            }
+        }
+    }
+    ctx.reactive._subs.extend(subs);
+}
+
 /// LIVE — no tree rebuild (which is what makes drag-resize smooth, and avoids
 /// cancelling an in-flight MouseArea drag). Called once per element at build.
 /// Live Scene3D camera: signal-bound `yaw`/`pitch`/`zoom` write into `UICamera3D`
@@ -8696,18 +10042,30 @@ fn subscribe_reactive_scene_camera(
     let yaw_expr = expr_of("yaw");
     let pitch_expr = expr_of("pitch");
     let zoom_expr = expr_of("zoom");
-    if yaw_expr.is_none() && pitch_expr.is_none() && zoom_expr.is_none() {
+    let cam_x_expr = expr_of("camX").or_else(|| expr_of("cameraX"));
+    let cam_y_expr = expr_of("camY").or_else(|| expr_of("cameraY"));
+    let cam_z_expr = expr_of("camZ").or_else(|| expr_of("cameraZ"));
+    if yaw_expr.is_none()
+        && pitch_expr.is_none()
+        && zoom_expr.is_none()
+        && cam_x_expr.is_none()
+        && cam_y_expr.is_none()
+        && cam_z_expr.is_none()
+    {
         return;
     }
     let mut reads: Vec<String> = Vec::new();
-    if let Some(e) = &yaw_expr {
-        reads.extend(names_read(e));
-    }
-    if let Some(e) = &pitch_expr {
-        reads.extend(names_read(e));
-    }
-    if let Some(e) = &zoom_expr {
-        reads.extend(names_read(e));
+    for e in [
+        &yaw_expr,
+        &pitch_expr,
+        &zoom_expr,
+        &cam_x_expr,
+        &cam_y_expr,
+        &cam_z_expr,
+    ] {
+        if let Some(e) = e {
+            reads.extend(names_read(e));
+        }
     }
     reads.retain(|n| ctx.signal(n).is_some() || ctx.string_signal(n).is_some());
     reads.sort();
@@ -8761,6 +10119,21 @@ fn subscribe_reactive_scene_camera(
             if let Some(e) = &zoom_expr {
                 if let Some(v) = eval_f32_live(e, &vals) {
                     (*cam).zoom = v.max(0.05);
+                }
+            }
+            if let Some(e) = &cam_x_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*cam).x = v;
+                }
+            }
+            if let Some(e) = &cam_y_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*cam).y = v;
+                }
+            }
+            if let Some(e) = &cam_z_expr {
+                if let Some(v) = eval_f32_live(e, &vals) {
+                    (*cam).z = v;
                 }
             }
         }

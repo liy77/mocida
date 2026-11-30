@@ -896,18 +896,25 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     swapChainDesc.SampleDesc.Quality = 0;
     swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swapChainDesc.BufferCount = 2; // Use double-buffering to minimize latency.
-    if (WIN_IsWindows8OrGreater()) {
+    // Transparent windows need a composition swap chain (premultiplied alpha)
+    // so Windows.UI.Composition can host HostBackdropBrush acrylic behind the
+    // app's alpha-0 holes. HWND flip/blt chains cannot share into WUC.
+    const bool transparent = (renderer->window &&
+                              (SDL_GetWindowFlags(renderer->window) & SDL_WINDOW_TRANSPARENT) != 0);
+    if (transparent) {
+        swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
+        swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        swapChainDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        swapChainDesc.Flags = 0;
+    } else if (WIN_IsWindows8OrGreater()) {
         swapChainDesc.Scaling = DXGI_SCALING_NONE;
-    } else {
-        swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
-    }
-    if (SDL_GetWindowFlags(renderer->window) & SDL_WINDOW_TRANSPARENT) {
-        swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
-        swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    } else {
         swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; // All Windows Store apps must use this SwapEffect.
+        swapChainDesc.Flags = 0;
+    } else {
+        swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
+        swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        swapChainDesc.Flags = 0;
     }
-    swapChainDesc.Flags = 0;
 
     if (coreWindow) {
         result = IDXGIFactory2_CreateSwapChainForCoreWindow(data->dxgiFactory,
@@ -929,16 +936,28 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
             goto done;
         }
 
-        result = IDXGIFactory2_CreateSwapChainForHwnd(data->dxgiFactory,
-                                                      (IUnknown *)data->d3dDevice,
-                                                      hwnd,
-                                                      &swapChainDesc,
-                                                      NULL,
-                                                      NULL, // Allow on all displays.
-                                                      &data->swapChain);
-        if (FAILED(result)) {
-            WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForHwnd"), result);
-            goto done;
+        if (transparent) {
+            result = IDXGIFactory2_CreateSwapChainForComposition(data->dxgiFactory,
+                                                                 (IUnknown *)data->d3dDevice,
+                                                                 &swapChainDesc,
+                                                                 NULL,
+                                                                 &data->swapChain);
+            if (FAILED(result)) {
+                WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForComposition"), result);
+                goto done;
+            }
+        } else {
+            result = IDXGIFactory2_CreateSwapChainForHwnd(data->dxgiFactory,
+                                                          (IUnknown *)data->d3dDevice,
+                                                          hwnd,
+                                                          &swapChainDesc,
+                                                          NULL,
+                                                          NULL, // Allow on all displays.
+                                                          &data->swapChain);
+            if (FAILED(result)) {
+                WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGIFactory2::CreateSwapChainForHwnd"), result);
+                goto done;
+            }
         }
 
         IDXGIFactory_MakeWindowAssociation(data->dxgiFactory, hwnd, DXGI_MWA_NO_WINDOW_CHANGES);

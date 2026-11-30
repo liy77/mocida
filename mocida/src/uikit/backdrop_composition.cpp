@@ -15,11 +15,18 @@
 #ifdef _WIN32
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <dispatcherqueue.h>
 #include <dcomp.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <stdio.h>
+#pragma comment(lib, "dwmapi.lib")
+
+// ID3D12Device, without pulling in d3d12.h. GetDevice + D3D11On12 only need the IID.
+static const GUID kIID_ID3D12Device = {
+    0x189819f1, 0x1db6, 0x4b57, { 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7 }
+};
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Numerics.h>
@@ -43,6 +50,11 @@ struct UICompBackdrop {
     wuc::SpriteVisual               backdrop{ nullptr };
     wuc::SpriteVisual               tint{ nullptr };
     wuc::SpriteVisual               content{ nullptr };
+    // Must stay alive for the compositor↔D3D device share; releasing it
+    // right after CreateGraphicsDevice makes CreateCompositionSurfaceForSwapChain
+    // return DXGI_ERROR_UNSUPPORTED on some stacks.
+    ABI::Windows::UI::Composition::ICompositionGraphicsDevice* graphicsDevice = nullptr;
+    ID3D11Device*                   d3dDevice = nullptr;
     // DComp fallback path (B) — raw COM.
     IDCompositionDevice* dcompDevice = nullptr;
     IDCompositionTarget* dcompTarget = nullptr;
@@ -81,15 +93,33 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
 
     auto interop = bd->compositor.as<
         ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
+    // isTopmost=false: true covered the HWND and left a black frame when the
+    // swap-chain content visual failed to composite over HostBackdrop.
     winrt::check_hresult(interop->CreateDesktopWindowTarget(hwnd, false,
         reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(
             winrt::put_abi(bd->target))));
 
     bd->root = bd->compositor.CreateContainerVisual();
-    bd->root.Size({ 16.0f, 16.0f });
+    // Fill the DesktopWindowTarget; Size alone at 16x16 left HostBackdrop as a
+    // postage stamp and the rest of the window read as black.
+    bd->root.RelativeSizeAdjustment({ 1.0f, 1.0f });
 
     bd->backdrop = bd->compositor.CreateSpriteVisual();
     bd->backdrop.RelativeSizeAdjustment({ 1.0f, 1.0f });
+    // Tell DWM this HWND will host a HostBackdropBrush (Win10 1809+ /
+    // DWMWA_USE_HOSTBACKDROPBRUSH = 17). Without it, CreateHostBackdropBrush
+    // often samples pure black on NOREDIRECTIONBITMAP composition windows.
+#ifndef DWMWA_USE_HOSTBACKDROPBRUSH
+#define DWMWA_USE_HOSTBACKDROPBRUSH 17
+#endif
+    {
+        BOOL useHost = TRUE;
+        HRESULT dhr = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH,
+                                            &useHost, sizeof(useHost));
+        fprintf(stderr, "[backdrop/comp] DWMWA_USE_HOSTBACKDROPBRUSH hr=0x%08X\n",
+                (unsigned)dhr);
+        fflush(stderr);
+    }
     bd->backdrop.Brush(bd->compositor.CreateHostBackdropBrush());
 
     bd->tint = bd->compositor.CreateSpriteVisual();
@@ -97,18 +127,55 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
     bd->tint.Brush(bd->compositor.CreateColorBrush(make_color(tintRGB, tintOpacity)));
 
     auto compInterop = bd->compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
-    // Associate SDL's D3D device with the compositor so it can share the swap
-    // chain (cross-device sharing is what fails with DXGI_ERROR_UNSUPPORTED).
+    // The compositor has to know the device that owns the swap chain. D3D11 is
+    // handed over directly. D3D12 is wrapped with D3D11On12 first — CreateGraphicsDevice
+    // only accepts a D3D11/D2D device, and an HWND swap chain fails this call
+    // with DXGI_ERROR_UNSUPPORTED.
     {
         IDXGISwapChain1* sc = (IDXGISwapChain1*)swapchain;
-        ID3D11Device* d3d = nullptr;
-        if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d)) && d3d) {
-            ABI::Windows::UI::Composition::ICompositionGraphicsDevice* gdev = nullptr;
-            HRESULT ghr = compInterop->CreateGraphicsDevice((IUnknown*)d3d, &gdev);
-            if (gdev) gdev->Release();
-            d3d->Release();
-            fprintf(stderr, "[backdrop/comp] CreateGraphicsDevice hr=0x%08X\n", (unsigned)ghr);
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        sc->GetDesc1(&desc);
+        fprintf(stderr,
+                "[backdrop/comp] sc desc %ux%u fmt=%u alpha=%u effect=%u flags=0x%X\n",
+                desc.Width, desc.Height, (unsigned)desc.Format, (unsigned)desc.AlphaMode,
+                (unsigned)desc.SwapEffect, (unsigned)desc.Flags);
+        fflush(stderr);
+
+        ID3D11Device* d3d11 = nullptr;
+        IUnknown* d3d12 = nullptr;
+        if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d11)) && d3d11) {
+            bd->d3dDevice = d3d11; // keep alive; ownership transferred to bd
+            // Composition runs on a different thread — force multithread.
+            ID3D11Multithread* mt = nullptr;
+            if (SUCCEEDED(d3d11->QueryInterface(__uuidof(ID3D11Multithread), (void**)&mt)) && mt) {
+                mt->SetMultithreadProtected(TRUE);
+                mt->Release();
+            }
+        } else if (SUCCEEDED(sc->GetDevice(kIID_ID3D12Device, (void**)&d3d12)) && d3d12) {
+            HMODULE dll = LoadLibraryW(L"d3d11.dll");
+            typedef HRESULT(WINAPI* PFN_ON12)(IUnknown*, UINT, const D3D_FEATURE_LEVEL*, UINT,
+                                              IUnknown* const*, UINT, UINT, ID3D11Device**,
+                                              ID3D11DeviceContext**, D3D_FEATURE_LEVEL*);
+            PFN_ON12 on12 = dll ? (PFN_ON12)GetProcAddress(dll, "D3D11On12CreateDevice") : nullptr;
+            ID3D11Device* wrapped = nullptr;
+            HRESULT ohr = on12 ? on12(d3d12, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                       nullptr, 0, nullptr, 0, 0, &wrapped, nullptr, nullptr)
+                               : E_FAIL;
+            fprintf(stderr, "[backdrop/comp] D3D11On12CreateDevice hr=0x%08X\n", (unsigned)ohr);
             fflush(stderr);
+            d3d12->Release();
+            if (SUCCEEDED(ohr) && wrapped) bd->d3dDevice = wrapped;
+        }
+        if (bd->d3dDevice) {
+            HRESULT ghr = compInterop->CreateGraphicsDevice(
+                bd->d3dDevice, &bd->graphicsDevice);
+            fprintf(stderr, "[backdrop/comp] CreateGraphicsDevice hr=0x%08X kept=%p\n",
+                    (unsigned)ghr, (void*)bd->graphicsDevice);
+            fflush(stderr);
+            if (FAILED(ghr) && bd->graphicsDevice) {
+                bd->graphicsDevice->Release();
+                bd->graphicsDevice = nullptr;
+            }
         }
     }
     wuc::ICompositionSurface surface{ nullptr };
@@ -130,15 +197,24 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
 // Returns false on failure.
 static bool attach_dcomp(UICompBackdrop* bd, HWND hwnd, void* swapchain) {
     IDXGISwapChain1* sc = (IDXGISwapChain1*)swapchain;
+    HRESULT hr = E_FAIL;
     ID3D11Device* d3d = nullptr;
-    if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d)) || !d3d) return false;
-    IDXGIDevice* dxgi = nullptr;
-    HRESULT hr = d3d->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
-    d3d->Release();
-    if (FAILED(hr) || !dxgi) return false;
-
-    hr = DCompositionCreateDevice(dxgi, __uuidof(IDCompositionDevice), (void**)&bd->dcompDevice);
-    dxgi->Release();
+    if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d)) && d3d) {
+        IDXGIDevice* dxgi = nullptr;
+        hr = d3d->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
+        d3d->Release();
+        if (FAILED(hr) || !dxgi) return false;
+        hr = DCompositionCreateDevice(dxgi, __uuidof(IDCompositionDevice), (void**)&bd->dcompDevice);
+        dxgi->Release();
+    } else {
+        // D3D12 composition swap chain: DCompositionCreateDevice3(nullptr) can
+        // host an existing swap chain without owning the D3D12 device.
+        HMODULE lib = LoadLibraryW(L"dcomp.dll");
+        typedef HRESULT(WINAPI* PFN_CD3)(IUnknown*, REFIID, void**);
+        PFN_CD3 fn = lib ? (PFN_CD3)GetProcAddress(lib, "DCompositionCreateDevice3") : nullptr;
+        if (!fn) return false;
+        hr = fn(nullptr, __uuidof(IDCompositionDevice), (void**)&bd->dcompDevice);
+    }
     if (FAILED(hr) || !bd->dcompDevice) return false;
 
     hr = bd->dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &bd->dcompTarget);
@@ -163,26 +239,42 @@ static bool attach_dcomp(UICompBackdrop* bd, HWND hwnd, void* swapchain) {
 
 extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain,
                                                       unsigned int tintRGB,
-                                                      float tintOpacity) {
+                                                      float tintOpacity,
+                                                      int wantBlur) {
     if (!hwnd || !swapchain) return nullptr;
     try { winrt::init_apartment(winrt::apartment_type::single_threaded); }
     catch (winrt::hresult_error const&) {}
 
     auto bd = new UICompBackdrop();
 
-    // (A) Try the real acrylic (WUC host-backdrop).
-    try {
-        attach_wuc(bd, hwnd, swapchain, tintRGB, tintOpacity);
-        bd->usedWuc = true;
-        fprintf(stderr, "[backdrop/comp] WUC host-backdrop acrylic attached\n"); fflush(stderr);
-        return bd;
-    } catch (winrt::hresult_error const& e) {
-        fprintf(stderr, "[backdrop/comp] WUC path failed hr=0x%08X (%ls) — falling back to DComp\n",
-                (unsigned)e.code(), e.message().c_str());
-        fflush(stderr);
-    } catch (...) {
-        fprintf(stderr, "[backdrop/comp] WUC path failed (unknown) — falling back to DComp\n");
-        fflush(stderr);
+    // (A) Real acrylic. Skipped when the caller only needs the swap chain on
+    // screen (glass turned off, window still transparent).
+    if (wantBlur) {
+        try {
+            attach_wuc(bd, hwnd, swapchain, tintRGB, tintOpacity);
+            bd->usedWuc = true;
+            fprintf(stderr, "[backdrop/comp] WUC host-backdrop acrylic attached\n"); fflush(stderr);
+            return bd;
+        } catch (winrt::hresult_error const& e) {
+            fprintf(stderr, "[backdrop/comp] WUC path failed hr=0x%08X (%ls) — falling back to DComp\n",
+                    (unsigned)e.code(), e.message().c_str());
+            fflush(stderr);
+        } catch (...) {
+            fprintf(stderr, "[backdrop/comp] WUC path failed (unknown) — falling back to DComp\n");
+            fflush(stderr);
+        }
+        // DesktopWindowTarget and DComp CreateTargetForHwnd cannot share an HWND.
+        // Tear down any partial WUC state before the DComp fallback owns the window.
+        try { if (bd->target) bd->target.Root(nullptr); } catch (...) {}
+        bd->target = nullptr;
+        bd->root = nullptr;
+        bd->backdrop = nullptr;
+        bd->tint = nullptr;
+        bd->content = nullptr;
+        bd->compositor = nullptr;
+        bd->dqc = nullptr;
+        if (bd->graphicsDevice) { bd->graphicsDevice->Release(); bd->graphicsDevice = nullptr; }
+        if (bd->d3dDevice) { bd->d3dDevice->Release(); bd->d3dDevice = nullptr; }
     }
 
     // (B) Fallback: at least show content (transparent holes, no blur).
@@ -201,7 +293,12 @@ extern "C" void UIBackdropComposition_Resize(void* handle, int w, int h) {
     if (!handle) return;
     auto bd = static_cast<UICompBackdrop*>(handle);
     try {
-        if (bd->root) bd->root.Size({ (float)(w > 0 ? w : 1), (float)(h > 0 ? h : 1) });
+        // Keep an explicit pixel size too — some builds ignore RelativeSizeAdjustment
+        // on DesktopWindowTarget roots until Size is non-zero.
+        if (bd->root) {
+            bd->root.RelativeSizeAdjustment({ 1.0f, 1.0f });
+            bd->root.Size({ (float)(w > 0 ? w : 1), (float)(h > 0 ? h : 1) });
+        }
     } catch (...) {}
 }
 
@@ -209,6 +306,8 @@ extern "C" void UIBackdropComposition_Destroy(void* handle) {
     if (!handle) return;
     auto bd = static_cast<UICompBackdrop*>(handle);
     try { if (bd->target) bd->target.Root(nullptr); } catch (...) {}
+    if (bd->graphicsDevice) { bd->graphicsDevice->Release(); bd->graphicsDevice = nullptr; }
+    if (bd->d3dDevice) { bd->d3dDevice->Release(); bd->d3dDevice = nullptr; }
     if (bd->dcompVisual) { bd->dcompVisual->Release(); bd->dcompVisual = nullptr; }
     if (bd->dcompTarget) { bd->dcompTarget->Release(); bd->dcompTarget = nullptr; }
     if (bd->dcompDevice) { bd->dcompDevice->Release(); bd->dcompDevice = nullptr; }

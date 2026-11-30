@@ -1215,26 +1215,29 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     //            order on Linux already favours Vulkan, but on WSLg
     //            it's worth being explicit since the wsl pulled-in
     //            opengl loader sometimes races ahead.
-    //   Windows: leave SDL's default (direct3d11 → direct3d12 →
-    //            opengl → vulkan). D3D11 has the lowest CPU-side
-    //            overhead per draw on Windows and is what every
-    //            existing measurement assumes.
+    //   Windows: Direct3D 12 by default (ray tracing / DXR). When the
+    //            window is transparent (acrylic / glass sidebars), force
+    //            Direct3D 11 instead — WUC CreateCompositionSurfaceForSwapChain
+    //            only shares a D3D11 composition swap chain; D3D12 falls back
+    //            to DComp-without-blur and the punched sidebars go black.
     //   macOS:   Metal is the only sensible choice; SDL picks it
     //            first anyway.
     //
     // Honour an existing hint (set by UIApp_SetRenderDriver or the
     // SDL_RENDER_DRIVER env var) — SDL_SetHintWithPriority at
     // SDL_HINT_DEFAULT means "set only if not already set by the
-    // user or env".
+    // user or env". Windows uses OVERRIDE so the acrylic/D3D12 choice wins.
 #if defined(__linux__)
     SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "vulkan,opengl,software",
                             SDL_HINT_DEFAULT);
 #elif defined(_WIN32)
-    // Explicit software tail so a machine with a broken GPU driver still
-    // opens a window (D3D/GL fail → CPU blit) instead of aborting create.
-    SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER,
-                            "direct3d11,direct3d12,opengl,software",
-                            SDL_HINT_DEFAULT);
+    if (g_wantTransparent) {
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d11",
+                                SDL_HINT_OVERRIDE);
+    } else {
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "direct3d12",
+                                SDL_HINT_OVERRIDE);
+    }
 #endif
 
 #if defined(__APPLE__) && !defined(MOCIDA_IOS) && !defined(MOCIDA_WEB)
@@ -1280,13 +1283,14 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     // Prefer the hint chain (NULL). If that fails — broken GPU, WebGL
     // blocked, driver missing — walk an explicit list so weak / no-GPU
     // machines still get a window instead of a black abort.
+    // Windows opaque: D3D12 (DXR). Windows transparent/acrylic: D3D11.
     SDL_Renderer* sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
     if (!sdlRenderer) {
-        static const char* const kFallback[] = {
+        static const char* const kFallbackOpaque[] = {
 #if defined(MOCIDA_WEB)
             "opengles2", "software",
 #elif defined(_WIN32)
-            "direct3d11", "direct3d12", "opengl", "software",
+            "direct3d12",
 #elif defined(__APPLE__)
             "metal", "opengl", "software",
 #else
@@ -1294,6 +1298,15 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
 #endif
             NULL
         };
+#if defined(_WIN32)
+        static const char* const kFallbackGlass[] = {
+            "direct3d11", "direct3d12", NULL
+        };
+        const char* const* kFallback = g_wantTransparent ? kFallbackGlass
+                                                         : kFallbackOpaque;
+#else
+        const char* const* kFallback = kFallbackOpaque;
+#endif
         for (int i = 0; kFallback[i] && !sdlRenderer; i++) {
             SDL_ClearError();
             sdlRenderer = SDL_CreateRenderer(sdlWindow, kFallback[i]);
@@ -1305,6 +1318,12 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     }
     if (!sdlRenderer) {
         UI_ERROR(UI_CAT_RENDER, "SDL_CreateRenderer error: %s", SDL_GetError());
+#if defined(_WIN32)
+        UI_ERROR(UI_CAT_RENDER,
+                 g_wantTransparent
+                     ? "Direct3D 11 is required for translucent (acrylic) windows."
+                     : "Direct3D 12 is required (ray tracing).");
+#endif
         SDL_DestroyWindow(sdlWindow);
         free(window->events);
         free(window->__ui_props.props);
@@ -1318,6 +1337,26 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     {
         const char* drvName = SDL_GetRendererName(sdlRenderer);
         UI_INFO(UI_CAT_RENDER, "SDL renderer: %s", drvName ? drvName : "(unknown)");
+#if defined(_WIN32)
+        // Opaque: D3D12 only (DXR). Transparent/acrylic: D3D11 (WUC host-
+        // backdrop). Accept either matching the g_wantTransparent choice.
+        const int ok = g_wantTransparent
+            ? (drvName && SDL_strcasecmp(drvName, "direct3d11") == 0)
+            : (drvName && SDL_strcasecmp(drvName, "direct3d12") == 0);
+        if (!ok) {
+            UI_ERROR(UI_CAT_RENDER,
+                     "refusing to run with renderer '%s' — Windows %s requires %s",
+                     drvName ? drvName : "(unknown)",
+                     g_wantTransparent ? "acrylic/transparent windows" : "opaque windows",
+                     g_wantTransparent ? "Direct3D 11" : "Direct3D 12");
+            SDL_DestroyRenderer(sdlRenderer);
+            SDL_DestroyWindow(sdlWindow);
+            free(window->events);
+            free(window->__ui_props.props);
+            free(window);
+            return NULL;
+        }
+#endif
     }
 
     window->title = _strdup(title);
@@ -1372,8 +1411,17 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
         // Disable: hand a NONE to the platform layer (it restores the opaque
         // window) and forget the native flag so we clear opaque again. Restore
         // the clear's opacity (it was zeroed when a native backdrop turned on).
+        // A transparent D3D12 window presents through a composition swap chain,
+        // so the companion stays attached or the window goes blank — just
+        // without the acrylic brush.
         if (window->sdlWindow) {
             UIBackdrop_Apply(window->sdlWindow, UI_BACKDROP_NONE, tint, tintOpacity);
+            if (UIWindow_WantsTransparent()) {
+                UIBackdropCompanion_Disable();
+                UIBackdropCompanion_Enable(window->sdlWindow, UI_BACKDROP_NONE, tint, 0.0f);
+            } else {
+                UIBackdropCompanion_Disable();
+            }
         }
         window->backdropNative = 0;
         window->backgroundColor.a = 1.0f;
@@ -1383,6 +1431,17 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
     int native = 0;
     if (window->sdlWindow) {
         native = UIBackdrop_Apply(window->sdlWindow, material, tint, tintOpacity);
+        // Acrylic on a transparent window is the composition companion (WUC
+        // host-backdrop, DComp if that share fails). DWM system backdrop alone
+        // cannot paint through a NOREDIRECTIONBITMAP window.
+        if (UIWindow_WantsTransparent() &&
+            (material == UI_BACKDROP_ACRYLIC || material == UI_BACKDROP_ACRYLIC_LEGACY ||
+             material == UI_BACKDROP_MICA || material == UI_BACKDROP_MICA_ALT)) {
+            UIBackdropCompanion_Disable();
+            if (UIBackdropCompanion_Enable(window->sdlWindow, material, tint, tintOpacity)) {
+                native = 1;
+            }
+        }
     }
     window->backdropNative = native;
 
