@@ -7,8 +7,9 @@
 #include <stddef.h>
 
 #ifdef _WIN32
-#define SYSTEM_FONTS_PATH "C:\\Windows\\Fonts\\"
-#define DEFAULT_FONT_PATH "C:\\Windows\\Fonts\\Arial.ttf"
+    #define SYSTEM_FONTS_PATH "C:\\Windows\\Fonts\\"
+    // Segoe UI ≈ SF Pro metrics on Windows (Arial looked dated next to Apple chrome).
+    #define DEFAULT_FONT_PATH "C:\\Windows\\Fonts\\segoeui.ttf"
 
 #elif defined(__APPLE__)
 // Modern macOS keeps almost nothing in /Library/Fonts: system faces live
