@@ -102,7 +102,10 @@ pub mod window;
 pub use alignment::{Align, Alignment, HorizontalAlign, VerticalAlign};
 pub use anim::{clear_all as anim_clear_all, Ease, Timeline};
 pub use gpu::Gpu;
-pub use scene3d::{BillboardMode, GfxMode, Scene3D};
+pub use scene3d::{
+    capsule_blocked, fps_set_input, fps_set_surface, resolve_capsule_xz, BillboardMode, GfxMode,
+    Scene3D,
+};
 pub use shader::{ShaderLang, ShaderLibrary};
 pub use app::{AAMode, App, Orientation, RenderDriver, RenderQuality};
 pub use arena::Arena;

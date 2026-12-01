@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Rect · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-rect.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-rect.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-rect.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-rect.html" hreflang="en">English</a><a href="../pt/api-rect.html" hreflang="pt">Português</a><a href="../ja/api-rect.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html" aria-current="page">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">モジュール</div>
+    <h1>Rect</h1>
+    <p>Rounded rects, dashed borders, multi/inset shadows, gradients.</p>
+    <p><code>src/headers/uikit/rect.h</code>
+    · 21 シンボル</p>
+    
+<input class="search" type="search" placeholder="シンボルを絞り込み…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uirectangle uirectangle structure representing a rectangle widget.
+it contains properties for margins, border radius,
+border width, color, and border color. __widget_type widget type tag (== ui_widget_rectangle). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). radius corner radius. equals min(w,h)/2 to render a circle. radiustl  radiustr  radiusbr  radiusbl  borderwidth border thickness (pixels). 0 = no border. bordertop  borderright  borderbottom  borderleft  borderstyle 0=solid, 1=dashed, 2=dotted. color fill color. bordercolor border color. hasshadow when 0 the renderer skips the shadow pass entirely. set via uirectangle_setshadow. shadow shadow parameters (offset, blur, spread, color). hasshadow2  shadow2  hasgradient 2-stop linear gradient fill (instead of the flat `color`) — set via
+ uirectangle_setgradient / setgradientmode. drawn as a colored quad
+ (per-corner colors) so it honours alpha. gradcolor1 start (top, or left when horizontal). gradcolor2 end (bottom, or right when horizontal). gradhorizontal 1 = left→right, 0 = top→bottom (legacy). gradmode 0 = vertical, 1 = horizontal, 2 = diagonal tl→br, 3 = diagonal tr→bl. children optional inner content. a rectangle is the most basic container:
+any widget added via uirectangle_addchild is rendered *inside* the
+rect&#x27;s bounds, laid out top-to-bottom from the inner padding box
+with `gap` between consecutive children (mouse events recurse into
+them as well). null when the rectangle is a plain leaf (the common
+case), so leaf rectangles stay zero-overhead. the rectangle owns
+this collection and frees it (and the children) on destroy.
+
+typed `void*` (a `uichildren*`) to avoid a circular include with
+children.h, which already includes rect.h — same convention as
+`uiscroll.background`. cast to `uichildren*` at the use sites. paddingleft inner left padding for children (pixels). paddingtop inner top padding for children (pixels). paddingright inner right padding for children (pixels). paddingbottom inner bottom padding for children (pixels). gap vertical gap between consecutive children (pixels)."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIRectangle</span>;</div></div><p class="doc">UIRectangle structure representing a rectangle widget. It contains properties for margins, border radius, border width, color, and border color.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_RECTANGLE).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius. Equals min(w,h)/2 to render a circle.</td></tr><tr><td class="member-name"><code>radiusTL</code></td><td class="member-type"><code>float radiusTL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>radiusTR</code></td><td class="member-type"><code>float radiusTR</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>radiusBR</code></td><td class="member-type"><code>float radiusBR</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>radiusBL</code></td><td class="member-type"><code>float radiusBL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels). 0 = no border.</td></tr><tr><td class="member-name"><code>borderTop</code></td><td class="member-type"><code>float borderTop</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>borderRight</code></td><td class="member-type"><code>float borderRight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>borderBottom</code></td><td class="member-type"><code>float borderBottom</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>borderLeft</code></td><td class="member-type"><code>float borderLeft</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>borderStyle</code></td><td class="member-type"><code>int borderStyle</code></td><td class="member-doc-cell">0=solid, 1=dashed, 2=dotted.</td></tr><tr><td class="member-name"><code>color</code></td><td class="member-type"><code>UIColor color</code></td><td class="member-doc-cell">Fill color.</td></tr><tr><td class="member-name"><code>borderColor</code></td><td class="member-type"><code>UIColor borderColor</code></td><td class="member-doc-cell">Border color.</td></tr><tr><td class="member-name"><code>hasShadow</code></td><td class="member-type"><code>int hasShadow</code></td><td class="member-doc-cell">When 0 the renderer skips the shadow pass entirely. Set via UIRectangle_SetShadow.</td></tr><tr><td class="member-name"><code>shadow</code></td><td class="member-type"><code>UIShadow shadow</code></td><td class="member-doc-cell">Shadow parameters (offset, blur, spread, color).</td></tr><tr><td class="member-name"><code>hasShadow2</code></td><td class="member-type"><code>int hasShadow2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>shadow2</code></td><td class="member-type"><code>UIShadow shadow2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hasGradient</code></td><td class="member-type"><code>int hasGradient</code></td><td class="member-doc-cell">2-stop linear gradient fill (instead of the flat <code>color</code>) — set via
+ UIRectangle_SetGradient / SetGradientMode. Drawn as a colored quad
+ (per-corner colors) so it honours alpha.</td></tr><tr><td class="member-name"><code>gradColor1</code></td><td class="member-type"><code>UIColor gradColor1</code></td><td class="member-doc-cell">Start (top, or left when horizontal).</td></tr><tr><td class="member-name"><code>gradColor2</code></td><td class="member-type"><code>UIColor gradColor2</code></td><td class="member-doc-cell">End (bottom, or right when horizontal).</td></tr><tr><td class="member-name"><code>gradHorizontal</code></td><td class="member-type"><code>int gradHorizontal</code></td><td class="member-doc-cell">1 = left→right, 0 = top→bottom (legacy).</td></tr><tr><td class="member-name"><code>gradMode</code></td><td class="member-type"><code>int gradMode</code></td><td class="member-doc-cell">0 = vertical, 1 = horizontal, 2 = diagonal TL→BR, 3 = diagonal TR→BL.</td></tr><tr><td class="member-name"><code>children</code></td><td class="member-type"><code>void* children</code></td><td class="member-doc-cell">Optional inner content. A rectangle is the most basic container:
+any widget added via UIRectangle_AddChild is rendered <em>inside</em> the
+rect&#x27;s bounds, laid out top-to-bottom from the inner padding box
+with <code>gap</code> between consecutive children (mouse events recurse into
+them as well). NULL when the rectangle is a plain leaf (the common
+case), so leaf rectangles stay zero-overhead. The rectangle OWNS
+this collection and frees it (and the children) on Destroy.
+
+Typed <code>void<em></code> (a <code>UIChildren</em></code>) to avoid a circular include with
+children.h, which already includes rect.h — same convention as
+<code>UIScroll.background</code>. Cast to <code>UIChildren*</code> at the use sites.</td></tr><tr><td class="member-name"><code>paddingLeft</code></td><td class="member-type"><code>float paddingLeft</code></td><td class="member-doc-cell">Inner left padding for children (pixels).</td></tr><tr><td class="member-name"><code>paddingTop</code></td><td class="member-type"><code>float paddingTop</code></td><td class="member-doc-cell">Inner top padding for children (pixels).</td></tr><tr><td class="member-name"><code>paddingRight</code></td><td class="member-type"><code>float paddingRight</code></td><td class="member-doc-cell">Inner right padding for children (pixels).</td></tr><tr><td class="member-name"><code>paddingBottom</code></td><td class="member-type"><code>float paddingBottom</code></td><td class="member-doc-cell">Inner bottom padding for children (pixels).</td></tr><tr><td class="member-name"><code>gap</code></td><td class="member-type"><code>float gap</code></td><td class="member-doc-cell">Vertical gap between consecutive children (pixels).</td></tr></tbody></table></div></div><div class="api-item" data-name="uirectangle_addchild adds a child widget to the rectangle, turning it into a container.
+the children list is created lazily on the first call. children are
+laid out top-to-bottom inside the rect&#x27;s inner padding box, separated
+by `gap`. the rectangle takes ownership of `child` and frees it on
+destroy.
+
+@param rect  pointer to the uirectangle.
+@param child child widget (ownership transferred).
+@return the same uirectangle pointer (for chaining), or null on error."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_AddChild</span>(UIRectangle* rect, UIWidget* child);</div></div><p class="doc">Adds a child widget to the rectangle, turning it into a container. The children list is created lazily on the first call. Children are laid out top-to-bottom inside the rect&#x27;s inner padding box, separated by <code>gap</code>. The rectangle takes ownership of <code>child</code> and frees it on Destroy.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle.</li><li><code>child</code> — Child widget (ownership transferred).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>The same UIRectangle pointer (for chaining), or NULL on error.</p></div></div><div class="api-item" data-name="uirectangle_clearshadow clears any previously configured shadow.
+
+@param rect pointer to the uirectangle.
+@return the same uirectangle pointer (for chaining)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_ClearShadow</span>(UIRectangle* rect);</div></div><p class="doc">Clears any previously configured shadow.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>The same UIRectangle pointer (for chaining).</p></div></div><div class="api-item" data-name="uirectangle_clearshadow2 "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_ClearShadow2</span>(UIRectangle* rect);</div></div></div><div class="api-item" data-name="uirectangle_create creates a uirectangle object with the specified width and height.
+@return a pointer to the uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_Create</span>();</div></div><p class="doc">Creates a UIRectangle object with the specified width and height.</p>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>A pointer to the UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_destroy destroys the uirectangle object and frees its memory.
+@param rect pointer to the uirectangle object to be destroyed."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIRectangle_Destroy</span>(UIRectangle* rect);</div></div><p class="doc">Destroys the UIRectangle object and frees its memory.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object to be destroyed.</li></ul></div></div><div class="api-item" data-name="uirectangle_setbordercolor sets the border color of the rectangle.
+@param rect pointer to the uirectangle object.
+@param color border color of the rectangle.
+@return pointer to the updated uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetBorderColor</span>(UIRectangle* rect, UIColor color);</div></div><p class="doc">Sets the border color of the rectangle.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object.</li><li><code>color</code> — Border color of the rectangle.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the updated UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_setborderstyle "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetBorderStyle</span>(UIRectangle* rect, int style);</div></div></div><div class="api-item" data-name="uirectangle_setborderwidth sets the border width of the rectangle.
+@param rect pointer to the uirectangle object.
+@param width border width.
+@return pointer to the updated uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetBorderWidth</span>(UIRectangle* rect, float width);</div></div><p class="doc">Sets the border width of the rectangle.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object.</li><li><code>width</code> — Border width.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the updated UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_setborderwidths "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetBorderWidths</span>(UIRectangle* rect, float top, float right, float bottom, float left);</div></div></div><div class="api-item" data-name="uirectangle_setcolor sets the color of the rectangle.
+@param rect pointer to the uirectangle object.
+@param color color of the rectangle.
+@return pointer to the updated uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetColor</span>(UIRectangle* rect, UIColor color);</div></div><p class="doc">Sets the color of the rectangle.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object.</li><li><code>color</code> — Color of the rectangle.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the updated UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_setcornerradii "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetCornerRadii</span>(UIRectangle* rect, float tl, float tr, float br, float bl);</div></div></div><div class="api-item" data-name="uirectangle_setgap sets the vertical gap inserted between consecutive children.
+@return the same uirectangle pointer (for chaining)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetGap</span>(UIRectangle* rect, float gap);</div></div><p class="doc">Sets the vertical gap inserted between consecutive children.</p>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>The same UIRectangle pointer (for chaining).</p></div></div><div class="api-item" data-name="uirectangle_setgradient fill with a 2-stop linear gradient (`c1`→`c2`); `horizontal` 1 = left→right,
+ 0 = top→bottom. honours alpha. pass equal colors / call setcolor to clear."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetGradient</span>(UIRectangle* rect, UIColor c1, UIColor c2, int horizontal);</div></div><p class="doc">Fill with a 2-stop linear gradient (<code>c1</code>→<code>c2</code>); <code>horizontal</code> 1 = left→right, 0 = top→bottom. Honours alpha. Pass equal colors / call SetColor to clear.</p></div><div class="api-item" data-name="uirectangle_setgradientmode like setgradient but `mode` selects direction: 0=v, 1=h, 2=diag tl→br, 3=diag tr→bl, 4=radial."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetGradientMode</span>(UIRectangle* rect, UIColor c1, UIColor c2, int mode);</div></div><p class="doc">Like SetGradient but <code>mode</code> selects direction: 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL, 4=radial.</p></div><div class="api-item" data-name="uirectangle_setgradientradial shorthand radial fill (mode 4)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetGradientRadial</span>(UIRectangle* rect, UIColor center, UIColor edge);</div></div><p class="doc">Shorthand radial fill (mode 4).</p></div><div class="api-item" data-name="uirectangle_setmargins sets the margins of the rectangle.
+@param rect pointer to the uirectangle object.
+@param left left margin.
+@param top top margin.
+@param right right margin.
+@param bottom bottom margin.
+@return pointer to the updated uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetMargins</span>(UIRectangle* rect, float left, float top, float right, float bottom);</div></div><p class="doc">Sets the margins of the rectangle.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object.</li><li><code>left</code> — Left margin.</li><li><code>top</code> — Top margin.</li><li><code>right</code> — Right margin.</li><li><code>bottom</code> — Bottom margin.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the updated UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_setpadding sets the inner padding applied to the rectangle&#x27;s children.
+@return the same uirectangle pointer (for chaining)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetPadding</span>(UIRectangle* rect, float left, float top, float right, float bottom);</div></div><p class="doc">Sets the inner padding applied to the rectangle&#x27;s children.</p>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>The same UIRectangle pointer (for chaining).</p></div></div><div class="api-item" data-name="uirectangle_setradius sets the border radius of the rectangle.
+@param rect pointer to the uirectangle object.
+@param radius border radius.
+@return pointer to the updated uirectangle object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetRadius</span>(UIRectangle* rect, float radius);</div></div><p class="doc">Sets the border radius of the rectangle.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle object.</li><li><code>radius</code> — Border radius.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the updated UIRectangle object.</p></div></div><div class="api-item" data-name="uirectangle_setshadow sets a drop shadow on the rectangle.
+use ui_shadow_default as a sensible starting point.
+
+@param rect   pointer to the uirectangle.
+@param shadow shadow configuration (offset, blur, spread, color).
+@return the same uirectangle pointer (for chaining)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetShadow</span>(UIRectangle* rect, UIShadow shadow);</div></div><p class="doc">Sets a drop shadow on the rectangle. Use UI_SHADOW_DEFAULT as a sensible starting point.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>rect</code> — Pointer to the UIRectangle.</li><li><code>shadow</code> — Shadow configuration (offset, blur, spread, color).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>The same UIRectangle pointer (for chaining).</p></div></div><div class="api-item" data-name="uirectangle_setshadow2 "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIRectangle* <span class="fn">UIRectangle_SetShadow2</span>(UIRectangle* rect, UIShadow shadow);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

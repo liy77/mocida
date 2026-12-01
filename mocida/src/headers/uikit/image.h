@@ -229,6 +229,13 @@ void UIImage_WebDecodeFrameBegin(void);
  */
 void UIImage_ClearRemoteCache(void);
 
+/**
+ * Drops the process-wide decoded-texture cache (`g_texCache`). Call from
+ * `UIWindow_TrimCaches` / app teardown so remounts don't pin every remote
+ * texture for the life of the process.
+ */
+void UIImage_ClearTexCache(void);
+
 #endif // !(MOCIDA_IOS && __OBJC__)
 
 #endif

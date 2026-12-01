@@ -42,6 +42,9 @@ typedef struct {
     float paddingRight;        /**< Inner right padding (pixels). */
     float paddingBottom;       /**< Inner bottom padding (pixels). */
 
+    float colWeights[16];      /**< Optional fr weights (sum > 0 → proportional cols). */
+    int   colWeightCount;      /**< Number of active weights (<= columns). */
+
     /**
      * Items shown in the grid. The grid OWNS this collection and frees
      * it (and the items) on Destroy.
@@ -59,6 +62,8 @@ UIGrid* UIGrid_SetColumns (UIGrid* g, int columns);
 UIGrid* UIGrid_SetGap     (UIGrid* g, float gapX, float gapY);
 UIGrid* UIGrid_SetCellSize(UIGrid* g, float w, float h);
 UIGrid* UIGrid_SetPadding (UIGrid* g, float l, float t, float r, float b);
+/** Set column fr weights (`n` values, 0 < n <= 16). Enables proportional widths. */
+UIGrid* UIGrid_SetColumnWeights(UIGrid* g, const float* weights, int n);
 
 /**
  * Adds an item to the end of the grid. Returns 1 on success.

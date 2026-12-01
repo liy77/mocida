@@ -44,9 +44,11 @@ Mocida is the host surface for desktop apps, MUI views, and Mocidad games. The s
 
 ### UI
 
-- Component model on one `UIWidget` envelope: stacks, text, buttons, inputs, dialogs, tabs, scroll/grid, image, video, glass/backdrop, file drop, WebView.
+- Component model on one `UIWidget` envelope: stacks (flex wrap / grow / shrink / stretch), text, buttons, inputs, dialogs, tabs, scroll/grid (`fr` + span), image (`srcset`), video, glass/backdrop, file drop, WebView.
+- Visual polish: multi-stop / radial / conic gradients, separable Gaussian `filterBlur`, `backdropBlur`, sheen/reflection, inset shadows, dashed borders, per-corner radii, scale/translate, hover/focus transitions, sticky/fixed, `%`/`vw`/`vh`/`rem` in MUI.
 - Analytic-coverage anti-aliasing, SDF shadows, MSAA / SSAA / FXAA / TAA.
 - Hardware render drivers when available; software + light profile on weak or headless machines.
+- Docs: [`mui/STYLE.md`](mui/STYLE.md) (MUI props) · [`mocida/docs/VISUAL.md`](mocida/docs/VISUAL.md) (C APIs).
 
 ### Graphics — shaders & 2.5D / 3D
 
@@ -140,7 +142,9 @@ Docs: [`mocida-rs/README.md`](mocida-rs/README.md) · [`mocida-rs/EXAMPLES.md`](
 | Path | Contents |
 | ---- | -------- |
 | [`mocida/`](mocida/README.md) | C toolkit (SDL3, headers under `src/headers/uikit/`) |
+| [`mocida/docs/`](mocida/docs/mainpage.md) | Doxygen main page + [`VISUAL.md`](mocida/docs/VISUAL.md) polish APIs |
 | [`mocida-rs/`](mocida-rs/README.md) | `mocida-sys`, `mocida`, `mui-runtime`, `mui-dev` |
+| [`mui/`](mui/README.md) | Language + [`STYLE.md`](mui/STYLE.md) + examples |
 | `build.py` · `setup.py` | Cross-platform orchestrator and bootstrap |
 | `.github/` | CI |
 
@@ -155,13 +159,15 @@ Docs: [`mocida-rs/README.md`](mocida-rs/README.md) · [`mocida-rs/EXAMPLES.md`](
 - [x] `UIGpu` / `UIShader` / `UIScene3D` foundations + MUI `Scene3D`
 - [x] Tween + timeline animation (`UIAnim` / `UIAnimTimeline`)
 - [x] Rust FFI + builders; MUI reactive views & hot-reload
+- [x] CSS-parity polish: gradients (incl. radial/conic), Gaussian/backdrop blur, flex-wrap, `%`/vw/vh/rem, sticky/fixed, grid `fr`/span, rounded overflow clip, srcset, animateIn
 
 **Next**
 
 - [ ] Full GPU shader compile/upload for custom passes (Metal/DXIL/SPIR-V)
 - [ ] Soft/RT shadow maps and GPU particles on the Scene3D path
-- [ ] MUI reactive diff/reconcile; richer handler interpreter
-- [ ] Scroll input recursion into nested content
+- [ ] MUI richer hot-reload reconcile + handler interpreter
+- [ ] Grid `minmax()` / areas; sticky insets beyond top; multi-track keyframes from MUI
+- [ ] SVG as live vector DOM (today: raster)
 
 ---
 

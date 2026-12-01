@@ -47,6 +47,16 @@ impl Grid {
         self
     }
 
+    /// Column `fr` weights (`columns: "1fr 2fr 1fr"`).
+    pub fn column_weights(self, weights: &[f32]) -> Self {
+        if !weights.is_empty() {
+            unsafe {
+                sys::UIGrid_SetColumnWeights(self.ptr, weights.as_ptr(), weights.len() as i32);
+            }
+        }
+        self
+    }
+
     /// Appends an item. The grid takes ownership of the widget.
     pub fn add(&mut self, item: Widget) -> Result<()> {
         let raw = item.into_raw();

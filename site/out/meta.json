@@ -1,0 +1,6 @@
+{
+  "modules": 62,
+  "symbols": 1173,
+  "langs": ['en', 'pt', 'ja'],
+  "brand": {"blue": "#5271ff", "red": "#ff3131"}
+}

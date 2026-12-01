@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Overlay · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-overlay.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-overlay.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-overlay.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-overlay.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-overlay.html" hreflang="pt">Português</a><a href="../ja/api-overlay.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html" aria-current="page">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Overlay</h1>
+    <p>Overlay layers.</p>
+    <p><code>src/headers/uikit/overlay.h</code>
+    · 8 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uioverlayflag  ui_overlay_none  ui_overlay_bounds colored outlines around every widget ui_overlay_stats fps / phase-time / memory hud ui_overlay_heatmap tints widgets by depth (overdraw proxy) ui_overlay_ids prints widget ids next to their rect ui_overlay_all "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIOverlayFlag</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_OVERLAY_NONE</code></td><td class="member-type"><code>UI_OVERLAY_NONE = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_OVERLAY_BOUNDS</code></td><td class="member-type"><code>UI_OVERLAY_BOUNDS = 1 &lt;&lt; 0</code></td><td class="member-doc-cell">colored outlines around every widget</td></tr><tr><td class="member-name"><code>UI_OVERLAY_STATS</code></td><td class="member-type"><code>UI_OVERLAY_STATS = 1 &lt;&lt; 1</code></td><td class="member-doc-cell">FPS / phase-time / memory HUD</td></tr><tr><td class="member-name"><code>UI_OVERLAY_HEATMAP</code></td><td class="member-type"><code>UI_OVERLAY_HEATMAP = 1 &lt;&lt; 2</code></td><td class="member-doc-cell">tints widgets by depth (overdraw proxy)</td></tr><tr><td class="member-name"><code>UI_OVERLAY_IDS</code></td><td class="member-type"><code>UI_OVERLAY_IDS = 1 &lt;&lt; 3</code></td><td class="member-doc-cell">prints widget IDs next to their rect</td></tr><tr><td class="member-name"><code>UI_OVERLAY_ALL</code></td><td class="member-type"><code>UI_OVERLAY_ALL = 0xFFFFu</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uidebugoverlay_draw "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebugOverlay_Draw</span>(UIWindow* window);</div></div></div><div class="api-item" data-name="uidebugoverlay_getflags "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">unsigned <span class="fn">UIDebugOverlay_GetFlags</span>(void);</div></div></div><div class="api-item" data-name="uidebugoverlay_handlescancode pass an sdl_scancode here from your event loop (uiapp_run already
+does it). returns 1 if the key matched an overlay binding so callers
+can swallow it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDebugOverlay_HandleScancode</span>(int scancode);</div></div><p class="doc">Pass an SDL_Scancode here from your event loop (UIApp_Run already does it). Returns 1 if the key matched an overlay binding so callers can swallow it.</p></div><div class="api-item" data-name="uidebugoverlay_isenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDebugOverlay_IsEnabled</span>(void);</div></div></div><div class="api-item" data-name="uidebugoverlay_setenabled master on/off switch (default off). the overlay only draws and only
+reacts to its hotkeys while enabled — call this from your app to opt
+in. independent of the build type."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebugOverlay_SetEnabled</span>(int enabled);</div></div><p class="doc">Master on/off switch (default OFF). The overlay only draws and only reacts to its hotkeys while enabled — call this from your app to opt in. Independent of the build type.</p></div><div class="api-item" data-name="uidebugoverlay_setflags "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebugOverlay_SetFlags</span>(unsigned flags);</div></div></div><div class="api-item" data-name="uidebugoverlay_toggleflag "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebugOverlay_ToggleFlag</span>(UIOverlayFlag flag);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

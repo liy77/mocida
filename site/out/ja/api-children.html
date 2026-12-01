@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Children · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-children.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-children.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-children.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-children.html" hreflang="en">English</a><a href="../pt/api-children.html" hreflang="pt">Português</a><a href="../ja/api-children.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html" aria-current="page">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">モジュール</div>
+    <h1>Children</h1>
+    <p>Z-ordered widget list / tree helpers.</p>
+    <p><code>src/headers/uikit/children.h</code>
+    · 10 シンボル</p>
+    
+<input class="search" type="search" placeholder="シンボルを絞り込み…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uichildren uichildren structure representing a collection of child widgets.
+it contains properties for capacity, count, and an array of child widgets. capacity allocated slot count of the `children` array. count number of valid entries currently in `children`. children heap array of child widget pointers, length == capacity."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIChildren</span>;</div></div><p class="doc">UIChildren structure representing a collection of child widgets. It contains properties for capacity, count, and an array of child widgets.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>capacity</code></td><td class="member-type"><code>int capacity</code></td><td class="member-doc-cell">Allocated slot count of the <code>children</code> array.</td></tr><tr><td class="member-name"><code>count</code></td><td class="member-type"><code>int count</code></td><td class="member-doc-cell">Number of valid entries currently in <code>children</code>.</td></tr><tr><td class="member-name"><code>children</code></td><td class="member-type"><code>UIWidget** children</code></td><td class="member-doc-cell">Heap array of child widget pointers, length == capacity.</td></tr></tbody></table></div></div><div class="api-item" data-name="uichildren_add adds a child widget to the uichildren object.
+@param children pointer to the uichildren object.
+@param child pointer to the child widget to be added.
+@return 0 on success, -1 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIChildren_Add</span>(UIChildren* children, UIWidget* child);</div></div><p class="doc">Adds a child widget to the UIChildren object.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object.</li><li><code>child</code> — Pointer to the child widget to be added.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>0 on success, -1 on failure.</p></div></div><div class="api-item" data-name="uichildren_clear clears all child widgets from the uichildren object.
+@param children pointer to the uichildren object to be cleared.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIChildren_Clear</span>(UIChildren* children);</div></div><p class="doc">Clears all child widgets from the UIChildren object.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object to be cleared.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>None.</p></div></div><div class="api-item" data-name="uichildren_create creates a uichildren object with the specified capacity.
+@param capacity maximum number of child widgets.
+@return a pointer to the created uichildren object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIChildren* <span class="fn">UIChildren_Create</span>(int capacity);</div></div><p class="doc">Creates a UIChildren object with the specified capacity.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>capacity</code> — Maximum number of child widgets.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>A pointer to the created UIChildren object.</p></div></div><div class="api-item" data-name="uichildren_destroy destroys the uichildren object and frees its resources.
+@param children pointer to the uichildren object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIChildren_Destroy</span>(UIChildren* children);</div></div><p class="doc">Destroys the UIChildren object and frees its resources.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>None.</p></div></div><div class="api-item" data-name="uichildren_getbyid gets a child widget by its id from the uichildren object.
+@param children pointer to the uichildren object.
+@param id id of the child widget to be retrieved.
+@return pointer to the child widget, or null if not found."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIChildren_GetById</span>(UIChildren* children, const char* id);</div></div><p class="doc">Gets a child widget by its ID from the UIChildren object.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object.</li><li><code>id</code> — ID of the child widget to be retrieved.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the child widget, or NULL if not found.</p></div></div><div class="api-item" data-name="uichildren_relayout re-runs uialignment_align on every child widget that has an
+alignment target. call this after the parent&#x27;s size changes
+(e.g. on window resize) so anchored widgets reposition.
+@param children pointer to the uichildren object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIChildren_Relayout</span>(UIChildren* children);</div></div><p class="doc">Re-runs UIAlignment_Align on every child widget that has an alignment target. Call this after the parent&#x27;s size changes (e.g. on window resize) so anchored widgets reposition.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object.</li></ul></div></div><div class="api-item" data-name="uichildren_remove removes a child widget from the uichildren object.
+@param children pointer to the uichildren object.
+@param child pointer to the child widget to be removed.
+@return 0 on success, -1 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIChildren_Remove</span>(UIChildren* children, UIWidget* child);</div></div><p class="doc">Removes a child widget from the UIChildren object.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object.</li><li><code>child</code> — Pointer to the child widget to be removed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>0 on success, -1 on failure.</p></div></div><div class="api-item" data-name="uichildren_sortbyz sorts the child widgets in the uichildren object by their z-index.
+@param children pointer to the uichildren object to be sorted.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIChildren_SortByZ</span>(UIChildren* children);</div></div><p class="doc">Sorts the child widgets in the UIChildren object by their z-index.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>children</code> — Pointer to the UIChildren object to be sorted.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>None.</p></div></div><div class="api-item" data-name="uiwidget_dispatchkeydown dispatches a key-down to every widget in the tree that registered an
+`onkeydown` callback (see uiwidget_setonkeydown), recursing into layout
+containers (stack/grid/rectangle). called by the app&#x27;s sdl key handler.
+`key` is the sdl key name (&quot;a&quot;, &quot;return&quot;, &quot;escape&quot;, …)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_DispatchKeyDown</span>(UIChildren* children, const char* key, int mods);</div></div><p class="doc">Dispatches a key-down to every widget in the tree that registered an <code>onKeyDown</code> callback (see UIWidget_SetOnKeyDown), recursing into layout containers (Stack/Grid/Rectangle). Called by the app&#x27;s SDL key handler. <code>key</code> is the SDL key name (&quot;A&quot;, &quot;Return&quot;, &quot;Escape&quot;, …).</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

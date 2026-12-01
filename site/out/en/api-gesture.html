@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Gesture · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-gesture.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-gesture.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-gesture.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-gesture.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-gesture.html" hreflang="pt">Português</a><a href="../ja/api-gesture.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html" aria-current="page">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Gesture</h1>
+    <p>Gesture recognizers.</p>
+    <p><code>src/headers/uikit/gesture.h</code>
+    · 28 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uigesturearea invisible swiftui-style gesture surface. exclusive recognizers by default:
+  tap → fires on release if the pointer barely moved and long-press didn&#x27;t win
+  longpress → fires once after `longpressms` while still pressed (and not dragged)
+  drag → starts after `dragmindistance`, then streams changed / ended
+  swipe → on release, if distance/velocity crossed thresholds and drag wasn&#x27;t
+          claimed as a continuous drag destination
+
+nest content as children of the wrapping widget (mui builds a rectangle + area). __widget_type  enabled  hovered  pressed  dragging  longpressed 1 after onlongpress has fired for this press. cancelled exclusive cancel (drag won over tap/longpress). cursor  longpressms default 500. dragmindistance default 8 px before drag starts. tapmaxdistance default 10 px — beyond this, tap is cancelled. swipemindistance default 48 px. swipeminvelocity default 0.35 px/ms (optional boost). exclusive default 1 — drag cancels tap/longpress. lastx  lasty  pressx  pressy  pressms  lastsamplems  velx  vely  lasttapms  lasttapx  lasttapy  tapstreak  ontap  ondoubletap  onlongpress  onlongpressprogress optional; fires while holding. ondragstart  ondragchanged  ondragended  onswipe  onhoverenter  onhoverexit  ontapud  ondoubletapud  onlongpressud  onlongpressprogressud  ondragstartud  ondragchangedud  ondragendedud  onswipeud  onhoverenterud  onhoverexitud  nestedfirst "><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIGestureArea</span> { … };</div></div><p class="doc">Invisible SwiftUI-style gesture surface. Exclusive recognizers by default: tap → fires on release if the pointer barely moved and long-press didn&#x27;t win longPress → fires once after <code>longPressMs</code> while still pressed (and not dragged) drag → starts after <code>dragMinDistance</code>, then streams changed / ended swipe → on release, if distance/velocity crossed thresholds and drag wasn&#x27;t claimed as a continuous drag destination</p>
+<p class="doc">Nest content as children of the wrapping widget (MUI builds a Rectangle + area).</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>enabled</code></td><td class="member-type"><code>int enabled</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hovered</code></td><td class="member-type"><code>int hovered</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>pressed</code></td><td class="member-type"><code>int pressed</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>dragging</code></td><td class="member-type"><code>int dragging</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>longPressed</code></td><td class="member-type"><code>int longPressed</code></td><td class="member-doc-cell">1 after onLongPress has fired for this press.</td></tr><tr><td class="member-name"><code>cancelled</code></td><td class="member-type"><code>int cancelled</code></td><td class="member-doc-cell">Exclusive cancel (drag won over tap/longpress).</td></tr><tr><td class="member-name"><code>cursor</code></td><td class="member-type"><code>UICursor cursor</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>longPressMs</code></td><td class="member-type"><code>int longPressMs</code></td><td class="member-doc-cell">Default 500.</td></tr><tr><td class="member-name"><code>dragMinDistance</code></td><td class="member-type"><code>float dragMinDistance</code></td><td class="member-doc-cell">Default 8 px before Drag starts.</td></tr><tr><td class="member-name"><code>tapMaxDistance</code></td><td class="member-type"><code>float tapMaxDistance</code></td><td class="member-doc-cell">Default 10 px — beyond this, tap is cancelled.</td></tr><tr><td class="member-name"><code>swipeMinDistance</code></td><td class="member-type"><code>float swipeMinDistance</code></td><td class="member-doc-cell">Default 48 px.</td></tr><tr><td class="member-name"><code>swipeMinVelocity</code></td><td class="member-type"><code>float swipeMinVelocity</code></td><td class="member-doc-cell">Default 0.35 px/ms (optional boost).</td></tr><tr><td class="member-name"><code>exclusive</code></td><td class="member-type"><code>int exclusive</code></td><td class="member-doc-cell">Default 1 — drag cancels tap/longpress.</td></tr><tr><td class="member-name"><code>lastX</code></td><td class="member-type"><code>float lastX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lastY</code></td><td class="member-type"><code>float lastY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>pressX</code></td><td class="member-type"><code>float pressX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>pressY</code></td><td class="member-type"><code>float pressY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>pressMs</code></td><td class="member-type"><code>Uint64 pressMs</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lastSampleMs</code></td><td class="member-type"><code>Uint64 lastSampleMs</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>velX</code></td><td class="member-type"><code>float velX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>velY</code></td><td class="member-type"><code>float velY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lastTapMs</code></td><td class="member-type"><code>Uint64 lastTapMs</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lastTapX</code></td><td class="member-type"><code>float lastTapX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lastTapY</code></td><td class="member-type"><code>float lastTapY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>tapStreak</code></td><td class="member-type"><code>int tapStreak</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onTap</code></td><td class="member-type"><code>UIGestureCallback onTap</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDoubleTap</code></td><td class="member-type"><code>UIGestureCallback onDoubleTap</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onLongPress</code></td><td class="member-type"><code>UIGestureCallback onLongPress</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onLongPressProgress</code></td><td class="member-type"><code>UIGestureCallback onLongPressProgress</code></td><td class="member-doc-cell">Optional; fires while holding.</td></tr><tr><td class="member-name"><code>onDragStart</code></td><td class="member-type"><code>UIGestureCallback onDragStart</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragChanged</code></td><td class="member-type"><code>UIGestureCallback onDragChanged</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragEnded</code></td><td class="member-type"><code>UIGestureCallback onDragEnded</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onSwipe</code></td><td class="member-type"><code>UIGestureCallback onSwipe</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onHoverEnter</code></td><td class="member-type"><code>UIGestureCallback onHoverEnter</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onHoverExit</code></td><td class="member-type"><code>UIGestureCallback onHoverExit</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onTapUd</code></td><td class="member-type"><code>void* onTapUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDoubleTapUd</code></td><td class="member-type"><code>void* onDoubleTapUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onLongPressUd</code></td><td class="member-type"><code>void* onLongPressUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onLongPressProgressUd</code></td><td class="member-type"><code>void* onLongPressProgressUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragStartUd</code></td><td class="member-type"><code>void* onDragStartUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragChangedUd</code></td><td class="member-type"><code>void* onDragChangedUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragEndedUd</code></td><td class="member-type"><code>void* onDragEndedUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onSwipeUd</code></td><td class="member-type"><code>void* onSwipeUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onHoverEnterUd</code></td><td class="member-type"><code>void* onHoverEnterUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onHoverExitUd</code></td><td class="member-type"><code>void* onHoverExitUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>nestedFirst</code></td><td class="member-type"><code>int nestedFirst</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uigestureevent payload for every gesture callback. coordinates are renderer-space
+(same as uimouseevent). translation / velocity / distance are relative
+to the press that started the current gesture. x  y  dx  dy  startx  starty  translationx total delta from press (x - startx). translationy total delta from press (y - starty). velocityx px/ms estimate from recent samples. velocityy  distance euclidean distance from press. progress 0..1 for long-press progress; else 0/1. button  tapcount 1 = single, 2 = double, … direction uigesturedirection for swipe events."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIGestureEvent</span>;</div></div><p class="doc">Payload for every gesture callback. Coordinates are renderer-space (same as UIMouseEvent). Translation / velocity / distance are relative to the press that started the current gesture.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>x</code></td><td class="member-type"><code>float x</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>y</code></td><td class="member-type"><code>float y</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>dx</code></td><td class="member-type"><code>float dx</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>dy</code></td><td class="member-type"><code>float dy</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>startX</code></td><td class="member-type"><code>float startX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>startY</code></td><td class="member-type"><code>float startY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>translationX</code></td><td class="member-type"><code>float translationX</code></td><td class="member-doc-cell">Total delta from press (x - startX).</td></tr><tr><td class="member-name"><code>translationY</code></td><td class="member-type"><code>float translationY</code></td><td class="member-doc-cell">Total delta from press (y - startY).</td></tr><tr><td class="member-name"><code>velocityX</code></td><td class="member-type"><code>float velocityX</code></td><td class="member-doc-cell">px/ms estimate from recent samples.</td></tr><tr><td class="member-name"><code>velocityY</code></td><td class="member-type"><code>float velocityY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>distance</code></td><td class="member-type"><code>float distance</code></td><td class="member-doc-cell">Euclidean distance from press.</td></tr><tr><td class="member-name"><code>progress</code></td><td class="member-type"><code>float progress</code></td><td class="member-doc-cell">0..1 for long-press progress; else 0/1.</td></tr><tr><td class="member-name"><code>button</code></td><td class="member-type"><code>int button</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>tapCount</code></td><td class="member-type"><code>int tapCount</code></td><td class="member-doc-cell">1 = single, 2 = double, …</td></tr><tr><td class="member-name"><code>direction</code></td><td class="member-type"><code>int direction</code></td><td class="member-doc-cell">UIGestureDirection for swipe events.</td></tr></tbody></table></div></div><div class="api-item" data-name="uigesturedirection cardinal swipe direction (matches swiftui-ish axis). ui_gesture_dir_none  ui_gesture_dir_left  ui_gesture_dir_right  ui_gesture_dir_up  ui_gesture_dir_down "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIGestureDirection</span>;</div></div><p class="doc">Cardinal swipe direction (matches SwiftUI-ish axis).</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_GESTURE_DIR_NONE</code></td><td class="member-type"><code>UI_GESTURE_DIR_NONE = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GESTURE_DIR_LEFT</code></td><td class="member-type"><code>UI_GESTURE_DIR_LEFT = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GESTURE_DIR_RIGHT</code></td><td class="member-type"><code>UI_GESTURE_DIR_RIGHT = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GESTURE_DIR_UP</code></td><td class="member-type"><code>UI_GESTURE_DIR_UP = 3</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GESTURE_DIR_DOWN</code></td><td class="member-type"><code>UI_GESTURE_DIR_DOWN = 4</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uigesturearea_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_Create</span>(void);</div></div></div><div class="api-item" data-name="uigesturearea_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGestureArea_Destroy</span>(UIGestureArea* g);</div></div></div><div class="api-item" data-name="uigesturearea_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGestureArea_DispatchMouseDown</span>(UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uigesturearea_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGestureArea_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uigesturearea_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGestureArea_DispatchMouseUp</span>(UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uigesturearea_ondoubletap "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnDoubleTap</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_ondragchanged "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnDragChanged</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_ondragended "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnDragEnded</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_ondragstart "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnDragStart</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_onhoverenter "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnHoverEnter</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_onhoverexit "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnHoverExit</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_onlongpress "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnLongPress</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_onlongpressprogress "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnLongPressProgress</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_onswipe "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnSwipe</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_ontap "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_OnTap</span>(UIGestureArea* g, UIGestureCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uigesturearea_setcursor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetCursor</span>(UIGestureArea* g, UICursor cursor);</div></div></div><div class="api-item" data-name="uigesturearea_setdragmindistance "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetDragMinDistance</span>(UIGestureArea* g, float px);</div></div></div><div class="api-item" data-name="uigesturearea_setenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetEnabled</span>(UIGestureArea* g, int enabled);</div></div></div><div class="api-item" data-name="uigesturearea_setexclusive "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetExclusive</span>(UIGestureArea* g, int exclusive);</div></div></div><div class="api-item" data-name="uigesturearea_setlongpressms "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetLongPressMs</span>(UIGestureArea* g, int ms);</div></div></div><div class="api-item" data-name="uigesturearea_setnestedfirst "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetNestedFirst</span>(UIGestureArea* g, int nestedFirst);</div></div></div><div class="api-item" data-name="uigesturearea_setswipemindistance "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetSwipeMinDistance</span>(UIGestureArea* g, float px);</div></div></div><div class="api-item" data-name="uigesturearea_setswipeminvelocity "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetSwipeMinVelocity</span>(UIGestureArea* g, float pxPerMs);</div></div></div><div class="api-item" data-name="uigesturearea_settapmaxdistance "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGestureArea* <span class="fn">UIGestureArea_SetTapMaxDistance</span>(UIGestureArea* g, float px);</div></div></div><div class="api-item" data-name="uigesturearea_tick call once per frame so long-press can fire without pointer motion."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGestureArea_Tick</span>(UIChildren* children, float dtMs);</div></div><p class="doc">Call once per frame so long-press can fire without pointer motion.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

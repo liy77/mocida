@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Asset · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-asset.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-asset.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-asset.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-asset.html" hreflang="en">English</a><a href="../pt/api-asset.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-asset.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html" aria-current="page">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Asset</h1>
+    <p>Asset loading.</p>
+    <p><code>src/headers/uikit/asset.h</code>
+    · 11 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiasset_createtexturefromsurface upload `surf` as a texture, optionally downscaling so the long edge is at
+most `maxedge` (0 = no scale). does not destroy `surf`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_CreateTextureFromSurface</span>(SDL_Renderer* renderer, SDL_Surface* surf, int maxEdge);</div></div><p class="doc">Upload <code>surf</code> as a texture, optionally downscaling so the long edge is at most <code>maxEdge</code> (0 = no scale). Does not destroy <code>surf</code>.</p></div><div class="api-item" data-name="uiasset_issfsymboluri true when `path` is an sf symbol uri (`sf://play.fill` / `symbol://…`).
+on apple platforms these rasterise via appkit/uikit system symbols; elsewhere
+the loaders return null (fall back to a png `mocida://` asset in the host)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAsset_IsSFSymbolURI</span>(const char* path);</div></div><p class="doc">True when <code>path</code> is an SF Symbol URI (<code>sf://play.fill</code> / <code>symbol://…</code>). On Apple platforms these rasterise via AppKit/UIKit system symbols; elsewhere the loaders return NULL (fall back to a PNG <code>mocida://</code> asset in the host).</p></div><div class="api-item" data-name="uiasset_loadsfsymbolsurface rasterise an sf symbol uri to an rgba surface (caller frees)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Surface* <span class="fn">UIAsset_LoadSFSymbolSurface</span>(const char* uri, int pixels);</div></div><p class="doc">Rasterise an SF Symbol URI to an RGBA surface (caller frees).</p></div><div class="api-item" data-name="uiasset_loadsfsymboltexture rasterise an sf symbol uri straight to a texture (caller frees)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_LoadSFSymbolTexture</span>(SDL_Renderer* renderer, const char* uri, int pixels);</div></div><p class="doc">Rasterise an SF Symbol URI straight to a texture (caller frees).</p></div><div class="api-item" data-name="uiasset_loadsurface variant returning an sdl_surface (caller-owned - remember to call
+sdl_destroysurface).
+
+@param path asset path.
+@return newly allocated surface, or null."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Surface* <span class="fn">UIAsset_LoadSurface</span>(const char* path);</div></div><p class="doc">Variant returning an SDL_Surface (caller-owned - remember to call SDL_DestroySurface).</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>path</code> — Asset path.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Newly allocated surface, or NULL.</p></div></div><div class="api-item" data-name="uiasset_loadsurfacefrommemory decodes an image from an in-memory byte buffer (png, jpg, bmp, gif,
+webp, svg — anything sdl_image accepts). useful for embedding
+assets directly inside the executable so they don&#x27;t ship as files.
+
+@param data pointer to the raw image bytes.
+@param size number of bytes at `data`.
+@return newly-allocated sdl_surface (caller-owned, free with
+        sdl_destroysurface), or null on decode failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Surface* <span class="fn">UIAsset_LoadSurfaceFromMemory</span>(const void* data, size_t size);</div></div><p class="doc">Decodes an image from an in-memory byte buffer (PNG, JPG, BMP, GIF, WEBP, SVG — anything SDL_image accepts). Useful for embedding assets directly inside the executable so they don&#x27;t ship as files.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>data</code> — Pointer to the raw image bytes.</li><li><code>size</code> — Number of bytes at <code>data</code>.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Newly-allocated SDL_Surface (caller-owned, free with SDL_DestroySurface), or NULL on decode failure.</p></div></div><div class="api-item" data-name="uiasset_loadsurfacesized like uiasset_loadsurface, but downscales so the long edge is at most
+`maxedge` pixels (0 = no scale). mesh albedos/normals should use this
+with the atlas tile size so 2k/4k authoring maps don&#x27;t sit decoded at
+full rgba in ram."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Surface* <span class="fn">UIAsset_LoadSurfaceSized</span>(const char* path, int maxEdge);</div></div><p class="doc">Like UIAsset_LoadSurface, but downscales so the long edge is at most <code>maxEdge</code> pixels (0 = no scale). Mesh albedos/normals should use this with the atlas tile size so 2K/4K authoring maps don&#x27;t sit decoded at full RGBA in RAM.</p></div><div class="api-item" data-name="uiasset_loadtexture resolves an asset path by trying, in order:
+  1. sf symbol uri (`sf://name`) on apple — see uiasset_loadsfsymboltexture.
+  2. absolute paths (`/…`, `c:\…`) — used as-is (after `mocida://` resolve).
+  3. the path as-is (resolved relative to the cwd).
+  4. &lt;sdl_getbasepath()&gt;/&lt;path&gt;            (relative to the executable).
+
+relative names that contain `..` are rejected (path traversal). absolute
+paths are always accepted so hosts can register `mocida://` keys to real
+files without depending on cwd.
+
+returns the loaded texture via sdl_image, or null if none of the
+candidates resolved. lets uiimage / uiapp_setwindowicon keep working
+no matter who launched the program.
+
+@param renderer active sdl renderer.
+@param path     asset path (png, jpg, bmp, svg, etc.), `mocida://`, or `sf://`.
+@return newly allocated texture (caller-owned), or null."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_LoadTexture</span>(SDL_Renderer* renderer, const char* path);</div></div><p class="doc">Resolves an asset path by trying, in order: 1. SF Symbol URI (<code>sf://name</code>) on Apple — see UIAsset_LoadSFSymbolTexture. 2. Absolute paths (<code>/…</code>, <code>C:\…</code>) — used as-is (after <code>mocida://</code> resolve). 3. The path as-is (resolved relative to the CWD). 4. &lt;SDL_GetBasePath()&gt;/&lt;path&gt;            (relative to the executable).</p>
+<p class="doc">Relative names that contain <code>..</code> are rejected (path traversal). Absolute paths are always accepted so hosts can register <code>mocida://</code> keys to real files without depending on CWD.</p>
+<p class="doc">Returns the loaded texture via SDL_image, or NULL if none of the candidates resolved. Lets UIImage / UIApp_SetWindowIcon keep working no matter who launched the program.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>renderer</code> — Active SDL renderer.</li><li><code>path</code> — Asset path (PNG, JPG, BMP, SVG, etc.), <code>mocida://</code>, or <code>sf://</code>.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Newly allocated texture (caller-owned), or NULL.</p></div></div><div class="api-item" data-name="uiasset_loadtexturesized like uiasset_loadtexture, but an `.svg` is rasterised so its larger side is
+`pixels` device pixels (crisp at the size it&#x27;s shown) instead of at its own
+viewbox size. bitmaps larger than `pixels` on the long edge are downscaled
+before upload (avoids multi‑mb rgba spikes on wasm)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_LoadTextureSized</span>(SDL_Renderer* renderer, const char* path, int pixels);</div></div><p class="doc">Like UIAsset_LoadTexture, but an <code>.svg</code> is rasterised so its larger side is <code>pixels</code> device pixels (crisp at the size it&#x27;s shown) instead of at its own viewBox size. Bitmaps larger than <code>pixels</code> on the long edge are downscaled before upload (avoids multi‑MB RGBA spikes on wasm).</p></div><div class="api-item" data-name="uiasset_tryloadtexture like loadtexture but never logs — for web memfs poll retries after first paint."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_TryLoadTexture</span>(SDL_Renderer* renderer, const char* path);</div></div><p class="doc">Like LoadTexture but never logs — for web MEMFS poll retries after first paint.</p></div><div class="api-item" data-name="uiasset_tryloadtexturesized quiet variant — no error log on miss (web memfs poll / remote fallback)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Texture* <span class="fn">UIAsset_TryLoadTextureSized</span>(SDL_Renderer* renderer, const char* path, int pixels);</div></div><p class="doc">Quiet variant — no ERROR log on miss (web MEMFS poll / remote fallback).</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

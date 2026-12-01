@@ -2,6 +2,7 @@
 #define UIKIT_TEXT_H
 
 #include <uikit/color.h>
+#include <uikit/shadow.h>
 #include <uikit/rect.h>
 #include <uikit/font.h>
 #include <uikit/cursor.h>
@@ -205,6 +206,10 @@ typedef struct UIText {
     int           __cachedWrapMode; /**< Internal: wrapMode the cache was built for. */
     int           __cachedWrapW;    /**< Internal: wrapW the cache was built for. */
     int           __ellipsisW;      /**< Internal: width the ellipsis texture was cut for. */
+
+    /** CSS-like text-shadow (soft offset duplicate behind glyphs). */
+    int hasShadow;
+    UIShadow shadow;
 } UIText;
 
 /**
@@ -266,6 +271,8 @@ int UIText_MeasureString(const char* fontFamily, float fontSize, int fontStyle,
  * @return Pointer to the updated UIText object.
  */
 UIText* UIText_SetColor(UIText* text, UIColor color);
+UIText* UIText_SetShadow(UIText* text, UIShadow shadow);
+UIText* UIText_ClearShadow(UIText* text);
 
 /**
  * Fills the glyphs with a 2-stop linear gradient (`c1` → `c2`) instead of a

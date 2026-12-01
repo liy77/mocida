@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Debug · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-debug.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-debug.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-debug.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-debug.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-debug.html" hreflang="pt">Português</a><a href="../ja/api-debug.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html" aria-current="page">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Debug</h1>
+    <p>Debug overlays.</p>
+    <p><code>src/headers/uikit/debug.h</code>
+    · 21 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiloglevel  ui_log_trace extremely chatty; gated to debug builds. ui_log_debug developer-only info; gated to debug builds. ui_log_info user-relevant lifecycle / config events. ui_log_warn something looks wrong but recoverable. ui_log_error failed operation; caller will see it. ui_log_fatal unrecoverable; usually right before abort. ui_log_silent pass to setlevel to suppress everything."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UILogLevel</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_LOG_TRACE</code></td><td class="member-type"><code>UI_LOG_TRACE = 0</code></td><td class="member-doc-cell">extremely chatty; gated to debug builds.</td></tr><tr><td class="member-name"><code>UI_LOG_DEBUG</code></td><td class="member-type"><code>UI_LOG_DEBUG = 1</code></td><td class="member-doc-cell">developer-only info; gated to debug builds.</td></tr><tr><td class="member-name"><code>UI_LOG_INFO</code></td><td class="member-type"><code>UI_LOG_INFO = 2</code></td><td class="member-doc-cell">user-relevant lifecycle / config events.</td></tr><tr><td class="member-name"><code>UI_LOG_WARN</code></td><td class="member-type"><code>UI_LOG_WARN = 3</code></td><td class="member-doc-cell">something looks wrong but recoverable.</td></tr><tr><td class="member-name"><code>UI_LOG_ERROR</code></td><td class="member-type"><code>UI_LOG_ERROR = 4</code></td><td class="member-doc-cell">failed operation; caller will see it.</td></tr><tr><td class="member-name"><code>UI_LOG_FATAL</code></td><td class="member-type"><code>UI_LOG_FATAL = 5</code></td><td class="member-doc-cell">unrecoverable; usually right before abort.</td></tr><tr><td class="member-name"><code>UI_LOG_SILENT</code></td><td class="member-type"><code>UI_LOG_SILENT = 6</code></td><td class="member-doc-cell">pass to SetLevel to suppress everything.</td></tr></tbody></table></div></div><div class="api-item" data-name="uilogsink  ui_log_sink_terminal  ui_log_sink_file  ui_log_sink_socket  ui_log_sink_custom  ui_log_sink_none "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UILogSink</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_LOG_SINK_TERMINAL</code></td><td class="member-type"><code>UI_LOG_SINK_TERMINAL = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_LOG_SINK_FILE</code></td><td class="member-type"><code>UI_LOG_SINK_FILE = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_LOG_SINK_SOCKET</code></td><td class="member-type"><code>UI_LOG_SINK_SOCKET = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_LOG_SINK_CUSTOM</code></td><td class="member-type"><code>UI_LOG_SINK_CUSTOM = 3</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_LOG_SINK_NONE</code></td><td class="member-type"><code>UI_LOG_SINK_NONE = 4</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="format logs at warn, but only the first time it is called with `key`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void UIDebug_WarnOnce(const char* key, const char* category, const char* file, int line, const char* func, const char* fmt, ...) #if defined(__GNUC__) || defined(__clang__) __attribute__((<span class="fn">format</span>(printf, 6, 7))) #endif ;</div></div><p class="doc">Logs at WARN, but only the first time it is called with <code>key</code>.</p></div><div class="api-item" data-name="ui_check "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDebug_Logf(UI_LOG_TRACE, (cat), __FILE__, __LINE__, __func__, __VA_ARGS__) # define UI_DEBUG(cat, ...) \ UIDebug_Logf(UI_LOG_DEBUG, (cat), __FILE__, __LINE__, __func__, __VA_ARGS__) # define UI_WARN_ONCE(key, cat, ...) \ UIDebug_WarnOnce…</div></div></div><div class="api-item" data-name="uidebug_close closes the active sink and reverts to terminal."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_Close</span>(void);</div></div><p class="doc">Closes the active sink and reverts to terminal.</p></div><div class="api-item" data-name="uidebug_dumprecentto writes the last ~64 log lines (a small in-memory ring) to a file*.
+used by the crash handler to surface &quot;what was happening before the
+fault&quot;. safe to call from any context — uses a static buffer and no
+malloc."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_DumpRecentTo</span>(FILE* f);</div></div><p class="doc">Writes the last ~64 log lines (a small in-memory ring) to a FILE*. Used by the crash handler to surface &quot;what was happening before the fault&quot;. Safe to call from any context — uses a static buffer and no malloc.</p></div><div class="api-item" data-name="uidebug_flush flushes pending output (only meaningful for file/terminal sinks)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_Flush</span>(void);</div></div><p class="doc">Flushes pending output (only meaningful for file/terminal sinks).</p></div><div class="api-item" data-name="uidebug_getlevel "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UILogLevel <span class="fn">UIDebug_GetLevel</span>(void);</div></div></div><div class="api-item" data-name="uidebug_getport "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">unsigned short <span class="fn">UIDebug_GetPort</span>(void);</div></div></div><div class="api-item" data-name="uidebug_getsink returns the currently active sink."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UILogSink <span class="fn">UIDebug_GetSink</span>(void);</div></div><p class="doc">Returns the currently active sink.</p></div><div class="api-item" data-name="uidebug_logv "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_LogV</span>(UILogLevel level, const char* category, const char* file, int line, const char* func, const char* fmt, va_list ap);</div></div></div><div class="api-item" data-name="uidebug_openfile append-mode log file. returns 1 on success, 0 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDebug_OpenFile</span>(const char* path);</div></div><p class="doc">Append-mode log file. Returns 1 on success, 0 on failure.</p></div><div class="api-item" data-name="uidebug_openport tcp listener on 127.0.0.1:port. a background thread accepts clients
+and broadcasts every log line to all connected sockets. run e.g.
+`nc 127.0.0.1 &lt;port&gt;` (or telnet) to tail the stream.
+
+returns 1 on success, 0 on failure (port busy, networking init failed)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDebug_OpenPort</span>(unsigned short port);</div></div><p class="doc">TCP listener on 127.0.0.1:port. A background thread accepts clients and broadcasts every log line to all connected sockets. Run e.g. <code>nc 127.0.0.1 &lt;port&gt;</code> (or telnet) to tail the stream.</p>
+<p class="doc">Returns 1 on success, 0 on failure (port busy, networking init failed).</p></div><div class="api-item" data-name="uidebug_openterminal default sink: stderr (and stdout on windows so msvc&#x27;s debugger sees it)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDebug_OpenTerminal</span>(void);</div></div><p class="doc">Default sink: stderr (and stdout on Windows so MSVC&#x27;s debugger sees it).</p></div><div class="api-item" data-name="uidebug_reportleaks "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_ReportLeaks</span>(void);</div></div></div><div class="api-item" data-name="uidebug_setcolorenabled enable/disable ansi color escapes when writing to the terminal sink."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_SetColorEnabled</span>(int enabled);</div></div><p class="doc">Enable/disable ANSI color escapes when writing to the terminal sink.</p></div><div class="api-item" data-name="uidebug_sethandler install a custom handler. pass null to clear."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_SetHandler</span>(UILogHandler handler, void* user);</div></div><p class="doc">Install a custom handler. Pass NULL to clear.</p></div><div class="api-item" data-name="uidebug_setlevel "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_SetLevel</span>(UILogLevel level);</div></div></div><div class="api-item" data-name="uidebug_trackalloc "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_TrackAlloc</span>(const char* category);</div></div></div><div class="api-item" data-name="uidebug_trackfree "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDebug_TrackFree</span> (const char* category);</div></div></div><div class="api-item" data-name="void custom log handler signature. receives the already-formatted message
+plus the structured fields, so consumers can either print verbatim or
+re-serialize as json / protobuf / etc."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">void</span> (*UILogHandler)(UILogLevel level, const char* category, const char* file, int line, const char* func, const char* message, void* user);</div></div><p class="doc">Custom log handler signature. Receives the already-formatted message plus the structured fields, so consumers can either print verbatim or re-serialize as JSON / protobuf / etc.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

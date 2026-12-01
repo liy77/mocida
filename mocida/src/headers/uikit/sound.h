@@ -34,6 +34,8 @@ void UISound_Play(UISound* s);
  * Internally maps to SDL_SetAudioStreamGain.
  */
 void UISound_SetGain(UISound* s, float gain);
+/** Plays with stereo balance in [-1, 1]. */
+void UISound_PlayPanned(UISound* s, float pan);
 
 /**
  * Stops playback if active and clears any queued bytes.

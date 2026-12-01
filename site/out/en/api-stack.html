@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Stack · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-stack.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-stack.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-stack.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-stack.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-stack.html" hreflang="pt">Português</a><a href="../ja/api-stack.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html" aria-current="page">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Stack</h1>
+    <p>Flex row/column: align, justify, wrap, gaps, padding.</p>
+    <p><code>src/headers/uikit/stack.h</code>
+    · 19 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uistack lays its children sequentially along one axis with constant spacing.
+children keep whatever explicit width/height they were given; the
+stack only sets their position. use uistack inside a uiscroll for
+scrollable lists with variable item sizes. __widget_type widget type tag (== ui_widget_stack). orientation ui_stack_vertical or ui_stack_horizontal. align uistackalign — cross-axis alignment of items. justify uistackjustify — main-axis distribution of items. spacing constant gap between consecutive items (pixels). paddingleft inner left padding (pixels). paddingtop inner top padding (pixels). paddingright inner right padding (pixels). paddingbottom inner bottom padding (pixels). bgcolor background fill (alpha 0 == no fill). radius corner radius of the background fill. bordercolor border color (drawn when borderwidth &gt; 0). borderwidth border thickness (pixels). hasgradient optional 2-stop gradient behind items (overrides flat bgcolor when set). gradcolor1  gradcolor2  gradmode 0=v, 1=h, 2=diag tl→br, 3=diag tr→bl. items owned items. destroyed with the stack. freelayout 1 = don&#x27;t flow items; render each at its own
+  explicit x/y relative to this stack (parent
+  origin + padding added at render). a root
+  canvas at (0,0) keeps window-absolute coords. wrap 1 = wrap items to the next line/column when the
+  main axis overflows the content box. rowgap gap between wrapped lines/columns; 0 = use spacing. __flowextent main-axis extent of the visible items plus
+  padding, recorded by each render when hidden
+  items freed room (0 = the box size applies).
+  uiscroll sizes its content from it."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIStack</span>;</div></div><p class="doc">Lays its children sequentially along one axis with constant spacing. Children keep whatever explicit width/height they were given; the stack only sets their position. Use UIStack inside a UIScroll for scrollable lists with variable item sizes.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_STACK).</td></tr><tr><td class="member-name"><code>orientation</code></td><td class="member-type"><code>int orientation</code></td><td class="member-doc-cell">UI_STACK_VERTICAL or UI_STACK_HORIZONTAL.</td></tr><tr><td class="member-name"><code>align</code></td><td class="member-type"><code>int align</code></td><td class="member-doc-cell">UIStackAlign — cross-axis alignment of items.</td></tr><tr><td class="member-name"><code>justify</code></td><td class="member-type"><code>int justify</code></td><td class="member-doc-cell">UIStackJustify — main-axis distribution of items.</td></tr><tr><td class="member-name"><code>spacing</code></td><td class="member-type"><code>float spacing</code></td><td class="member-doc-cell">Constant gap between consecutive items (pixels).</td></tr><tr><td class="member-name"><code>paddingLeft</code></td><td class="member-type"><code>float paddingLeft</code></td><td class="member-doc-cell">Inner left padding (pixels).</td></tr><tr><td class="member-name"><code>paddingTop</code></td><td class="member-type"><code>float paddingTop</code></td><td class="member-doc-cell">Inner top padding (pixels).</td></tr><tr><td class="member-name"><code>paddingRight</code></td><td class="member-type"><code>float paddingRight</code></td><td class="member-doc-cell">Inner right padding (pixels).</td></tr><tr><td class="member-name"><code>paddingBottom</code></td><td class="member-type"><code>float paddingBottom</code></td><td class="member-doc-cell">Inner bottom padding (pixels).</td></tr><tr><td class="member-name"><code>bgColor</code></td><td class="member-type"><code>UIColor bgColor</code></td><td class="member-doc-cell">Background fill (alpha 0 == no fill).</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius of the background fill.</td></tr><tr><td class="member-name"><code>borderColor</code></td><td class="member-type"><code>UIColor borderColor</code></td><td class="member-doc-cell">Border color (drawn when borderWidth &gt; 0).</td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels).</td></tr><tr><td class="member-name"><code>hasGradient</code></td><td class="member-type"><code>int hasGradient</code></td><td class="member-doc-cell">Optional 2-stop gradient behind items (overrides flat bgColor when set).</td></tr><tr><td class="member-name"><code>gradColor1</code></td><td class="member-type"><code>UIColor gradColor1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>gradColor2</code></td><td class="member-type"><code>UIColor gradColor2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>gradMode</code></td><td class="member-type"><code>int gradMode</code></td><td class="member-doc-cell">0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL.</td></tr><tr><td class="member-name"><code>items</code></td><td class="member-type"><code>UIChildren* items</code></td><td class="member-doc-cell">Owned items. Destroyed with the stack.</td></tr><tr><td class="member-name"><code>freeLayout</code></td><td class="member-type"><code>int freeLayout</code></td><td class="member-doc-cell">1 = don&#x27;t flow items; render each at its own
+  explicit x/y relative to this stack (parent
+  origin + padding added at render). A root
+  canvas at (0,0) keeps window-absolute coords.</td></tr><tr><td class="member-name"><code>wrap</code></td><td class="member-type"><code>int wrap</code></td><td class="member-doc-cell">1 = wrap items to the next line/column when the
+  main axis overflows the content box.</td></tr><tr><td class="member-name"><code>rowGap</code></td><td class="member-type"><code>float rowGap</code></td><td class="member-doc-cell">Gap between wrapped lines/columns; 0 = use spacing.</td></tr><tr><td class="member-name"><code>__flowExtent</code></td><td class="member-type"><code>float __flowExtent</code></td><td class="member-doc-cell">Main-axis extent of the visible items plus
+  padding, recorded by each render when hidden
+  items freed room (0 = the box size applies).
+  UIScroll sizes its content from it.</td></tr></tbody></table></div></div><div class="api-item" data-name="uistackalign cross-axis alignment of items within the stack&#x27;s content box. ui_stack_align_start left (vertical stack) / top (horizontal). ui_stack_align_center centered on the cross axis. ui_stack_align_end right (vertical) / bottom (horizontal). ui_stack_align_stretch stretch to the cross-axis content box."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIStackAlign</span>;</div></div><p class="doc">Cross-axis alignment of items within the stack&#x27;s content box.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_STACK_ALIGN_START</code></td><td class="member-type"><code>UI_STACK_ALIGN_START = 0</code></td><td class="member-doc-cell">Left (vertical stack) / top (horizontal).</td></tr><tr><td class="member-name"><code>UI_STACK_ALIGN_CENTER</code></td><td class="member-type"><code>UI_STACK_ALIGN_CENTER = 1</code></td><td class="member-doc-cell">Centered on the cross axis.</td></tr><tr><td class="member-name"><code>UI_STACK_ALIGN_END</code></td><td class="member-type"><code>UI_STACK_ALIGN_END = 2</code></td><td class="member-doc-cell">Right (vertical) / bottom (horizontal).</td></tr><tr><td class="member-name"><code>UI_STACK_ALIGN_STRETCH</code></td><td class="member-type"><code>UI_STACK_ALIGN_STRETCH = 3</code></td><td class="member-doc-cell">Stretch to the cross-axis content box.</td></tr></tbody></table></div></div><div class="api-item" data-name="uistackjustify main-axis distribution of items along the stack&#x27;s content box. needs the
+ stack to be larger than its content on the main axis (give it an explicit
+ size or let the runtime fill the parent). ui_stack_justify_start packed at the start (default). ui_stack_justify_center packed, centered on the main axis. ui_stack_justify_end packed at the end. ui_stack_justify_between first/last at the edges, even gaps."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIStackJustify</span>;</div></div><p class="doc">Main-axis distribution of items along the stack&#x27;s content box. Needs the stack to be larger than its content on the main axis (give it an explicit size or let the runtime fill the parent).</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_STACK_JUSTIFY_START</code></td><td class="member-type"><code>UI_STACK_JUSTIFY_START = 0</code></td><td class="member-doc-cell">Packed at the start (default).</td></tr><tr><td class="member-name"><code>UI_STACK_JUSTIFY_CENTER</code></td><td class="member-type"><code>UI_STACK_JUSTIFY_CENTER = 1</code></td><td class="member-doc-cell">Packed, centered on the main axis.</td></tr><tr><td class="member-name"><code>UI_STACK_JUSTIFY_END</code></td><td class="member-type"><code>UI_STACK_JUSTIFY_END = 2</code></td><td class="member-doc-cell">Packed at the end.</td></tr><tr><td class="member-name"><code>UI_STACK_JUSTIFY_BETWEEN</code></td><td class="member-type"><code>UI_STACK_JUSTIFY_BETWEEN = 3</code></td><td class="member-doc-cell">First/last at the edges, even gaps.</td></tr></tbody></table></div></div><div class="api-item" data-name="uistackorientation  ui_stack_vertical  ui_stack_horizontal "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIStackOrientation</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_STACK_VERTICAL</code></td><td class="member-type"><code>UI_STACK_VERTICAL = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_STACK_HORIZONTAL</code></td><td class="member-type"><code>UI_STACK_HORIZONTAL = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uistack_additem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIStack_AddItem</span> (UIStack* s, UIWidget* item);</div></div></div><div class="api-item" data-name="uistack_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_Create</span>(UIStackOrientation orientation);</div></div></div><div class="api-item" data-name="uistack_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIStack_Destroy</span> (UIStack* s);</div></div></div><div class="api-item" data-name="uistack_setalign "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetAlign</span> (UIStack* s, UIStackAlign align);</div></div></div><div class="api-item" data-name="uistack_setbackground "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetBackground</span>(UIStack* s, UIColor color);</div></div></div><div class="api-item" data-name="uistack_setbackgroundgradient paint the stack chrome with a 2-stop gradient (`mode`: 0=v 1=h 2/3=diag)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetBackgroundGradient</span>(UIStack* s, UIColor c1, UIColor c2, int mode);</div></div><p class="doc">Paint the stack chrome with a 2-stop gradient (<code>mode</code>: 0=V 1=H 2/3=diag).</p></div><div class="api-item" data-name="uistack_setbackgroundgradientradial "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetBackgroundGradientRadial</span>(UIStack* s, UIColor center, UIColor edge);</div></div></div><div class="api-item" data-name="uistack_setborder "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetBorder</span> (UIStack* s, UIColor color, float width);</div></div></div><div class="api-item" data-name="uistack_setfreelayout "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetFreeLayout</span>(UIStack* s, int enabled);</div></div></div><div class="api-item" data-name="uistack_setjustify "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetJustify</span>(UIStack* s, UIStackJustify justify);</div></div></div><div class="api-item" data-name="uistack_setpadding "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetPadding</span>(UIStack* s, float l, float t, float r, float b);</div></div></div><div class="api-item" data-name="uistack_setradius "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetRadius</span> (UIStack* s, float radius);</div></div></div><div class="api-item" data-name="uistack_setrowgap "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetRowGap</span>(UIStack* s, float gap);</div></div></div><div class="api-item" data-name="uistack_setspacing "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetSpacing</span>(UIStack* s, float spacing);</div></div></div><div class="api-item" data-name="uistack_setwrap "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIStack* <span class="fn">UIStack_SetWrap</span>(UIStack* s, int wrap);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -92,13 +92,19 @@ typedef struct UIMesh3D {
     SDL_Surface* roughSurf;  /**< grayscale roughness */
     SDL_Surface* aoSurf;     /**< grayscale ambient occlusion */
     float metallic;          /**< 0..1 — boosts specular on metals */
-    int uvBoosted;           /**< 1 after density pass — keep at end (ABI) */
+    int uvBoosted;           /**< 1 after density pass */
+    float roll;             /**< degrees — local Z rotation */
+    float* previousVertices; /**< per-frame local position history for deforming meshes */
 } UIMesh3D;
 
 typedef struct UIScene3D UIScene3D;
 
 UIScene3D* UIScene3D_Create(float width, float height);
 void       UIScene3D_Destroy(UIScene3D* scene);
+
+/** Drop process-wide Scene3D GPU helpers (soft-white tex). Call from TrimCaches
+ *  while the window renderer is still alive. */
+void UIScene3D_ClearProcessCaches(void);
 
 UIWidget*  UIScene3D_AsWidget(UIScene3D* scene);
 UIWidget*  UIScene3D_ToWidget(UIScene3D* scene);
@@ -149,7 +155,20 @@ void UIScene3D_MeshSetRoughness(UIMesh3D* mesh, const char* path);
 void UIScene3D_MeshSetAO(UIMesh3D* mesh, const char* path);
 /** Metallic factor 0..1 (default 0). */
 void UIScene3D_MeshSetMetallic(UIMesh3D* mesh, float metallic);
+/** Opt-in texture resolution and smooth vertex lighting for a detailed mesh. */
+void UIScene3D_SetDaylightHour(UIScene3D* scene, float hour);
+typedef enum {
+    UI_MESH_SURFACE_DEFAULT,
+    UI_MESH_SURFACE_TURF,
+    UI_MESH_SURFACE_VEHICLE
+} UIMeshSurface;
+
+void UIScene3D_SetMeshSurface(UIScene3D* scene, int index, UIMeshSurface surface);
+void UIScene3D_SetMeshCutout(UIScene3D* scene, int index);
+void UIScene3D_SetMeshDetail(UIScene3D* scene, int index, int mapEdge, int smooth);
 UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index);
+/** Set a deforming mesh's vertex positions, keeping its previous local pose. */
+void UIScene3D_MeshSetVertexFrame(UIMesh3D* mesh, const float* xyz, int vertexCount);
 int       UIScene3D_MeshCount(const UIScene3D* scene);
 
 /**
@@ -169,19 +188,19 @@ void UIScene3D_ClearColliders(UIScene3D* scene);
 int  UIScene3D_ColliderCount(const UIScene3D* scene);
 
 /**
- * First-person controller attached to this scene's camera.
- * When enabled, `UIScene3D_Update` (called from render) drives WASD + mouse
- * look + gravity/jump against registered colliders.
+ * Walk-mode / first-person *render hint* + shared state mirror for the engine.
+ * Simulation (move/look/jump) lives in the engine (mui-runtime FirstPersonController).
+ * `enabled` turns on interior walk lighting; the engine writes camera + these fields.
  */
 typedef struct UIFpsController {
-    int enabled;
-    int paused;         /**< 1 = freeze move/look and release mouse (menus) */
-    int captured;       /**< relative mouse active */
-    int wantCapture;    /**< request capture next update */
+    int enabled;        /**< 1 = walkable-interior render hint */
+    int paused;         /**< 1 = freeze (menus); engine releases mouse */
+    int captured;       /**< relative mouse active (engine-owned) */
+    int wantCapture;    /**< request capture (legacy; engine drives capture) */
     float eyeHeight;    /**< cam.y = feetY - eyeHeight (Y grows downward) */
     float radius;       /**< horizontal collision radius */
     float moveSpeed;    /**< units / second (max walk speed) */
-    float sprintSpeed;  /**< sprint top speed (Shift); <=0 disables */
+    float sprintSpeed;  /**< sprint top speed; <=0 disables */
     float mouseSens;    /**< degrees per pixel */
     float gravity;      /**< +Y accel when airborne */
     float jumpSpeed;    /**< initial -Y velocity on jump */
@@ -189,10 +208,10 @@ typedef struct UIFpsController {
     float pitchMax;     /**< degrees, typically 89 */
     float floorY;       /**< standing feet Y (world) */
     float nearExitZ;    /**< cam.z <= this → nearExit = 1 (0 disables) */
-    float vy;           /**< vertical velocity */
+    float vy;           /**< vertical velocity (engine mirror) */
     int grounded;
     int nearExit;       /**< 1 when standing in the exit probe zone */
-    int escLatch;       /**< edge detect for Escape */
+    int escLatch;       /**< edge detect for uncapture (engine may use) */
     /* --- extended (appended — keep ABI for older bindgen prefixes) --- */
     float vx;           /**< smoothed horizontal velocity X */
     float vz;           /**< smoothed horizontal velocity Z */
@@ -202,11 +221,21 @@ typedef struct UIFpsController {
     float stepAccum;    /**< distance walked since last footstep */
     float stepInterval; /**< units between footsteps */
     int stepPulse;      /**< increments on each footstep (Mikasa binds) */
-    int surface;        /**< 0=wood 1=carpet */
+    int surface;        /**< 0=wood 1=carpet (engine zones) */
     int lookSettle;     /**< frames to ignore mouse-look after capture */
-    /* --- Whimfoome/godot-FirstPersonStarter Sprint.gd FOV feel --- */
-    float lookFov;      /**< live FPS vertical FOV degrees (base 78) */
-    float sprintFovMul; /**< sprint FOV multiplier (Godot default 1.05) */
+    float lookFov;      /**< live FPS vertical FOV degrees (engine writes) */
+    float sprintFovMul; /**< sprint FOV multiplier */
+    float eyeLive;      /**< smoothed eye height */
+    float crouchEye;    /**< crouch eye height; <=0 → 0.58 * eyeHeight */
+    int crouching;      /**< 1 while crouch held */
+    /* --- legacy intent slots (engine may ignore; kept for ABI) --- */
+    float inForward;
+    float inStrafe;
+    int inSprint;
+    int inCrouch;
+    int inJump;
+    int inUncapture;
+    int inCapture;
 } UIFpsController;
 
 UIFpsController* UIScene3D_Fps(UIScene3D* scene);
@@ -222,10 +251,37 @@ void UIScene3D_FpsSetAdvanced(UIScene3D* scene,
                               float pitchMin,
                               float pitchMax,
                               float stepInterval);
-/** Enable FPS and seed defaults. Camera eye is placed at (x, floorY-eyeHeight, z). */
+/**
+ * Legacy intent feed (ABI). Engine FirstPersonController does not require this.
+ */
+void UIScene3D_FpsSetInput(UIScene3D* scene,
+                           float forward,
+                           float strafe,
+                           int sprint,
+                           int crouch,
+                           int jump,
+                           int uncapture,
+                           int capture);
+/** Host-authored footstep surface (0=wood, 1=carpet). Engine sets from scene zones. */
+void UIScene3D_FpsSetSurface(UIScene3D* scene, int surface);
+/**
+ * Enable walk render hint and seed camera eye at (x, floorY-eyeHeight, z).
+ * Does not start a C-side controller — the engine owns simulation.
+ */
 void UIScene3D_EnableFps(UIScene3D* scene, float x, float z, float yawDeg);
 void UIScene3D_DisableFps(UIScene3D* scene);
-/** Per-frame update (dt seconds). Safe to call when FPS is disabled (no-op). */
+/**
+ * Capsule vs solid AABB query (eye-height capsule on XZ).
+ * `y` is camera/eye Y; `eye` is eye-to-feet length (Y grows down).
+ */
+int UIScene3D_CapsuleBlocked(const UIScene3D* scene,
+                             float x, float y, float z,
+                             float radius, float eye);
+/** Push capsule out of overlapping solid AABBs on XZ (several passes). */
+void UIScene3D_ResolveCapsuleXZ(UIScene3D* scene,
+                                float* x, float y, float* z,
+                                float radius, float eye);
+/** Legacy no-op — first-person simulation runs in the engine. */
 void UIScene3D_Update(UIScene3D* scene, float dt);
 
 /**

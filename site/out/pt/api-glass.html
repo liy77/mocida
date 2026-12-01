@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Glass · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-glass.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-glass.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-glass.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-glass.html" hreflang="en">English</a><a href="../pt/api-glass.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-glass.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html" aria-current="page">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Glass</h1>
+    <p>Backdrop-filter materials (acrylic / liquid / vibrancy).</p>
+    <p><code>src/headers/uikit/glass.h</code>
+    · 32 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiglass a region-backdrop container. behaves like a vertical uistack (padding +
+spacing + alignment), but draws a glass background first: either the os
+region effect (acrylic / liquid glass / vibrancy / kde region) where
+available, or an in-app painted approximation (tinted rounded rect + a
+soft top highlight) as a universal fallback.
+
+the effect-specific knobs (blurpx, refraction, noise, vibrancystate) are
+applied best-effort: only those the active material supports are read; the
+rest are ignored (with a mocida_debug log). __widget_type widget type tag (== ui_widget_glass). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). material which glass family to use. radius corner radius of the glass fill. tint overlay tint color. tintopacity 0..1 tint strength. default 0.5. thickness thin|regular|thick material preset. blurpx kde blur radius (px). refraction liquid glass refraction 0..1. noise acrylic / hud grain 0..1. vibrancystate appkit vibrancy state. orientation 0 = vertical, 1 = horizontal. align uistackalign cross-axis. justify uistackjustify main-axis. spacing gap between items (pixels). paddingleft  paddingtop  paddingright  paddingbottom  items owned items. destroyed with the glass. freelayout 1 = absolute-position children."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIGlass</span>;</div></div><p class="doc">A region-backdrop container. Behaves like a vertical UIStack (padding + spacing + alignment), but draws a glass background first: either the OS region effect (Acrylic / Liquid Glass / Vibrancy / KDE region) where available, or an in-app painted approximation (tinted rounded rect + a soft top highlight) as a universal fallback.</p>
+<p class="doc">The effect-specific knobs (blurPx, refraction, noise, vibrancyState) are applied best-effort: only those the active material supports are read; the rest are ignored (with a MOCIDA_DEBUG log).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_GLASS).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>material</code></td><td class="member-type"><code>UIBackdropMaterial material</code></td><td class="member-doc-cell">Which glass family to use.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius of the glass fill.</td></tr><tr><td class="member-name"><code>tint</code></td><td class="member-type"><code>UIColor tint</code></td><td class="member-doc-cell">Overlay tint color.</td></tr><tr><td class="member-name"><code>tintOpacity</code></td><td class="member-type"><code>float tintOpacity</code></td><td class="member-doc-cell">0..1 tint strength. Default 0.5.</td></tr><tr><td class="member-name"><code>thickness</code></td><td class="member-type"><code>UIGlassThickness thickness</code></td><td class="member-doc-cell">thin|regular|thick material preset.</td></tr><tr><td class="member-name"><code>blurPx</code></td><td class="member-type"><code>float blurPx</code></td><td class="member-doc-cell">KDE blur radius (px).</td></tr><tr><td class="member-name"><code>refraction</code></td><td class="member-type"><code>float refraction</code></td><td class="member-doc-cell">Liquid Glass refraction 0..1.</td></tr><tr><td class="member-name"><code>noise</code></td><td class="member-type"><code>float noise</code></td><td class="member-doc-cell">Acrylic / HUD grain 0..1.</td></tr><tr><td class="member-name"><code>vibrancyState</code></td><td class="member-type"><code>UIVibrancyState vibrancyState</code></td><td class="member-doc-cell">AppKit vibrancy state.</td></tr><tr><td class="member-name"><code>orientation</code></td><td class="member-type"><code>int orientation</code></td><td class="member-doc-cell">0 = vertical, 1 = horizontal.</td></tr><tr><td class="member-name"><code>align</code></td><td class="member-type"><code>int align</code></td><td class="member-doc-cell">UIStackAlign cross-axis.</td></tr><tr><td class="member-name"><code>justify</code></td><td class="member-type"><code>int justify</code></td><td class="member-doc-cell">UIStackJustify main-axis.</td></tr><tr><td class="member-name"><code>spacing</code></td><td class="member-type"><code>float spacing</code></td><td class="member-doc-cell">Gap between items (pixels).</td></tr><tr><td class="member-name"><code>paddingLeft</code></td><td class="member-type"><code>float paddingLeft</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>paddingTop</code></td><td class="member-type"><code>float paddingTop</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>paddingRight</code></td><td class="member-type"><code>float paddingRight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>paddingBottom</code></td><td class="member-type"><code>float paddingBottom</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>items</code></td><td class="member-type"><code>UIChildren* items</code></td><td class="member-doc-cell">Owned items. Destroyed with the glass.</td></tr><tr><td class="member-name"><code>freeLayout</code></td><td class="member-type"><code>int freeLayout</code></td><td class="member-doc-cell">1 = absolute-position children.</td></tr></tbody></table></div></div><div class="api-item" data-name="uibackdropmaterial backdrop material families. two subgroups:
+
+ - window-wide (mica / mica alt / kde blur-window): the effect is a property
+   of the whole window, drawn by the os compositor behind the entire surface.
+   these belong in `app { backdrop: }`, not in a per-widget glass.
+
+ - region (acrylic / liquid glass / vibrancy* / kde blur-region): the effect
+   applies to a sub-area, so it can back a `glass {}` widget.
+
+`ui_backdrop_auto` asks the runtime to pick the platform default (mica on
+win11, vibrancy on macos, kde blur on linux, in-app fallback elsewhere). ui_backdrop_none no effect (&quot;off&quot;/&quot;none&quot;). ui_backdrop_auto platform default, resolved at runtime. ui_backdrop_mica win11 dwmsbt_mainwindow. ui_backdrop_mica_alt win11 dwmsbt_tabbedwindow. ui_backdrop_kde_blur_window kwin whole-window blur. ui_backdrop_acrylic win11 dwmsbt_transientwindow. ui_backdrop_acrylic_legacy win10 accent_enable_acrylicblurbehind. ui_backdrop_liquid_glass macos/ios 26 liquid glass material. ui_backdrop_vibrancy_sidebar nsvisualeffectmaterialsidebar. ui_backdrop_vibrancy_header nsvisualeffectmaterialheaderview. ui_backdrop_vibrancy_menu nsvisualeffectmaterialmenu. ui_backdrop_vibrancy_popover nsvisualeffectmaterialpopover. ui_backdrop_vibrancy_hud nsvisualeffectmaterialhudwindow. ui_backdrop_kde_blur_region kwin per-region blur."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIBackdropMaterial</span>;</div></div><p class="doc">Backdrop material families. Two subgroups:</p>
+<p class="doc">- Window-wide (Mica / Mica Alt / KDE blur-window): the effect is a property of the whole window, drawn by the OS compositor behind the entire surface. These belong in <code>app { backdrop: }</code>, NOT in a per-widget Glass.</p>
+<p class="doc">- Region (Acrylic / Liquid Glass / Vibrancy* / KDE blur-region): the effect applies to a sub-area, so it can back a <code>Glass {}</code> widget.</p>
+<p class="doc"><code>UI_BACKDROP_AUTO</code> asks the runtime to pick the platform default (Mica on Win11, Vibrancy on macOS, KDE blur on Linux, in-app fallback elsewhere).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_BACKDROP_NONE</code></td><td class="member-type"><code>UI_BACKDROP_NONE = 0</code></td><td class="member-doc-cell">No effect (&quot;off&quot;/&quot;none&quot;).</td></tr><tr><td class="member-name"><code>UI_BACKDROP_AUTO</code></td><td class="member-type"><code>UI_BACKDROP_AUTO</code></td><td class="member-doc-cell">Platform default, resolved at runtime.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_MICA</code></td><td class="member-type"><code>UI_BACKDROP_MICA</code></td><td class="member-doc-cell">Win11 DWMSBT_MAINWINDOW.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_MICA_ALT</code></td><td class="member-type"><code>UI_BACKDROP_MICA_ALT</code></td><td class="member-doc-cell">Win11 DWMSBT_TABBEDWINDOW.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_KDE_BLUR_WINDOW</code></td><td class="member-type"><code>UI_BACKDROP_KDE_BLUR_WINDOW</code></td><td class="member-doc-cell">KWin whole-window blur.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_ACRYLIC</code></td><td class="member-type"><code>UI_BACKDROP_ACRYLIC</code></td><td class="member-doc-cell">Win11 DWMSBT_TRANSIENTWINDOW.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_ACRYLIC_LEGACY</code></td><td class="member-type"><code>UI_BACKDROP_ACRYLIC_LEGACY</code></td><td class="member-doc-cell">Win10 ACCENT_ENABLE_ACRYLICBLURBEHIND.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_LIQUID_GLASS</code></td><td class="member-type"><code>UI_BACKDROP_LIQUID_GLASS</code></td><td class="member-doc-cell">macOS/iOS 26 Liquid Glass material.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_VIBRANCY_SIDEBAR</code></td><td class="member-type"><code>UI_BACKDROP_VIBRANCY_SIDEBAR</code></td><td class="member-doc-cell">NSVisualEffectMaterialSidebar.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_VIBRANCY_HEADER</code></td><td class="member-type"><code>UI_BACKDROP_VIBRANCY_HEADER</code></td><td class="member-doc-cell">NSVisualEffectMaterialHeaderView.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_VIBRANCY_MENU</code></td><td class="member-type"><code>UI_BACKDROP_VIBRANCY_MENU</code></td><td class="member-doc-cell">NSVisualEffectMaterialMenu.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_VIBRANCY_POPOVER</code></td><td class="member-type"><code>UI_BACKDROP_VIBRANCY_POPOVER</code></td><td class="member-doc-cell">NSVisualEffectMaterialPopover.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_VIBRANCY_HUD</code></td><td class="member-type"><code>UI_BACKDROP_VIBRANCY_HUD</code></td><td class="member-doc-cell">NSVisualEffectMaterialHUDWindow.</td></tr><tr><td class="member-name"><code>UI_BACKDROP_KDE_BLUR_REGION</code></td><td class="member-type"><code>UI_BACKDROP_KDE_BLUR_REGION</code></td><td class="member-doc-cell">KWin per-region blur.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiglassprop per-effect tunable knobs, as a bitmask (uibackdropmaterial_supportedprops). ui_glass_prop_tint tint + tintopacity. ui_glass_prop_blur blur radius in px (kde). ui_glass_prop_refraction refraction 0..1 (liquid glass). ui_glass_prop_noise grain 0..1 (acrylic / vibrancy hud). ui_glass_prop_state vibrancy state (appkit)."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIGlassProp</span>;</div></div><p class="doc">Per-effect tunable knobs, as a bitmask (UIBackdropMaterial_SupportedProps).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_GLASS_PROP_TINT</code></td><td class="member-type"><code>UI_GLASS_PROP_TINT = 1 &lt;&lt; 0</code></td><td class="member-doc-cell">tint + tintOpacity.</td></tr><tr><td class="member-name"><code>UI_GLASS_PROP_BLUR</code></td><td class="member-type"><code>UI_GLASS_PROP_BLUR = 1 &lt;&lt; 1</code></td><td class="member-doc-cell">blur radius in px (KDE).</td></tr><tr><td class="member-name"><code>UI_GLASS_PROP_REFRACTION</code></td><td class="member-type"><code>UI_GLASS_PROP_REFRACTION = 1 &lt;&lt; 2</code></td><td class="member-doc-cell">refraction 0..1 (Liquid Glass).</td></tr><tr><td class="member-name"><code>UI_GLASS_PROP_NOISE</code></td><td class="member-type"><code>UI_GLASS_PROP_NOISE = 1 &lt;&lt; 3</code></td><td class="member-doc-cell">grain 0..1 (Acrylic / Vibrancy HUD).</td></tr><tr><td class="member-name"><code>UI_GLASS_PROP_STATE</code></td><td class="member-type"><code>UI_GLASS_PROP_STATE = 1 &lt;&lt; 4</code></td><td class="member-doc-cell">vibrancy state (AppKit).</td></tr></tbody></table></div></div><div class="api-item" data-name="uiglassthickness material thickness preset (sugar; maps to a per-os material choice). ui_glass_thin  ui_glass_regular  ui_glass_thick "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIGlassThickness</span>;</div></div><p class="doc">Material thickness preset (sugar; maps to a per-OS material choice).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_GLASS_THIN</code></td><td class="member-type"><code>UI_GLASS_THIN = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GLASS_REGULAR</code></td><td class="member-type"><code>UI_GLASS_REGULAR = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_GLASS_THICK</code></td><td class="member-type"><code>UI_GLASS_THICK = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uivibrancystate appkit nsvisualeffectview state, applied only to vibrancy materials. ui_vibrancy_active  ui_vibrancy_inactive  ui_vibrancy_pressed "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIVibrancyState</span>;</div></div><p class="doc">AppKit NSVisualEffectView state, applied only to vibrancy materials.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_VIBRANCY_ACTIVE</code></td><td class="member-type"><code>UI_VIBRANCY_ACTIVE = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_VIBRANCY_INACTIVE</code></td><td class="member-type"><code>UI_VIBRANCY_INACTIVE = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_VIBRANCY_PRESSED</code></td><td class="member-type"><code>UI_VIBRANCY_PRESSED = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uibackdrop_fromstring parses an `effect:` string into a material. &quot;auto&quot;/null -&gt; auto,
+&quot;none&quot;/&quot;off&quot; -&gt; none. recognises mica, mica-alt, acrylic, acrylic-legacy,
+liquid, vibrancy-sidebar/header/menu/popover/hud, kde-window, kde-region.
+unknown strings fall back to auto."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBackdropMaterial <span class="fn">UIBackdrop_FromString</span>(const char* effect);</div></div><p class="doc">Parses an <code>effect:</code> string into a material. &quot;auto&quot;/NULL -&gt; AUTO, &quot;none&quot;/&quot;off&quot; -&gt; NONE. Recognises mica, mica-alt, acrylic, acrylic-legacy, liquid, vibrancy-sidebar/header/menu/popover/hud, kde-window, kde-region. Unknown strings fall back to AUTO.</p></div><div class="api-item" data-name="uibackdropmaterial_iswindowwide 1 when `m` is a window-wide material (mica / mica alt / kde blur-window)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIBackdropMaterial_IsWindowWide</span>(UIBackdropMaterial m);</div></div><p class="doc">1 when <code>m</code> is a window-wide material (Mica / Mica Alt / KDE blur-window).</p></div><div class="api-item" data-name="uibackdropmaterial_supportedprops bitmask of uiglassprop that `m` actually reads."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">uint32_t <span class="fn">UIBackdropMaterial_SupportedProps</span>(UIBackdropMaterial m);</div></div><p class="doc">Bitmask of UIGlassProp that <code>m</code> actually reads.</p></div><div class="api-item" data-name="uiglass_additem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIGlass_AddItem</span> (UIGlass* g, UIWidget* item);</div></div></div><div class="api-item" data-name="uiglass_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_Create</span>(UIBackdropMaterial material);</div></div></div><div class="api-item" data-name="uiglass_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGlass_Destroy</span> (UIGlass* g);</div></div></div><div class="api-item" data-name="uiglass_getcontentsize "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGlass_GetContentSize</span> (UIGlass* g, float* outW, float* outH);</div></div></div><div class="api-item" data-name="uiglass_getglobalblurscale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIGlass_GetGlobalBlurScale</span> (void);</div></div></div><div class="api-item" data-name="uiglass_getglobalenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIGlass_GetGlobalEnabled</span> (void);</div></div></div><div class="api-item" data-name="uiglass_getglobaltintscale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIGlass_GetGlobalTintScale</span> (void);</div></div></div><div class="api-item" data-name="uiglass_setalign "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetAlign</span> (UIGlass* g, int align);</div></div></div><div class="api-item" data-name="uiglass_setblur "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetBlur</span> (UIGlass* g, float px);</div></div></div><div class="api-item" data-name="uiglass_setfreelayout "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetFreeLayout</span> (UIGlass* g, int enabled);</div></div></div><div class="api-item" data-name="uiglass_setglobalblurscale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGlass_SetGlobalBlurScale</span> (float scale);</div></div></div><div class="api-item" data-name="uiglass_setglobalenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGlass_SetGlobalEnabled</span> (int on);</div></div></div><div class="api-item" data-name="uiglass_setglobaltintscale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGlass_SetGlobalTintScale</span> (float scale);</div></div></div><div class="api-item" data-name="uiglass_setjustify "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetJustify</span> (UIGlass* g, int justify);</div></div></div><div class="api-item" data-name="uiglass_setnoise "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetNoise</span> (UIGlass* g, float noise);</div></div></div><div class="api-item" data-name="uiglass_setorientation "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetOrientation</span> (UIGlass* g, int horizontal);</div></div></div><div class="api-item" data-name="uiglass_setpadding "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetPadding</span> (UIGlass* g, float l, float t, float r, float b);</div></div></div><div class="api-item" data-name="uiglass_setradius "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetRadius</span> (UIGlass* g, float radius);</div></div></div><div class="api-item" data-name="uiglass_setrefraction "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetRefraction</span> (UIGlass* g, float refraction);</div></div></div><div class="api-item" data-name="uiglass_setspacing "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetSpacing</span> (UIGlass* g, float spacing);</div></div></div><div class="api-item" data-name="uiglass_setthickness "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetThickness</span> (UIGlass* g, UIGlassThickness thickness);</div></div></div><div class="api-item" data-name="uiglass_settint "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetTint</span> (UIGlass* g, UIColor tint);</div></div></div><div class="api-item" data-name="uiglass_settintopacity "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetTintOpacity</span> (UIGlass* g, float opacity);</div></div></div><div class="api-item" data-name="uiglass_setvibrancystate "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGlass* <span class="fn">UIGlass_SetVibrancyState</span>(UIGlass* g, UIVibrancyState state);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

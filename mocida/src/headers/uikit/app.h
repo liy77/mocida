@@ -208,7 +208,8 @@ UIApp* UIApp_Create(const char* title, int width, int height);
 /**
  * Gets the main window of the UIApp object.
  * @param app Pointer to the UIApp object.
- * @return Pointer to the UIWindow object.
+ * @return Non-owning pointer to the live UIWindow, typed as UIWidget* for
+ *         historical ABI. Cast to UIWindow*. Do NOT UIWidget_Destroy it.
  */
 UIWidget* UIApp_GetWindow(UIApp* app);
 
@@ -223,12 +224,15 @@ void UIApp_SetAlwaysOnTop(int on);
  * without an app handle (they act on the most-recently created app). */
 void        UIApp_SetTitleG (const char* title);
 void        UIApp_SetSizeG  (int width, int height);
+/* 0: free; 1: same aspect; 2: fixed. lock_size also blocks UI size presets. */
+void        UIApp_SetResizePolicyG(int policy, int lock_size);
 void        UIApp_SetMaxFpsG(int fps);
 /** Brings the window to the front and gives it keyboard focus (a game window
  *  opened from another app). No effect on a hidden window. */
 void        UIApp_RaiseWindowG(void);
 int         UIApp_GetWidthG (void);
 int         UIApp_GetHeightG(void);
+float       UIApp_GetPixelDensityG(void);
 const char* UIApp_GetTitleG (void);
 
 /* ---- Custom (client-side) title bar -------------------------------------

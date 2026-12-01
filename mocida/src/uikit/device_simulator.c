@@ -80,6 +80,16 @@ static SDL_Texture* g_icons[SIM_BUTTONS];
 static SDL_Texture* g_labelTex = NULL;
 static char g_labelText[256];
 
+void UIWindow_ClearDeviceSimulatorCaches(void) {
+    /* Call while the owning renderer is still alive (TrimCaches / Disable). */
+    for (int i = 0; i < SIM_BUTTONS; i++) {
+        if (g_icons[i]) { SDL_DestroyTexture(g_icons[i]); g_icons[i] = NULL; }
+    }
+    if (g_labelTex) { SDL_DestroyTexture(g_labelTex); g_labelTex = NULL; }
+    g_labelText[0] = '\0';
+    g_iconRenderer = NULL;
+}
+
 void UIApp_SetDeviceSimulatorToolbar(UIApp* app, int show, UIDeviceSimulatorActionFn fn, void* userdata) {
     (void)app;
     g_toolbar = show ? 1 : 0;
@@ -202,6 +212,7 @@ void UIWindow_DisableDeviceSimulator(UIWindow* window) {
     UIDeviceSimulatorState* state = GetState(window);
     window->__deviceSimulator = NULL;
     DestroyState(state);
+    UIWindow_ClearDeviceSimulatorCaches();
 }
 
 int UIWindow_IsDeviceSimulatorEnabled(UIWindow* window) {
@@ -637,6 +648,8 @@ static int ButtonAt(UIWindow* window, float x, float y) {
 
 static SDL_Texture* IconTexture(SDL_Renderer* r, int i, int px) {
     if (g_iconRenderer != r) {
+        /* Never DestroyTexture here — the previous renderer may already be
+           dead (UAF). TrimCaches / DisableDeviceSimulator Destroy while alive. */
         memset(g_icons, 0, sizeof(g_icons));
         g_labelTex = NULL;
         g_labelText[0] = '\0';

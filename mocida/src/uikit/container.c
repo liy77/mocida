@@ -53,6 +53,26 @@ UIGrid* UIGrid_SetPadding(UIGrid* g, float l, float t, float r, float b) {
     return g;
 }
 
+UIGrid* UIGrid_SetColumnWeights(UIGrid* g, const float* weights, int n) {
+    if (!g || !weights || n <= 0) return g;
+    if (n > 16) n = 16;
+    g->colWeightCount = 0;
+  {
+        float sum = 0.0f;
+        for (int i = 0; i < n; i++) {
+            if (weights[i] > 0.0f) sum += weights[i];
+        }
+        if (sum <= 0.0f) return g;
+        for (int i = 0; i < n; i++) {
+            g->colWeights[i] = weights[i] > 0.0f ? weights[i] : 0.0f;
+            g->colWeightCount++;
+        }
+    }
+    if (g->colWeightCount > 0 && g->colWeightCount < g->columns)
+        g->columns = g->colWeightCount;
+    return g;
+}
+
 int UIGrid_AddItem(UIGrid* g, UIWidget* item) {
     if (!g || !item) return 0;
     return UIChildren_Add(g->items, item);

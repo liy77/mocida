@@ -24,6 +24,25 @@ static Uint16 Motor(float intensity) {
 
 static SDL_Scancode ScancodeOf(const char* name) {
     if (!name || !*name) return SDL_SCANCODE_UNKNOWN;
+    /* Common game aliases — SDL3's canonical names are "Left Shift", etc. */
+    if (!SDL_strcasecmp(name, "Shift") || !SDL_strcasecmp(name, "LShift")
+        || !SDL_strcasecmp(name, "LeftShift") || !SDL_strcasecmp(name, "left shift"))
+        return SDL_SCANCODE_LSHIFT;
+    if (!SDL_strcasecmp(name, "RShift") || !SDL_strcasecmp(name, "RightShift")
+        || !SDL_strcasecmp(name, "right shift"))
+        return SDL_SCANCODE_RSHIFT;
+    if (!SDL_strcasecmp(name, "LCtrl") || !SDL_strcasecmp(name, "LeftCtrl")
+        || !SDL_strcasecmp(name, "left ctrl") || !SDL_strcasecmp(name, "Control"))
+        return SDL_SCANCODE_LCTRL;
+    if (!SDL_strcasecmp(name, "RCtrl") || !SDL_strcasecmp(name, "RightCtrl")
+        || !SDL_strcasecmp(name, "right ctrl"))
+        return SDL_SCANCODE_RCTRL;
+    if (!SDL_strcasecmp(name, "LAlt") || !SDL_strcasecmp(name, "LeftAlt")
+        || !SDL_strcasecmp(name, "left alt") || !SDL_strcasecmp(name, "Alt"))
+        return SDL_SCANCODE_LALT;
+    if (!SDL_strcasecmp(name, "RAlt") || !SDL_strcasecmp(name, "RightAlt")
+        || !SDL_strcasecmp(name, "right alt"))
+        return SDL_SCANCODE_RALT;
     SDL_Scancode sc = SDL_GetScancodeFromName(name);
     if (sc == SDL_SCANCODE_UNKNOWN) {
         const SDL_Keycode k = SDL_GetKeyFromName(name);

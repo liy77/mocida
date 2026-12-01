@@ -1,7 +1,11 @@
-# MUI — architecture (draft v0)
+# MUI — architecture
 
-How `.mui` / `.crm` go from text to pixels, in **two modes** that share one
-component AST.
+> **Status:** `mui-syntax` + `mui-runtime` + `mui-dev` are live (tree-walk /
+> interpret path). Cranelift JIT and full release codegen remain roadmap items.
+> Style surface: [`STYLE.md`](STYLE.md).
+
+How `.mui` / `.mika` / `.crm` go from text to pixels. Dev and release share one
+component AST:
 
 ```
               ┌──────────── .mui / .crm source ────────────┐

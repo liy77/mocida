@@ -65,6 +65,61 @@ impl Rectangle {
         self
     }
 
+    /// Gradient with explicit direction: 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL, 4=radial.
+    pub fn gradient_mode(self, c1: Color, c2: Color, mode: i32) -> Self {
+        unsafe {
+            sys::UIRectangle_SetGradientMode(self.ptr, c1.into_raw(), c2.into_raw(), mode);
+        }
+        self
+    }
+
+    /// Radial fill (center → edge).
+    pub fn gradient_radial(self, center: Color, edge: Color) -> Self {
+        unsafe {
+            sys::UIRectangle_SetGradientRadial(self.ptr, center.into_raw(), edge.into_raw());
+        }
+        self
+    }
+
+    /// Per-corner radius (CSS `border-radius` four-value form).
+    pub fn corner_radii(self, tl: f32, tr: f32, br: f32, bl: f32) -> Self {
+        unsafe {
+            sys::UIRectangle_SetCornerRadii(self.ptr, tl, tr, br, bl);
+        }
+        self
+    }
+
+    /// Border stroke style: 0=solid, 1=dashed, 2=dotted.
+    pub fn border_style(self, style: i32) -> Self {
+        unsafe {
+            sys::UIRectangle_SetBorderStyle(self.ptr, style);
+        }
+        self
+    }
+
+    /// Per-side border widths (top, right, bottom, left).
+    pub fn border_widths(self, t: f32, r: f32, b: f32, l: f32) -> Self {
+        unsafe {
+            sys::UIRectangle_SetBorderWidths(self.ptr, t, r, b, l);
+        }
+        self
+    }
+
+    /// Secondary drop shadow layer.
+    pub fn shadow2(self, shadow: Shadow) -> Self {
+        unsafe {
+            sys::UIRectangle_SetShadow2(self.ptr, shadow.into_raw());
+        }
+        self
+    }
+
+    pub fn clear_shadow2(self) -> Self {
+        unsafe {
+            sys::UIRectangle_ClearShadow2(self.ptr);
+        }
+        self
+    }
+
     /// Sets the border color (only painted when `border_width > 0`).
     pub fn border_color(self, color: Color) -> Self {
         unsafe {

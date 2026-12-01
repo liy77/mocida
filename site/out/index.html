@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mocida Docs</title>
+<link rel="icon" href="assets/logo.jpg" type="image/jpeg">
+<script>
+(function () {
+  var supported = ['en', 'pt', 'ja'];
+  var saved = null;
+  try { saved = localStorage.getItem('mocida-docs-lang'); } catch (e) {}
+  var nav = (navigator.language || navigator.userLanguage || 'en').toLowerCase();
+  var lang = 'en';
+  if (saved && supported.indexOf(saved) >= 0) lang = saved;
+  else if (nav.indexOf('ja') === 0) lang = 'ja';
+  else if (nav.indexOf('pt') === 0) lang = 'pt';
+  location.replace(lang + '/index.html');
+})();
+</script>
+<meta http-equiv="refresh" content="0; url=en/index.html">
+</head>
+<body>
+<p><a href="en/index.html">English</a> · <a href="pt/index.html">Português</a> · <a href="ja/index.html">日本語</a></p>
+</body>
+</html>

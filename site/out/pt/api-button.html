@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Button · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-button.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-button.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-button.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-button.html" hreflang="en">English</a><a href="../pt/api-button.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-button.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html" aria-current="page">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Button</h1>
+    <p>NORMAL/HOVER/PRESSED/DISABLED + onClick.</p>
+    <p><code>src/headers/uikit/button.h</code>
+    · 25 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uibutton clickable button widget. owns a background uirectangle and a uitext
+label, plus a per-state uibuttonstyle table (normal / hover /
+pressed / disabled). fires `onclick` on a completed press + release
+inside the bounds. __widget_type widget type tag (== ui_widget_button). marginleft left outer margin. margintop top outer margin. marginright right outer margin. marginbottom bottom outer margin. background owned background rect (controls radius / borderwidth). label owned label widget (font family / size). styles one color set per uibuttonstate. state currently rendered visual state. enabled 0 forces ui_button_state_disabled and ignores input. ismouseinside internal flag updated by mouse-motion dispatcher. ispressed tracks the mouse-down → mouse-up cycle. cursor cursor shown on hover (default ui_cursor_pointer). onclick fired on a completed click inside the button. userdata opaque pointer passed to onclick. textalign label horizontal align: 0=center (default), 1=left, 2=right. textinset edge padding (px) for left/right align. default 8."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIButton</span> { … };</div></div><p class="doc">Clickable button widget. Owns a background UIRectangle and a UIText label, plus a per-state UIButtonStyle table (normal / hover / pressed / disabled). Fires <code>onClick</code> on a completed press + release inside the bounds.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_BUTTON).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin.</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin.</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin.</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin.</td></tr><tr><td class="member-name"><code>background</code></td><td class="member-type"><code>UIRectangle* background</code></td><td class="member-doc-cell">Owned background rect (controls radius / borderWidth).</td></tr><tr><td class="member-name"><code>label</code></td><td class="member-type"><code>UIText* label</code></td><td class="member-doc-cell">Owned label widget (font family / size).</td></tr><tr><td class="member-name"><code>styles</code></td><td class="member-type"><code>UIButtonStyle styles[4]</code></td><td class="member-doc-cell">One color set per UIButtonState.</td></tr><tr><td class="member-name"><code>state</code></td><td class="member-type"><code>UIButtonState state</code></td><td class="member-doc-cell">Currently rendered visual state.</td></tr><tr><td class="member-name"><code>enabled</code></td><td class="member-type"><code>int enabled</code></td><td class="member-doc-cell">0 forces UI_BUTTON_STATE_DISABLED and ignores input.</td></tr><tr><td class="member-name"><code>isMouseInside</code></td><td class="member-type"><code>int isMouseInside</code></td><td class="member-doc-cell">Internal flag updated by mouse-motion dispatcher.</td></tr><tr><td class="member-name"><code>isPressed</code></td><td class="member-type"><code>int isPressed</code></td><td class="member-doc-cell">Tracks the mouse-down → mouse-up cycle.</td></tr><tr><td class="member-name"><code>cursor</code></td><td class="member-type"><code>UICursor cursor</code></td><td class="member-doc-cell">Cursor shown on hover (default UI_CURSOR_POINTER).</td></tr><tr><td class="member-name"><code>onClick</code></td><td class="member-type"><code>UIButtonCallback onClick</code></td><td class="member-doc-cell">Fired on a completed click inside the button.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer passed to onClick.</td></tr><tr><td class="member-name"><code>textAlign</code></td><td class="member-type"><code>int textAlign</code></td><td class="member-doc-cell">Label horizontal align: 0=center (default), 1=left, 2=right.</td></tr><tr><td class="member-name"><code>textInset</code></td><td class="member-type"><code>float textInset</code></td><td class="member-doc-cell">Edge padding (px) for left/right align. Default 8.</td></tr></tbody></table></div></div><div class="api-item" data-name="uibuttonstyle color set applied per state.
+- background: button fill
+- border:     border color (only used when borderwidth &gt; 0)
+- text:       label color background button fill color for this state. border border color (only painted when borderwidth &gt; 0). text label color for this state."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIButtonStyle</span>;</div></div><p class="doc">Color set applied per state. - background: button fill - border:     border color (only used when borderWidth &gt; 0) - text:       label color</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>background</code></td><td class="member-type"><code>UIColor background</code></td><td class="member-doc-cell">Button fill color for this state.</td></tr><tr><td class="member-name"><code>border</code></td><td class="member-type"><code>UIColor border</code></td><td class="member-doc-cell">Border color (only painted when borderWidth &gt; 0).</td></tr><tr><td class="member-name"><code>text</code></td><td class="member-type"><code>UIColor text</code></td><td class="member-doc-cell">Label color for this state.</td></tr></tbody></table></div></div><div class="api-item" data-name="uibuttonstate visual states of a button. the renderer paints with the uibuttonstyle
+corresponding to the current state. ui_button_state_normal  ui_button_state_hover  ui_button_state_pressed  ui_button_state_disabled "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIButtonState</span>;</div></div><p class="doc">Visual states of a button. The renderer paints with the UIButtonStyle corresponding to the current state.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_BUTTON_STATE_NORMAL</code></td><td class="member-type"><code>UI_BUTTON_STATE_NORMAL = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_BUTTON_STATE_HOVER</code></td><td class="member-type"><code>UI_BUTTON_STATE_HOVER = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_BUTTON_STATE_PRESSED</code></td><td class="member-type"><code>UI_BUTTON_STATE_PRESSED = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_BUTTON_STATE_DISABLED</code></td><td class="member-type"><code>UI_BUTTON_STATE_DISABLED = 3</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uibutton_clearshadow clears any previously configured shadow."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_ClearShadow</span>(UIButton* btn);</div></div><p class="doc">Clears any previously configured shadow.</p></div><div class="api-item" data-name="uibutton_create creates a button with initial text and font size. the default styles
+form a primary-blue theme (use uibutton_setcolors or
+uibutton_setstatestyle to customize)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_Create</span>(const char* text, float fontSize);</div></div><p class="doc">Creates a button with initial text and font size. The default styles form a primary-blue theme (use UIButton_SetColors or UIButton_SetStateStyle to customize).</p></div><div class="api-item" data-name="uibutton_destroy frees the button and its owned resources (background, label).
+passing null is safe."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIButton_Destroy</span>(UIButton* btn);</div></div><p class="doc">Frees the button and its owned resources (background, label). Passing NULL is safe.</p></div><div class="api-item" data-name="uibutton_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIButton_DispatchMouseDown</span> (UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uibutton_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIButton_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uibutton_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIButton_DispatchMouseUp</span> (UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uibutton_onclick registers the click callback together with an optional userdata pointer."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_OnClick</span>(UIButton* btn, UIButtonCallback cb, void* userdata);</div></div><p class="doc">Registers the click callback together with an optional userdata pointer.</p></div><div class="api-item" data-name="uibutton_setborderwidth sets the border width of the background. use 0 for borderless buttons."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetBorderWidth</span>(UIButton* btn, float width);</div></div><p class="doc">Sets the border width of the background. Use 0 for borderless buttons.</p></div><div class="api-item" data-name="uibutton_setcolors shortcut: sets background + text color for the normal state and
+automatically derives hover (lightens), pressed (darkens), and
+disabled (desaturates). convenient for most cases."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetColors</span>(UIButton* btn, UIColor background, UIColor text);</div></div><p class="doc">Shortcut: sets background + text color for the NORMAL state and automatically derives HOVER (lightens), PRESSED (darkens), and DISABLED (desaturates). Convenient for most cases.</p></div><div class="api-item" data-name="uibutton_setcursor sets the cursor shown while the mouse is hovering an enabled button.
+disabled buttons fall back to ui_cursor_not_allowed automatically."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetCursor</span>(UIButton* btn, UICursor cursor);</div></div><p class="doc">Sets the cursor shown while the mouse is hovering an enabled button. Disabled buttons fall back to UI_CURSOR_NOT_ALLOWED automatically.</p></div><div class="api-item" data-name="uibutton_setenabled enables (1) or disables (0) the button. when disabled, state becomes
+ui_button_state_disabled and all mouse events are ignored."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetEnabled</span>(UIButton* btn, int enabled);</div></div><p class="doc">Enables (1) or disables (0) the button. When disabled, state becomes UI_BUTTON_STATE_DISABLED and all mouse events are ignored.</p></div><div class="api-item" data-name="uibutton_setfontfamily sets the font family (path to a .ttf file, typically obtained via
+uigetfont(&quot;fontname&quot;))."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetFontFamily</span>(UIButton* btn, char* family);</div></div><p class="doc">Sets the font family (path to a .ttf file, typically obtained via UIGetFont(&quot;FontName&quot;)).</p></div><div class="api-item" data-name="uibutton_setfontsize sets the label&#x27;s font size in points. invalidates the cached texture
+to force regeneration."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetFontSize</span>(UIButton* btn, float size);</div></div><p class="doc">Sets the label&#x27;s font size in points. Invalidates the cached texture to force regeneration.</p></div><div class="api-item" data-name="uibutton_setfontstyle sets the label&#x27;s font style as a bitmask of fontstyle flags (bold,
+italic, underline, strikethrough). delegates to the internal uitext
+label; invalidates the cached glyph texture so the change takes
+effect on the next render."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetFontStyle</span>(UIButton* btn, int fontStyle);</div></div><p class="doc">Sets the label&#x27;s font style as a bitmask of FontStyle flags (Bold, Italic, Underline, Strikethrough). Delegates to the internal UIText label; invalidates the cached glyph texture so the change takes effect on the next render.</p></div><div class="api-item" data-name="uibutton_setmargins sets the button&#x27;s outer margins (affect hit testing and its position
+inside the parent)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetMargins</span>(UIButton* btn, float l, float t, float r, float b);</div></div><p class="doc">Sets the button&#x27;s outer margins (affect hit testing and its position inside the parent).</p></div><div class="api-item" data-name="uibutton_setradius sets the border radius of the button&#x27;s background. rounded corners
+use the aa circle texture (analytic coverage)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetRadius</span>(UIButton* btn, float radius);</div></div><p class="doc">Sets the border radius of the button&#x27;s background. Rounded corners use the AA circle texture (analytic coverage).</p></div><div class="api-item" data-name="uibutton_setshadow applies a drop shadow to the button&#x27;s background (delegates to
+uirectangle_setshadow). the shadow stays consistent across all
+states (normal/hover/pressed/disabled)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetShadow</span>(UIButton* btn, UIShadow shadow);</div></div><p class="doc">Applies a drop shadow to the button&#x27;s background (delegates to UIRectangle_SetShadow). The shadow stays consistent across all states (NORMAL/HOVER/PRESSED/DISABLED).</p></div><div class="api-item" data-name="uibutton_setstatestyle replaces the style for a specific state."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetStateStyle</span>(UIButton* btn, UIButtonState state, UIButtonStyle style);</div></div><p class="doc">Replaces the style for a specific state.</p></div><div class="api-item" data-name="uibutton_settext updates the label text. invalidates the cached texture so the next
+render rebuilds it with the new text."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetText</span>(UIButton* btn, const char* text);</div></div><p class="doc">Updates the label text. Invalidates the cached texture so the next render rebuilds it with the new text.</p></div><div class="api-item" data-name="uibutton_settextalign sets the label&#x27;s horizontal alignment inside the button:
+0 = center (default), 1 = left, 2 = right. left/right use `textinset`
+as the edge padding (see uibutton_settextinset)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetTextAlign</span>(UIButton* btn, int align);</div></div><p class="doc">Sets the label&#x27;s horizontal alignment inside the button: 0 = center (default), 1 = left, 2 = right. Left/right use <code>textInset</code> as the edge padding (see UIButton_SetTextInset).</p></div><div class="api-item" data-name="uibutton_settextinset edge padding (px) used by left/right text alignment. default 8."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIButton* <span class="fn">UIButton_SetTextInset</span>(UIButton* btn, float inset);</div></div><p class="doc">Edge padding (px) used by left/right text alignment. Default 8.</p></div><div class="api-item" data-name="void callback fired when the button is clicked. receives the button itself
+and the associated userdata pointer."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">void</span> (*UIButtonCallback)(UIButton* button, void* userdata);</div></div><p class="doc">Callback fired when the button is clicked. Receives the button itself and the associated userdata pointer.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

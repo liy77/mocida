@@ -1,0 +1,59 @@
+// visual_fx.mui — gradients, reflection, sheen, fade
+//
+//   cargo run -p mui-dev -- examples/visual_fx.mui
+
+view VisualFx() {
+  App(title: "Mocida Visual FX", width: 720, height: 520, background: #0b0b0f) {
+    Stack(orientation: vertical, gap: 28, padding: 36, align: center,
+          width: Window.width, height: Window.height) {
+
+      Text("Gradients / Reflection / Sheen / Fade",
+           size: 22, color: #f5f5f7, fadeIn: 500)
+
+      Stack(orientation: horizontal, gap: 20, align: end) {
+        Gradient(
+          width: 140, height: 180, radius: 16,
+          gradientFrom: #0a84ff, gradientTo: #5e5ce6,
+          gradientDir: vertical,
+          sheen: 0.45,
+          reflect: true,
+          reflectHeight: 0.4,
+          reflectOpacity: 0.4,
+          fadeIn: 400
+        )
+
+        Gradient(
+          width: 140, height: 180, radius: 16,
+          gradientFrom: #ff453a, gradientTo: #ff9f0a,
+          gradientDir: diagonal,
+          sheen: 0.5,
+          reflect: true,
+          fadeIn: 550
+        )
+
+        Gradient(
+          width: 140, height: 180, radius: 16,
+          gradientFrom: #30d158, gradientTo: #64d2ff,
+          gradientDir: horizontal,
+          sheen: true,
+          reflect: true,
+          fadeIn: 700
+        )
+      }
+
+      Stack(
+        orientation: horizontal, gap: 12, padding: 18, radius: 14,
+        width: 420, height: 72, align: center, justify: center,
+        gradientFrom: #1c1c1e, gradientTo: #2c2c2e,
+        gradientDir: horizontal,
+        sheen: 0.3,
+        fadeIn: 900
+      ) {
+        Text("Stack with fill gradient + sheen", size: 15, color: #f5f5f7)
+      }
+
+      Text("Any widget can fade, reflect, or take a sheen",
+           size: 13, color: #a1a1a6, fadeIn: 1100, sheen: 0.25)
+    }
+  }
+}

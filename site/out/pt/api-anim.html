@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Anim · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-anim.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-anim.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-anim.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-anim.html" hreflang="en">English</a><a href="../pt/api-anim.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-anim.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html" aria-current="page">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Anim</h1>
+    <p>Float tweens + timelines (ease, stagger, loop).</p>
+    <p><code>src/headers/uikit/anim.h</code>
+    · 25 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiease animation system — float tweens, timelines, and sequenced tracks.
+
+uianim_to drives a single float (positions, opacity, sizes). timelines
+schedule many tracks with delays, loops, and callbacks so 2.5d scenes
+and ui transitions share one clock (ticked from uiapp_run). ui_ease_linear  ui_ease_in_quad  ui_ease_out_quad  ui_ease_in_out_quad  ui_ease_in_cubic  ui_ease_out_cubic  ui_ease_in_out_cubic  ui_ease_out_back overshoots then settles. ui_ease_out_elastic spring-like settle. ui_ease_in_sine  ui_ease_out_sine  ui_ease_in_out_sine  ui_ease_in_expo  ui_ease_out_expo  ui_ease_in_out_expo  ui_ease_out_bounce  ui_ease_in_out_back "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIEase</span>;</div></div><p class="doc">Animation system — float tweens, timelines, and sequenced tracks.</p>
+<p class="doc">UIAnim_To drives a single float (positions, opacity, sizes). Timelines schedule many tracks with delays, loops, and callbacks so 2.5D scenes and UI transitions share one clock (ticked from UIApp_Run).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_EASE_LINEAR</code></td><td class="member-type"><code>UI_EASE_LINEAR = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_QUAD</code></td><td class="member-type"><code>UI_EASE_IN_QUAD</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_QUAD</code></td><td class="member-type"><code>UI_EASE_OUT_QUAD</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_OUT_QUAD</code></td><td class="member-type"><code>UI_EASE_IN_OUT_QUAD</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_CUBIC</code></td><td class="member-type"><code>UI_EASE_IN_CUBIC</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_CUBIC</code></td><td class="member-type"><code>UI_EASE_OUT_CUBIC</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_OUT_CUBIC</code></td><td class="member-type"><code>UI_EASE_IN_OUT_CUBIC</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_BACK</code></td><td class="member-type"><code>UI_EASE_OUT_BACK</code></td><td class="member-doc-cell">Overshoots then settles.</td></tr><tr><td class="member-name"><code>UI_EASE_OUT_ELASTIC</code></td><td class="member-type"><code>UI_EASE_OUT_ELASTIC</code></td><td class="member-doc-cell">Spring-like settle.</td></tr><tr><td class="member-name"><code>UI_EASE_IN_SINE</code></td><td class="member-type"><code>UI_EASE_IN_SINE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_SINE</code></td><td class="member-type"><code>UI_EASE_OUT_SINE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_OUT_SINE</code></td><td class="member-type"><code>UI_EASE_IN_OUT_SINE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_EXPO</code></td><td class="member-type"><code>UI_EASE_IN_EXPO</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_EXPO</code></td><td class="member-type"><code>UI_EASE_OUT_EXPO</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_OUT_EXPO</code></td><td class="member-type"><code>UI_EASE_IN_OUT_EXPO</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_OUT_BOUNCE</code></td><td class="member-type"><code>UI_EASE_OUT_BOUNCE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_EASE_IN_OUT_BACK</code></td><td class="member-type"><code>UI_EASE_IN_OUT_BACK</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uianim_cancel cancels any tween targeting `target`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_Cancel</span>(float* target);</div></div><p class="doc">Cancels any tween targeting <code>target</code>.</p></div><div class="api-item" data-name="uianim_clearall frees all in-flight tweens (timelines keep their definitions)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_ClearAll</span>(void);</div></div><p class="doc">Frees all in-flight tweens (timelines keep their definitions).</p></div><div class="api-item" data-name="uianim_fromto like uianim_to but starts from `from` (writes `*target = from` first)
+and waits `delayms` before the interpolation begins."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnim_FromTo</span>(float* target, float from, float to, uint32_t durationMs, uint32_t delayMs, UIEase ease, UIAnimDoneCallback onDone, void* userdata);</div></div><p class="doc">Like UIAnim_To but starts from <code>from</code> (writes <code>*target = from</code> first) and waits <code>delayMs</code> before the interpolation begins.</p></div><div class="api-item" data-name="uianim_gettimescale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIAnim_GetTimeScale</span>(void);</div></div></div><div class="api-item" data-name="uianim_isanimating 1 when a tween is currently driving `target`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnim_IsAnimating</span>(const float* target);</div></div><p class="doc">1 when a tween is currently driving <code>target</code>.</p></div><div class="api-item" data-name="uianim_ispaused "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnim_IsPaused</span>(void);</div></div></div><div class="api-item" data-name="uianim_pause global pause / resume for every tween and timeline."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_Pause</span>(void);</div></div><p class="doc">Global pause / resume for every tween and timeline.</p></div><div class="api-item" data-name="uianim_resume "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_Resume</span>(void);</div></div></div><div class="api-item" data-name="uianim_settimescale multiplier applied to every tick (1.0 = realtime, 0.5 = half speed)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_SetTimeScale</span>(float scale);</div></div><p class="doc">Multiplier applied to every tick (1.0 = realtime, 0.5 = half speed).</p></div><div class="api-item" data-name="uianim_tick advances every live tween and registered timeline by `dtms`.
+called once per frame by uiapp_run."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnim_Tick</span>(uint32_t dtMs);</div></div><p class="doc">Advances every live tween and registered timeline by <code>dtMs</code>. Called once per frame by UIApp_Run.</p></div><div class="api-item" data-name="uianim_to registers a tween that drives `*target` from its current value to
+`to` over `durationms` milliseconds using the given easing curve.
+
+returns 1 on success, 0 if the global tween table is full. calling
+uianim_to again for the same `target` replaces any in-flight tween."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnim_To</span>(float* target, float to, uint32_t durationMs, UIEase ease, UIAnimDoneCallback onDone, void* userdata);</div></div><p class="doc">Registers a tween that drives <code>*target</code> from its current value to <code>to</code> over <code>durationMs</code> milliseconds using the given easing curve.</p>
+<p class="doc">Returns 1 on success, 0 if the global tween table is full. Calling UIAnim_To again for the same <code>target</code> replaces any in-flight tween.</p></div><div class="api-item" data-name="uianimtimeline_add adds a float track. `startms` is relative to timeline play start.
+returns track index (&gt;=0) or -1 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnimTimeline_Add</span>(UIAnimTimeline* tl, float* target, float to, uint32_t startMs, uint32_t durationMs, UIEase ease);</div></div><p class="doc">Adds a float track. <code>startMs</code> is relative to timeline play start. Returns track index (&gt;=0) or -1 on failure.</p></div><div class="api-item" data-name="uianimtimeline_addcallback fires `cb` once when the timeline clock reaches `atms`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnimTimeline_AddCallback</span>(UIAnimTimeline* tl, uint32_t atMs, UIAnimDoneCallback cb, void* userdata);</div></div><p class="doc">Fires <code>cb</code> once when the timeline clock reaches <code>atMs</code>.</p></div><div class="api-item" data-name="uianimtimeline_addfromto from/to variant with an explicit start value."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnimTimeline_AddFromTo</span>(UIAnimTimeline* tl, float* target, float from, float to, uint32_t startMs, uint32_t durationMs, UIEase ease);</div></div><p class="doc">From/to variant with an explicit start value.</p></div><div class="api-item" data-name="uianimtimeline_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIAnimTimeline* <span class="fn">UIAnimTimeline_Create</span>(void);</div></div></div><div class="api-item" data-name="uianimtimeline_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_Destroy</span>(UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_gettime "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">uint32_t <span class="fn">UIAnimTimeline_GetTime</span>(const UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_isplaying "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnimTimeline_IsPlaying</span>(const UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_pause "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_Pause</span>(UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_play "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_Play</span>(UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_resume "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_Resume</span>(UIAnimTimeline* tl);</div></div></div><div class="api-item" data-name="uianimtimeline_setloop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_SetLoop</span>(UIAnimTimeline* tl, int loop);</div></div></div><div class="api-item" data-name="uianimtimeline_stagger stagger helper: for each target, schedules a fromto starting at
+`basedelayms + i * staggerms`. returns number of tracks added."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIAnimTimeline_Stagger</span>(UIAnimTimeline* tl, float** targets, int count, float to, uint32_t durationMs, uint32_t baseDelayMs, uint32_t staggerMs, UIEase ease);</div></div><p class="doc">Stagger helper: for each target, schedules a FromTo starting at <code>baseDelayMs + i * staggerMs</code>. Returns number of tracks added.</p></div><div class="api-item" data-name="uianimtimeline_stop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAnimTimeline_Stop</span>(UIAnimTimeline* tl);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

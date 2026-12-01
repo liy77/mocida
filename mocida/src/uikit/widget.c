@@ -1,4 +1,5 @@
 #include <uikit/widget.h>
+#include <uikit/anim.h>
 #include <uikit/glass.h>
 #include <uikit/debug.h>
 #include <uikit/text.h>
@@ -19,8 +20,15 @@
 #include <uikit/file_drop.h>
 #include <uikit/container.h>
 #include <uikit/window.h>
+#include <uikit/children.h>
+#include <uikit/scene3d.h>
+#include <uikit/canvas.h>
 #include <SDL3/SDL.h>
 #include <stdint.h>
+#include <math.h>
+#include <uikit/container.h>
+
+static UIChildren* UIWidget_DirectChildren(UIWidget* widget);
 
 UIWidget* widgc(UIWidgetData data) {
     return UIWidget_Create(data);
@@ -76,8 +84,353 @@ UIWidget* UIWidget_Create(UIWidgetData data)  {
     widget->freeAbsX = 0.0f;
     widget->freeAbsY = 0.0f;
     widget->freeLocalSet = 0;
+    widget->hasFillGradient = 0;
+    widget->fillGradMode = 0;
+    widget->reflection = 0.0f;
+    widget->reflectionOpacity = 0.35f;
+    widget->sheen = 0.0f;
+    widget->scaleX = 1.0f;
+    widget->scaleY = 1.0f;
+    widget->translateX = 0.0f;
+    widget->translateY = 0.0f;
+    widget->originX = 0.5f;
+    widget->originY = 0.5f;
+    widget->overflowClip = 0;
+    widget->clipRadius = 0.0f;
+    widget->fillGradStopCount = 0;
+    widget->filterBlur = 0.0f;
+    widget->backdropBlur = 0.0f;
+    widget->blendMode = 0;
+    widget->minWidth = 0.0f;
+    widget->minHeight = 0.0f;
+    widget->maxWidth = 0.0f;
+    widget->maxHeight = 0.0f;
+    widget->aspectRatio = 0.0f;
+    widget->flexGrow = 0.0f;
+    widget->flexShrink = 1.0f;
+    widget->hovered = 0;
+    widget->pressed = 0;
+    widget->hasHoverBackground = 0;
+    widget->hoverBackground = UI_COLOR_TRANSPARENT;
+    widget->hoverOpacity = -1.0f;
+    widget->hoverScale = -1.0f;
+    widget->focusRingColor = UI_COLOR_BLUE;
+    widget->focusRingWidth = 0.0f;
+    widget->transitionMs = 0;
+    widget->transitionEase = UI_EASE_LINEAR;
+    widget->positionMode = 0;
+    widget->stickyTop = widget->stickyRight = widget->stickyBottom = widget->stickyLeft = -1.0f;
+    widget->gridColumnSpan = 1;
+    widget->gridRowSpan = 1;
 
     return widget;
+}
+
+static void UIWidget_ApplyAspectAndClamp(UIWidget* widget) {
+    if (!widget) return;
+    if (widget->aspectRatio > 0.0f) {
+        if (widget->width && !widget->height) {
+            float h = *widget->width / widget->aspectRatio;
+            widget->height = (float*)malloc(sizeof(float));
+            if (widget->height) *widget->height = UIWidget_ClampHeight(widget, h);
+        } else if (widget->height && !widget->width) {
+            float w = *widget->height * widget->aspectRatio;
+            widget->width = (float*)malloc(sizeof(float));
+            if (widget->width) *widget->width = UIWidget_ClampWidth(widget, w);
+        } else if (widget->width && widget->height) {
+            float h = *widget->width / widget->aspectRatio;
+            *widget->height = UIWidget_ClampHeight(widget, h);
+        }
+    }
+    if (widget->width)
+        *widget->width = UIWidget_ClampWidth(widget, *widget->width);
+    if (widget->height)
+        *widget->height = UIWidget_ClampHeight(widget, *widget->height);
+}
+
+float UIWidget_ClampWidth(UIWidget* widget, float w) {
+    if (!widget) return w;
+    if (w < widget->minWidth) w = widget->minWidth;
+    if (widget->maxWidth > 0.0f && w > widget->maxWidth) w = widget->maxWidth;
+    return w;
+}
+
+float UIWidget_ClampHeight(UIWidget* widget, float h) {
+    if (!widget) return h;
+    if (h < widget->minHeight) h = widget->minHeight;
+    if (widget->maxHeight > 0.0f && h > widget->maxHeight) h = widget->maxHeight;
+    return h;
+}
+
+UIWidget* UIWidget_SetScale(UIWidget* widget, float sx, float sy) {
+    if (!widget) return NULL;
+    widget->scaleX = sx;
+    widget->scaleY = sy;
+    return widget;
+}
+
+UIWidget* UIWidget_SetTranslate(UIWidget* widget, float tx, float ty) {
+    if (!widget) return NULL;
+    widget->translateX = tx;
+    widget->translateY = ty;
+    return widget;
+}
+
+UIWidget* UIWidget_SetTransformOrigin(UIWidget* widget, float ox, float oy) {
+    if (!widget) return NULL;
+    widget->originX = ox < 0.0f ? 0.0f : (ox > 1.0f ? 1.0f : ox);
+    widget->originY = oy < 0.0f ? 0.0f : (oy > 1.0f ? 1.0f : oy);
+    return widget;
+}
+
+UIWidget* UIWidget_SetOverflowClip(UIWidget* widget, int enabled, float radius) {
+    if (!widget) return NULL;
+    widget->overflowClip = enabled ? 1 : 0;
+    widget->clipRadius = radius < 0.0f ? 0.0f : radius;
+    if (enabled) widget->clipChildren = 1;
+    return widget;
+}
+
+UIWidget* UIWidget_SetFillGradientStops(UIWidget* widget, UIColor* colors, int count, int mode) {
+    if (!widget || !colors) return NULL;
+    if (count < 2) count = 2;
+    if (count > 4) count = 4;
+    widget->hasFillGradient = 1;
+    widget->fillGradMode = mode;
+    widget->fillGradStopCount = count;
+    for (int i = 0; i < count; i++) widget->fillGradStops[i] = colors[i];
+    widget->fillGrad1 = colors[0];
+    widget->fillGrad2 = colors[count - 1];
+    return widget;
+}
+
+UIWidget* UIWidget_SetFilterBlur(UIWidget* widget, float blur) {
+    if (!widget) return NULL;
+    widget->filterBlur = blur < 0.0f ? 0.0f : blur;
+    return widget;
+}
+
+UIWidget* UIWidget_SetBackdropBlur(UIWidget* widget, float blur) {
+    if (!widget) return NULL;
+    widget->backdropBlur = blur < 0.0f ? 0.0f : blur;
+    return widget;
+}
+
+UIWidget* UIWidget_SetBlendMode(UIWidget* widget, int mode) {
+    if (!widget) return NULL;
+    widget->blendMode = mode < 0 ? 0 : (mode > 3 ? 3 : mode);
+    return widget;
+}
+
+UIWidget* UIWidget_SetMinSize(UIWidget* widget, float minW, float minH) {
+    if (!widget) return NULL;
+    widget->minWidth = minW < 0.0f ? 0.0f : minW;
+    widget->minHeight = minH < 0.0f ? 0.0f : minH;
+    UIWidget_ApplyAspectAndClamp(widget);
+    return widget;
+}
+
+UIWidget* UIWidget_SetMaxSize(UIWidget* widget, float maxW, float maxH) {
+    if (!widget) return NULL;
+    widget->maxWidth = maxW < 0.0f ? 0.0f : maxW;
+    widget->maxHeight = maxH < 0.0f ? 0.0f : maxH;
+    UIWidget_ApplyAspectAndClamp(widget);
+    return widget;
+}
+
+UIWidget* UIWidget_SetAspectRatio(UIWidget* widget, float ratio) {
+    if (!widget) return NULL;
+    widget->aspectRatio = ratio < 0.0f ? 0.0f : ratio;
+    UIWidget_ApplyAspectAndClamp(widget);
+    return widget;
+}
+
+UIWidget* UIWidget_SetFlex(UIWidget* widget, float grow, float shrink) {
+    if (!widget) return NULL;
+    widget->flexGrow = grow < 0.0f ? 0.0f : grow;
+    widget->flexShrink = shrink < 0.0f ? 0.0f : shrink;
+    return widget;
+}
+
+UIWidget* UIWidget_SetHoverStyle(UIWidget* widget, UIColor bg, int hasBg,
+                                 float hoverOpacity, float hoverScale) {
+    if (!widget) return NULL;
+    widget->hasHoverBackground = hasBg ? 1 : 0;
+    widget->hoverBackground = bg;
+    widget->hoverOpacity = hoverOpacity;
+    widget->hoverScale = hoverScale;
+    return widget;
+}
+
+UIWidget* UIWidget_SetFocusRing(UIWidget* widget, UIColor color, float width) {
+    if (!widget) return NULL;
+    widget->focusRingColor = color;
+    widget->focusRingWidth = width < 0.0f ? 0.0f : width;
+    return widget;
+}
+
+UIWidget* UIWidget_SetTransition(UIWidget* widget, unsigned ms, int ease) {
+    if (!widget) return NULL;
+    widget->transitionMs = ms;
+    widget->transitionEase = ease;
+    return widget;
+}
+
+UIWidget* UIWidget_SetPositionMode(UIWidget* widget, int mode) {
+    if (!widget) return NULL;
+    widget->positionMode = mode < 0 ? 0 : (mode > 3 ? 3 : mode);
+    return widget;
+}
+
+UIWidget* UIWidget_SetStickyInsets(UIWidget* widget, float top, float right,
+                                   float bottom, float left) {
+    if (!widget) return NULL;
+    widget->stickyTop    = top;
+    widget->stickyRight  = right;
+    widget->stickyBottom = bottom;
+    widget->stickyLeft   = left;
+    return widget;
+}
+
+UIWidget* UIWidget_SetGridSpan(UIWidget* widget, int colSpan, int rowSpan) {
+    if (!widget) return NULL;
+    widget->gridColumnSpan = colSpan < 1 ? 1 : colSpan;
+    widget->gridRowSpan    = rowSpan < 1 ? 1 : rowSpan;
+    return widget;
+}
+
+static void UIWidget_OnHoverFlip(UIWidget* w, int nowHovered) {
+    if (!w || w->hovered == nowHovered) return;
+    w->hovered = nowHovered;
+    if (w->transitionMs > 0) {
+        UIEase ez = (UIEase)w->transitionEase;
+        if (nowHovered) {
+            if (w->hoverOpacity >= 0.0f)
+                UIAnim_To(&w->opacity, w->hoverOpacity, w->transitionMs, ez, NULL, NULL);
+            if (w->hoverScale >= 0.0f) {
+                UIAnim_To(&w->scaleX, w->hoverScale, w->transitionMs, ez, NULL, NULL);
+                UIAnim_To(&w->scaleY, w->hoverScale, w->transitionMs, ez, NULL, NULL);
+            }
+        } else {
+            if (w->hoverOpacity >= 0.0f)
+                UIAnim_To(&w->opacity, 1.0f, w->transitionMs, ez, NULL, NULL);
+            if (w->hoverScale >= 0.0f) {
+                UIAnim_To(&w->scaleX, 1.0f, w->transitionMs, ez, NULL, NULL);
+                UIAnim_To(&w->scaleY, 1.0f, w->transitionMs, ez, NULL, NULL);
+            }
+        }
+    } else if (nowHovered) {
+        if (w->hoverOpacity >= 0.0f) w->opacity = w->hoverOpacity;
+        if (w->hoverScale >= 0.0f) w->scaleX = w->scaleY = w->hoverScale;
+    } else {
+        if (w->hoverOpacity >= 0.0f) w->opacity = 1.0f;
+        if (w->hoverScale >= 0.0f) { w->scaleX = 1.0f; w->scaleY = 1.0f; }
+    }
+}
+
+static int UIWidget_PointHit(const UIWidget* w, float x, float y) {
+    if (!w || !w->visible || !w->width || !w->height) return 0;
+    const float ww = *w->width, hh = *w->height;
+    if (ww <= 0.0f || hh <= 0.0f) return 0;
+    return x >= w->x && y >= w->y && x < w->x + ww && y < w->y + hh;
+}
+
+static void UIWidget_ClearPointerSubtree(UIWidget* w) {
+    if (!w) return;
+    w->hovered = 0;
+    w->pressed = 0;
+    UIChildren* kids = UIWidget_DirectChildren(w);
+    if (kids) {
+        for (int i = 0; i < kids->count; i++) {
+            if (kids->children[i]) UIWidget_ClearPointerSubtree(kids->children[i]);
+        }
+    }
+    if (w->data) {
+        UIWidgetBase* base = (UIWidgetBase*)w->data;
+        if (base->__widget_type &&
+            UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCROLL)) {
+            UIWidget* c = ((UIScroll*)base)->content;
+            if (c) UIWidget_ClearPointerSubtree(c);
+        }
+    }
+}
+
+static void UIWidget_PointerRecurseImpl(UIWidget* w, float x, float y, int buttonsDown) {
+    if (!w || !w->visible) return;
+    if (w->data) {
+        UIWidgetBase* base = (UIWidgetBase*)w->data;
+        if (base->__widget_type &&
+            UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCROLL)) {
+            UIWidget* c = ((UIScroll*)base)->content;
+            if (c) UIWidget_PointerRecurseImpl(c, x, y, buttonsDown);
+        }
+    }
+    UIChildren* kids = UIWidget_DirectChildren(w);
+    if (kids && kids->count > 0) {
+        for (int i = kids->count - 1; i >= 0; i--) {
+            UIWidget* ch = kids->children[i];
+            if (ch) UIWidget_PointerRecurseImpl(ch, x, y, buttonsDown);
+        }
+    }
+    const int hit = UIWidget_PointHit(w, x, y);
+    UIWidget_OnHoverFlip(w, hit);
+    w->pressed = hit && buttonsDown ? 1 : 0;
+}
+
+void UIWidget_DispatchPointerState(void* childrenRaw, float x, float y, int buttonsDown) {
+    UIChildren* children = (UIChildren*)childrenRaw;
+    if (!children) return;
+    for (int i = 0; i < children->count; i++) {
+        UIWidget* w = children->children[i];
+        if (w) UIWidget_ClearPointerSubtree(w);
+    }
+    for (int i = children->count - 1; i >= 0; i--) {
+        UIWidget* w = children->children[i];
+        if (w) UIWidget_PointerRecurseImpl(w, x, y, buttonsDown);
+    }
+}
+
+UIWidget* UIWidget_SetFillGradient(UIWidget* widget, UIColor c1, UIColor c2, int mode) {
+    if (!widget) return NULL;
+    widget->hasFillGradient = 1;
+    widget->fillGrad1 = c1;
+    widget->fillGrad2 = c2;
+    widget->fillGradMode = mode;
+    widget->fillGradStopCount = 2;
+    widget->fillGradStops[0] = c1;
+    widget->fillGradStops[1] = c2;
+    return widget;
+}
+
+UIWidget* UIWidget_ClearFillGradient(UIWidget* widget) {
+    if (!widget) return NULL;
+    widget->hasFillGradient = 0;
+    return widget;
+}
+
+UIWidget* UIWidget_SetReflection(UIWidget* widget, float heightFrac, float opacity) {
+    if (!widget) return NULL;
+    widget->reflection = heightFrac < 0.0f ? 0.0f : (heightFrac > 1.0f ? 1.0f : heightFrac);
+    widget->reflectionOpacity = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
+    return widget;
+}
+
+UIWidget* UIWidget_SetSheen(UIWidget* widget, float strength) {
+    if (!widget) return NULL;
+    widget->sheen = strength < 0.0f ? 0.0f : strength;
+    return widget;
+}
+
+int UIWidget_FadeTo(UIWidget* widget, float to, unsigned durationMs, int ease) {
+    if (!widget) return 0;
+    return UIAnim_To(&widget->opacity, to, durationMs, (UIEase)ease, NULL, NULL);
+}
+
+int UIWidget_FadeFromTo(UIWidget* widget, float from, float to,
+                        unsigned durationMs, unsigned delayMs, int ease) {
+    if (!widget) return 0;
+    return UIAnim_FromTo(&widget->opacity, from, to, durationMs, delayMs,
+                         (UIEase)ease, NULL, NULL);
 }
 
 UIWidget* UIWidget_SetId(UIWidget* widget, const char* id) {
@@ -124,6 +477,7 @@ UIWidget* UIWidget_SetSize(UIWidget* widget, float width, float height) {
         *widget->height = height;
     }
 
+    UIWidget_ApplyAspectAndClamp(widget);
     return widget;
 }
 
@@ -330,6 +684,13 @@ void UIWidget_Destroy(UIWidget* widget) {
             // Same story as GRID — UIScroll owns content + background;
             // the default path leaked both.
             UIScroll_Destroy((UIScroll*)base);
+        } else if (UIWidget_TypeIs(t, UI_WIDGET_SCENE3D)) {
+            // into_widget() transfers ownership to the tree; without this
+            // case free(base) orphans meshes, textures, and framebuffers.
+            UIScene3D_Destroy((UIScene3D*)base);
+        } else if (UIWidget_TypeIs(t, UI_WIDGET_CANVAS)) {
+            // Same as Scene3D — Canvas owns path/vert buffers + text cache.
+            UICanvas_Destroy((UICanvas*)base);
         } else {
             // Unknown type - at least free the base struct so it doesn't leak.
             free(base);

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Bundle · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-bundle.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-bundle.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-bundle.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-bundle.html" hreflang="en">English</a><a href="../pt/api-bundle.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-bundle.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html" aria-current="page">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Bundle</h1>
+    <p>Asset bundles.</p>
+    <p><code>src/headers/uikit/bundle.h</code>
+    · 7 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiapp_bundleshutdown frees the bundle registry. called from uiapp_destroy."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_BundleShutdown</span>(void);</div></div><p class="doc">Frees the bundle registry. Called from UIApp_Destroy.</p></div><div class="api-item" data-name="uiapp_getbundleid "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIApp_GetBundleId</span>(void);</div></div></div><div class="api-item" data-name="uiapp_getbundlename "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIApp_GetBundleName</span>(void);</div></div></div><div class="api-item" data-name="uiapp_loadbundlemanifest loads an app.bundle manifest (see format above). registers its assets,
+and adopts its name / id. returns 1 on success, 0 on failure. called
+automatically by uiapp_create for ./app.bundle (and one next to the
+executable); call it explicitly to load a manifest from elsewhere."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_LoadBundleManifest</span>(const char* path);</div></div><p class="doc">Loads an app.bundle manifest (see format above). Registers its assets, and adopts its name / id. Returns 1 on success, 0 on failure. Called automatically by UIApp_Create for ./app.bundle (and one next to the executable); call it explicitly to load a manifest from elsewhere.</p></div><div class="api-item" data-name="uiapp_resolvebundle resolves a possibly-virtual path to a real, openable path:
+  - a non-&quot;mocida://&quot; path is returned unchanged (pass-through).
+  - a &quot;mocida://key&quot; is resolved to the registered source if it exists,
+    else to &lt;bundle&gt;/assets/key, else &lt;bundle&gt;/key (the ios layout).
+returns a stable borrowed string owned by the registry, or null if a
+mocida:// key cannot be resolved to an existing file."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIApp_ResolveBundle</span>(const char* uri);</div></div><p class="doc">Resolves a possibly-virtual path to a real, openable path: - A non-&quot;mocida://&quot; path is returned unchanged (pass-through). - A &quot;mocida://key&quot; is resolved to the registered source if it exists, else to &lt;bundle&gt;/assets/key, else &lt;bundle&gt;/key (the iOS layout). Returns a stable borrowed string owned by the registry, or NULL if a mocida:// key cannot be resolved to an existing file.</p></div><div class="api-item" data-name="uiapp_setbundle registers a virtual asset. `virtualuri` may include the scheme
+(&quot;mocida://font.ttf&quot;) or be the bare key (&quot;font.ttf&quot;). `realpath` is the
+source file (a dev path, or one relative to the cwd / executable). both
+strings are copied. re-registering a key replaces it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetBundle</span>(const char* virtualUri, const char* realPath);</div></div><p class="doc">Registers a virtual asset. <code>virtualUri</code> may include the scheme (&quot;mocida://font.ttf&quot;) or be the bare key (&quot;font.ttf&quot;). <code>realPath</code> is the source file (a dev path, or one relative to the CWD / executable). Both strings are copied. Re-registering a key replaces it.</p></div><div class="api-item" data-name="uiapp_setbundlename app / bundle display name and identifier. the name is shown as the app
+(window) name; the id is the bundle identifier. settable in code or via
+the manifest. getters return null until set."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetBundleName</span>(const char* name);</div></div><p class="doc">App / bundle display name and identifier. The name is shown as the app (window) name; the id is the bundle identifier. Settable in code or via the manifest. Getters return NULL until set.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

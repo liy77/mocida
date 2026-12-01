@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Container · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-container.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-container.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-container.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-container.html" hreflang="en">English</a><a href="../pt/api-container.html" hreflang="pt">Português</a><a href="../ja/api-container.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html" aria-current="page">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">モジュール</div>
+    <h1>Container</h1>
+    <p>Grid (fr/span) and Scroll (sticky-top descendants).</p>
+    <p><code>src/headers/uikit/container.h</code>
+    · 28 シンボル</p>
+    
+<input class="search" type="search" placeholder="シンボルを絞り込み…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uigrid fixed-cell grid container. lays its children in row-major order
+starting from the top-left, with `columns` columns and
+`cellw x cellh` cells separated by `gapx` / `gapy`. children should
+be sized to fit a cell. __widget_type widget type tag (== ui_widget_grid). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). columns number of columns, &gt;= 1. gapx horizontal spacing between cells. gapy vertical spacing between cells. cellw cell width in pixels. cellh cell height in pixels. paddingleft inner left padding (pixels). paddingtop inner top padding (pixels). paddingright inner right padding (pixels). paddingbottom inner bottom padding (pixels). colweights optional fr weights (sum &gt; 0 → proportional cols). colweightcount number of active weights (&lt;= columns). items items shown in the grid. the grid owns this collection and frees
+it (and the items) on destroy."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIGrid</span>;</div></div><p class="doc">Fixed-cell grid container. Lays its children in row-major order starting from the top-left, with <code>columns</code> columns and <code>cellW x cellH</code> cells separated by <code>gapX</code> / <code>gapY</code>. Children should be sized to fit a cell.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_GRID).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>columns</code></td><td class="member-type"><code>int columns</code></td><td class="member-doc-cell">Number of columns, &gt;= 1.</td></tr><tr><td class="member-name"><code>gapX</code></td><td class="member-type"><code>float gapX</code></td><td class="member-doc-cell">Horizontal spacing between cells.</td></tr><tr><td class="member-name"><code>gapY</code></td><td class="member-type"><code>float gapY</code></td><td class="member-doc-cell">Vertical spacing between cells.</td></tr><tr><td class="member-name"><code>cellW</code></td><td class="member-type"><code>float cellW</code></td><td class="member-doc-cell">Cell width in pixels.</td></tr><tr><td class="member-name"><code>cellH</code></td><td class="member-type"><code>float cellH</code></td><td class="member-doc-cell">Cell height in pixels.</td></tr><tr><td class="member-name"><code>paddingLeft</code></td><td class="member-type"><code>float paddingLeft</code></td><td class="member-doc-cell">Inner left padding (pixels).</td></tr><tr><td class="member-name"><code>paddingTop</code></td><td class="member-type"><code>float paddingTop</code></td><td class="member-doc-cell">Inner top padding (pixels).</td></tr><tr><td class="member-name"><code>paddingRight</code></td><td class="member-type"><code>float paddingRight</code></td><td class="member-doc-cell">Inner right padding (pixels).</td></tr><tr><td class="member-name"><code>paddingBottom</code></td><td class="member-type"><code>float paddingBottom</code></td><td class="member-doc-cell">Inner bottom padding (pixels).</td></tr><tr><td class="member-name"><code>colWeights</code></td><td class="member-type"><code>float colWeights[16]</code></td><td class="member-doc-cell">Optional fr weights (sum &gt; 0 → proportional cols).</td></tr><tr><td class="member-name"><code>colWeightCount</code></td><td class="member-type"><code>int colWeightCount</code></td><td class="member-doc-cell">Number of active weights (&lt;= columns).</td></tr><tr><td class="member-name"><code>items</code></td><td class="member-type"><code>UIChildren* items</code></td><td class="member-doc-cell">Items shown in the grid. The grid OWNS this collection and frees
+it (and the items) on Destroy.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiscroll scrolling viewport widget. renders a single owned `content` widget
+at offset (-scrollx, -scrolly) inside the scroll&#x27;s bounds, with a
+clip rect so the content never escapes. supports mouse-wheel
+scrolling and optional drag-to-pan. __widget_type widget type tag (== ui_widget_scroll). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). content the widget rendered inside the viewport. the scroll owns this
+pointer - it is destroyed by uiscroll_destroy. scrollx current horizontal scroll offset (pixels). scrolly current vertical scroll offset (pixels). contentw cached content width (measured on first render). contenth cached content height. allowvertical 1 enables vertical scrolling via wheel/drag. allowhorizontal 1 enables horizontal scrolling (shift+wheel). allowdragscroll 1 lets the user pan with the left mouse button. isdragging internal: 1 while a drag-pan is in progress. wheelspeed pixels per wheel notch. default 60. showscrollbar 1 draws a scrollbar when content overflows (default). 0 hides it. scrollbarcolor thumb color. scrollbartrackcolor track color (alpha 0 = no track). scrollbarwidth scrollbar thickness in pixels. default 8. __bardragging internal: 1 while the user is dragging the vertical scrollbar thumb. __bargrabdy internal: cursor offset within the thumb at grab time. background uirectangle*"><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIScroll</span>;</div></div><p class="doc">Scrolling viewport widget. Renders a single owned <code>content</code> widget at offset (-scrollX, -scrollY) inside the scroll&#x27;s bounds, with a clip rect so the content never escapes. Supports mouse-wheel scrolling and optional drag-to-pan.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_SCROLL).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>content</code></td><td class="member-type"><code>UIWidget* content</code></td><td class="member-doc-cell">The widget rendered inside the viewport. The scroll OWNS this
+pointer - it is destroyed by UIScroll_Destroy.</td></tr><tr><td class="member-name"><code>scrollX</code></td><td class="member-type"><code>float scrollX</code></td><td class="member-doc-cell">Current horizontal scroll offset (pixels).</td></tr><tr><td class="member-name"><code>scrollY</code></td><td class="member-type"><code>float scrollY</code></td><td class="member-doc-cell">Current vertical scroll offset (pixels).</td></tr><tr><td class="member-name"><code>contentW</code></td><td class="member-type"><code>float contentW</code></td><td class="member-doc-cell">Cached content width (measured on first render).</td></tr><tr><td class="member-name"><code>contentH</code></td><td class="member-type"><code>float contentH</code></td><td class="member-doc-cell">Cached content height.</td></tr><tr><td class="member-name"><code>allowVertical</code></td><td class="member-type"><code>int allowVertical</code></td><td class="member-doc-cell">1 enables vertical scrolling via wheel/drag.</td></tr><tr><td class="member-name"><code>allowHorizontal</code></td><td class="member-type"><code>int allowHorizontal</code></td><td class="member-doc-cell">1 enables horizontal scrolling (shift+wheel).</td></tr><tr><td class="member-name"><code>allowDragScroll</code></td><td class="member-type"><code>int allowDragScroll</code></td><td class="member-doc-cell">1 lets the user pan with the left mouse button.</td></tr><tr><td class="member-name"><code>isDragging</code></td><td class="member-type"><code>int isDragging</code></td><td class="member-doc-cell">Internal: 1 while a drag-pan is in progress.</td></tr><tr><td class="member-name"><code>wheelSpeed</code></td><td class="member-type"><code>float wheelSpeed</code></td><td class="member-doc-cell">Pixels per wheel notch. Default 60.</td></tr><tr><td class="member-name"><code>showScrollbar</code></td><td class="member-type"><code>int showScrollbar</code></td><td class="member-doc-cell">1 draws a scrollbar when content overflows (default). 0 hides it.</td></tr><tr><td class="member-name"><code>scrollbarColor</code></td><td class="member-type"><code>UIColor scrollbarColor</code></td><td class="member-doc-cell">Thumb color.</td></tr><tr><td class="member-name"><code>scrollbarTrackColor</code></td><td class="member-type"><code>UIColor scrollbarTrackColor</code></td><td class="member-doc-cell">Track color (alpha 0 = no track).</td></tr><tr><td class="member-name"><code>scrollbarWidth</code></td><td class="member-type"><code>float scrollbarWidth</code></td><td class="member-doc-cell">Scrollbar thickness in pixels. Default 8.</td></tr><tr><td class="member-name"><code>__barDragging</code></td><td class="member-type"><code>int __barDragging</code></td><td class="member-doc-cell">Internal: 1 while the user is dragging the vertical scrollbar thumb.</td></tr><tr><td class="member-name"><code>__barGrabDY</code></td><td class="member-type"><code>float __barGrabDY</code></td><td class="member-doc-cell">Internal: cursor offset within the thumb at grab time.</td></tr><tr><td class="member-name"><code>background</code></td><td class="member-type"><code>void* background</code></td><td class="member-doc-cell">UIRectangle*</td></tr></tbody></table></div></div><div class="api-item" data-name="uigrid_additem adds an item to the end of the grid. returns 1 on success.
+the item is added to the grid&#x27;s internal uichildren list, which
+means the grid manages its lifetime."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIGrid_AddItem</span>(UIGrid* g, UIWidget* item);</div></div><p class="doc">Adds an item to the end of the grid. Returns 1 on success. The item is added to the grid&#x27;s internal UIChildren list, which means the grid manages its lifetime.</p></div><div class="api-item" data-name="uigrid_create creates a grid with the given column count and reasonable defaults
+(gap = 8, cell = 100x100, empty items list)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_Create</span>(int columns);</div></div><p class="doc">Creates a grid with the given column count and reasonable defaults (gap = 8, cell = 100x100, empty items list).</p></div><div class="api-item" data-name="uigrid_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGrid_Destroy</span>(UIGrid* g);</div></div></div><div class="api-item" data-name="uigrid_getcontentsize returns the total content size of the grid based on item count
++ columns + cellw/cellh + gap + padding. useful when wrapping the
+grid in a uiscroll."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIGrid_GetContentSize</span>(UIGrid* g, float* outW, float* outH);</div></div><p class="doc">Returns the total content size of the grid based on item count + columns + cellW/cellH + gap + padding. Useful when wrapping the grid in a UIScroll.</p></div><div class="api-item" data-name="uigrid_setcellsize "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_SetCellSize</span>(UIGrid* g, float w, float h);</div></div></div><div class="api-item" data-name="uigrid_setcolumns "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_SetColumns</span> (UIGrid* g, int columns);</div></div></div><div class="api-item" data-name="uigrid_setcolumnweights set column fr weights (`n` values, 0 &lt; n &lt;= 16). enables proportional widths."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_SetColumnWeights</span>(UIGrid* g, const float* weights, int n);</div></div><p class="doc">Set column fr weights (<code>n</code> values, 0 &lt; n &lt;= 16). Enables proportional widths.</p></div><div class="api-item" data-name="uigrid_setgap "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_SetGap</span> (UIGrid* g, float gapX, float gapY);</div></div></div><div class="api-item" data-name="uigrid_setpadding "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGrid_SetPadding</span> (UIGrid* g, float l, float t, float r, float b);</div></div></div><div class="api-item" data-name="uigridview_additem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIGridView_AddItem</span>(UIScroll* gridView, UIWidget* item);</div></div></div><div class="api-item" data-name="uigridview_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIGridView_Create</span>(int columns, float cellW, float cellH);</div></div></div><div class="api-item" data-name="uigridview_getgrid "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIGridView_GetGrid</span>(UIScroll* gridView);</div></div></div><div class="api-item" data-name="uilistview_additem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIListView_AddItem</span>(UIScroll* listView, UIWidget* item);</div></div></div><div class="api-item" data-name="uilistview_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIListView_Create</span>(float itemHeight);</div></div></div><div class="api-item" data-name="uilistview_getgrid "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGrid* <span class="fn">UIListView_GetGrid</span>(UIScroll* listView);</div></div></div><div class="api-item" data-name="uiscroll_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_Create</span>(void);</div></div></div><div class="api-item" data-name="uiscroll_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIScroll_Destroy</span>(UIScroll* s);</div></div></div><div class="api-item" data-name="uiscroll_invalidatecontentsize manually invalidates the cached content size. call this when the
+content (e.g. a grid) had items added/removed after being set as
+content. most callers won&#x27;t need it - the scroll measures on first
+render."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIScroll_InvalidateContentSize</span>(UIScroll* s);</div></div><p class="doc">Manually invalidates the cached content size. Call this when the content (e.g. a grid) had items added/removed after being set as content. Most callers won&#x27;t need it - the scroll measures on first render.</p></div><div class="api-item" data-name="uiscroll_islive 1 while `s` exists (created and not yet destroyed). lets a ui runtime
+ carry a scroll offset from an old tree to its rebuilt copy safely."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIScroll_IsLive</span>(const UIScroll* s);</div></div><p class="doc">1 while <code>s</code> exists (created and not yet destroyed). Lets a UI runtime carry a scroll offset from an old tree to its rebuilt copy safely.</p></div><div class="api-item" data-name="uiscroll_setaxes "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetAxes</span> (UIScroll* s, int allowVertical, int allowHorizontal);</div></div></div><div class="api-item" data-name="uiscroll_setcontent sets the single content widget rendered inside the viewport. the
+scroll takes ownership; it will destroy `content` together with
+itself. pass null to clear (and destroy the previous content)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetContent</span>(UIScroll* s, UIWidget* content);</div></div><p class="doc">Sets the single content widget rendered inside the viewport. The scroll takes ownership; it will destroy <code>content</code> together with itself. Pass NULL to clear (and destroy the previous content).</p></div><div class="api-item" data-name="uiscroll_setdragscroll "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetDragScroll</span> (UIScroll* s, int enabled);</div></div></div><div class="api-item" data-name="uiscroll_setscroll "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetScroll</span> (UIScroll* s, float x, float y);</div></div></div><div class="api-item" data-name="uiscroll_setscrollbar show (1) or hide (0) the scrollbar. shown by default when content overflows."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetScrollbar</span>(UIScroll* s, int show);</div></div><p class="doc">Show (1) or hide (0) the scrollbar. Shown by default when content overflows.</p></div><div class="api-item" data-name="uiscroll_setscrollbarstyle style the scrollbar: thumb color, track color (alpha 0 = none), thickness."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetScrollbarStyle</span>(UIScroll* s, UIColor thumb, UIColor track, float width);</div></div><p class="doc">Style the scrollbar: thumb color, track color (alpha 0 = none), thickness.</p></div><div class="api-item" data-name="uiscroll_setwheelspeed "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIScroll* <span class="fn">UIScroll_SetWheelSpeed</span> (UIScroll* s, float pxPerNotch);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

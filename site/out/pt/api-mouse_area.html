@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Mouse Area · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-mouse_area.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-mouse_area.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-mouse_area.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-mouse_area.html" hreflang="en">English</a><a href="../pt/api-mouse_area.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-mouse_area.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html" aria-current="page">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Mouse Area</h1>
+    <p>Hit / hover regions.</p>
+    <p><code>src/headers/uikit/mouse_area.h</code>
+    · 31 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uimousearea invisible interaction surface. captures mouse hover, press, release
+and drag events inside its bounds. when `draggable` is on, dragging
+automatically updates the position of `dragtarget` (if set) and of
+the area&#x27;s own widget, keeping them in sync.
+
+pattern (similar to qml mousearea):
+  - create the visible widget you want to drag (rect, image, ...).
+  - create a uimousearea sized to match it and put it on top
+    (higher z-index) so it captures clicks before any visual widget.
+  - set dragtarget to the visible widget and draggable to 1.
+  - both will move together. __widget_type widget type tag (== ui_widget_mouse_area). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). draggable when != 0, the area can be dragged. hovered internal: 1 while the mouse is over the area. pressed internal: 1 between mouse-down and mouse-up. dragging internal: 1 while a drag is in progress. enabled 0 disables hit-testing entirely. cursor cursor shown while hovering this area. dragtarget optional sibling widget moved together with the area while
+dragging. not owned - the caller manages its lifetime. hasclamp when != 0, the drag is clamped to (clampx..clampx+clampw). clampx clamp rect x (inclusive lower bound). clampy clamp rect y (inclusive lower bound). clampw clamp rect width. clamph clamp rect height. lastmousex internal: previous mouse x (used for delta calc). lastmousey internal: previous mouse y. lastclickms internal: sdl_getticks() of the previous click. lastclickx internal: x of the previous click. lastclicky internal: y of the previous click. lastclickbutton internal: button index of the previous click. onhoverenter fires when the mouse first enters the bounds. onhoverexit fires when the mouse leaves the bounds. onmousedown fires on any mouse-button press inside. onmouseup fires on the matching mouse-button release. onmousemove fires on every mouse motion while hovered. ondoubleclick fires on a quick second click on the same spot. ondragstart fires once when a drag is initiated. ondrag fires repeatedly while dragging. ondragend fires once when the drag completes. dragdata non-null =&gt; this area is a drag source carrying this payload. dropdata non-null =&gt; this area is a drop target with this id. ondrop fires on this target when a source is dropped over it. ondropud userdata for ondrop. userdata legacy shared userdata (last setter wins). onhoverenterud  onhoverexitud  onmousedownud  onmouseupud  onmousemoveud  ondoubleclickud  ondragstartud  ondragud  ondragendud  nestedfirst when != 0, a press inside this area first goes to mouse areas in the
+widgets laid out before it in the same container (the content it
+covers), so a button nested in a clickable row gets its own clicks."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIMouseArea</span> { … };</div></div><p class="doc">Invisible interaction surface. Captures mouse hover, press, release and drag events inside its bounds. When <code>draggable</code> is on, dragging automatically updates the position of <code>dragTarget</code> (if set) AND of the area&#x27;s own widget, keeping them in sync.</p>
+<p class="doc">Pattern (similar to QML MouseArea): - Create the visible widget you want to drag (rect, image, ...). - Create a UIMouseArea sized to match it and put it on top (higher z-index) so it captures clicks before any visual widget. - Set dragTarget to the visible widget and draggable to 1. - Both will move together.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_MOUSE_AREA).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>draggable</code></td><td class="member-type"><code>int draggable</code></td><td class="member-doc-cell">When != 0, the area can be dragged.</td></tr><tr><td class="member-name"><code>hovered</code></td><td class="member-type"><code>int hovered</code></td><td class="member-doc-cell">Internal: 1 while the mouse is over the area.</td></tr><tr><td class="member-name"><code>pressed</code></td><td class="member-type"><code>int pressed</code></td><td class="member-doc-cell">Internal: 1 between mouse-down and mouse-up.</td></tr><tr><td class="member-name"><code>dragging</code></td><td class="member-type"><code>int dragging</code></td><td class="member-doc-cell">Internal: 1 while a drag is in progress.</td></tr><tr><td class="member-name"><code>enabled</code></td><td class="member-type"><code>int enabled</code></td><td class="member-doc-cell">0 disables hit-testing entirely.</td></tr><tr><td class="member-name"><code>cursor</code></td><td class="member-type"><code>UICursor cursor</code></td><td class="member-doc-cell">Cursor shown while hovering this area.</td></tr><tr><td class="member-name"><code>dragTarget</code></td><td class="member-type"><code>UIWidget* dragTarget</code></td><td class="member-doc-cell">Optional sibling widget moved together with the area while
+dragging. Not owned - the caller manages its lifetime.</td></tr><tr><td class="member-name"><code>hasClamp</code></td><td class="member-type"><code>int hasClamp</code></td><td class="member-doc-cell">When != 0, the drag is clamped to (clampX..clampX+clampW).</td></tr><tr><td class="member-name"><code>clampX</code></td><td class="member-type"><code>float clampX</code></td><td class="member-doc-cell">Clamp rect X (inclusive lower bound).</td></tr><tr><td class="member-name"><code>clampY</code></td><td class="member-type"><code>float clampY</code></td><td class="member-doc-cell">Clamp rect Y (inclusive lower bound).</td></tr><tr><td class="member-name"><code>clampW</code></td><td class="member-type"><code>float clampW</code></td><td class="member-doc-cell">Clamp rect width.</td></tr><tr><td class="member-name"><code>clampH</code></td><td class="member-type"><code>float clampH</code></td><td class="member-doc-cell">Clamp rect height.</td></tr><tr><td class="member-name"><code>lastMouseX</code></td><td class="member-type"><code>float lastMouseX</code></td><td class="member-doc-cell">Internal: previous mouse X (used for delta calc).</td></tr><tr><td class="member-name"><code>lastMouseY</code></td><td class="member-type"><code>float lastMouseY</code></td><td class="member-doc-cell">Internal: previous mouse Y.</td></tr><tr><td class="member-name"><code>lastClickMs</code></td><td class="member-type"><code>Uint64 lastClickMs</code></td><td class="member-doc-cell">Internal: SDL_GetTicks() of the previous click.</td></tr><tr><td class="member-name"><code>lastClickX</code></td><td class="member-type"><code>float lastClickX</code></td><td class="member-doc-cell">Internal: X of the previous click.</td></tr><tr><td class="member-name"><code>lastClickY</code></td><td class="member-type"><code>float lastClickY</code></td><td class="member-doc-cell">Internal: Y of the previous click.</td></tr><tr><td class="member-name"><code>lastClickButton</code></td><td class="member-type"><code>int lastClickButton</code></td><td class="member-doc-cell">Internal: button index of the previous click.</td></tr><tr><td class="member-name"><code>onHoverEnter</code></td><td class="member-type"><code>UIMouseAreaCallback onHoverEnter</code></td><td class="member-doc-cell">Fires when the mouse first enters the bounds.</td></tr><tr><td class="member-name"><code>onHoverExit</code></td><td class="member-type"><code>UIMouseAreaCallback onHoverExit</code></td><td class="member-doc-cell">Fires when the mouse leaves the bounds.</td></tr><tr><td class="member-name"><code>onMouseDown</code></td><td class="member-type"><code>UIMouseAreaCallback onMouseDown</code></td><td class="member-doc-cell">Fires on any mouse-button press inside.</td></tr><tr><td class="member-name"><code>onMouseUp</code></td><td class="member-type"><code>UIMouseAreaCallback onMouseUp</code></td><td class="member-doc-cell">Fires on the matching mouse-button release.</td></tr><tr><td class="member-name"><code>onMouseMove</code></td><td class="member-type"><code>UIMouseAreaCallback onMouseMove</code></td><td class="member-doc-cell">Fires on every mouse motion while hovered.</td></tr><tr><td class="member-name"><code>onDoubleClick</code></td><td class="member-type"><code>UIMouseAreaCallback onDoubleClick</code></td><td class="member-doc-cell">Fires on a quick second click on the same spot.</td></tr><tr><td class="member-name"><code>onDragStart</code></td><td class="member-type"><code>UIMouseAreaCallback onDragStart</code></td><td class="member-doc-cell">Fires once when a drag is initiated.</td></tr><tr><td class="member-name"><code>onDrag</code></td><td class="member-type"><code>UIMouseAreaCallback onDrag</code></td><td class="member-doc-cell">Fires repeatedly while dragging.</td></tr><tr><td class="member-name"><code>onDragEnd</code></td><td class="member-type"><code>UIMouseAreaCallback onDragEnd</code></td><td class="member-doc-cell">Fires once when the drag completes.</td></tr><tr><td class="member-name"><code>dragData</code></td><td class="member-type"><code>char* dragData</code></td><td class="member-doc-cell">Non-NULL =&gt; this area is a drag source carrying this payload.</td></tr><tr><td class="member-name"><code>dropData</code></td><td class="member-type"><code>char* dropData</code></td><td class="member-doc-cell">Non-NULL =&gt; this area is a drop target with this id.</td></tr><tr><td class="member-name"><code>onDrop</code></td><td class="member-type"><code>UIMouseAreaDropCallback onDrop</code></td><td class="member-doc-cell">Fires on this target when a source is dropped over it.</td></tr><tr><td class="member-name"><code>onDropUd</code></td><td class="member-type"><code>void* onDropUd</code></td><td class="member-doc-cell">Userdata for onDrop.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Legacy shared userdata (last setter wins).</td></tr><tr><td class="member-name"><code>onHoverEnterUd</code></td><td class="member-type"><code>void* onHoverEnterUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onHoverExitUd</code></td><td class="member-type"><code>void* onHoverExitUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onMouseDownUd</code></td><td class="member-type"><code>void* onMouseDownUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onMouseUpUd</code></td><td class="member-type"><code>void* onMouseUpUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onMouseMoveUd</code></td><td class="member-type"><code>void* onMouseMoveUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDoubleClickUd</code></td><td class="member-type"><code>void* onDoubleClickUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragStartUd</code></td><td class="member-type"><code>void* onDragStartUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragUd</code></td><td class="member-type"><code>void* onDragUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onDragEndUd</code></td><td class="member-type"><code>void* onDragEndUd</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>nestedFirst</code></td><td class="member-type"><code>int nestedFirst</code></td><td class="member-doc-cell">When != 0, a press inside this area first goes to mouse areas in the
+widgets laid out before it in the same container (the content it
+covers), so a button nested in a clickable row gets its own clicks.</td></tr></tbody></table></div></div><div class="api-item" data-name="uimouseevent data passed to every mouse-area callback. coordinates are in renderer
+space (already adjusted for sdl_logical_presentation). deltas are
+relative to the previous event of the same type. x mouse x (renderer coords) when the event fired. y mouse y (renderer coords) when the event fired. dx horizontal delta since the previous event of the same type. dy vertical delta since the previous event of the same type. startx mouse x at the start of the drag (drag events only). starty mouse y at the start of the drag (drag events only). button mouse button (1 = left, 2 = middle, 3 = right)."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIMouseEvent</span>;</div></div><p class="doc">Data passed to every mouse-area callback. Coordinates are in renderer space (already adjusted for SDL_LOGICAL_PRESENTATION). Deltas are relative to the previous event of the same type.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>x</code></td><td class="member-type"><code>float x</code></td><td class="member-doc-cell">Mouse X (renderer coords) when the event fired.</td></tr><tr><td class="member-name"><code>y</code></td><td class="member-type"><code>float y</code></td><td class="member-doc-cell">Mouse Y (renderer coords) when the event fired.</td></tr><tr><td class="member-name"><code>dx</code></td><td class="member-type"><code>float dx</code></td><td class="member-doc-cell">Horizontal delta since the previous event of the same type.</td></tr><tr><td class="member-name"><code>dy</code></td><td class="member-type"><code>float dy</code></td><td class="member-doc-cell">Vertical delta since the previous event of the same type.</td></tr><tr><td class="member-name"><code>startX</code></td><td class="member-type"><code>float startX</code></td><td class="member-doc-cell">Mouse X at the start of the drag (drag events only).</td></tr><tr><td class="member-name"><code>startY</code></td><td class="member-type"><code>float startY</code></td><td class="member-doc-cell">Mouse Y at the start of the drag (drag events only).</td></tr><tr><td class="member-name"><code>button</code></td><td class="member-type"><code>int button</code></td><td class="member-doc-cell">Mouse button (1 = left, 2 = middle, 3 = right).</td></tr></tbody></table></div></div><div class="api-item" data-name="uimousearea_anypresseddraggable true if any enabled mousearea is pressed and draggable — scroll content-pan
+ must yield so orbit / splitter / dragxsignal gestures aren&#x27;t stolen."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIMouseArea_AnyPressedDraggable</span>(UIChildren* children);</div></div><p class="doc">True if any enabled MouseArea is pressed and draggable — Scroll content-pan must yield so orbit / splitter / dragXSignal gestures aren&#x27;t stolen.</p></div><div class="api-item" data-name="uimousearea_cleardrag "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMouseArea_ClearDrag</span>(void);</div></div></div><div class="api-item" data-name="uimousearea_create creates an empty mouse area with sensible defaults: enabled,
+non-draggable, no clamp, no callbacks. wrap with widgcs() to give
+it bounds."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_Create</span>(void);</div></div><p class="doc">Creates an empty mouse area with sensible defaults: enabled, non-draggable, no clamp, no callbacks. Wrap with widgcs() to give it bounds.</p></div><div class="api-item" data-name="uimousearea_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMouseArea_Destroy</span>(UIMouseArea* area);</div></div></div><div class="api-item" data-name="uimousearea_dispatchdrop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIMouseArea_DispatchDrop</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uimousearea_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMouseArea_DispatchMouseDown</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uimousearea_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMouseArea_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uimousearea_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMouseArea_DispatchMouseUp</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uimousearea_dragactive "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIMouseArea_DragActive</span>(void);</div></div></div><div class="api-item" data-name="uimousearea_draggablecontains true if (x,y) hits an enabled draggable mousearea — use on press so scroll
+ never arms content-pan over an orbit / drag surface."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIMouseArea_DraggableContains</span>(UIChildren* children, float x, float y);</div></div><p class="doc">True if (x,y) hits an enabled draggable MouseArea — use on press so Scroll never arms content-pan over an orbit / drag surface.</p></div><div class="api-item" data-name="uimousearea_ondoubleclick "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnDoubleClick</span>(UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_ondrag "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnDrag</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_ondragend "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnDragEnd</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_ondragstart "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnDragStart</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_ondrop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnDrop</span> (UIMouseArea* area, UIMouseAreaDropCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_onhoverenter "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnHoverEnter</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_onhoverexit "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnHoverExit</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_onmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnMouseDown</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_onmousemove "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnMouseMove</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_onmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_OnMouseUp</span> (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimousearea_setcursor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetCursor</span> (UIMouseArea* area, UICursor cursor);</div></div></div><div class="api-item" data-name="uimousearea_setdragbounds confines the dragged position to the given rectangle (in renderer
+coords). set w or h to &lt;= 0 to disable."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetDragBounds</span>(UIMouseArea* area, float x, float y, float w, float h);</div></div><p class="doc">Confines the dragged position to the given rectangle (in renderer coords). Set w or h to &lt;= 0 to disable.</p></div><div class="api-item" data-name="uimousearea_setdragdata "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetDragData</span>(UIMouseArea* area, const char* payload);</div></div></div><div class="api-item" data-name="uimousearea_setdraggable "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetDraggable</span>(UIMouseArea* area, int draggable);</div></div></div><div class="api-item" data-name="uimousearea_setdragtarget sets the widget that moves together with the area while dragging.
+pass null to clear. the target is a borrowed pointer."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetDragTarget</span>(UIMouseArea* area, UIWidget* target);</div></div><p class="doc">Sets the widget that moves together with the area while dragging. Pass NULL to clear. The target is a borrowed pointer.</p></div><div class="api-item" data-name="uimousearea_setdropdata "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetDropData</span>(UIMouseArea* area, const char* dropData);</div></div></div><div class="api-item" data-name="uimousearea_setenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetEnabled</span> (UIMouseArea* area, int enabled);</div></div></div><div class="api-item" data-name="uimousearea_setnestedfirst "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMouseArea* <span class="fn">UIMouseArea_SetNestedFirst</span>(UIMouseArea* area, int nestedFirst);</div></div></div><div class="api-item" data-name="void fired on a drop target when an internal drag (a source carrying `dragdata`)
+is released over it. `payload` is the source&#x27;s drag data; `dropdata` is this
+target&#x27;s own id. both are borrowed for the duration of the call."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">void</span> (*UIMouseAreaDropCallback)(UIMouseArea* target, const char* payload, const char* dropData, void* userdata);</div></div><p class="doc">Fired on a drop TARGET when an internal drag (a source carrying <code>dragData</code>) is released over it. <code>payload</code> is the source&#x27;s drag data; <code>dropData</code> is this target&#x27;s own id. Both are borrowed for the duration of the call.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

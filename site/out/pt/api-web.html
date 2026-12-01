@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Web · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-web.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-web.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-web.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-web.html" hreflang="en">English</a><a href="../pt/api-web.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-web.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html" aria-current="page">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Web</h1>
+    <p>Web utilities.</p>
+    <p><code>src/headers/uikit/web.h</code>
+    · 15 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiweb_cacheenabled 1 when the page asked to keep cached responses."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_CacheEnabled</span>(void);</div></div><p class="doc">1 when the page asked to keep cached responses.</p></div><div class="api-item" data-name="uiweb_deletecookie "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWeb_DeleteCookie</span>(const char* name);</div></div></div><div class="api-item" data-name="uiweb_device `phone`, `tablet` or `desktop`. desktop builds return `desktop`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIWeb_Device</span>(void);</div></div><p class="doc"><code>phone</code>, <code>tablet</code> or <code>desktop</code>. Desktop builds return <code>desktop</code>.</p></div><div class="api-item" data-name="uiweb_getcookie the cookie value, or &quot;&quot; when it is absent."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIWeb_GetCookie</span>(const char* name);</div></div><p class="doc">The cookie value, or &quot;&quot; when it is absent.</p></div><div class="api-item" data-name="uiweb_getsafearea css `env(safe-area-inset-*)` in css pixels (notch, home indicator,
+status bar). all zeros on desktop or when the page has no
+`viewport-fit=cover`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWeb_GetSafeArea</span>(int* out_top, int* out_right, int* out_bottom, int* out_left);</div></div><p class="doc">CSS <code>env(safe-area-inset-*)</code> in CSS pixels (notch, home indicator, status bar). All zeros on desktop or when the page has no <code>viewport-fit=cover</code>.</p></div><div class="api-item" data-name="uiweb_getviewport browser css viewport in css pixels. prefer `visualviewport` when
+present (ios safari url bar / android chrome), else `innerwidth` /
+`innerheight`. always at least 1×1 on web; 0×0 on desktop."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWeb_GetViewport</span>(int* out_w, int* out_h);</div></div><p class="doc">Browser CSS viewport in CSS pixels. Prefer <code>visualViewport</code> when present (iOS Safari URL bar / Android chrome), else <code>innerWidth</code> / <code>innerHeight</code>. Always at least 1×1 on web; 0×0 on desktop.</p></div><div class="api-item" data-name="uiweb_isandroid 1 when user-agent looks like android."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_IsAndroid</span>(void);</div></div><p class="doc">1 when User-Agent looks like Android.</p></div><div class="api-item" data-name="uiweb_isios 1 when user-agent / platform looks like ios (iphone/ipad/ipod)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_IsIOS</span>(void);</div></div><p class="doc">1 when User-Agent / platform looks like iOS (iPhone/iPad/iPod).</p></div><div class="api-item" data-name="uiweb_istouch 1 when the browser reports a touch screen (or coarse pointer)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_IsTouch</span>(void);</div></div><p class="doc">1 when the browser reports a touch screen (or coarse pointer).</p></div><div class="api-item" data-name="uiweb_isweb browser identity, viewport, safe areas, cookies and cache preference.
+
+on a desktop build every call is a no-op and `uiweb_isweb` is 0.
+on the web build the values come from the page that hosts the canvas
+(visualviewport, css env safe-area insets, user-agent, …).
+
+a cookie named `mocidad_cache` with value `0` asks the site not to
+cache. any other value, or no cookie, leaves caching on."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_IsWeb</span>(void);</div></div><p class="doc">Browser identity, viewport, safe areas, cookies and cache preference.</p>
+<p class="doc">On a desktop build every call is a no-op and <code>UIWeb_IsWeb</code> is 0. On the web build the values come from the page that hosts the canvas (visualViewport, CSS env safe-area insets, User-Agent, …).</p>
+<p class="doc">A cookie named <code>mocidad_cache</code> with value <code>0</code> asks the site not to cache. Any other value, or no cookie, leaves caching on.</p></div><div class="api-item" data-name="uiweb_pixelratio `window.devicepixelratio`, clamped to [1, 3]. desktop returns 1."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIWeb_PixelRatio</span>(void);</div></div><p class="doc"><code>window.devicePixelRatio</code>, clamped to [1, 3]. Desktop returns 1.</p></div><div class="api-item" data-name="uiweb_prefersreducedmotion 1 when `prefers-reduced-motion: reduce` is set."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_PrefersReducedMotion</span>(void);</div></div><p class="doc">1 when <code>prefers-reduced-motion: reduce</code> is set.</p></div><div class="api-item" data-name="uiweb_setcacheenabled writes the `mocidad_cache` cookie. 0 turns caching off, 1 turns it on."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWeb_SetCacheEnabled</span>(int enabled);</div></div><p class="doc">Writes the <code>mocidad_cache</code> cookie. 0 turns caching off, 1 turns it on.</p></div><div class="api-item" data-name="uiweb_setcookie stores a cookie for this origin. `max_age_seconds` of 0 deletes it.
+the name and value may not contain `;` or a newline. returns 1 on
+the web, 0 on desktop."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWeb_SetCookie</span>(const char* name, const char* value, int max_age_seconds);</div></div><p class="doc">Stores a cookie for this origin. <code>max_age_seconds</code> of 0 deletes it. The name and value may not contain <code>;</code> or a newline. Returns 1 on the web, 0 on desktop.</p></div><div class="api-item" data-name="uiweb_useragent "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIWeb_UserAgent</span>(void);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

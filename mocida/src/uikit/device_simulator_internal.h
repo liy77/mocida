@@ -50,6 +50,10 @@ void UIWindow_DeviceSimulatorDeviceToWindow(UIWindow* window,
 void UIWindow_DeviceSimulatorPresentFrame(UIWindow* window,
                                           int hostW, int hostH);
 
+/** Destroy toolbar icon/label textures. Call from TrimCaches while the
+ *  window renderer is still alive. */
+void UIWindow_ClearDeviceSimulatorCaches(void);
+
 #ifdef __cplusplus
 }
 #endif

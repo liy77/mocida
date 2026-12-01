@@ -13,6 +13,7 @@
 typedef void* UIWidgetData;
 
 #include <uikit/alignment.h>
+#include <uikit/color.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,6 +149,90 @@ typedef struct {
     float freeAbsX;
     float freeAbsY;
     int   freeLocalSet;
+
+    /**
+     * Optional fill gradient drawn UNDER the widget's own paint (any type).
+     * Lets Stack/Button/Image/… share the same `gradientFrom`/`gradientTo`
+     * MUI props without wrapping in a Rectangle.
+     */
+    int     hasFillGradient;
+    UIColor fillGrad1;
+    UIColor fillGrad2;
+    int     fillGradMode;       /**< 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL. */
+
+    /**
+     * Soft floor reflection: after the widget draws, a faded mirror strip is
+     * painted below it. `reflection` is height as a fraction of the widget
+     * (0 = off, typical 0.25–0.45). `reflectionOpacity` scales the strip.
+     */
+    float reflection;
+    float reflectionOpacity;
+
+    /**
+     * Moving sheen highlight (0 = off, 0.15–0.6 typical). Uses wall-clock
+     * time so Glass/cards get a subtle living highlight without host code.
+     */
+    float sheen;
+
+    /** CSS-like transform: applied in RenderSingleWidget_Inner before paint. */
+    float scaleX;
+    float scaleY;
+    float translateX;
+    float translateY;
+    /** Transform origin as a fraction of the box (0..1). Default centre (0.5). */
+    float originX;
+    float originY;
+
+    /**
+     * overflow:hidden — clip descendants + own paint to the widget AABB.
+     * `clipRadius` is recorded for API parity; SDL clip is axis-aligned only
+     * (rounded mask is best-effort via clipChildren — no corner eraser yet).
+     * SetOverflowClip also enables clipChildren.
+     */
+    int   overflowClip;
+    float clipRadius;
+
+    /** Multi-stop widget fill gradient (2–4). When <=2, fillGrad1/2 are used. */
+    UIColor fillGradStops[4];
+    int     fillGradStopCount;
+
+    /**
+     * CSS filter:blur(px). Desktop: true separable Gaussian (σ≈px/2) for
+     * regions ≤512²; larger/Web falls back to mip dual-filter. 0 = off.
+     */
+    float filterBlur;
+    /** CSS backdrop-filter:blur — blurs content behind this widget. 0 = off. */
+    float backdropBlur;
+    /** 0=normal, 1=add, 2=multiply, 3=screen (SDL blend around widget paint). */
+    int blendMode;
+
+    float minWidth;
+    float minHeight;
+    float maxWidth;
+    float maxHeight;
+    float aspectRatio;
+    float flexGrow;
+    float flexShrink;
+
+    int hovered;
+    int pressed;
+    UIColor hoverBackground;
+    int hasHoverBackground;
+    float hoverOpacity;   /**< <0 = unset. */
+    float hoverScale;     /**< <0 = unset (absolute scale on hover). */
+    UIColor focusRingColor;
+    float focusRingWidth;
+    unsigned transitionMs;
+    int transitionEase;
+
+    /** 0=flow, 1=absolute (free-layout parent), 2=fixed (viewport insets), 3=sticky. */
+    int   positionMode;
+    float stickyTop;     /**< Inset px; <0 = unset. */
+    float stickyRight;
+    float stickyBottom;
+    float stickyLeft;
+    int   gridColumnSpan;/**< Default 1 — UIGrid placement. */
+    int   gridRowSpan;
 } UIWidget;
 
 /**
@@ -413,6 +498,56 @@ UIWidget* UIAlignment_GetHTarget(UIAlignment* alignment);
  * @return Vertical alignment value (e.g., UI_ALIGN_V_CENTER).
  */
 void UIAlignment_Align(UIWidget* widget);
+
+/**
+ * Paint a 2-stop linear gradient behind any widget (`mode`: 0=V 1=H 2/3=diag).
+ * Drawn in the common render path before the typed paint.
+ */
+UIWidget* UIWidget_SetFillGradient(UIWidget* widget, UIColor c1, UIColor c2, int mode);
+UIWidget* UIWidget_ClearFillGradient(UIWidget* widget);
+
+/**
+ * Soft floor reflection under the widget. `heightFrac` of the widget height
+ * (0 disables); `opacity` scales the strip (typical 0.2–0.45).
+ */
+UIWidget* UIWidget_SetReflection(UIWidget* widget, float heightFrac, float opacity);
+
+/** Moving sheen highlight strength (0 disables). */
+UIWidget* UIWidget_SetSheen(UIWidget* widget, float strength);
+
+/**
+ * Tween `widget->opacity` to `to` over `durationMs`. `ease` is a UIEase value
+ * (pass 0 for linear). Returns 1 on success.
+ */
+int UIWidget_FadeTo(UIWidget* widget, float to, unsigned durationMs, int ease);
+int UIWidget_FadeFromTo(UIWidget* widget, float from, float to,
+                        unsigned durationMs, unsigned delayMs, int ease);
+
+UIWidget* UIWidget_SetScale(UIWidget* widget, float sx, float sy);
+UIWidget* UIWidget_SetTranslate(UIWidget* widget, float tx, float ty);
+UIWidget* UIWidget_SetTransformOrigin(UIWidget* widget, float ox, float oy);
+UIWidget* UIWidget_SetOverflowClip(UIWidget* widget, int enabled, float radius);
+UIWidget* UIWidget_SetFillGradientStops(UIWidget* widget, UIColor* colors, int count, int mode);
+UIWidget* UIWidget_SetFilterBlur(UIWidget* widget, float blur);
+UIWidget* UIWidget_SetBackdropBlur(UIWidget* widget, float blur);
+UIWidget* UIWidget_SetBlendMode(UIWidget* widget, int mode);
+UIWidget* UIWidget_SetMinSize(UIWidget* widget, float minW, float minH);
+UIWidget* UIWidget_SetMaxSize(UIWidget* widget, float maxW, float maxH);
+UIWidget* UIWidget_SetAspectRatio(UIWidget* widget, float ratio);
+UIWidget* UIWidget_SetFlex(UIWidget* widget, float grow, float shrink);
+UIWidget* UIWidget_SetHoverStyle(UIWidget* widget, UIColor bg, int hasBg,
+                                 float hoverOpacity, float hoverScale);
+UIWidget* UIWidget_SetFocusRing(UIWidget* widget, UIColor color, float width);
+UIWidget* UIWidget_SetTransition(UIWidget* widget, unsigned ms, int ease);
+UIWidget* UIWidget_SetPositionMode(UIWidget* widget, int mode);
+UIWidget* UIWidget_SetStickyInsets(UIWidget* widget, float top, float right, float bottom, float left);
+UIWidget* UIWidget_SetGridSpan(UIWidget* widget, int colSpan, int rowSpan);
+
+/** Recompute generic hovered/pressed from a hit-test walk (called from input). */
+void UIWidget_DispatchPointerState(void* children, float x, float y, int buttonsDown);
+
+float UIWidget_ClampWidth(UIWidget* widget, float w);
+float UIWidget_ClampHeight(UIWidget* widget, float h);
 
 // Allocator override hook. Placed at the very bottom on purpose - the
 // stdlib.h above must be processed BEFORE mimalloc-override.h defines

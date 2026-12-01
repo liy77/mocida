@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STYLE · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/style.html">
+<link rel="alternate" hreflang="pt" href="../pt/style.html">
+<link rel="alternate" hreflang="ja" href="../ja/style.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html" aria-current="page">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/style.html" hreflang="en">English</a><a href="../pt/style.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/style.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html" aria-current="page">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <p class="tech-note">Guia técnico mantido em inglês; a interface segue o seu idioma.</p>
+    <h1 id="mui-visual-style-layout-reference">MUI — visual style &amp; layout reference</h1>
+<p>Canonical props for making mocida UIs look polished. All of these are wired in</p>
+<p><code>mui-runtime</code> against the C toolkit (gradients, Gaussian blur, flex-wrap, etc.).</p>
+<p>Run the demos:</p>
+<pre><code class="lang-sh">cargo run -p mui-dev -- examples/visual_fx.mui    # gradients, sheen, reflection, fade
+cargo run -p mui-dev -- examples/css_polish.mui   # blur, backdrop, conic, flexShrink
+cargo run -p mui-dev -- examples/css_rest.mui     # wrap, %, sticky, grid fr, clip, animateIn
+cargo run -p mui-dev -- examples/glass.mui        # Glass / backdrop materials</code></pre>
+<hr>
+<h2 id="1-colors-units">1. Colors &amp; units</h2>
+<table>
+<tr><th>Form</th><th>Example</th><th>Notes</th></tr>
+<tr><td>Hex</td><td><code>#0a84ff</code>, <code>#ffffff1a</code></td><td>6 or 8 digits</td></tr>
+<tr><td><code>rgba</code></td><td><code>rgba(0,0,0,0.35)</code></td><td>alpha 0–1 or 0–255</td></tr>
+<tr><td>px (default)</td><td><code>width: 120</code></td><td>logical pixels</td></tr>
+<tr><td><code>%</code></td><td><code>width: &quot;50%&quot;</code></td><td>of parent available box (<code>ctx.avail_*</code>)</td></tr>
+<tr><td><code>vw</code> / <code>vh</code></td><td><code>height: &quot;40vh&quot;</code></td><td>of window size</td></tr>
+<tr><td><code>rem</code></td><td><code>size: &quot;1.25rem&quot;</code></td><td>× 16 px</td></tr>
+<tr><td>Expr</td><td><code>width: Window.width - 40</code></td><td>reactive window metrics</td></tr>
+</table>
+<p>Strings with units need quotes: <code>width: &quot;50%&quot;</code>. Bare numbers are always px.</p>
+<hr>
+<h2 id="2-layout">2. Layout</h2>
+<h3 id="stack">Stack</h3>
+<table>
+<tr><th>Prop</th><th>Values</th><th>Meaning</th></tr>
+<tr><td><code>orientation</code></td><td><code>vertical</code> \</td><td><code>horizontal</code></td><td>Main axis</td></tr>
+<tr><td><code>gap</code> / <code>spacing</code></td><td>px</td><td>Main-axis gap</td></tr>
+<tr><td><code>rowGap</code></td><td>px</td><td>Cross-axis gap when wrapping (default = <code>gap</code>)</td></tr>
+<tr><td><code>columnGap</code></td><td>px</td><td>Alias → spacing when horizontal</td></tr>
+<tr><td><code>wrap</code></td><td><code>true</code> \</td><td><code>wrap</code> \</td><td><code>nowrap</code></td><td>Flex-wrap</td></tr>
+<tr><td><code>align</code></td><td><code>start</code> \</td><td><code>center</code> \</td><td><code>end</code> \</td><td><code>stretch</code></td><td>Cross-axis</td></tr>
+<tr><td><code>justify</code></td><td><code>start</code> \</td><td><code>center</code> \</td><td><code>end</code> \</td><td><code>spaceBetween</code></td><td>Main-axis</td></tr>
+<tr><td><code>padding</code></td><td>px \</td><td>shorthand</td><td>Inner padding</td></tr>
+<tr><td><code>freeLayout</code></td><td>bool</td><td>Absolute <code>x</code>/<code>y</code> children (auto if any child has both)</td></tr>
+<tr><td><code>flexGrow</code> / <code>flexShrink</code></td><td>float</td><td>On <strong>children</strong> — grow/shrink along main axis</td></tr>
+<tr><td><code>background</code> / <code>bg</code></td><td>color</td><td>Flat fill</td></tr>
+<tr><td><code>radius</code></td><td>px</td><td>Corner radius of chrome</td></tr>
+<tr><td><code>border</code> / <code>borderWidth</code> + <code>borderColor</code></td><td></td><td>Stack chrome border</td></tr>
+</table>
+<h3 id="grid">Grid</h3>
+<table>
+<tr><th>Prop</th><th>Example</th><th>Meaning</th></tr>
+<tr><td><code>columns</code></td><td><code>3</code> or <code>&quot;1fr 2fr 1fr&quot;</code></td><td>Column count or fr weights</td></tr>
+<tr><td><code>gap</code></td><td>px</td><td>Cell gap</td></tr>
+<tr><td><code>cellHeight</code></td><td>px</td><td>Row height</td></tr>
+<tr><td><code>colSpan</code> / <code>rowSpan</code></td><td>int</td><td>On <strong>children</strong> (occupancy map)</td></tr>
+</table>
+<p><code>minmax()</code> tracks are not implemented yet — use <code>fr</code> weights + fixed <code>cellHeight</code>.</p>
+<h3 id="position">Position</h3>
+<table>
+<tr><th>Prop</th><th>Values</th><th>Meaning</th></tr>
+<tr><td><code>position</code></td><td><code>absolute</code> \</td><td><code>fixed</code> \</td><td><code>sticky</code></td><td>Positioning mode</td></tr>
+<tr><td><code>top</code> / <code>left</code> / <code>right</code> / <code>bottom</code></td><td>px</td><td>Insets (sticky/fixed)</td></tr>
+<tr><td><code>x</code> / <code>y</code></td><td>px \</td><td>unit</td><td>Local / free-layout coords</td></tr>
+<tr><td><code>anchor</code></td><td>e.g. <code>bottomRight</code></td><td>Align to parent edges</td></tr>
+<tr><td><code>z</code> / <code>zIndex</code></td><td>int</td><td>Stacking order</td></tr>
+</table>
+<ul>
+<li>- <strong><code>fixed</code></strong> — pinned to the window (ignores scroll offset).</li>
+<li>- <strong><code>sticky</code></strong> — currently <strong>sticky-top</strong> inside <code>Scroll</code> (<code>top:</code>). Bottom/left/right sticky are not wired yet.</li>
+<li>- <strong><code>absolute</code></strong> — free-layout local coords (parent should be <code>freeLayout</code> or auto-detected).</li>
+</ul>
+<h3 id="size-constraints-any-widget">Size constraints (any widget)</h3>
+<p><code>minWidth</code> · <code>minHeight</code> · <code>maxWidth</code> · <code>maxHeight</code> · <code>aspectRatio</code></p>
+<hr>
+<h2 id="3-fills-gradients">3. Fills &amp; gradients</h2>
+<p>Works on <code>Rectangle</code> / <code>Gradient</code> / <code>Box</code> / <code>Rect</code>, on <code>Stack</code> background, on</p>
+<p><code>Text</code> glyphs, and as a <strong>underpaint</strong> on other widgets via universal props.</p>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>fill</code> / <code>background</code> / <code>bg</code> / <code>color</code></td><td>Flat fill (widget-dependent)</td></tr>
+<tr><td><code>gradientFrom</code> / <code>gradientTo</code></td><td>Two stops (aliases: <code>Top</code>/<code>Bottom</code>, <code>Start</code>/<code>End</code>)</td></tr>
+<tr><td><code>gradientMid</code> / <code>gradientMid2</code></td><td>Optional 3rd / 4th stop</td></tr>
+<tr><td><code>gradientDir</code></td><td><code>vertical</code> (default) · <code>horizontal</code> · <code>diagonal</code> · <code>diagonalAlt</code> · <code>radial</code> · <code>conic</code></td></tr>
+<tr><td><code>Gradient { … }</code></td><td>Element alias of <code>Rectangle</code></td></tr>
+</table>
+<pre><code class="lang-mui">Gradient(
+  width: 140, height: 180, radius: 16,
+  gradientFrom: #0a84ff, gradientTo: #5e5ce6,
+  gradientDir: radial, sheen: 0.45, reflect: true
+)</code></pre>
+<p><strong>Engine notes</strong></p>
+<ul>
+<li>- Linear / diagonal / radial / conic are 2–4 stop fills.</li>
+<li>- Radial = mode 4; conic = mode 5 (angle sweep from center).</li>
+<li>- C API also has <code>UIWidget_SetFillGradientStops</code> for explicit stop arrays.</li>
+</ul>
+<hr>
+<h2 id="4-borders-corners">4. Borders &amp; corners</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>radius</code></td><td>Uniform corner radius</td></tr>
+<tr><td><code>radiusTL</code> / <code>radiusTR</code> / <code>radiusBR</code> / <code>radiusBL</code></td><td>Per-corner (Rectangle; SDF path when they differ)</td></tr>
+<tr><td><code>borderWidth</code></td><td>Uniform stroke</td></tr>
+<tr><td><code>borderTop</code> / <code>Right</code> / <code>Bottom</code> / <code>Left</code></td><td>Per-side widths</td></tr>
+<tr><td><code>borderColor</code></td><td>Stroke color</td></tr>
+<tr><td><code>borderStyle</code></td><td><code>solid</code> (default) · <code>dashed</code> · <code>dotted</code></td></tr>
+</table>
+<p>Dashed/dotted approximate on straight edges; rounded corners stay approximate.</p>
+<hr>
+<h2 id="5-shadows">5. Shadows</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>shadow</code></td><td>CSS-like <code>&quot;dx dy blur [spread] color&quot;</code> or <code>true</code> for default</td></tr>
+<tr><td><code>shadow2</code></td><td>Second shadow on Rectangle</td></tr>
+<tr><td><code>textShadow</code></td><td>Same string form on <code>Text</code> (glyph halo)</td></tr>
+<tr><td><code>inset</code> keyword</td><td>e.g. <code>&quot;inset 0 2px 8px rgba(0,0,0,0.4)&quot;</code></td></tr>
+</table>
+<pre><code class="lang-mui">Rectangle(shadow: &quot;0 8px 24px rgba(0,0,0,0.35)&quot;)
+Text(&quot;Title&quot;, textShadow: &quot;0 2px 8px rgba(0,0,0,0.45)&quot;)</code></pre>
+<hr>
+<h2 id="6-effects-blur-blend-glass-polish">6. Effects — blur, blend, glass polish</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>filterBlur</code> / <code>blur</code></td><td><strong>CSS <code>filter: blur(px)</code></strong> — desktop: true <strong>separable Gaussian</strong> (σ≈px/2) for regions ≤512²; larger/Web: mip dual-filter</td></tr>
+<tr><td><code>backdropBlur</code></td><td><strong>CSS <code>backdrop-filter: blur(px)</code></strong> — blurs content already painted behind the widget (Glass mip path)</td></tr>
+<tr><td><code>blendMode</code></td><td><code>normal</code> · <code>add</code> · <code>multiply</code> · <code>screen</code></td></tr>
+<tr><td><code>sheen</code></td><td>bool or 0–1 — sweeping highlight</td></tr>
+<tr><td><code>reflect</code> / <code>reflectHeight</code> / <code>reflectOpacity</code></td><td>Soft floor reflection strip</td></tr>
+<tr><td><code>opacity</code></td><td>0–1 subtree alpha</td></tr>
+</table>
+<pre><code class="lang-mui">Stack(backdropBlur: 16, background: #ffffff12, radius: 16, padding: 16) {
+  Text(&quot;Frosted over content&quot;)
+}
+Rectangle(filterBlur: 12, gradientFrom: #30d158, gradientTo: #0a84ff)</code></pre>
+<p>Prefer <code>Glass { effect:, blur:, … }</code> for material recipes (acrylic / liquid / vibrancy). Use <code>backdropBlur</code> when you only need blur+tint on a normal Stack/Rectangle.</p>
+<p><strong>Window-wide backdrop</strong> (OS Mica/Acrylic/Vibrancy):</p>
+<pre><code class="lang-mui">App(background: #0000, backdrop: &quot;auto&quot;) { … }</code></pre>
+<hr>
+<h2 id="7-transform-motion">7. Transform &amp; motion</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>scale</code> / <code>scaleX</code> / <code>scaleY</code></td><td>Scale around origin (default 1)</td></tr>
+<tr><td><code>translateX</code> / <code>translateY</code></td><td>Pixel offset</td></tr>
+<tr><td><code>transformOrigin</code></td><td><code>&quot;0.5 0.5&quot;</code> or <code>%</code> / floats — fraction of box</td></tr>
+<tr><td><code>rotation</code></td><td>Degrees around centre</td></tr>
+<tr><td><code>transition</code></td><td>ms, or <code>&quot;opacity 200, scale 200&quot;</code></td></tr>
+<tr><td><code>transitionEase</code></td><td>UIEase int (0 linear, 2 OutQuad, …)</td></tr>
+<tr><td><code>fadeIn</code> / <code>fadeOut</code></td><td>ms opacity tween on mount</td></tr>
+<tr><td><code>animateIn</code></td><td>Preset: <code>fadeIn</code> · <code>popIn</code> · <code>slideUp</code></td></tr>
+<tr><td><code>hoverBackground</code></td><td>Color while hovered</td></tr>
+<tr><td><code>hoverOpacity</code> / <code>hoverScale</code></td><td>Hover targets (animated if <code>transition</code> set)</td></tr>
+<tr><td><code>focusRing</code> / <code>focusRingColor</code> + <code>focusRingWidth</code></td><td>Focus outline</td></tr>
+</table>
+<pre><code class="lang-mui">Rectangle(
+  scale: 1, hoverScale: 1.06, hoverBackground: #ffffff18,
+  transition: 220, animateIn: popIn
+)</code></pre>
+<p>Multi-property <code>@keyframes</code> timelines and stagger-on-children are not exposed in MUI yet — use <code>UIAnimTimeline</code> from Rust/C for custom choreography.</p>
+<hr>
+<h2 id="8-overflow-clipping">8. Overflow &amp; clipping</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>overflow</code></td><td><code>hidden</code> \</td><td><code>clip</code> → clip paint + descendants</td></tr>
+<tr><td><code>clipRadius</code></td><td>Rounded mask radius (Stack: offscreen RT + rounded alpha mask)</td></tr>
+<tr><td><code>clip: true</code></td><td>Clip <strong>anchored</strong> children only (<code>clipChildren</code>)</td></tr>
+</table>
+<p>SDL scissor alone is AABB; Stack with <code>overflow</code> + <code>clipRadius</code>/<code>radius</code> uses a real rounded mask path.</p>
+<hr>
+<h2 id="9-images">9. Images</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>source</code> / <code>src</code></td><td>Path or <code>mocida://…</code></td></tr>
+<tr><td><code>srcset</code></td><td><code>&quot;a.png 1x, b.png 2x&quot;</code> — picks by <code>UIApp_GetPixelDensityG</code></td></tr>
+<tr><td><code>fillMode</code></td><td><code>stretch</code> · <code>fit</code> · <code>cover</code> · <code>tile</code> · <code>center</code> · …</td></tr>
+<tr><td><code>tint</code></td><td>Multiply color</td></tr>
+<tr><td><code>radius</code></td><td>Rounded image</td></tr>
+</table>
+<p>Width descriptors (<code>800w</code>) are not parsed yet — use <code>Nx</code> density.</p>
+<hr>
+<h2 id="10-typography-extras">10. Typography extras</h2>
+<table>
+<tr><th>Prop</th><th>Meaning</th></tr>
+<tr><td><code>size</code> / <code>fontSize</code></td><td>px</td></tr>
+<tr><td><code>color</code></td><td>Glyph color</td></tr>
+<tr><td><code>weight</code> / <code>fontStyle</code></td><td>bold / italic / …</td></tr>
+<tr><td><code>align</code> / <code>hAlign</code> / <code>vAlign</code></td><td>left/center/right · top/center/bottom</td></tr>
+<tr><td><code>wrap</code></td><td><code>word</code> · <code>char</code> · <code>ellipsis</code> · …</td></tr>
+<tr><td><code>lineHeight</code> · <code>letterSpacing</code></td><td></td></tr>
+<tr><td><code>gradientFrom</code>/<code>To</code></td><td>Glyph gradient</td></tr>
+<tr><td><code>textShadow</code></td><td>See §5</td></tr>
+</table>
+<hr>
+<h2 id="11-universal-props-any-element">11. Universal props (any element)</h2>
+<p>Applied in <code>build_element</code> via <code>apply_visual_fx</code> / style helpers after the typed builder:</p>
+<p><code>gradient<em></code> · <code>reflect</em></code> · <code>sheen</code> · <code>fadeIn</code>/<code>Out</code> · <code>scale<em></code> · <code>translate</em></code> ·</p>
+<p><code>transformOrigin</code> · <code>overflow</code>/<code>clipRadius</code> · <code>filterBlur</code>/<code>backdropBlur</code> ·</p>
+<p><code>blendMode</code> · <code>min<em></code>/<code>max</em></code>/<code>aspectRatio</code> · <code>flexGrow</code>/<code>flexShrink</code> ·</p>
+<p><code>hover<em></code> · <code>focusRing</em></code> · <code>transition*</code> · <code>animateIn</code> · <code>opacity</code> · <code>position</code>/<code>top</code>…</p>
+<p>Typed owners (<code>Rectangle</code>, <code>Stack</code>, <code>Text</code>) keep their native gradient paths;</p>
+<p>other widgets get fill-gradient underpaint when <code>gradientFrom</code>/<code>To</code> are set.</p>
+<hr>
+<h2 id="12-known-limits-honest">12. Known limits (honest)</h2>
+<table>
+<tr><th>Gap</th><th>Status</th></tr>
+<tr><td>Grid <code>minmax()</code> / named areas</td><td>Not yet — <code>fr</code> + span only</td></tr>
+<tr><td>Sticky bottom/left/right</td><td>Only sticky-top in Scroll</td></tr>
+<tr><td><code>srcset</code> <code>w</code> descriptors</td><td><code>Nx</code> only</td></tr>
+<tr><td>SVG as live DOM</td><td>Rasterized texture</td></tr>
+<tr><td>Full CSS <code>@keyframes</code></td><td>Presets + multi-prop <code>transition</code> only</td></tr>
+<tr><td>Padding/gap as <code>%</code></td><td>Prefer px; <code>%</code> on width/height/x/y</td></tr>
+<tr><td>Per-corner radius on Stack chrome</td><td>Uniform <code>radius</code></td></tr>
+<tr><td><code>filterBlur</code> on huge regions</td><td>Falls back to mip dual-filter</td></tr>
+</table>
+<hr>
+<h2 id="13-c-rust-map-for-contributors">13. C / Rust map (for contributors)</h2>
+<table>
+<tr><th>MUI</th><th>C</th><th>Rust (<code>mocida</code>)</th></tr>
+<tr><td><code>filterBlur</code></td><td><code>UIWidget_SetFilterBlur</code> → <code>DrawWidgetContentBlur</code></td><td><code>Widget::filter_blur</code></td></tr>
+<tr><td><code>backdropBlur</code></td><td><code>UIWidget_SetBackdropBlur</code> → <code>DrawGlassBackdropBlur</code></td><td><code>Widget::backdrop_blur</code></td></tr>
+<tr><td><code>gradientDir: radial</code></td><td>mode 4</td><td><code>gradient_mode</code> / <code>fill_gradient</code></td></tr>
+<tr><td><code>gradientDir: conic</code></td><td>mode 5 <code>DrawConicGradientRect</code></td><td>same</td></tr>
+<tr><td><code>wrap</code></td><td><code>UIStack_SetWrap</code></td><td><code>Stack</code> wrap API</td></tr>
+<tr><td><code>columns: &quot;1fr…&quot;</code></td><td><code>UIGrid_SetColumnWeights</code></td><td><code>Grid</code></td></tr>
+<tr><td><code>position</code> / sticky</td><td><code>UIWidget_SetPositionMode</code> / <code>SetStickyInsets</code></td><td><code>Widget</code></td></tr>
+<tr><td><code>overflow</code> + radius</td><td>Stack offscreen + rounded mask</td><td><code>overflow_clip</code></td></tr>
+</table>
+<p>Headers live under <code>mocida/src/headers/uikit/</code>. Keep this file and the headers</p>
+<p>in sync when behavior changes (see <code>.skills/code-doc-parity.md</code>).</p>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Webview · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-webview.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-webview.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-webview.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-webview.html" hreflang="en">English</a><a href="../pt/api-webview.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-webview.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html" aria-current="page">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Webview</h1>
+    <p>Embedded web view.</p>
+    <p><code>src/headers/uikit/webview.h</code>
+    · 37 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiwebviewprocesskind process-crash notifications. the callback fires when webview2
+reports that one of its child processes died. `kind` tells you
+which one - in practice you mostly care about renderer, since the
+page goes blank and you may want to show a &quot;reload&quot; ui. ui_webview_process_browser  ui_webview_process_renderer  ui_webview_process_renderer_unresponsive  ui_webview_process_frame_renderer  ui_webview_process_utility  ui_webview_process_sandbox  ui_webview_process_gpu  ui_webview_process_other "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIWebViewProcessKind</span>;</div></div><p class="doc">Process-crash notifications. The callback fires when WebView2 reports that one of its child processes died. <code>kind</code> tells you which one - in practice you mostly care about RENDERER, since the page goes blank and you may want to show a &quot;reload&quot; UI.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_BROWSER</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_BROWSER = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_RENDERER</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_RENDERER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_RENDERER_UNRESPONSIVE</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_RENDERER_UNRESPONSIVE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_FRAME_RENDERER</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_FRAME_RENDERER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_UTILITY</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_UTILITY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_SANDBOX</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_SANDBOX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_GPU</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_GPU</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WEBVIEW_PROCESS_OTHER</code></td><td class="member-type"><code>UI_WEBVIEW_PROCESS_OTHER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="int request interception callback. fires for every network request the
+webview makes (top-level navigations, sub-resources, fetch, xhr,
+etc).
+
+return value:
+  - 0 : allow the request (default behavior).
+  - 1 : block the request - the browser receives an &quot;aborted&quot;
+        response and the resource fails to load.
+
+the url is in utf-8 and is only valid for the duration of the call;
+copy it if you need to keep it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">int</span> (*UIWebViewRequestCallback)(UIWebView* wv, const char* url, void* userdata);</div></div><p class="doc">Request interception callback. Fires for every network request the webview makes (top-level navigations, sub-resources, fetch, XHR, etc).</p>
+<p class="doc">Return value: - 0 : allow the request (default behavior). - 1 : block the request - the browser receives an &quot;aborted&quot; response and the resource fails to load.</p>
+<p class="doc">The URL is in UTF-8 and is only valid for the duration of the call; copy it if you need to keep it.</p></div><div class="api-item" data-name="uiwebview_addd2doverlay adds a rounded-rect overlay at (x, y, w, h) filled with `color`.
+ returns a non-negative handle or -1 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWebView_AddD2DOverlay</span>(UIWebView* wv, int x, int y, int w, int h, float radius, UIColor fill);</div></div><p class="doc">Adds a rounded-rect overlay at (x, y, w, h) filled with <code>color</code>. Returns a non-negative handle or -1 on failure.</p></div><div class="api-item" data-name="uiwebview_addinitscript registers a javascript fragment to execute on every page load, before
+the page&#x27;s own scripts run. persists across navigations. multiple
+calls accumulate. pre-init calls are queued.
+
+typical use: inject globals, monkey-patch apis, install message
+channels with the host."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_AddInitScript</span>(UIWebView* wv, const char* js);</div></div><p class="doc">Registers a JavaScript fragment to execute on EVERY page load, before the page&#x27;s own scripts run. Persists across navigations. Multiple calls accumulate. Pre-init calls are queued.</p>
+<p class="doc">Typical use: inject globals, monkey-patch APIs, install message channels with the host.</p></div><div class="api-item" data-name="uiwebview_appendbrowserarguments appends `extra` to the existing arguments (defaults + anything
+previously appended). useful to add a flag without losing the safe
+defaults. same restrictions as setbrowserarguments (must be called
+before first render, copies the string).
+
+example:
+  uiwebview_appendbrowserarguments(wv, &quot;--js-flags=--max-old-space-size=512&quot;);"><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_AppendBrowserArguments</span>(UIWebView* wv, const char* extra);</div></div><p class="doc">Appends <code>extra</code> to the existing arguments (defaults + anything previously appended). Useful to ADD a flag without losing the safe defaults. Same restrictions as SetBrowserArguments (must be called before first render, copies the string).</p>
+<p class="doc">Example: UIWebView_AppendBrowserArguments(wv, &quot;--js-flags=--max-old-space-size=512&quot;);</p></div><div class="api-item" data-name="uiwebview_clearcookies deletes every cookie stored by the webview&#x27;s user-data profile.
+calling before the browser is ready queues the operation."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_ClearCookies</span>(UIWebView* wv);</div></div><p class="doc">Deletes every cookie stored by the webview&#x27;s user-data profile. Calling before the browser is ready queues the operation.</p></div><div class="api-item" data-name="uiwebview_create creates a uiwebview pointed at the given url. pass null to start
+blank (you can navigate later with uiwebview_navigate)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_Create</span>(const char* initialUrl);</div></div><p class="doc">Creates a UIWebView pointed at the given URL. Pass NULL to start blank (you can navigate later with UIWebView_Navigate).</p></div><div class="api-item" data-name="uiwebview_destroy destroys the widget. called automatically by uiwidget_destroy when
+ the wrapping uiwidget goes away."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_Destroy</span>(UIWebView* wv);</div></div><p class="doc">Destroys the widget. Called automatically by UIWidget_Destroy when the wrapping UIWidget goes away.</p></div><div class="api-item" data-name="uiwebview_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_DispatchMouseDown</span> (UIChildren* children, float x, float y, int sdlButton);</div></div></div><div class="api-item" data-name="uiwebview_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uiwebview_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_DispatchMouseUp</span> (UIChildren* children, float x, float y, int sdlButton);</div></div></div><div class="api-item" data-name="uiwebview_dispatchmousewheel "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_DispatchMouseWheel</span> (UIChildren* children, float x, float y, float dx, float dy);</div></div></div><div class="api-item" data-name="uiwebview_executescript runs a javascript snippet once, in the currently loaded page. result
+(return value of the snippet) is discarded by this minimal binding.
+calling before the browser is ready is a no-op."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_ExecuteScript</span>(UIWebView* wv, const char* js);</div></div><p class="doc">Runs a JavaScript snippet once, in the currently loaded page. Result (return value of the snippet) is discarded by this minimal binding. Calling before the browser is ready is a no-op.</p></div><div class="api-item" data-name="uiwebview_getdefaultbrowserarguments returns the default `additionalbrowserarguments` string that every
+new uiwebview starts with. these are the &quot;safe and useful&quot; flags
+(disable extensions, default apps, telemetry, etc.) chosen to cut
+background work without breaking modern web pages. read-only - do
+not free."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIWebView_GetDefaultBrowserArguments</span>(void);</div></div><p class="doc">Returns the default <code>additionalBrowserArguments</code> string that every new UIWebView starts with. These are the &quot;safe and useful&quot; flags (disable extensions, default apps, telemetry, etc.) chosen to cut background work without breaking modern web pages. Read-only - do NOT free.</p></div><div class="api-item" data-name="uiwebview_geturl returns the current url or null if none. the returned string is
+ owned by the widget; copy it if you need to keep it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIWebView_GetUrl</span>(UIWebView* wv);</div></div><p class="doc">Returns the current URL or NULL if none. The returned string is owned by the widget; copy it if you need to keep it.</p></div><div class="api-item" data-name="uiwebview_goback history navigation."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_GoBack</span> (UIWebView* wv);</div></div><p class="doc">History navigation.</p></div><div class="api-item" data-name="uiwebview_goforward "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_GoForward</span>(UIWebView* wv);</div></div></div><div class="api-item" data-name="uiwebview_hovercursorat returns the uicursor value webview2 most recently reported for the
+ composition-mode webview under (x, y), or ui_cursor_default (0) if
+ none. used by app.c&#x27;s hover-cursor picker."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWebView_HoverCursorAt</span>(UIChildren* children, float x, float y);</div></div><p class="doc">Returns the UICursor value WebView2 most recently reported for the composition-mode webview under (x, y), or UI_CURSOR_DEFAULT (0) if none. Used by app.c&#x27;s hover-cursor picker.</p></div><div class="api-item" data-name="uiwebview_moved2doverlay re-positions / resizes an existing overlay."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_MoveD2DOverlay</span>(UIWebView* wv, int handle, int x, int y, int w, int h);</div></div><p class="doc">Re-positions / resizes an existing overlay.</p></div><div class="api-item" data-name="uiwebview_navigate navigates to a new url. safe to call before the browser is ready;
+ the navigation is queued until creation completes."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_Navigate</span>(UIWebView* wv, const char* url);</div></div><p class="doc">Navigates to a new URL. Safe to call before the browser is ready; the navigation is queued until creation completes.</p></div><div class="api-item" data-name="uiwebview_onloadingchange subscribes to loading-state notifications. the callback fires with
+`loading = 1` when navigationstarting fires, and `loading = 0` when
+navigationcompleted fires. useful for driving a progress indicator.
+
+passing cb = null clears the handler."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_OnLoadingChange</span>(UIWebView* wv, UIWebViewLoadingCallback cb, void* userdata);</div></div><p class="doc">Subscribes to loading-state notifications. The callback fires with <code>loading = 1</code> when NavigationStarting fires, and <code>loading = 0</code> when NavigationCompleted fires. Useful for driving a progress indicator.</p>
+<p class="doc">Passing cb = NULL clears the handler.</p></div><div class="api-item" data-name="uiwebview_onprocessfailed "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_OnProcessFailed</span>(UIWebView* wv, UIWebViewProcessFailedCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uiwebview_onready registers a callback fired once the browser becomes ready. useful
+ for executing initial scripts or wiring up additional events."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_OnReady</span>(UIWebView* wv, UIWebViewReadyCallback cb, void* userdata);</div></div><p class="doc">Registers a callback fired once the browser becomes ready. Useful for executing initial scripts or wiring up additional events.</p></div><div class="api-item" data-name="uiwebview_onrequest registers a per-request callback. receives the url of each outgoing
+request and can return 1 to block (the resource fails to load) or
+0 to allow.
+
+currently restricted to allow/block decisions. header rewriting and
+response synthesis are planned future extensions and would go
+through this same registration.
+
+passing cb = null clears the handler."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_OnRequest</span>(UIWebView* wv, UIWebViewRequestCallback cb, void* userdata);</div></div><p class="doc">Registers a per-request callback. Receives the URL of each outgoing request and can return 1 to block (the resource fails to load) or 0 to allow.</p>
+<p class="doc">Currently restricted to allow/block decisions. Header rewriting and response synthesis are planned future extensions and would go through this same registration.</p>
+<p class="doc">Passing cb = NULL clears the handler.</p></div><div class="api-item" data-name="uiwebview_onurlchange subscribes to url-change notifications (webview2 sourcechanged event).
+the callback fires every time the displayed url changes, including
+link clicks, script navigation, and back/forward.
+
+passing cb = null clears the handler."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_OnUrlChange</span>(UIWebView* wv, UIWebViewUrlChangeCallback cb, void* userdata);</div></div><p class="doc">Subscribes to URL-change notifications (WebView2 SourceChanged event). The callback fires every time the displayed URL changes, including link clicks, script navigation, and back/forward.</p>
+<p class="doc">Passing cb = NULL clears the handler.</p></div><div class="api-item" data-name="uiwebview_reload reloads the current page."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_Reload</span>(UIWebView* wv);</div></div><p class="doc">Reloads the current page.</p></div><div class="api-item" data-name="uiwebview_removed2doverlay removes an overlay."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_RemoveD2DOverlay</span>(UIWebView* wv, int handle);</div></div><p class="doc">Removes an overlay.</p></div><div class="api-item" data-name="uiwebview_setborder frames the webview with a coloured border of the given width. the
+webview content is inset by `width` on all sides; the border itself
+is painted on the sdl surface by the renderer, so it composes
+correctly with the rounded corners configured by setradius.
+
+pass width = 0 to remove the border."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetBorder</span>(UIWebView* wv, UIColor color, float width);</div></div><p class="doc">Frames the webview with a coloured border of the given width. The webview content is inset by <code>width</code> on all sides; the border itself is painted on the SDL surface by the renderer, so it composes correctly with the rounded corners configured by SetRadius.</p>
+<p class="doc">Pass width = 0 to remove the border.</p></div><div class="api-item" data-name="uiwebview_setbrowserarguments replaces the `additionalbrowserarguments` entirely. defaults are
+dropped. pass null or &quot;&quot; to start the webview2 environment with no
+extra flags at all (just whatever edge defaults to).
+
+must be called before the first render. the string is copied.
+
+note: webview2 caches the environment after first creation, so this
+setter only takes effect when this webview is the first one to
+trigger env creation (or when isolated via uiwebview_setisolated)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetBrowserArguments</span>(UIWebView* wv, const char* args);</div></div><p class="doc">Replaces the <code>additionalBrowserArguments</code> entirely. Defaults are dropped. Pass NULL or &quot;&quot; to start the WebView2 environment with no extra flags at all (just whatever Edge defaults to).</p>
+<p class="doc">MUST be called before the first render. The string is copied.</p>
+<p class="doc">Note: WebView2 caches the environment after first creation, so this setter only takes effect when this webview is the first one to trigger env creation (or when isolated via UIWebView_SetIsolated).</p></div><div class="api-item" data-name="uiwebview_setcompositionmode switches the webview to directcomposition rendering instead of a
+child hwnd. must be called before the widget is first rendered
+(typically right after uiwebview_create).
+
+why use it:
+  - the default hwnd backend uses setwindowrgn to punch holes for
+    higher-z overlays. setwindowrgn is pixel-quantised, so sdl&#x27;s
+    sub-pixel aa at the overlay&#x27;s rounded corners doesn&#x27;t align
+    with the punch and the webview content bleeds around the card.
+  - composition mode renders webview2 into an idcompositionvisual
+    composed by dwm on top of the hwnd. this gives sub-pixel
+    edges and (longer term) makes rounded clipping possible via
+    idcompositiondevice2 geometry effects.
+
+current limitations:
+  - mouse input forwarding is partial: motion + click are forwarded
+    via sendmouseinput when the cursor is over the webview bounds.
+    wheel, keyboard, ime and pointer events still need wiring.
+  - the visual is clipped to the webview&#x27;s bounds via a rectangle
+    clip - overlays inside those bounds are hidden by the webview
+    visual until per-overlay geometry clipping is added. for now
+    keep overlays outside the webview bounds.
+  - requires windows 8+ (directcomposition)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetCompositionMode</span>(UIWebView* wv, int enabled);</div></div><p class="doc">Switches the webview to DirectComposition rendering instead of a child HWND. MUST be called before the widget is first rendered (typically right after UIWebView_Create).</p>
+<p class="doc">Why use it: - The default HWND backend uses SetWindowRgn to punch holes for higher-z overlays. SetWindowRgn is pixel-quantised, so SDL&#x27;s sub-pixel AA at the overlay&#x27;s rounded corners doesn&#x27;t align with the punch and the webview content bleeds around the card. - Composition mode renders WebView2 into an IDCompositionVisual composed by DWM on top of the HWND. This gives sub-pixel edges and (longer term) makes rounded clipping possible via IDCompositionDevice2 geometry effects.</p>
+<p class="doc">Current limitations: - Mouse input forwarding is partial: motion + click are forwarded via SendMouseInput when the cursor is over the webview bounds. Wheel, keyboard, IME and pointer events still need wiring. - The visual is clipped to the webview&#x27;s bounds via a rectangle clip - overlays inside those bounds are HIDDEN by the webview visual until per-overlay geometry clipping is added. For now keep overlays outside the webview bounds. - Requires Windows 8+ (DirectComposition).</p></div><div class="api-item" data-name="uiwebview_setcontextmenusenabled enables / disables the right-click context menu (default: enabled)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetContextMenusEnabled</span>(UIWebView* wv, int enabled);</div></div><p class="doc">Enables / disables the right-click context menu (default: enabled).</p></div><div class="api-item" data-name="uiwebview_setd2doverlaytext updates the text inside an existing overlay."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWebView_SetD2DOverlayText</span>(UIWebView* wv, int handle, const char* utf8Text, const char* fontFamily, float fontSize, UIColor textColor, float padding);</div></div><p class="doc">Updates the text inside an existing overlay.</p></div><div class="api-item" data-name="uiwebview_setdevtoolsenabled enables / disables the f12 developer tools (default: enabled)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetDevToolsEnabled</span>(UIWebView* wv, int enabled);</div></div><p class="doc">Enables / disables the F12 developer tools (default: enabled).</p></div><div class="api-item" data-name="uiwebview_setisolated forces this webview to spin up a dedicated icorewebview2environment
+(and therefore its own browser/gpu/network/utility processes).
+
+default: 0 (shared singleton). all non-isolated webviews reuse one
+environment, saving ~100-150 mb per additional webview. crash
+semantics match a chrome window with many tabs:
+
+  - renderer crash: only that webview goes blank.
+  - gpu crash:      brief glitch, chromium recovers automatically.
+  - browser crash:  rare; all shared webviews die together.
+
+pass enabled=1 for fully isolated mode (use it for untrusted
+content or when you want a separate cookie/cache profile). must
+be called before the first render."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetIsolated</span>(UIWebView* wv, int enabled);</div></div><p class="doc">Forces this webview to spin up a dedicated ICoreWebView2Environment (and therefore its own browser/GPU/network/utility processes).</p>
+<p class="doc">Default: 0 (shared singleton). All non-isolated webviews reuse one environment, saving ~100-150 MB per additional webview. Crash semantics match a Chrome window with many tabs:</p>
+<p class="doc">- Renderer crash: only that webview goes blank. - GPU crash:      brief glitch, Chromium recovers automatically. - Browser crash:  rare; all shared webviews die together.</p>
+<p class="doc">Pass enabled=1 for fully isolated mode (use it for untrusted content or when you want a separate cookie/cache profile). Must be called before the first render.</p></div><div class="api-item" data-name="uiwebview_setradius rounds the corners of the webview surface. pass 0 to restore a
+sharp rectangle. the host hwnd is clipped via setwindowrgn, so
+outside the rounded area the sdl surface (and whatever widgets you
+paint there) shows through."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetRadius</span>(UIWebView* wv, float radius);</div></div><p class="doc">Rounds the corners of the webview surface. Pass 0 to restore a sharp rectangle. The host HWND is clipped via SetWindowRgn, so outside the rounded area the SDL surface (and whatever widgets you paint there) shows through.</p></div><div class="api-item" data-name="uiwebview_setuseragent overrides the user-agent string sent with every request. pass null
+to restore the default edge ua."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWebView* <span class="fn">UIWebView_SetUserAgent</span>(UIWebView* wv, const char* userAgent);</div></div><p class="doc">Overrides the User-Agent string sent with every request. Pass NULL to restore the default Edge UA.</p></div><div class="api-item" data-name="void lifecycle callback invoked once the browser is ready to use."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">void</span> (*UIWebViewUrlChangeCallback)(UIWebView* wv, const char* url, void* userdata);</div></div><p class="doc">Lifecycle callback invoked once the browser is ready to use.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

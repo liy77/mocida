@@ -98,6 +98,20 @@ UIText* UIText_SetColor(UIText* text, UIColor color) {
     return text;
 }
 
+UIText* UIText_SetShadow(UIText* text, UIShadow shadow) {
+    if (!text) return NULL;
+    text->hasShadow = 1;
+    text->shadow = shadow;
+    return text;
+}
+
+UIText* UIText_ClearShadow(UIText* text) {
+    if (!text) return NULL;
+    text->hasShadow = 0;
+    text->shadow = UI_SHADOW_NONE;
+    return text;
+}
+
 UIText* UIText_SetGradient(UIText* text, UIColor c1, UIColor c2, int horizontal) {
     if (text == NULL) {
         return NULL;

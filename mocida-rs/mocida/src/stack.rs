@@ -25,6 +25,8 @@ pub enum StackAlign {
     Center = 1,
     /// Right (vertical) / bottom (horizontal).
     End = 2,
+    /// Stretch to the cross-axis content box.
+    Stretch = 3,
 }
 
 /// Main-axis distribution of a [`Stack`]'s items. Needs the stack to be larger
@@ -71,6 +73,18 @@ impl Stack {
         self
     }
 
+    /// Flex-wrap: flow items onto the next line/column when the main axis overflows.
+    pub fn wrap(self, enabled: bool) -> Self {
+        unsafe { sys::UIStack_SetWrap(self.ptr, enabled as i32) };
+        self
+    }
+
+    /// Gap between wrapped rows/columns (`0` = use spacing).
+    pub fn row_gap(self, gap: f32) -> Self {
+        unsafe { sys::UIStack_SetRowGap(self.ptr, gap) };
+        self
+    }
+
     /// Sets inner padding (left, top, right, bottom).
     pub fn padding(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
         unsafe { sys::UIStack_SetPadding(self.ptr, left, top, right, bottom) };
@@ -93,6 +107,22 @@ impl Stack {
     /// Sets a background fill drawn behind the stack's items.
     pub fn background(self, color: crate::Color) -> Self {
         unsafe { sys::UIStack_SetBackground(self.ptr, color.into_raw()) };
+        self
+    }
+
+    /// 2-stop gradient behind the items (`mode`: 0=V, 1=H, 2/3=diagonal).
+    pub fn background_gradient(self, c1: crate::Color, c2: crate::Color, mode: i32) -> Self {
+        unsafe {
+            sys::UIStack_SetBackgroundGradient(self.ptr, c1.into_raw(), c2.into_raw(), mode);
+        }
+        self
+    }
+
+    /// Radial background fill (center → edge).
+    pub fn background_gradient_radial(self, center: crate::Color, edge: crate::Color) -> Self {
+        unsafe {
+            sys::UIStack_SetBackgroundGradientRadial(self.ptr, center.into_raw(), edge.into_raw());
+        }
         self
     }
 

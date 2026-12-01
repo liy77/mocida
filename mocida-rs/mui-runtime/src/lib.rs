@@ -89,6 +89,8 @@ pub mod platform;
 mod device_frame_catalog;
 mod highlight;
 mod layout;
+mod first_person;
+mod scene_features;
 use layout::Layout;
 
 /// High-level runtime handle that owns a `UIApp`.
@@ -261,6 +263,7 @@ struct TimerEntry {
     interval_ms: u64,
     /// Wall time of the last fire (`SDL_GetTicks`).
     last_ms: Cell<u64>,
+    elapsed_ms: Option<Rc<RefCell<Signal<i32>>>>,
     /// Game seconds added to `clock` each fire (default 1).
     step_secs: u32,
     /// When false, the timer is armed but silent (e.g. `running: false`).
@@ -535,6 +538,7 @@ pub struct Reactive {
     timers: Vec<TimerEntry>,
     /// Scene3D FPS binders — sync pause / nearExit / camZ each frame.
     fps_binds: Vec<FpsBindEntry>,
+    scene_features: Vec<scene_features::SceneFeatures>,
     /// Active `Gamepad` pollers (hotplug + edge-triggered buttons each frame).
     gamepads: Vec<RefCell<GamepadEntry>>,
     /// Preloaded wood footstep one-shots (Kenney-style / synthesized).
@@ -549,23 +553,90 @@ pub struct Reactive {
     dirty: Rc<std::cell::Cell<bool>>,
 }
 
-/// Live link between a Scene3D FPS controller and Mikasa int signals.
+/// Remappable FPS action → SDL key names (engine owns these, not mocida).
+/// Override per Scene3D with `fpsBindForward: "W,Up"` etc.
+struct FpsKeyBinds {
+    forward: Vec<String>,
+    back: Vec<String>,
+    left: Vec<String>,
+    right: Vec<String>,
+    sprint: Vec<String>,
+    crouch: Vec<String>,
+    jump: Vec<String>,
+    /// Release mouse capture (InputMap `pause` default: Escape).
+    uncapture: Vec<String>,
+}
+
+impl FpsKeyBinds {
+    fn defaults() -> Self {
+        Self {
+            forward: vec!["W".into(), "Up".into()],
+            back: vec!["S".into(), "Down".into()],
+            left: vec!["A".into(), "Left".into()],
+            right: vec!["D".into(), "Right".into()],
+            sprint: vec![
+                "Left Shift".into(),
+                "Right Shift".into(),
+                "LShift".into(),
+                "RShift".into(),
+                "Shift".into(),
+            ],
+            crouch: vec!["C".into(), "Left Ctrl".into(), "LCtrl".into()],
+            jump: vec!["Space".into()],
+            uncapture: vec!["Escape".into()],
+        }
+    }
+}
+
+fn parse_fps_bind_list(raw: Option<String>, fallback: &[String]) -> Vec<String> {
+    let Some(text) = raw.filter(|t| !t.trim().is_empty()) else {
+        return fallback.to_vec();
+    };
+    let keys: Vec<String> = text
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if keys.is_empty() {
+        fallback.to_vec()
+    } else {
+        keys
+    }
+}
+
+fn fps_any_key(keys: &[String]) -> bool {
+    keys.iter().any(|k| mocida::input::key_down(k))
+}
+
+/// Live link between a Scene3D walk camera and Mikasa int signals.
 struct FpsBindEntry {
     scene: *mut mocida::sys::UIScene3D,
+    /// Engine-owned first-person simulation (mocida only renders).
+    controller: RefCell<first_person::FirstPersonController>,
     /// When set and value==0, FPS is paused (menus / dialogue).
     pause_sig: Option<Rc<RefCell<Signal<i32>>>>,
-    /// Written each frame from `UIFpsController.nearExit`.
+    /// Written each frame from controller nearExit.
     near_exit_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    exit_x: Option<[f32; 2]>,
+    exit_focus: Option<[f32; 2]>,
+    interaction_sig: Option<Rc<RefCell<Signal<i32>>>>,
+    interaction_zones: Vec<(i32, [f32; 4])>,
+    sound_volume: Option<Rc<RefCell<Signal<i32>>>>,
+    ambience_enabled: bool,
     /// Written each frame from camera Z (for debug / proximity scripts).
     out_z_sig: Option<Rc<RefCell<Signal<i32>>>>,
     /// Written each frame from camera X.
     out_x_sig: Option<Rc<RefCell<Signal<i32>>>>,
-    /// Written when a footstep fires (`UIFpsController.stepPulse`) — optional.
+    /// Written when a footstep fires (`stepPulse`) — optional.
     step_sig: Option<Rc<RefCell<Signal<i32>>>>,
     /// Last observed stepPulse (engine-side footstep playback, no tree dirty).
     last_step: std::cell::Cell<i32>,
     /// Lightweight cadence for optional FPS telemetry.
     trace_tick: std::cell::Cell<i32>,
+    /// Remappable keybinds (defaults match mocidad-engine InputMap).
+    keys: FpsKeyBinds,
+    /// Footstep surface AABBs `[minX, maxX, minZ, maxZ]` — engine-owned, not mocida.
+    carpets: Vec<[f32; 4]>,
 }
 
 impl Reactive {
@@ -583,6 +654,7 @@ impl Reactive {
             _click_slots: Vec::new(),
             timers: Vec::new(),
             fps_binds: Vec::new(),
+            scene_features: Vec::new(),
             gamepads: Vec::new(),
             footstep_wood: RefCell::new(Vec::new()),
             footstep_carpet: RefCell::new(Vec::new()),
@@ -612,10 +684,21 @@ impl Reactive {
                 }
             }
         }
-        if self.room_ambience.borrow().is_none() {
-            if let Ok(mut s) = Sound::load_wav("assets/audio/room_ambience.wav") {
-                s.set_gain(0.18);
-                *self.room_ambience.borrow_mut() = Some(s);
+    }
+
+    fn update_room_ambience(&self, enabled: bool) {
+        let mut ambience = self.room_ambience.borrow_mut();
+        if enabled && ambience.is_none() {
+            if let Ok(mut sound) = Sound::load_wav("assets/audio/room_ambience.wav") {
+                sound.set_gain(0.18);
+                *ambience = Some(sound);
+            }
+        }
+        if let Some(sound) = ambience.as_mut() {
+            if enabled && !sound.is_playing() {
+                sound.play();
+            } else if !enabled && sound.is_playing() {
+                sound.stop();
             }
         }
     }
@@ -708,6 +791,9 @@ impl Reactive {
     /// (before checking [`Reactive::take_dirty`]). Safe to call when empty.
     pub fn poll_timers(&self) {
         self.poll_fps_binds();
+        for scene in &self.scene_features {
+            scene.update();
+        }
         let now = unsafe { mocida::sys::SDL_GetTicks() } as u64;
         for t in &self.timers {
             let running = if let Some(sig) = &t.running_sig {
@@ -716,6 +802,7 @@ impl Reactive {
                 t.running
             };
             if !running {
+                if t.elapsed_ms.is_some() { t.last_ms.set(now); }
                 continue;
             }
             if let Some(sig) = &t.stop_when {
@@ -741,6 +828,9 @@ impl Reactive {
                 // advanced (avoids "animation frozen, click still looping" when
                 // onTick's RefCell is already borrowed mid-rebuild).
                 let before = t.stop_when.as_ref().map(|s| s.borrow().get());
+                if let Some(elapsed) = &t.elapsed_ms {
+                    set_int_if_changed(elapsed, now.saturating_sub(last).min(i32::MAX as u64) as i32);
+                }
                 let mut ticked = t.on_tick.is_none();
                 if let Some(cb) = &t.on_tick {
                     if let Ok(mut f) = cb.try_borrow_mut() {
@@ -755,7 +845,17 @@ impl Reactive {
                 // Commit the fire only after a successful tick.
                 t.last_ms.set(now);
                 TIMER_LAST_MS.with(|m| {
-                    m.borrow_mut().insert(t.persist_key, now);
+                    let mut map = m.borrow_mut();
+                    /* Bound process-lifetime timer cadence map (rebuilds re-seed). */
+                    const TIMER_LAST_MAX: usize = 128;
+                    if map.len() >= TIMER_LAST_MAX && !map.contains_key(&t.persist_key) {
+                        let cutoff = now.saturating_sub(120_000);
+                        map.retain(|_, ts| *ts >= cutoff);
+                        if map.len() >= TIMER_LAST_MAX {
+                            map.clear();
+                        }
+                    }
+                    map.insert(t.persist_key, now);
                 });
                 if let Some(clock) = &t.clock {
                     let next = advance_hhmmss(&clock.borrow().get(), t.step_secs);
@@ -846,8 +946,42 @@ impl Reactive {
         self.poll_gamepads();
     }
 
-    /// Sync Scene3D FPS → Mikasa signals (pause gate, nearExit, cam X/Z).
+    /// Preserve a playing scene's camera when the author saves source or an asset.
+    pub fn carry_preview_camera_to(&self, next: &Self) {
+        if self.fps_binds.len() != next.fps_binds.len() { return; }
+        for (old, new) in self.fps_binds.iter().zip(&next.fps_binds) {
+            unsafe {
+                let old_camera = mocida::sys::UIScene3D_Camera(old.scene);
+                let new_camera = mocida::sys::UIScene3D_Camera(new.scene);
+                if let (Some(old), Some(new)) = (old_camera.as_ref(), new_camera.as_mut()) {
+                    new.x = old.x;
+                    new.y = old.y;
+                    new.z = old.z;
+                    new.yaw = old.yaw;
+                    new.pitch = old.pitch;
+                }
+            }
+            *new.controller.borrow_mut() = old.controller.borrow().clone();
+        }
+    }
+
+    /// Forget on-disk assets cached across scene instances.
+    pub fn invalidate_preview_assets() {
+        if let Ok(mut cache) = gltf_door_cache().lock() { cache.clear(); }
+        if let Ok(mut order) = gltf_door_order().lock() { order.clear(); }
+        clear_canvas_painters();
+        unsafe { mocida::sys::UIGpuMesh_Shutdown() };
+    }
+
+    /// Drop TLS maps that should not outlive a source hot-reload.
+    /// (`TIMER_LAST_MS` is keyed partly by source span — edits orphan old keys.)
+    pub fn reset_reload_caches() {
+        TIMER_LAST_MS.with(|m| m.borrow_mut().clear());
+    }
+
+    /// Drive engine FirstPersonController + sync Mikasa signals.
     fn poll_fps_binds(&self) {
+        let mut ambience_enabled = false;
         for b in &self.fps_binds {
             if b.scene.is_null() {
                 continue;
@@ -857,14 +991,100 @@ impl Reactive {
             if fp.is_null() || cam.is_null() {
                 continue;
             }
-            if let Some(sig) = &b.pause_sig {
-                let paused = if sig.borrow().get() == 0 { 1 } else { 0 };
-                unsafe { (*fp).paused = paused };
+            let paused = if let Some(sig) = &b.pause_sig {
+                sig.borrow().get() == 0
+            } else {
+                false
+            };
+
+            let mut input = first_person::FirstPersonInput::default();
+            if !paused {
+                if fps_any_key(&b.keys.forward) {
+                    input.forward += 1.0;
+                }
+                if fps_any_key(&b.keys.back) {
+                    input.forward -= 1.0;
+                }
+                if fps_any_key(&b.keys.right) {
+                    input.strafe += 1.0;
+                }
+                if fps_any_key(&b.keys.left) {
+                    input.strafe -= 1.0;
+                }
+                input.sprint = fps_any_key(&b.keys.sprint);
+                input.crouch = fps_any_key(&b.keys.crouch);
+                input.jump = fps_any_key(&b.keys.jump);
+                input.uncapture = fps_any_key(&b.keys.uncapture);
+                input.capture = mocida::input::mouse_down(1);
+                if mocida::input::poll_gamepad() {
+                    const DZ: f32 = 0.22;
+                    let ax = mocida::input::pad_axis(0);
+                    let ay = mocida::input::pad_axis(1);
+                    if ax.abs() > DZ {
+                        input.strafe += ax;
+                    }
+                    if ay.abs() > DZ {
+                        input.forward += -ay;
+                    }
+                    if mocida::input::pad_button(mocida::input::btn::LEFT_STICK) {
+                        input.sprint = true;
+                    }
+                    if mocida::input::pad_button(mocida::input::btn::RIGHT_STICK) {
+                        input.crouch = true;
+                    }
+                    if mocida::input::pad_button(mocida::input::btn::SOUTH) {
+                        input.jump = true;
+                    }
+                    if mocida::input::pad_button(mocida::input::btn::START) {
+                        input.uncapture = true;
+                    }
+                }
+                input.forward = input.forward.clamp(-1.0, 1.0);
+                input.strafe = input.strafe.clamp(-1.0, 1.0);
             }
+
+            let surface = {
+                let (x, z) = unsafe { ((*cam).x, (*cam).z) };
+                i32::from(b.carpets.iter().any(|[min_x, max_x, min_z, max_z]| {
+                    (*min_x..=*max_x).contains(&x) && (*min_z..=*max_z).contains(&z)
+                }))
+            };
+
+            input.fixed_eye = self.scene_features.iter().find_map(|features| {
+                features.fixed_eye(b.scene, unsafe { (*fp).eyeHeight })
+            });
+            {
+                let mut ctrl = b.controller.borrow_mut();
+                let cam_mut = unsafe { &mut *cam };
+                let fp_mut = unsafe { &mut *fp };
+                ctrl.step(b.scene, cam_mut, fp_mut, input, paused, surface);
+            }
+
             if let Some(sig) = &b.near_exit_sig {
-                let v = unsafe { (*fp).nearExit };
+                let x = unsafe { (*cam).x };
+                let in_exit = b.exit_x.map_or(true, |[min, max]| (min..=max).contains(&x));
+                let facing_exit = b.exit_focus.map_or(true, |[target_x, target_z]| {
+                    let (z, yaw) = unsafe { ((*cam).z, (*cam).yaw.to_radians()) };
+                    let (dx, dz) = (target_x - x, target_z - z);
+                    let length = dx.hypot(dz);
+                    length > 0.0 && (dx * yaw.sin() - dz * yaw.cos()) / length >= 0.75
+                });
+                let v = if in_exit && facing_exit { unsafe { (*fp).nearExit } } else { 0 };
                 if sig.borrow().get() != v {
                     let _ = sig.borrow_mut().set(v);
+                }
+            }
+            if let Some(sig) = &b.interaction_sig {
+                let (x, z) = unsafe { ((*cam).x, (*cam).z) };
+                let interaction = if paused {
+                    0
+                } else {
+                    b.interaction_zones.iter().find_map(|&(value, [min_x, max_x, min_z, max_z])| {
+                        ((min_x..=max_x).contains(&x) && (min_z..=max_z).contains(&z)).then_some(value)
+                    }).unwrap_or_default()
+                };
+                if sig.borrow().get() != interaction {
+                    let _ = sig.borrow_mut().set(interaction);
                 }
             }
             let pulse = unsafe { (*fp).stepPulse };
@@ -885,7 +1105,14 @@ impl Reactive {
                 };
                 if !bank.is_empty() {
                     let idx = (pulse.unsigned_abs() as usize) % bank.len();
-                    bank[idx].play();
+                    let volume = b.sound_volume.as_ref().map_or(1.0, |signal| {
+                        signal.borrow().get().clamp(0, 10) as f32 / 10.0
+                    });
+                    let gain = if surface == 1 { 0.62 } else { 0.92 };
+                    bank[idx].set_gain(gain * volume);
+                    if volume > 0.0 {
+                        bank[idx].play();
+                    }
                 }
                 let cx = unsafe { (*cam).x };
                 let cz = unsafe { (*cam).z };
@@ -904,12 +1131,7 @@ impl Reactive {
                 ));
             }
             if unsafe { (*fp).enabled == 1 && (*fp).paused == 0 } {
-                self.ensure_footsteps();
-                if let Some(amb) = self.room_ambience.borrow_mut().as_mut() {
-                    if !amb.is_playing() {
-                        amb.play();
-                    }
-                }
+                ambience_enabled |= b.ambience_enabled;
                 let tick = b.trace_tick.get() + 1;
                 b.trace_tick.set(tick);
                 if tick % 20 == 0 {
@@ -937,6 +1159,7 @@ impl Reactive {
                so you can never actually walk. */
             let _ = (&b.out_z_sig, &b.out_x_sig, cam);
         }
+        self.update_room_ambience(ambience_enabled);
     }
 
     /// Poll connected pads (PS / Xbox / Switch via SDL). Edge-triggers
@@ -1434,6 +1657,7 @@ fn build_view_seeded_inner(
     // `game-host` rect is actually present, so a tree without the Game tab leaves
     // it null (the host won't inject into a freed canvas).
     GAME_HOST.with(|c| c.set(0));
+    PALETTE_SEARCH.with(|c| c.set(0));
     // Seed the static env first so `signal(name)` initialisers and any
     // env-resolved defaults see the preserved value.
     for (k, v) in seed {
@@ -1871,6 +2095,31 @@ fn build_node(ctx: &mut Ctx, node: &Node, layout: &mut Layout) -> Result<Option<
         }
         Node::Element(el) if el.name == "Timer" => {
             build_timer(ctx, el)?;
+            Ok(None)
+        }
+        Node::Element(el) if el.name == "SceneTuning" => {
+            scene_features::build_tuning(ctx, el);
+            Ok(None)
+        }
+        Node::Element(el) if el.name == "WindowPolicy" => {
+            let locked = prop_bool(el, "lockSize").unwrap_or(false) as i32;
+            let initial = dim_prop(ctx, el, "mode").unwrap_or(1.0) as i32;
+            unsafe { mocida::sys::UIApp_SetResizePolicyG(initial, locked) };
+            if let Some(signal) = int_signal_prop(ctx, el, "mode") {
+                let ptr = signal.borrow().as_ptr();
+                if let Ok(sub) = signal.borrow_mut().subscribe(move |_| unsafe {
+                    mocida::sys::UIApp_SetResizePolicyG(mocida::sys::UISignal_GetInt(ptr), locked);
+                }) {
+                    ctx.reactive._subs.push(sub);
+                };
+            }
+            Ok(None)
+        }
+        Node::Element(el) if el.name == "GraphicsInfo" => {
+            if let Some(signal) = int_signal_prop(ctx, el, "fsr1") {
+                let available = unsafe { mocida::sys::UIGpuMesh_FsrAvailable() };
+                set_int_if_changed(&signal, available);
+            }
             Ok(None)
         }
         Node::Element(el) if el.name == "Gamepad" => {
@@ -2380,7 +2629,7 @@ fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         build_component(ctx, el, layout)?
     } else {
         match el.name.as_str() {
-            "Rectangle" | "Rect" | "Box" => build_rectangle(ctx, el, layout)?,
+            "Rectangle" | "Rect" | "Box" | "Gradient" => build_rectangle(ctx, el, layout)?,
             "Stack" => build_stack(ctx, el, layout)?,
             "Glass" => build_glass(ctx, el, layout)?,
             "Grid" => build_grid(ctx, el, layout)?,
@@ -2443,7 +2692,342 @@ fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         Some(p) => widget.propagating_events(p),
         None => widget,
     };
-    Ok(widget)
+    // Universal polish: gradient fill / reflection / sheen / fade on ANY element.
+    Ok(apply_visual_fx(ctx, el, widget))
+}
+
+/// `gradientDir` → mocida mode: 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL.
+fn gradient_mode_of(el: &Element) -> i32 {
+    match style::enum_member(el, "gradientDir")
+        .or_else(|| style::enum_member(el, "gradientDirection"))
+        .as_deref()
+    {
+        Some("horizontal") | Some("h") | Some("x") | Some("leftRight") => 1,
+        Some("diagonal") | Some("diag") | Some("tlbr") | Some("\\\\") => 2,
+        Some("diagonalAlt") | Some("diagAlt") | Some("trbl") | Some("//") => 3,
+        Some("radial") | Some("circle") => 4,
+        Some("conic") | Some("angle") => 5,
+        _ => 0,
+    }
+}
+
+fn is_radial_gradient(el: &Element) -> bool {
+    gradient_mode_of(el) == 4
+}
+
+fn blend_mode_of(el: &Element) -> Option<i32> {
+    style::enum_member(el, "blendMode")
+        .or_else(|| style::enum_member(el, "blend"))
+        .and_then(|s| {
+            match s.as_str() {
+                "normal" | "srcover" => Some(0),
+                "add" | "plus" | "lighter" => Some(1),
+                "multiply" => Some(2),
+                "screen" => Some(3),
+                _ => None,
+            }
+        })
+}
+
+fn border_style_of(el: &Element) -> Option<i32> {
+    style::enum_member(el, "borderStyle").and_then(|s| match s.as_str() {
+        "solid" => Some(0),
+        "dashed" => Some(1),
+        "dotted" => Some(2),
+        _ => None,
+    })
+}
+
+fn transform_origin_of(el: &Element) -> Option<(f32, f32)> {
+    let ox = style::f32_prop(el, "transformOriginX")
+        .or_else(|| style::f32_prop(el, "originX"));
+    let oy = style::f32_prop(el, "transformOriginY")
+        .or_else(|| style::f32_prop(el, "originY"));
+    if let (Some(x), Some(y)) = (ox, oy) {
+        return Some((x, y));
+    }
+    if let Some(s) = style::string_prop(el, "transformOrigin") {
+        let parts: Vec<f32> = s
+            .split_whitespace()
+            .filter_map(|t| t.trim_end_matches('%').parse::<f32>().ok())
+            .collect();
+        if parts.len() >= 2 {
+            let x = if s.contains('%') {
+                parts[0] / 100.0
+            } else {
+                parts[0]
+            };
+            let y = if s.contains('%') {
+                parts[1] / 100.0
+            } else {
+                parts[1]
+            };
+            return Some((x, y));
+        }
+    }
+    None
+}
+
+fn widget_scale_of(el: &Element) -> (f32, f32) {
+    let sx = style::f32_prop(el, "scaleX")
+        .or_else(|| style::f32_prop(el, "scale"))
+        .unwrap_or(1.0);
+    let sy = style::f32_prop(el, "scaleY")
+        .or_else(|| style::f32_prop(el, "scale"))
+        .unwrap_or(1.0);
+    (sx, sy)
+}
+
+fn shadow_spec_from_prop(el: &Element, name: &str) -> Option<ShadowSpec> {
+    if find_prop(el, name).is_none() {
+        return None;
+    }
+    if let Some(s) = style::string_prop(el, name) {
+        return style::parse_css_shadow(&s).or(Some(ShadowSpec::DEFAULT));
+    }
+    if prop_bool(el, name) == Some(true) {
+        return Some(ShadowSpec::DEFAULT);
+    }
+    None
+}
+
+/// Resolve `gradientFrom`/`gradientTo` (with top/bottom aliases).
+fn gradient_stops(ctx: &Ctx<'_>, el: &Element) -> Option<(Rgba, Rgba, i32)> {
+    let c1 = color_eval(ctx, el, "gradientFrom")
+        .or_else(|| color_eval(ctx, el, "gradientTop"))
+        .or_else(|| color_eval(ctx, el, "gradientStart"))?;
+    let c2 = color_eval(ctx, el, "gradientTo")
+        .or_else(|| color_eval(ctx, el, "gradientBottom"))
+        .or_else(|| color_eval(ctx, el, "gradientEnd"))?;
+    Some((c1, c2, gradient_mode_of(el)))
+}
+
+/// Apply fill-gradient / reflection / sheen / fadeIn to any built widget.
+fn apply_visual_fx(ctx: &Ctx<'_>, el: &Element, mut widget: Widget) -> Widget {
+    // Skip types that already own a typed gradient (rect/stack/text glyphs).
+    let owns_gradient = matches!(
+        el.name.as_str(),
+        "Rectangle" | "Rect" | "Box" | "Gradient" | "Stack" | "Text" | "Label"
+    );
+    let reflect = prop_bool(el, "reflect")
+        .or_else(|| prop_bool(el, "reflection"))
+        .unwrap_or(false);
+    if reflect || style::f32_prop(el, "reflectHeight").is_some() {
+        let h = style::f32_prop(el, "reflectHeight")
+            .or_else(|| style::f32_prop(el, "reflection"))
+            .unwrap_or(0.35);
+        let o = style::f32_prop(el, "reflectOpacity")
+            .or_else(|| style::f32_prop(el, "reflectionOpacity"))
+            .unwrap_or(0.35);
+        widget = widget.reflection(h, o);
+    }
+    if let Some(s) = style::f32_prop(el, "sheen") {
+        widget = widget.sheen(s);
+    } else if prop_bool(el, "sheen").unwrap_or(false) {
+        widget = widget.sheen(0.35);
+    }
+    // `fadeIn: 400` — start transparent and ease to current opacity.
+    if let Some(ms) = style::f32_prop(el, "fadeIn").map(|v| v as u32) {
+        let target = style::f32_prop(el, "opacity").unwrap_or(1.0);
+        widget = widget.opacity(0.0).fade_from_to(0.0, target, ms, 0, 2); // OutQuad
+    }
+    if let Some(ms) = style::f32_prop(el, "fadeOut").map(|v| v as u32) {
+        let from = style::f32_prop(el, "opacity").unwrap_or(1.0);
+        widget = widget.fade_from_to(from, 0.0, ms, 0, 2);
+    }
+    let (sx, sy) = widget_scale_of(el);
+    if (sx - 1.0).abs() > f32::EPSILON || (sy - 1.0).abs() > f32::EPSILON {
+        widget = widget.scale(sx, sy);
+    }
+    let tx = style::f32_prop(el, "translateX")
+        .or_else(|| style::f32_prop(el, "xTranslate"));
+    let ty = style::f32_prop(el, "translateY")
+        .or_else(|| style::f32_prop(el, "yTranslate"));
+    if tx.is_some() || ty.is_some() {
+        widget = widget.translate(tx.unwrap_or(0.0), ty.unwrap_or(0.0));
+    }
+    if let Some((ox, oy)) = transform_origin_of(el) {
+        widget = widget.transform_origin(ox, oy);
+    }
+    let overflow = style::enum_member(el, "overflow");
+    let clip = overflow.as_deref() == Some("hidden")
+        || overflow.as_deref() == Some("clip")
+        || prop_bool(el, "overflowClip") == Some(true);
+    if clip {
+        let rad = style::f32_prop(el, "clipRadius")
+            .or_else(|| style::f32_prop(el, "radius"))
+            .unwrap_or(0.0);
+        widget = widget.overflow_clip(true, rad);
+    }
+    if let Some(blur) = style::f32_prop(el, "backdropBlur")
+        .or_else(|| style::f32_prop(el, "backdropFilter"))
+        .or_else(|| style::f32_prop(el, "backdrop-filter"))
+    {
+        if blur >= 1.0 {
+            widget = widget.backdrop_blur(blur);
+        }
+    }
+    if let Some(blur) = style::f32_prop(el, "filterBlur").or_else(|| style::f32_prop(el, "blur")) {
+        if blur >= 1.0 {
+            widget = widget.filter_blur(blur);
+        }
+    }
+    if !owns_gradient {
+        let mode = gradient_mode_of(el);
+        if let Some(arr) = gradient_colors_array(ctx, el) {
+            if arr.len() >= 2 && arr.len() <= 4 {
+                widget = widget.fill_gradient_stops(&arr, mode);
+            }
+        } else if let Some((c1, c2, gm)) = gradient_stops(ctx, el) {
+            let mut stops = vec![to_color(c1), to_color(c2)];
+            if let Some(c3) = color_eval(ctx, el, "gradientMid") {
+                stops.insert(1, to_color(c3));
+            }
+            if let Some(c4) = color_eval(ctx, el, "gradientMid2") {
+                if stops.len() >= 3 {
+                    stops.insert(2, to_color(c4));
+                } else {
+                    stops.push(to_color(c4));
+                }
+            }
+            if stops.len() == 2 {
+                widget = widget.fill_gradient(stops[0], stops[1], gm);
+            } else if stops.len() <= 4 {
+                widget = widget.fill_gradient_stops(&stops, gm);
+            }
+        }
+    }
+    if let Some(mode) = blend_mode_of(el) {
+        widget = widget.blend_mode(mode);
+    }
+    let min_w = style::f32_prop(el, "minWidth");
+    let min_h = style::f32_prop(el, "minHeight");
+    if min_w.is_some() || min_h.is_some() {
+        widget = widget.min_size(min_w.unwrap_or(0.0), min_h.unwrap_or(0.0));
+    }
+    let max_w = style::f32_prop(el, "maxWidth");
+    let max_h = style::f32_prop(el, "maxHeight");
+    if max_w.is_some() || max_h.is_some() {
+        widget = widget.max_size(max_w.unwrap_or(0.0), max_h.unwrap_or(0.0));
+    }
+    if let Some(r) = style::f32_prop(el, "aspectRatio") {
+        widget = widget.aspect_ratio(r);
+    }
+    let grow = style::f32_prop(el, "flexGrow").or_else(|| style::f32_prop(el, "grow"));
+    let shrink = style::f32_prop(el, "flexShrink").or_else(|| style::f32_prop(el, "shrink"));
+    if grow.is_some() || shrink.is_some() {
+        widget = widget.flex(grow.unwrap_or(0.0), shrink.unwrap_or(1.0));
+    }
+    let hover_bg = color_eval(ctx, el, "hoverBackground");
+    let hover_op = style::f32_prop(el, "hoverOpacity").unwrap_or(-1.0);
+    let hover_sc = style::f32_prop(el, "hoverScale").unwrap_or(-1.0);
+    if hover_bg.is_some() || hover_op >= 0.0 || hover_sc >= 0.0 {
+        widget = widget.hover_style(hover_bg.map(to_color), hover_op, hover_sc);
+    }
+    let ring_c = color_eval(ctx, el, "focusRing")
+        .or_else(|| color_eval(ctx, el, "focusRingColor"));
+    let ring_w = style::f32_prop(el, "focusRingWidth").unwrap_or(2.0);
+    if let Some(c) = ring_c {
+        widget = widget.focus_ring(to_color(c), ring_w);
+    }
+    let trans_ms = style::f32_prop(el, "transition")
+        .or_else(|| style::f32_prop(el, "transitionMs"))
+        .map(|v| v as u32)
+        .or_else(|| {
+            prop_string_value(ctx, el, "transition").and_then(|s| {
+                s.split(',')
+                    .filter_map(|part| part.split_whitespace().last())
+                    .filter_map(|n| n.parse::<f32>().ok())
+                    .map(|v| v as u32)
+                    .next()
+            })
+        });
+    if let Some(ms) = trans_ms {
+        let ease = style::f32_prop(el, "transitionEase")
+            .map(|v| v as i32)
+            .unwrap_or(2);
+        widget = widget.transition(ms, ease);
+    }
+    if let Some(pos) = style::enum_member(el, "position") {
+        match pos.as_str() {
+            "fixed" => widget = widget.position_mode(2),
+            "sticky" => widget = widget.position_mode(3),
+            "absolute" => widget = widget.position_mode(1),
+            _ => {}
+        }
+        let inset = |n: &str| dim_prop(ctx, el, n).unwrap_or(-1.0);
+        widget = widget.sticky_insets(inset("top"), inset("right"), inset("bottom"), inset("left"));
+    }
+    let anim_preset = prop_string_value(ctx, el, "animateIn")
+        .or_else(|| prop_string_value(ctx, el, "keyframes"));
+    if let Some(preset) = anim_preset {
+        let ms = trans_ms.unwrap_or(320);
+        let target_op = style::f32_prop(el, "opacity").unwrap_or(1.0);
+        let p = preset.to_ascii_lowercase().replace([' ', '-'], "");
+        let wptr = widget.as_ptr();
+        match p.as_str() {
+            "fadein" | "fade" => {
+                widget = widget.opacity(0.0);
+                widget = widget.fade_from_to(0.0, target_op, ms, 0, 2);
+            }
+            "popin" | "pop" => {
+                widget = widget.opacity(0.0).scale(0.92, 0.92);
+                widget = widget.fade_from_to(0.0, target_op, ms, 0, 3);
+                if !wptr.is_null() {
+                    unsafe {
+                        use mocida::anim::{self, Ease};
+                        anim::from_to(
+                            &mut (*wptr).scaleX as *mut f32,
+                            0.92,
+                            1.0,
+                            ms,
+                            0,
+                            Ease::OutBack,
+                            None::<fn()>,
+                        );
+                        anim::from_to(
+                            &mut (*wptr).scaleY as *mut f32,
+                            0.92,
+                            1.0,
+                            ms,
+                            0,
+                            Ease::OutBack,
+                            None::<fn()>,
+                        );
+                    }
+                }
+            }
+            "slideup" => {
+                let from_y = style::f32_prop(el, "translateY").unwrap_or(24.0);
+                widget = widget.translate(0.0, from_y);
+                if !wptr.is_null() {
+                    unsafe {
+                        use mocida::anim::{self, Ease};
+                        anim::from_to(
+                            &mut (*wptr).translateY as *mut f32,
+                            from_y,
+                            0.0,
+                            ms,
+                            0,
+                            Ease::OutQuad,
+                            None::<fn()>,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let col_span = style::f32_prop(el, "colSpan")
+        .or_else(|| style::f32_prop(el, "gridColumnSpan"))
+        .map(|v| v as i32);
+    let row_span = style::f32_prop(el, "rowSpan")
+        .or_else(|| style::f32_prop(el, "gridRowSpan"))
+        .map(|v| v as i32);
+    if col_span.is_some() || row_span.is_some() {
+        widget = widget.grid_span(col_span.unwrap_or(1), row_span.unwrap_or(1));
+    }
+    widget
 }
 
 /// The `id:` value as a name — a bare ident (`id: rect`) or a string
@@ -2517,6 +3101,7 @@ fn is_builtin(name: &str) -> bool {
             | "Audio"
             | "Sound"
             | "Timer"
+            | "SceneTuning"
             | "Gamepad"
             | "MouseArea"
             | "GestureArea"
@@ -2674,6 +3259,7 @@ fn to_shadow(s: ShadowSpec) -> Shadow {
         blur: s.blur,
         spread: s.spread,
         color: to_color(s.color),
+        inset: s.inset,
     }
 }
 
@@ -2701,28 +3287,67 @@ fn build_rectangle(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
         });
     rect = rect.color(to_color(fill));
 
-    // `gradientTo:` turns the fill into a 2-stop linear gradient from the fill
-    // color to `gradientTo`; `gradientDir: horizontal` (default vertical). Used to
-    // build the color-picker square / hue / alpha bars.
-    if let Some(g2) = color_eval(ctx, el, "gradientTo") {
-        let horizontal = matches!(
-            style::enum_member(el, "gradientDir").as_deref(),
-            Some("horizontal") | Some("h") | Some("x")
-        );
-        rect = rect.gradient(to_color(fill), to_color(g2), horizontal);
+    // `gradientFrom:`/`gradientTo:` (aliases gradientTop/Bottom) — 2-stop fill.
+    // `gradientDir:` vertical|horizontal|diagonal|diagonalAlt|radial (default vertical).
+    if let Some((c1, c2, mode)) = gradient_stops(ctx, el) {
+        if mode == 4 {
+            rect = rect.gradient_radial(to_color(c1), to_color(c2));
+        } else if mode == 5 {
+            rect = rect.gradient_mode(to_color(c1), to_color(c2), 5);
+        } else {
+            rect = rect.gradient_mode(to_color(c1), to_color(c2), mode);
+        }
+    } else if let Some(g2) = color_eval(ctx, el, "gradientTo") {
+        if is_radial_gradient(el) {
+            rect = rect.gradient_radial(to_color(fill), to_color(g2));
+        } else {
+            let mode = gradient_mode_of(el);
+            rect = rect.gradient_mode(to_color(fill), to_color(g2), mode);
+        }
     }
 
-    if let Some(r) = style::f32_prop(el, "radius") {
+    let tl = style::f32_prop(el, "radiusTL");
+    let tr = style::f32_prop(el, "radiusTR");
+    let br = style::f32_prop(el, "radiusBR");
+    let bl = style::f32_prop(el, "radiusBL");
+    if tl.is_some() || tr.is_some() || br.is_some() || bl.is_some() {
+        rect = rect.corner_radii(
+            tl.unwrap_or(0.0),
+            tr.unwrap_or(0.0),
+            br.unwrap_or(0.0),
+            bl.unwrap_or(0.0),
+        );
+    } else if let Some(r) = style::f32_prop(el, "radius") {
         rect = rect.radius(r);
     }
     if let Some(bw) = style::f32_prop(el, "borderWidth") {
         rect = rect.border_width(bw);
+    }
+    let (bt, brw, bb, blw) = (
+        style::f32_prop(el, "borderTopWidth"),
+        style::f32_prop(el, "borderRightWidth"),
+        style::f32_prop(el, "borderBottomWidth"),
+        style::f32_prop(el, "borderLeftWidth"),
+    );
+    if bt.is_some() || brw.is_some() || bb.is_some() || blw.is_some() {
+        rect = rect.border_widths(
+            bt.unwrap_or(0.0),
+            brw.unwrap_or(0.0),
+            bb.unwrap_or(0.0),
+            blw.unwrap_or(0.0),
+        );
+    }
+    if let Some(st) = border_style_of(el) {
+        rect = rect.border_style(st);
     }
     if let Some(bc) = style::color_prop(el, "borderColor") {
         rect = rect.border_color(to_color(bc));
     }
     if let Some(sh) = style::shadow(el) {
         rect = rect.shadow(to_shadow(sh));
+    }
+    if let Some(sh2) = shadow_spec_from_prop(el, "shadow2") {
+        rect = rect.shadow2(to_shadow(sh2));
     }
     let padding_env = build_reactive_env(&ctx.reactive);
     let (pl, pt, pr, pb) = style::box_spacing_reactive(el, "padding", Some(&padding_env))
@@ -2945,13 +3570,31 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     } else {
         StackOrientation::Vertical
     };
-    let gap = style::f32_prop(el, "gap").unwrap_or(8.0);
+    let mut gap = style::f32_prop(el, "gap").unwrap_or(8.0);
+    if horizontal {
+        if let Some(cg) = style::f32_prop(el, "columnGap") {
+            gap = cg;
+        }
+    } else if let Some(rg) = style::f32_prop(el, "rowGap") {
+        gap = rg;
+    }
     // Per-side padding: `padding: N` | `[t,r,b,l]` | `paddingTop:`/`paddingX:` …
     let padding_env = build_reactive_env(&ctx.reactive);
     let (pl, pt, pr, pb) = style::box_spacing_reactive(el, "padding", Some(&padding_env))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
 
     let mut stack = Stack::new(orientation)?.spacing(gap);
+    let wrap_on = prop_bool(el, "wrap").unwrap_or(false)
+        || matches!(
+            style::enum_member(el, "wrap").as_deref(),
+            Some("wrap" | "true")
+        );
+    if wrap_on {
+        stack = stack.wrap(true);
+    }
+    if let Some(rg) = style::f32_prop(el, "rowGap") {
+        stack = stack.row_gap(rg);
+    }
     if pl != 0.0 || pt != 0.0 || pr != 0.0 || pb != 0.0 {
         stack = stack.padding(pl, pt, pr, pb);
     }
@@ -2959,6 +3602,7 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     let align = style::enum_member(el, "align").and_then(|a| match a.as_str() {
         "center" | "middle" => Some(StackAlign::Center),
         "end" | "right" | "bottom" => Some(StackAlign::End),
+        "stretch" => Some(StackAlign::Stretch),
         "start" | "left" | "top" => Some(StackAlign::Start),
         _ => None,
     });
@@ -2991,7 +3635,13 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // free-layout, or the conditional wrapper gets flowed off-screen by the
     // parent's normal vertical layout and its absolute children never show.
     let child_absolute = el.children.iter().any(|n| match n {
-        Node::Element(child) => find_prop(child, "x").is_some() && find_prop(child, "y").is_some(),
+        Node::Element(child) => {
+            (find_prop(child, "x").is_some() && find_prop(child, "y").is_some())
+                || matches!(
+                    style::enum_member(child, "position").as_deref(),
+                    Some("absolute" | "fixed")
+                )
+        }
         _ => false,
     });
     // Auto-detection only sees DIRECT element children, not ones nested in `if`/`for`
@@ -3009,7 +3659,10 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // horizontal one would wrongly stretch to the full width): width is free
     // unless the parent is horizontal; height is free unless the parent is
     // vertical (a block parent — root/Rectangle — leaves both free).
-    let cross_fill = matches!(align, Some(StackAlign::Center) | Some(StackAlign::End));
+    let cross_fill = matches!(
+        align,
+        Some(StackAlign::Center) | Some(StackAlign::End) | Some(StackAlign::Stretch)
+    );
     let main_fill = matches!(
         justify,
         Some(StackJustify::Center) | Some(StackJustify::End) | Some(StackJustify::SpaceBetween)
@@ -3018,9 +3671,16 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     let height_free = ctx.parent_horizontal != Some(false);
     let fill_w = (if horizontal { main_fill } else { cross_fill }) && width_free;
     let fill_h = (if horizontal { cross_fill } else { main_fill }) && height_free;
-    // Native background / border drawn behind the items (mocida's Stack paints
-    // these itself — no Rectangle wrapper, so nested children still render).
-    if let Some(bg) = style::fill_only(el) {
+    // Native background / border / gradient behind the items.
+    if let Some((c1, c2, mode)) = gradient_stops(ctx, el) {
+        if mode == 4 {
+            stack = stack.background_gradient_radial(to_color(c1), to_color(c2));
+        } else if mode == 5 {
+            stack = stack.background_gradient(to_color(c1), to_color(c2), 5);
+        } else {
+            stack = stack.background_gradient(to_color(c1), to_color(c2), mode);
+        }
+    } else if let Some(bg) = style::fill_only(el) {
         stack = stack.background(to_color(bg));
     }
     if let Some(r) = style::f32_prop(el, "radius") {
@@ -3533,18 +4193,19 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
         (line_h * lines).max(line_h)
     });
     let mut text = Text::new(&label, size)?.color(color);
-    // Gradient fill: `gradientFrom:`/`gradientTo:` (aliases `gradientTop:`/
-    // `gradientBottom:`) set a 2-stop gradient over the glyphs. Vertical
-    // (top→bottom) by default; `gradientHorizontal: true` makes it left→right.
-    if let (Some(c1), Some(c2)) = (
-        color_eval(ctx, el, "gradientFrom").or_else(|| color_eval(ctx, el, "gradientTop")),
-        color_eval(ctx, el, "gradientTo").or_else(|| color_eval(ctx, el, "gradientBottom")),
-    ) {
-        let horizontal = prop_bool(el, "gradientHorizontal").unwrap_or(false);
+    // Glyph gradient: `gradientFrom:`/`gradientTo:` (+ top/bottom aliases).
+    // `gradientDir: horizontal` or legacy `gradientHorizontal: true`.
+    if let Some((c1, c2, mode)) = gradient_stops(ctx, el) {
+        let horizontal = mode == 1 || prop_bool(el, "gradientHorizontal").unwrap_or(false);
         text = text.gradient(to_color(c1), to_color(c2), horizontal);
     }
     // Typography: weight / fontStyle / font family.
     text = apply_text_font(text, el)?;
+    if let Some(sh) = shadow_spec_from_prop(el, "textShadow")
+        .or_else(|| shadow_spec_from_prop(el, "shadow"))
+    {
+        text = text.shadow(to_shadow(sh));
+    }
     // Alignment + wrapping within the widget bounds.
     if let Some(a) = style::enum_member(el, "align")
         .or_else(|| style::enum_member(el, "hAlign"))
@@ -3946,6 +4607,20 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
                     }
                     return existing.clone();
                 }
+                /* Cap process-lifetime click cache: drop entries only held by
+                   the map (strong_count==1) so mid-play rebuilds stay safe. */
+                const CLICK_SFX_MAX: usize = 24;
+                if map.len() >= CLICK_SFX_MAX {
+                    let stale: Vec<String> = map
+                        .iter()
+                        .filter(|(_, slot)| Rc::strong_count(slot) == 1)
+                        .map(|(k, _)| k.clone())
+                        .take(map.len() + 1 - CLICK_SFX_MAX)
+                        .collect();
+                    for k in stale {
+                        map.remove(&k);
+                    }
+                }
                 let initial = match Sound::load_wav(&path) {
                     Ok(mut s) => {
                         s.set_gain(click_gain);
@@ -4102,6 +4777,13 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     if let Some(c) = style::enum_member(el, "cursor") {
         tf = tf.cursor(cursor_from(&c));
     }
+    // `autofocus: true` — grab keyboard focus as soon as the field is built
+    // (command palette, new-file inline rename, etc.).
+    if prop_bool(el, "autofocus").unwrap_or(false)
+        || prop_bool(el, "autoFocus").unwrap_or(false)
+    {
+        tf = tf.focus(true);
+    }
 
     // Two-way binding: `onChange: { |v| name = v }` writes the field's text into
     // the bound string signal on every edit (so `${name}` elsewhere updates).
@@ -4145,6 +4827,9 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
         .into_iter()
         .find(|n| ctx.string_signal(n).is_some());
     let tf_ptr = tf.as_ptr();
+    if id_name(el).as_deref() == Some("palette-search") {
+        PALETTE_SEARCH.with(|c| c.set(tf_ptr as usize));
+    }
     if let Some(name) = &value_name {
         if let Some(sig) = ctx.reactive.strings.get(name) {
             let sptr = sig.borrow().as_ptr();
@@ -4191,6 +4876,15 @@ thread_local! {
     /// Reset to 0 on every rebuild that does NOT build the host, so the host can
     /// tell when the canvas was recreated and re-inject.
     static GAME_HOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
+    /// Tools palette search `Input(id: "palette-search")`. Cleared when a rebuild
+    /// does not include the palette so the host can tell the field is gone.
+    static PALETTE_SEARCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Most-recently-built Tools palette search field (`id: "palette-search"`).
+pub fn palette_search_ptr() -> *mut mocida::sys::UITextField {
+    PALETTE_SEARCH.with(|c| c.get() as *mut mocida::sys::UITextField)
 }
 
 /// The most-recently-built `UITextArea` (null until one is built). Hosts that
@@ -5288,7 +5982,7 @@ fn build_icon(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
 /// the bundle). `fillMode` accepts the full set (none/stretch/scale/tile/
 /// center/fit/fitWidth/fitHeight/cover), `tint` recolors, `animated` plays GIFs.
 fn build_image(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let source = el
+    let mut source = el
         .positional
         .as_ref()
         .map(|e| render_text_expr(e, ctx))
@@ -5296,6 +5990,9 @@ fn build_image(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
         .or_else(|| prop_string_value(ctx, el, "source"))
         .or_else(|| prop_string_value(ctx, el, "src"))
         .unwrap_or_default();
+    if let Some(picked) = pick_srcset(ctx, el) {
+        source = picked;
+    }
     let fill = fill_mode_from(style::enum_member(el, "fillMode").as_deref());
     // Default tint must be transparent — opaque white was color-modding every
     // untinted Image to white (and looked like a broken Material icon).
@@ -5643,6 +6340,32 @@ struct GltfDoor {
 fn gltf_door_cache() -> &'static Mutex<HashMap<String, GltfDoor>> {
     static CACHE: OnceLock<Mutex<HashMap<String, GltfDoor>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Soft cap so preview sessions that open many doors don't pin every mesh forever.
+const GLTF_DOOR_CACHE_MAX: usize = 8;
+
+fn gltf_door_order() -> &'static Mutex<Vec<String>> {
+    static ORDER: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    ORDER.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn gltf_door_cache_insert(path: String, door: GltfDoor) {
+    if let (Ok(mut cache), Ok(mut order)) = (gltf_door_cache().lock(), gltf_door_order().lock()) {
+        if let Some(i) = order.iter().position(|k| k == &path) {
+            order.remove(i);
+        }
+        while cache.len() >= GLTF_DOOR_CACHE_MAX && !cache.contains_key(&path) {
+            if let Some(victim) = order.first().cloned() {
+                order.remove(0);
+                cache.remove(&victim);
+            } else {
+                break;
+            }
+        }
+        order.push(path.clone());
+        cache.insert(path, door);
+    }
 }
 
 fn json_string_field(obj: &str, key: &str) -> Option<String> {
@@ -5996,9 +6719,7 @@ fn load_gltf_door(path: &str) -> Option<GltfDoor> {
             .collect(),
         clips: clips.clone(),
     };
-    if let Ok(mut cache) = gltf_door_cache().lock() {
-        cache.insert(path.to_string(), stored);
-    }
+    gltf_door_cache_insert(path.to_string(), stored);
     Some(GltfDoor { parts, clips })
 }
 
@@ -6405,10 +7126,55 @@ fn scene3d_add_element(
                 .mesh_scale(idx, scale)
                 .mesh_yaw(idx, yaw)
                 .mesh_pitch(idx, pitch);
+            if let Some(roll) = dim_prop(ctx, child, "roll") {
+                let ptr = unsafe { mocida::sys::UIScene3D_MeshAt(scene.as_ptr(), idx as i32) };
+                if let Some(mesh) = unsafe { ptr.as_mut() } {
+                    mesh.roll = roll;
+                }
+            }
+            let surface = match prop_string_value(ctx, child, "surface").as_deref() {
+                Some("turf") => Some(mocida::sys::UI_MESH_SURFACE_TURF),
+                Some("vehicle") => Some(mocida::sys::UI_MESH_SURFACE_VEHICLE),
+                _ => None,
+            };
+            if let Some(surface) = surface {
+                unsafe { mocida::sys::UIScene3D_SetMeshSurface(scene.as_ptr(), idx as i32, surface) };
+            }
+            let texture_detail = dim_prop(ctx, child, "textureDetail").unwrap_or(0.0) as i32;
+            let smooth = prop_bool(child, "smoothShading").unwrap_or(false);
+            if prop_bool(child, "alphaCutout") == Some(true) {
+                unsafe { mocida::sys::UIScene3D_SetMeshCutout(scene.as_ptr(), idx as i32) };
+            }
+            if texture_detail > 0 || smooth {
+                unsafe {
+                    mocida::sys::UIScene3D_SetMeshDetail(scene.as_ptr(), idx as i32, texture_detail, i32::from(smooth))
+                };
+            }
             if geom.uvs.len() == geom.positions.len() / 3 * 2 && !geom.uvs.is_empty() {
                 scene.mesh_uvs(idx, &geom.uvs);
             }
-            if let Some(albedo) = prop_string_value(ctx, child, "albedo") {
+            if let Some((paths, signal)) = prop_string_value(ctx, child, "albedoChoices")
+                .zip(int_signal_prop(ctx, child, "albedoIndex"))
+            {
+                let paths: Vec<CString> = paths.split('|').filter_map(|p| {
+                    let path = p.trim();
+                    (!path.is_empty()).then(|| CString::new(path).ok()).flatten()
+                }).collect();
+                if !paths.is_empty() {
+                    let handle = scene.as_ptr();
+                    let state = signal.borrow().as_ptr();
+                    let update = move || unsafe {
+                        let mesh = mocida::sys::UIScene3D_MeshAt(handle, idx as i32);
+                        let value = mocida::sys::UISignal_GetInt(state);
+                        let choice = value.clamp(0, paths.len() as i32 - 1) as usize;
+                        mocida::sys::UIScene3D_MeshSetAlbedo(mesh, paths[choice].as_ptr());
+                    };
+                    update();
+                    if let Ok(subscription) = signal.borrow_mut().subscribe(move |_| update()) {
+                        ctx.reactive._subs.push(subscription);
+                    };
+                }
+            } else if let Some(albedo) = prop_string_value(ctx, child, "albedo") {
                 scene.mesh_albedo(idx, &albedo);
             } else if part.as_deref().is_some_and(|p| p.contains("wood")) {
                 scene.mesh_albedo(idx, "assets/textures/door_wood.jpg");
@@ -6450,7 +7216,46 @@ fn scene3d_add_element(
             let color = scene3d_mesh_color(ctx, child)
                 .map(to_color)
                 .unwrap_or(Color::WHITE);
-            let _ = scene.add_point_light(x, y, z, radius, intensity, color)?;
+            let index = scene.add_point_light(x, y, z, radius, intensity, color)?;
+            let light = unsafe { mocida::sys::UIScene3D_LightAt(scene.as_ptr(), index as i32) };
+            if let Some(light) = unsafe { light.as_mut() } {
+                light.enabled = i32::from(prop_bool(child, "enabled").unwrap_or(true));
+                for (property, target) in [
+                    ("x", &mut light.x as *mut f32), ("y", &mut light.y),
+                    ("z", &mut light.z), ("radius", &mut light.radius),
+                ] {
+                    if let Some(signal) = int_signal_prop(ctx, child, property) {
+                        let state = signal.borrow().as_ptr();
+                        let positive = property == "radius";
+                        let update = move || unsafe {
+                            let value = mocida::sys::UISignal_GetInt(state) as f32;
+                            *target = if positive { value.max(1.0) } else { value };
+                        };
+                        update();
+                        if let Ok(subscription) = signal.borrow_mut().subscribe(move |_| update()) {
+                            ctx.reactive._subs.push(subscription);
+                        };
+                    }
+                }
+            }
+            if let Some(PropValue::Expr(Expr { kind: ExprKind::Ident(name), .. })) =
+                find_prop(child, "intensitySignal").map(|prop| &prop.value)
+            {
+                if let Some(signal) = ctx.signal(name).cloned() {
+                    let handle = scene.as_ptr();
+                    let light = unsafe { mocida::sys::UIScene3D_LightAt(handle, index as i32) };
+                    if !light.is_null() {
+                        let ptr = signal.borrow().as_ptr();
+                        let update = move || unsafe {
+                            (*light).intensity = mocida::sys::UISignal_GetInt(ptr).max(0) as f32 / 100.0;
+                        };
+                        update();
+                        if let Ok(subscription) = signal.borrow_mut().subscribe(move |_| update()) {
+                            ctx.reactive._subs.push(subscription);
+                        };
+                    }
+                }
+            }
         }
         "Collider3D" | "Collider" | "BoxCollider" => {
             let min_x = dim_prop(ctx, child, "minX")
@@ -6521,7 +7326,12 @@ fn scene3d_add_element(
 /// Props: `width`/`height`, `shader:` (`hd2d` / `lit_sprite` / `unlit` / custom),
 /// `mode:` (`2d` / `25d` / `3d`), `background:`,
 /// `fps: true` + `moveSpeed`/`mouseSens`/`eyeHeight`/`gravity`/`jumpSpeed`/`floorY`/`radius`/`nearExitZ`,
-/// `fpsActive:` int signal (0 pauses), `fpsNearExit:` / `fpsOutX:` / `fpsOutZ:` out signals.
+/// `fpsActive:` int signal (0 pauses), `fpsNearExit:` out signal.
+/// `fpsInteraction:` receives the matching child `InteractionZone3D` value, or 0 outside all zones.
+/// Attach meshes to the player using `bodyPart:` (torso, leftArm, rightArm, leftLeg,
+/// rightLeg); tune with `fpsBodyEnabled`, `fpsBodyScale` and `fpsBodySwing` signals.
+/// `clockPart:` attaches a mesh to `clockTime:` and `clockSubsecond:`.
+/// `clockTick:` / `clockTock:` play at `clockX/Y/Z` within `clockRange`.
 fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let w = dim_prop(ctx, el, "width").unwrap_or(ctx.avail_w.max(320.0));
     let h = dim_prop(ctx, el, "height").unwrap_or(ctx.avail_h.max(240.0));
@@ -6602,6 +7412,18 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         let spawn_x = dim_prop(ctx, el, "fpsX").unwrap_or(cam_x);
         let spawn_z = dim_prop(ctx, el, "fpsZ").unwrap_or(cam_z);
         let spawn_yaw = dim_prop(ctx, el, "fpsYaw").unwrap_or(yaw);
+        let sprint_speed = dim_prop(ctx, el, "sprintSpeed").unwrap_or(360.0);
+        let accel = dim_prop(ctx, el, "accel").unwrap_or(8.0);
+        let decel = dim_prop(ctx, el, "decel")
+            .or_else(|| dim_prop(ctx, el, "deceleration"))
+            .unwrap_or(10.0);
+        let air_control = dim_prop(ctx, el, "airControl").unwrap_or(0.30);
+        let pitch_min = dim_prop(ctx, el, "pitchMin").unwrap_or(-89.0);
+        let pitch_max = dim_prop(ctx, el, "pitchMax").unwrap_or(89.0);
+        let step_interval = dim_prop(ctx, el, "stepInterval").unwrap_or(95.0);
+        let sprint_fov_mul = dim_prop(ctx, el, "sprintFovMul").unwrap_or(1.05);
+        let crouch_eye = dim_prop(ctx, el, "crouchEye").unwrap_or(0.0);
+        /* Seed walk render hint + camera pose; simulation lives in FirstPersonController. */
         scene
             .configure_fps(
                 Some(eye),
@@ -6614,46 +7436,161 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                 Some(near_exit_z),
             )
             .configure_fps_advanced(
-                dim_prop(ctx, el, "sprintSpeed"),
-                dim_prop(ctx, el, "accel"),
-                dim_prop(ctx, el, "decel").or_else(|| dim_prop(ctx, el, "deceleration")),
-                dim_prop(ctx, el, "airControl"),
-                dim_prop(ctx, el, "pitchMin"),
-                dim_prop(ctx, el, "pitchMax"),
-                dim_prop(ctx, el, "stepInterval"),
+                Some(sprint_speed),
+                Some(accel),
+                Some(decel),
+                Some(air_control),
+                Some(pitch_min),
+                Some(pitch_max),
+                Some(step_interval),
             )
             .enable_fps(spawn_x, spawn_z, spawn_yaw);
+        if let Some(pitch) = dim_prop(ctx, el, "fpsPitch") {
+            let camera = unsafe { mocida::sys::UIScene3D_Camera(scene_ptr) };
+            if let Some(camera) = unsafe { camera.as_mut() } {
+                camera.pitch = pitch.clamp(-89.0, 89.0);
+            }
+        }
 
         let pause_sig = int_signal_prop(ctx, el, "fpsActive")
             .or_else(|| int_signal_prop(ctx, el, "exploreOn"));
         let near_exit_sig = int_signal_prop(ctx, el, "fpsNearExit")
             .or_else(|| int_signal_prop(ctx, el, "nearExit"));
+        let interaction_sig = int_signal_prop(ctx, el, "fpsInteraction");
+        let interaction_zones = el.children.iter().filter_map(|node| {
+            let Node::Element(zone) = node else { return None; };
+            if zone.name != "InteractionZone3D" {
+                return None;
+            }
+            let value = dim_prop(ctx, zone, "value")? as i32;
+            let bounds = [
+                dim_prop(ctx, zone, "minX")?,
+                dim_prop(ctx, zone, "maxX")?,
+                dim_prop(ctx, zone, "minZ")?,
+                dim_prop(ctx, zone, "maxZ")?,
+            ];
+            (value > 0 && bounds[0] <= bounds[1] && bounds[2] <= bounds[3])
+                .then_some((value, bounds))
+        }).collect();
         let out_z_sig = int_signal_prop(ctx, el, "fpsOutZ")
             .or_else(|| int_signal_prop(ctx, el, "walkZ"));
         let out_x_sig = int_signal_prop(ctx, el, "fpsOutX")
             .or_else(|| int_signal_prop(ctx, el, "walkX"));
         let step_sig = int_signal_prop(ctx, el, "fpsStep")
             .or_else(|| int_signal_prop(ctx, el, "stepPulse"));
-        if pause_sig.is_some()
-            || near_exit_sig.is_some()
-            || out_z_sig.is_some()
-            || out_x_sig.is_some()
-            || step_sig.is_some()
+        /* Always bind when FPS is on — engine owns the controller. */
         {
+            let exit_x = dim_prop(ctx, el, "exitMinX").zip(dim_prop(ctx, el, "exitMaxX"))
+                .map(|(min, max)| [min, max]);
+            let carpet = dim_prop(ctx, el, "carpetMinX").zip(dim_prop(ctx, el, "carpetMaxX"))
+                .zip(dim_prop(ctx, el, "carpetMinZ").zip(dim_prop(ctx, el, "carpetMaxZ")))
+                .map(|((min_x, max_x), (min_z, max_z))| [min_x, max_x, min_z, max_z]);
+            let carpet2 = dim_prop(ctx, el, "carpet2MinX").zip(dim_prop(ctx, el, "carpet2MaxX"))
+                .zip(dim_prop(ctx, el, "carpet2MinZ").zip(dim_prop(ctx, el, "carpet2MaxZ")))
+                .map(|((min_x, max_x), (min_z, max_z))| [min_x, max_x, min_z, max_z]);
+            let mut carpets = Vec::new();
+            if let Some(z) = carpet {
+                carpets.push(z);
+            }
+            if let Some(z) = carpet2 {
+                carpets.push(z);
+            }
+            let sound_volume = int_signal_prop(ctx, el, "footstepVolume");
+            let defaults = FpsKeyBinds::defaults();
+            let keys = FpsKeyBinds {
+                forward: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindForward")
+                        .or_else(|| prop_string_value(ctx, el, "bindMoveForward")),
+                    &defaults.forward,
+                ),
+                back: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindBack")
+                        .or_else(|| prop_string_value(ctx, el, "bindMoveBack")),
+                    &defaults.back,
+                ),
+                left: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindLeft")
+                        .or_else(|| prop_string_value(ctx, el, "bindMoveLeft")),
+                    &defaults.left,
+                ),
+                right: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindRight")
+                        .or_else(|| prop_string_value(ctx, el, "bindMoveRight")),
+                    &defaults.right,
+                ),
+                sprint: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindSprint")
+                        .or_else(|| prop_string_value(ctx, el, "bindSprint")),
+                    &defaults.sprint,
+                ),
+                crouch: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindCrouch")
+                        .or_else(|| prop_string_value(ctx, el, "bindCrouch")),
+                    &defaults.crouch,
+                ),
+                jump: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindJump")
+                        .or_else(|| prop_string_value(ctx, el, "bindJump")),
+                    &defaults.jump,
+                ),
+                uncapture: parse_fps_bind_list(
+                    prop_string_value(ctx, el, "fpsBindUncapture")
+                        .or_else(|| prop_string_value(ctx, el, "bindUncapture"))
+                        .or_else(|| prop_string_value(ctx, el, "bindPause")),
+                    &defaults.uncapture,
+                ),
+            };
+            let mut controller = first_person::FirstPersonController::new(
+                first_person::FirstPersonConfig {
+                    eye_height: eye,
+                    radius,
+                    move_speed,
+                    sprint_speed,
+                    mouse_sens,
+                    gravity,
+                    jump_speed,
+                    pitch_min,
+                    pitch_max,
+                    floor_y,
+                    house_stairs: prop_bool(el, "houseStairs").unwrap_or(false),
+                    near_exit_z,
+                    accel,
+                    decel,
+                    air_control,
+                    step_interval,
+                    sprint_fov_mul,
+                    crouch_eye,
+                },
+            );
+            controller.reset_motion();
             ctx.reactive.fps_binds.push(FpsBindEntry {
                 scene: scene_ptr,
+                controller: RefCell::new(controller),
                 pause_sig,
                 near_exit_sig,
+                exit_x,
+                exit_focus: dim_prop(ctx, el, "exitFocusX")
+                    .zip(dim_prop(ctx, el, "exitFocusZ")).map(|(x, z)| [x, z]),
+                interaction_sig,
+                interaction_zones,
+                sound_volume,
+                ambience_enabled: prop_bool(el, "fpsAmbience").unwrap_or(true),
                 out_z_sig,
                 out_x_sig,
                 step_sig,
                 last_step: std::cell::Cell::new(0),
                 trace_tick: std::cell::Cell::new(0),
+                keys,
+                carpets,
             });
             ctx.reactive.ensure_footsteps();
         }
     } else {
         subscribe_reactive_scene_camera(ctx, el, scene_ptr);
+    }
+    if let Some(features) = scene_features::SceneFeatures::build(ctx, el, scene_ptr, &mesh_yaw_binds) {
+        features.update();
+        ctx.reactive.scene_features.push(features);
     }
     for (mesh_el, mesh_idx, clip, clip_path) in &mesh_yaw_binds {
         subscribe_reactive_mesh_orient(
@@ -6961,13 +7898,36 @@ thread_local! {
     static PAINTERS: RefCell<HashMap<String, Painter>> = RefCell::new(HashMap::new());
 }
 
+/// Soft cap so hosts that register many one-shot canvas ids don't pin closures forever.
+const PAINTERS_MAX: usize = 32;
+
 /// Sets what `Canvas(id: "<id>", width:, height:)` draws: `painter` runs every
 /// frame with the canvas's local coordinates (0,0 = its top-left, clipped to
 /// its bounds). It outlives rebuilds, so register it once; a later call
 /// replaces it.
 pub fn set_canvas_painter(id: &str, painter: impl FnMut(&mut mocida::canvas::CanvasDraw) + 'static) {
     let p: Painter = Rc::new(RefCell::new(painter));
-    PAINTERS.with(|m| m.borrow_mut().insert(id.to_string(), p));
+    PAINTERS.with(|m| {
+        let mut map = m.borrow_mut();
+        if map.len() >= PAINTERS_MAX && !map.contains_key(id) {
+            if let Some(victim) = map.keys().next().cloned() {
+                map.remove(&victim);
+            }
+        }
+        map.insert(id.to_string(), p);
+    });
+}
+
+/// Drops one canvas painter previously registered with [`set_canvas_painter`].
+pub fn remove_canvas_painter(id: &str) {
+    PAINTERS.with(|m| {
+        m.borrow_mut().remove(id);
+    });
+}
+
+/// Drops every canvas painter. Called from [`Reactive::invalidate_preview_assets`].
+pub fn clear_canvas_painters() {
+    PAINTERS.with(|m| m.borrow_mut().clear());
 }
 
 /// A `Canvas` with an `id:` and no `tabs:` — painted by the host through
@@ -7103,7 +8063,7 @@ fn apply_timer_orbit(t: &TimerEntry, now_ms: u64) -> bool {
     // Hour: 0.5° per game-minute (30°/h). Minute: 6° per game-minute.
     let mins_f = (s % 3600.0) / 60.0;
     let h12 = (s / 3600.0).rem_euclid(12.0);
-    let hour_deg = ((h12 * 30.0 + mins_f * 0.5).rem_euclid(360.0)).round() as i32;
+    let hour_deg = (h12 * 30.0).rem_euclid(360.0).round() as i32;
     let min_deg = ((mins_f * 6.0).rem_euclid(360.0)).round() as i32;
     // Legacy 12-frame indices (still written if bound — prefer hourRotation).
     let hour_frame = (hour_deg / 30).rem_euclid(12);
@@ -7321,6 +8281,7 @@ fn build_timer(ctx: &mut Ctx, el: &Element) -> Result<()> {
     let last = TIMER_LAST_MS.with(|m| m.borrow().get(&persist_key).copied()).unwrap_or(now);
     let entry = TimerEntry {
         interval_ms: interval,
+        elapsed_ms: int_signal_prop(ctx, el, "elapsedMs"),
         last_ms: Cell::new(last),
         step_secs,
         running,
@@ -7464,7 +8425,7 @@ fn str_signal_prop(ctx: &Ctx, el: &Element, name: &str) -> Option<Rc<RefCell<Sig
     }
 }
 
-/// `Audio("clip.wav", volume:, gain:, autoplay:)` — a non-visual one-shot sound
+/// `Audio("clip.wav", volume:, gain:, autoplay:, trigger:)` — a non-visual one-shot sound
 /// (mocida's `UISound`). The positional arg (or `source:`/`src:`) is the WAV
 /// path. `volume:`/`gain:` sets the gain (1.0 = original). It plays on load
 /// unless `autoplay: false`. The clip is stashed in the reactive state so it
@@ -7500,7 +8461,25 @@ fn build_audio(ctx: &mut Ctx, el: &Element) -> Result<()> {
     if prop_bool(el, "autoplay").unwrap_or(true) {
         sound.play();
     }
-    ctx.reactive._sounds.push(sound);
+    if let Some(trigger) = int_signal_prop(ctx, el, "trigger") {
+        let sound = Rc::new(RefCell::new(sound));
+        let volume = int_signal_prop(ctx, el, "volStep");
+        let trigger_ptr = trigger.borrow().as_ptr();
+        if let Ok(subscription) = trigger.borrow_mut().subscribe(move |_| {
+            if unsafe { mocida::sys::UISignal_GetInt(trigger_ptr) } == 0 {
+                return;
+            }
+            let mut sound = sound.borrow_mut();
+            if let Some(volume) = &volume {
+                sound.set_gain(volume.borrow().get().clamp(0, 10) as f32 / 10.0);
+            }
+            sound.play();
+        }) {
+            ctx.reactive._subs.push(subscription);
+        };
+    } else {
+        ctx.reactive._sounds.push(sound);
+    }
     Ok(())
 }
 
@@ -8236,12 +9215,16 @@ fn build_gesture_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Resul
 
 /// `Grid(columns:, gap:) { children }` — fixed-column grid container.
 fn build_grid(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let columns = style::f32_prop(el, "columns")
-        .map(|c| c as i32)
-        .unwrap_or(2)
-        .max(1);
+    let (columns, fr_weights) = grid_columns_of(ctx, el);
     let gap = style::f32_prop(el, "gap").unwrap_or(8.0);
     let mut grid = Grid::new(columns)?.gap(gap, gap);
+    if !fr_weights.is_empty() {
+        grid = grid.column_weights(&fr_weights);
+    }
+    let cell_h = style::f32_prop(el, "cellHeight").unwrap_or(60.0);
+    if cell_h > 0.0 {
+        grid = grid.cell_size(0.0, cell_h);
+    }
     ctx.declare_signals(&el.children);
 
     let mut child_layout = Layout::root();
@@ -8256,11 +9239,66 @@ fn build_grid(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
         }
     }
     // A grid arranges into `columns`; reserve roughly content_h / columns rows.
-    let w = (content_w * columns as f32 + gap * (columns as f32)).max(1.0);
-    let h = (content_h / columns as f32 + gap).max(1.0);
+    let w = dim_prop(ctx, el, "width")
+        .unwrap_or((content_w * columns as f32 + gap * (columns as f32)).max(200.0));
+    let rows = ((el.children.len() as i32 + columns - 1) / columns).max(1);
+    let h = dim_prop(ctx, el, "height")
+        .unwrap_or((cell_h * rows as f32 + gap * (rows as f32 - 1.0)).max(cell_h));
     let (x, y) = place(el, layout, w, h);
     let widget = grid.into_widget_sized(w, h)?.position(x, y);
     Ok(finish_placed(ctx, el, widget))
+}
+
+fn pick_srcset(_ctx: &Ctx, el: &Element) -> Option<String> {
+    let raw = prop_string_value(_ctx, el, "srcset")?;
+    let dpr = unsafe { mocida::sys::UIApp_GetPixelDensityG() }.max(1.0);
+    let mut best: Option<(f32, String)> = None;
+    for part in raw.split(',') {
+        let tokens: Vec<&str> = part.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let url = tokens[0].to_string();
+        let mut density = 1.0f32;
+        if tokens.len() > 1 {
+            let d = tokens[1];
+            if let Some(x) = d.strip_suffix('x') {
+                density = x.parse().unwrap_or(1.0);
+            }
+        }
+        if let Some((bd, _)) = &best {
+            if density <= dpr && density >= *bd {
+                best = Some((density, url));
+            }
+        } else if density <= dpr {
+            best = Some((density, url));
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+fn grid_columns_of(ctx: &Ctx, el: &Element) -> (i32, Vec<f32>) {
+    if let Some(s) = prop_string_value(ctx, el, "columns") {
+        let parts: Vec<&str> = s.split_whitespace().collect();
+        let mut frs = Vec::new();
+        for p in &parts {
+            if let Some(n) = p.strip_suffix("fr") {
+                if let Ok(v) = n.trim().parse::<f32>() {
+                    frs.push(v.max(0.01));
+                }
+            } else if let Ok(n) = p.parse::<i32>() {
+                return (n.max(1), Vec::new());
+            }
+        }
+        if !frs.is_empty() {
+            return (frs.len() as i32, frs);
+        }
+    }
+    let columns = style::f32_prop(el, "columns")
+        .map(|c| c as i32)
+        .unwrap_or(2)
+        .max(1);
+    (columns, Vec::new())
 }
 
 /// `Scroll(direction:) { children }` — scrolling viewport. Children fill an
@@ -9267,6 +10305,12 @@ fn run_key_expr(e: &Expr, kc: &KeyEvalCtx) {
 fn run_key_call(callee: &Expr, args: &[Expr], kc: &KeyEvalCtx) {
     use std::io::Write;
     let name = match &callee.kind {
+        ExprKind::Member { base, field, .. }
+            if matches!(&base.kind, ExprKind::Ident(name) if name == "Window" || name == "Screen" || name == "App") =>
+        {
+            dispatch_host_call(field, args);
+            return;
+        }
         ExprKind::Ident(n) => n.as_str(),
         ExprKind::Path { segments } => segments.last().map(String::as_str).unwrap_or(""),
         _ => return,
@@ -9385,6 +10429,14 @@ fn key_lookup_ident(name: &str, kc: &KeyEvalCtx) -> String {
     }
 }
 
+fn key_eval_int(value: &Expr, kc: &KeyEvalCtx) -> i32 {
+    key_eval_str(value, kc)
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .unwrap_or_default() as i32
+}
+
 fn run_key_assign(target: &Expr, op: copper_syntax::expr::AssignOp, value: &Expr, kc: &KeyEvalCtx) {
     use copper_syntax::expr::AssignOp;
     let ExprKind::Ident(name) = &target.kind else {
@@ -9395,7 +10447,7 @@ fn run_key_assign(target: &Expr, op: copper_syntax::expr::AssignOp, value: &Expr
         return;
     }
     if let Some(sig) = kc.ints.get(name) {
-        let rhs = key_eval_str(value, kc).parse::<i32>().unwrap_or(0);
+        let rhs = key_eval_int(value, kc);
         let cur = sig.borrow().get();
         let next = match op {
             AssignOp::Add => cur + rhs,
@@ -9414,7 +10466,7 @@ fn run_key_assign(target: &Expr, op: copper_syntax::expr::AssignOp, value: &Expr
 /// path (which Copper parses as a `Stmt::Let` since it has no `let` keyword).
 fn key_set_signal(name: &str, value: &Expr, kc: &KeyEvalCtx) {
     if let Some(sig) = kc.ints.get(name) {
-        let rhs = key_eval_str(value, kc).parse::<i32>().unwrap_or(0);
+        let rhs = key_eval_int(value, kc);
         let _ = sig.borrow_mut().set(rhs);
     } else if let Some(sig) = kc.strs.get(name) {
         let _ = sig.borrow_mut().set(key_eval_str(value, kc));
@@ -9499,6 +10551,7 @@ fn key_eval_str(e: &Expr, kc: &KeyEvalCtx) -> String {
                         BinOp::Sub => a - b,
                         BinOp::Mul => a * b,
                         BinOp::Div if b != 0.0 => a / b,
+                        BinOp::Rem if b != 0.0 => a % b,
                         _ => return String::new(),
                     };
                     if r.fract() == 0.0 {
@@ -9664,6 +10717,26 @@ impl Env {
 /// is only for props the runtime inspects structurally, like `onClick`.)
 fn find_prop<'a>(el: &'a Element, name: &str) -> Option<&'a Prop> {
     el.props.iter().find(|p| p.name == name)
+}
+
+/// `colors: [#a, #b, …]` for multi-stop widget fill gradients.
+fn gradient_colors_array(ctx: &Ctx, el: &Element) -> Option<Vec<Color>> {
+    let PropValue::Expr(e) = &find_prop(el, "colors")?.value else {
+        return None;
+    };
+    let ExprKind::Array(items) = &e.kind else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let c = color_from_expr(item, &ctx.live_env())?;
+        out.push(to_color(c));
+    }
+    if out.len() >= 2 {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 /// A string prop (`value: "hi"`, `placeholder: "..."`), resolved through the
@@ -10626,10 +11699,71 @@ fn subscribe_reactive_size(ctx: &mut Ctx, el: &Element, ptr: *mut mocida::sys::U
     ctx.reactive._subs.extend(subs);
 }
 
+#[derive(Copy, Clone)]
+enum DimAxis {
+    Width,
+    Height,
+}
+
+fn dim_axis_for_prop(name: &str) -> DimAxis {
+    match name {
+        "height" | "y" | "marginTop" | "marginBottom" | "minHeight" | "maxHeight" | "top"
+        | "bottom" => DimAxis::Height,
+        _ => DimAxis::Width,
+    }
+}
+
+fn parse_css_dim(s: &str, ctx: &Ctx, axis: DimAxis) -> Option<f32> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(n) = t.strip_suffix('%') {
+        let pct: f32 = n.trim().parse().ok()?;
+        let base = match axis {
+            DimAxis::Width => ctx.avail_w,
+            DimAxis::Height => ctx.avail_h,
+        };
+        return Some(base * pct / 100.0);
+    }
+    if let Some(n) = t.strip_suffix("vw") {
+        let v: f32 = n.trim().parse().ok()?;
+        let w = screen_metric("Window", "width").unwrap_or(0) as f32;
+        return Some(w * v / 100.0);
+    }
+    if let Some(n) = t.strip_suffix("vh") {
+        let v: f32 = n.trim().parse().ok()?;
+        let h = screen_metric("Window", "height").unwrap_or(0) as f32;
+        return Some(h * v / 100.0);
+    }
+    if let Some(n) = t.strip_suffix("rem") {
+        let v: f32 = n.trim().parse().ok()?;
+        return Some(v * 16.0);
+    }
+    t.parse().ok()
+}
+
+fn dim_prop_css(ctx: &Ctx, el: &Element, name: &str) -> Option<f32> {
+    let axis = dim_axis_for_prop(name);
+    let p = find_prop(el, name)?;
+    match &p.value {
+        PropValue::Expr(e) => match &e.kind {
+            ExprKind::Literal(Literal::Str(s)) => parse_css_dim(&render_template_raw(s), ctx, axis),
+            ExprKind::Literal(Literal::Int(i)) => Some(*i as f32),
+            ExprKind::Literal(Literal::Float(f)) => Some(*f as f32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// A numeric prop (width/height/size/…) that may be a literal OR a runtime
 /// expression (`Screen.width - 80`). Tries the static literal first, then the
 /// runtime evaluator.
 fn dim_prop(ctx: &Ctx, el: &Element, name: &str) -> Option<f32> {
+    if let Some(v) = dim_prop_css(ctx, el, name) {
+        return Some(v);
+    }
     if let Some(v) = style::f32_prop(el, name) {
         return Some(v);
     }
@@ -10743,6 +11877,17 @@ fn dispatch_host_call(field: &str, args: &[Expr]) {
         "setMaxFps" | "setTargetFps" => {
             if let Some(n) = args.first().and_then(lit_i32) {
                 unsafe { mocida::sys::UIApp_SetMaxFpsG(n) };
+            }
+        }
+        "setResizePolicy" => {
+            if let Some(policy) = args.first().and_then(lit_i32) {
+                let lock = args.get(1).and_then(lit_bool).unwrap_or(false);
+                unsafe { mocida::sys::UIApp_SetResizePolicyG(policy, lock as i32) };
+            }
+        }
+        "setSceneFsr" => {
+            if let Some(mode) = args.first().and_then(lit_i32) {
+                unsafe { mocida::sys::UIGpuMesh_SetFsrMode(mode) };
             }
         }
         "setSize" => {

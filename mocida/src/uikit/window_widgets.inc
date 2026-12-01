@@ -8,6 +8,33 @@
 
 // Main-axis size an item really occupies: a flowing Stack whose children are
 // partly hidden reports its rendered extent; anything else its box.
+#define STACK_WRAP_ROW 64
+
+typedef struct {
+    UIWidget* w;
+    float crossSz;
+    int ea;
+    float mainPos;
+} StackWrapRow;
+
+static void StackWrapRowCrossAlign(UIStack* s, int horiz, float innerCross,
+                                   float lineCross0, const StackWrapRow* row, int n) {
+    for (int j = 0; j < n; j++) {
+        UIWidget* item = row[j].w;
+        if (!item) continue;
+        int ea = row[j].ea;
+        const float ew = row[j].crossSz;
+        float off = 0.0f;
+        if (ea == UI_STACK_ALIGN_CENTER) off = (innerCross - ew) * 0.5f;
+        else if (ea == UI_STACK_ALIGN_END) off = innerCross - ew;
+        if (off < 0.0f) off = 0.0f;
+        if (horiz)
+            item->y = lineCross0 + off + item->marginTop;
+        else
+            item->x = lineCross0 + off + item->marginLeft;
+    }
+}
+
 static float StackFlowSize(const UIWidget* item, int horizontal) {
     const float box = horizontal ? (item->width ? *item->width : 0.0f)
                                  : (item->height ? *item->height : 0.0f);
@@ -45,6 +72,272 @@ static void FreeLayoutTakeLocal(const UIWidget* item, float* localX, float* loca
     *localY = ly;
 }
 
+static SDL_FColor LerpFColor(SDL_FColor a, SDL_FColor b, float t) {
+    SDL_FColor o;
+    o.r = a.r + (b.r - a.r) * t;
+    o.g = a.g + (b.g - a.g) * t;
+    o.b = a.b + (b.b - a.b) * t;
+    o.a = a.a + (b.a - a.a) * t;
+    return o;
+}
+
+/** mode 5: conic — colour sweeps 0..2π from centre (2-stop). */
+static void DrawConicGradientRect(SDL_Renderer* r, SDL_FRect box,
+                                  SDL_FColor c1, SDL_FColor c2) {
+    if (!r || box.w <= 0.0f || box.h <= 0.0f) return;
+    const float cx = box.x + box.w * 0.5f;
+    const float cy = box.y + box.h * 0.5f;
+    const float rx = box.w * 0.5f;
+    const float ry = box.h * 0.5f;
+    const int n = 36;
+    SDL_Vertex v[38];
+    int idx[n * 3];
+    v[0].position = (SDL_FPoint){ cx, cy };
+    v[0].color = c1;
+    v[0].tex_coord = (SDL_FPoint){ 0, 0 };
+    for (int i = 0; i <= n; i++) {
+        const float t = (float)i / (float)n;
+        const float ang = t * 6.2831853f - 1.5707963f; /* 0° at top */
+        v[i + 1].position = (SDL_FPoint){
+            cx + cosf(ang) * rx, cy + sinf(ang) * ry
+        };
+        v[i + 1].color = LerpFColor(c1, c2, t);
+        v[i + 1].tex_coord = (SDL_FPoint){ 0, 0 };
+    }
+    for (int i = 0; i < n; i++) {
+        idx[i * 3 + 0] = 0;
+        idx[i * 3 + 1] = 1 + i;
+        idx[i * 3 + 2] = 1 + i + 1;
+    }
+    SDL_RenderGeometry(r, NULL, v, n + 2, idx, n * 3);
+}
+
+/** Shared 2-stop gradient quad. mode: 0=V, 1=H, 2=diag, 3=diag alt, 5=conic. */
+static void DrawLinearGradientRect(SDL_Renderer* r, SDL_FRect box,
+                                   SDL_FColor c1, SDL_FColor c2, int mode) {
+    if (!r || box.w <= 0.0f || box.h <= 0.0f) return;
+    if (mode == 5) {
+        DrawConicGradientRect(r, box, c1, c2);
+        return;
+    }
+    const float x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
+    SDL_FColor cTL, cTR, cBR, cBL;
+    switch (mode) {
+        case 1: /* horizontal L→R */
+            cTL = c1; cTR = c2; cBR = c2; cBL = c1;
+            break;
+        case 2: /* diagonal TL→BR */
+            cTL = c1; cTR = c1; cBR = c2; cBL = c1;
+            /* Blend mid corners toward average for a smoother diagonal. */
+            cTR.r = (c1.r + c2.r) * 0.5f; cTR.g = (c1.g + c2.g) * 0.5f;
+            cTR.b = (c1.b + c2.b) * 0.5f; cTR.a = (c1.a + c2.a) * 0.5f;
+            cBL = cTR;
+            break;
+        case 3: /* diagonal TR→BL */
+            cTL = c1; cTR = c2; cBR = c1; cBL = c2;
+            cTL.r = (c1.r + c2.r) * 0.5f; cTL.g = (c1.g + c2.g) * 0.5f;
+            cTL.b = (c1.b + c2.b) * 0.5f; cTL.a = (c1.a + c2.a) * 0.5f;
+            cBR = cTL;
+            cTR = c2; cBL = c1;
+            break;
+        default: /* vertical T→B */
+            cTL = c1; cTR = c1; cBR = c2; cBL = c2;
+            break;
+    }
+    SDL_Vertex gv[4];
+    gv[0].position = (SDL_FPoint){ x0, y0 }; gv[0].tex_coord = (SDL_FPoint){ 0, 0 }; gv[0].color = cTL;
+    gv[1].position = (SDL_FPoint){ x1, y0 }; gv[1].tex_coord = (SDL_FPoint){ 0, 0 }; gv[1].color = cTR;
+    gv[2].position = (SDL_FPoint){ x1, y1 }; gv[2].tex_coord = (SDL_FPoint){ 0, 0 }; gv[2].color = cBR;
+    gv[3].position = (SDL_FPoint){ x0, y1 }; gv[3].tex_coord = (SDL_FPoint){ 0, 0 }; gv[3].color = cBL;
+    const int gidx[6] = { 0, 1, 2, 0, 2, 3 };
+    SDL_RenderGeometry(r, NULL, gv, 4, gidx, 6);
+}
+
+/** mode 4: radial centre (c1) → edge (c2), ~24 triangle fan. */
+static void DrawRadialGradientRect(SDL_Renderer* r, SDL_FRect box,
+                                   SDL_FColor c1, SDL_FColor c2) {
+    if (!r || box.w <= 0.0f || box.h <= 0.0f) return;
+    const float cx = box.x + box.w * 0.5f;
+    const float cy = box.y + box.h * 0.5f;
+    const int n = 24;
+    SDL_Vertex v[26];
+    int idx[24 * 3];
+    v[0].position = (SDL_FPoint){ cx, cy };
+    v[0].color = c1;
+    v[0].tex_coord = (SDL_FPoint){ 0, 0 };
+    for (int i = 0; i <= n; i++) {
+        const float t = (float)i / (float)n * 6.2831853f;
+        const float px = cx + cosf(t) * box.w * 0.5f;
+        const float py = cy + sinf(t) * box.h * 0.5f;
+        v[i + 1].position = (SDL_FPoint){ px, py };
+        v[i + 1].color = c2;
+        v[i + 1].tex_coord = (SDL_FPoint){ 0, 0 };
+    }
+    for (int i = 0; i < n; i++) {
+        idx[i * 3 + 0] = 0;
+        idx[i * 3 + 1] = 1 + i;
+        idx[i * 3 + 2] = 1 + i + 1;
+    }
+    SDL_RenderGeometry(r, NULL, v, n + 2, idx, n * 3);
+}
+
+static void DrawMultiStopGradient(SDL_Renderer* r, SDL_FRect box,
+                                  const SDL_FColor* stops, int count, int mode) {
+    if (!r || count < 2) return;
+    if (mode == 4) {
+        DrawRadialGradientRect(r, box, stops[0], stops[count - 1]);
+        return;
+    }
+    if (mode == 5) {
+        DrawConicGradientRect(r, box, stops[0], stops[count - 1]);
+        return;
+    }
+    if (count == 2) {
+        DrawLinearGradientRect(r, box, stops[0], stops[1], mode);
+        return;
+    }
+    for (int i = 0; i < count - 1; i++) {
+        const float t0 = (float)i / (float)(count - 1);
+        const float t1 = (float)(i + 1) / (float)(count - 1);
+        SDL_FRect band = box;
+        if (mode == 1) {
+            band.x = box.x + box.w * t0;
+            band.w = box.w * (t1 - t0);
+        } else {
+            band.y = box.y + box.h * t0;
+            band.h = box.h * (t1 - t0);
+        }
+        if (band.w < 0.5f && band.h < 0.5f) continue;
+        DrawLinearGradientRect(r, band, stops[i], stops[i + 1], mode == 1 ? 1 : 0);
+    }
+}
+
+static void DrawWidgetFillGradient(UIWindow* window, UIWidget* el, float op) {
+    if (!el->hasFillGradient || !el->width || !el->height) return;
+    if (*el->width <= 0.0f || *el->height <= 0.0f) return;
+    SDL_FRect box = { el->x, el->y, *el->width, *el->height };
+    const int n = (el->fillGradStopCount >= 2) ? el->fillGradStopCount : 2;
+    SDL_FColor stops[4];
+    for (int i = 0; i < n; i++) {
+        const UIColor* c = (el->fillGradStopCount >= 2) ? &el->fillGradStops[i]
+                          : (i == 0 ? &el->fillGrad1 : &el->fillGrad2);
+        stops[i].r = c->r / 255.0f;
+        stops[i].g = c->g / 255.0f;
+        stops[i].b = c->b / 255.0f;
+        stops[i].a = c->a * op;
+    }
+    if (el->fillGradMode == 4)
+        DrawRadialGradientRect(window->sdlRenderer, box, stops[0], stops[n - 1]);
+    else if (el->fillGradMode == 5)
+        DrawConicGradientRect(window->sdlRenderer, box, stops[0], stops[n - 1]);
+    else if (n > 2)
+        DrawMultiStopGradient(window->sdlRenderer, box, stops, n, el->fillGradMode);
+    else
+        DrawLinearGradientRect(window->sdlRenderer, box, stops[0], stops[n - 1], el->fillGradMode);
+}
+
+static void DrawWidgetFocusRing(UIWindow* window, UIWidget* el, float op) {
+    if (!el->focused || el->focusRingWidth <= 0.0f || !el->width || !el->height) return;
+    SDL_FRect box = { el->x, el->y, *el->width, *el->height };
+    UIColor ring = el->focusRingColor;
+    ring.a *= op;
+    UIColor clear = { 0, 0, 0, 0.0f };
+    DrawRoundedRectWithBorder(window->sdlRenderer, box, clear, 0.0f,
+                              (int)ceilf(el->focusRingWidth), ring);
+}
+
+static float RectangleEffectiveRadius(const UIRectangle* rect) {
+    if (!rect) return 0.0f;
+    if (rect->radiusTL > 0.0f || rect->radiusTR > 0.0f ||
+        rect->radiusBR > 0.0f || rect->radiusBL > 0.0f) {
+        return (rect->radiusTL + rect->radiusTR + rect->radiusBR + rect->radiusBL) * 0.25f;
+    }
+    return rect->radius;
+}
+
+static void DrawStyledRectBorder(SDL_Renderer* r, SDL_FRect box, UIColor col,
+                                 int style, float thickness) {
+    if (!r || style == 0 || thickness <= 0.0f || col.a <= 0.0f) return;
+    const float dash = (style == 2) ? 2.0f : 8.0f;
+    const float gap  = (style == 2) ? 4.0f : 6.0f;
+    const SDL_Color sc = { (Uint8)col.r, (Uint8)col.g, (Uint8)col.b,
+                           (Uint8)SDL_clamp((int)(col.a * 255.0f), 0, 255) };
+  const float x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
+    for (float x = x0; x < x1; x += dash + gap) {
+        float x2 = x + dash;
+        if (x2 > x1) x2 = x1;
+        SDL_FRect seg = { x, y0, x2 - x, thickness };
+        if (seg.w > 0.0f) BatchRect(r, &seg, sc);
+        seg.y = y1 - thickness;
+        BatchRect(r, &seg, sc);
+    }
+    for (float y = y0; y < y1; y += dash + gap) {
+        float y2 = y + dash;
+        if (y2 > y1) y2 = y1;
+        SDL_FRect seg = { x0, y, thickness, y2 - y };
+        if (seg.h > 0.0f) BatchRect(r, &seg, sc);
+        seg.x = x1 - thickness;
+        BatchRect(r, &seg, sc);
+    }
+    FlushRenderBatch(r);
+}
+
+/** Soft floor reflection: faded vertical strip under the widget. */
+static void DrawWidgetReflection(UIWindow* window, UIWidget* el, float op) {
+    if (el->reflection <= 0.0f || !el->width || !el->height) return;
+    const float h = *el->height * el->reflection;
+    if (h < 1.0f || *el->width <= 0.0f) return;
+    const float a = el->reflectionOpacity * op;
+    if (a <= 0.0f) return;
+    SDL_FRect box = { el->x, el->y + *el->height, *el->width, h };
+    /* Tint from widget fill-gradient, else Rectangle typed gradient/flat. */
+    UIColor tint = { 255, 255, 255, 1.0f };
+    int haveTint = 0;
+    if (el->hasFillGradient) {
+        tint = el->fillGrad2;
+        haveTint = 1;
+    } else if (el->data) {
+        const UIWidgetBase* b = (const UIWidgetBase*)el->data;
+        if (b->__widget_type && !strcmp(b->__widget_type, UI_WIDGET_RECTANGLE)) {
+            const UIRectangle* r = (const UIRectangle*)b;
+            tint = r->hasGradient ? r->gradColor2 : r->color;
+            haveTint = 1;
+        } else if (b->__widget_type && !strcmp(b->__widget_type, UI_WIDGET_STACK)) {
+            const UIStack* s = (const UIStack*)b;
+            if (s->hasGradient) { tint = s->gradColor2; haveTint = 1; }
+            else if (s->bgColor.a > 0.0f) { tint = s->bgColor; haveTint = 1; }
+        }
+    }
+    const float ta = haveTint ? (tint.a * a * 0.55f) : (a * 0.35f);
+    SDL_FColor top = { tint.r / 255.0f, tint.g / 255.0f, tint.b / 255.0f, ta };
+    SDL_FColor bot = { tint.r / 255.0f, tint.g / 255.0f, tint.b / 255.0f, 0.0f };
+    DrawLinearGradientRect(window->sdlRenderer, box, top, bot, 0);
+}
+
+/** Sweeping sheen band across the widget. */
+static void DrawWidgetSheen(UIWindow* window, UIWidget* el, float op) {
+    if (el->sheen <= 0.0f || !el->width || !el->height) return;
+    if (*el->width <= 0.0f || *el->height <= 0.0f) return;
+    const float w = *el->width, h = *el->height;
+    const float band = w * 0.28f;
+    const float t = (float)(SDL_GetTicks() % 2600u) / 2600.0f;
+    const float x = el->x + t * (w + band) - band;
+    SDL_FRect box = { x, el->y, band, h };
+    /* Clip to widget bounds via intersection. */
+    float x0 = box.x < el->x ? el->x : box.x;
+    float x1 = (box.x + box.w) > (el->x + w) ? (el->x + w) : (box.x + box.w);
+    if (x1 - x0 < 1.0f) return;
+    box.x = x0; box.w = x1 - x0;
+    const float a = el->sheen * op * 0.22f;
+    SDL_FColor clear = { 1.0f, 1.0f, 1.0f, 0.0f };
+    SDL_FColor mid   = { 1.0f, 1.0f, 1.0f, a };
+    /* Two half-bands for a soft peak in the middle. */
+    SDL_FRect left  = { box.x, box.y, box.w * 0.5f, box.h };
+    SDL_FRect right = { box.x + box.w * 0.5f, box.y, box.w * 0.5f, box.h };
+    DrawLinearGradientRect(window->sdlRenderer, left,  clear, mid, 1);
+    DrawLinearGradientRect(window->sdlRenderer, right, mid, clear, 1);
+}
+
 static void FreeLayoutCommit(UIWidget* item, float originX, float originY,
                              float localX, float localY) {
     item->freeLocalX = localX;
@@ -62,9 +355,9 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
         UIStack* s = (UIStack*)base;
         if (!s->items) return;
         UIChildren_SortByZ(s->items);
-        // Optional background fill / border behind the stack's items.
+        // Optional background fill / border / gradient behind the stack's items.
         if (el->width && el->height &&
-            (s->bgColor.a > 0.0f || s->borderWidth > 0.0f)) {
+            (s->bgColor.a > 0.0f || s->borderWidth > 0.0f || s->hasGradient)) {
             g_tempRect1.x = el->x;
             g_tempRect1.y = el->y;
             g_tempRect1.w = *el->width;
@@ -72,9 +365,27 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             UIColor fillC   = s->bgColor;     fillC.a   *= op;
             UIColor borderC = s->borderColor; borderC.a *= op;
             if (g_tempRect1.w > 0 && g_tempRect1.h > 0) {
-                DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
-                                          fillC, s->radius,
-                                          (int)s->borderWidth, borderC);
+                if (s->hasGradient) {
+                    SDL_FColor c1 = { s->gradColor1.r / 255.0f, s->gradColor1.g / 255.0f,
+                                      s->gradColor1.b / 255.0f, s->gradColor1.a * op };
+                    SDL_FColor c2 = { s->gradColor2.r / 255.0f, s->gradColor2.g / 255.0f,
+                                      s->gradColor2.b / 255.0f, s->gradColor2.a * op };
+                    if (s->gradMode == 4)
+                        DrawRadialGradientRect(window->sdlRenderer, g_tempRect1, c1, c2);
+                    else if (s->gradMode == 5)
+                        DrawConicGradientRect(window->sdlRenderer, g_tempRect1, c1, c2);
+                    else
+                        DrawLinearGradientRect(window->sdlRenderer, g_tempRect1, c1, c2, s->gradMode);
+                    if (s->borderWidth > 0.0f) {
+                        UIColor clear = { 0, 0, 0, 0.0f };
+                        DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1, clear,
+                                                  s->radius, (int)s->borderWidth, borderC);
+                    }
+                } else {
+                    DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
+                                              fillC, s->radius,
+                                              (int)s->borderWidth, borderC);
+                }
             }
         }
         // `clip: true` — scissor children to this stack's box (docs code blocks,
@@ -139,8 +450,99 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             }
         }
         const float gap = (s->justify == UI_STACK_JUSTIFY_BETWEEN) ? betweenGap : s->spacing;
+        const float crossGap = (s->rowGap > 0.0f) ? s->rowGap : gap;
         float cursorX = el->x + s->paddingLeft + ((s->orientation == UI_STACK_HORIZONTAL) ? mainStart : 0.0f);
         float cursorY = el->y + s->paddingTop  + ((s->orientation == UI_STACK_HORIZONTAL) ? 0.0f : mainStart);
+        const int horizWrap = s->wrap && !s->freeLayout && s->orientation == UI_STACK_HORIZONTAL;
+        const int vertWrap  = s->wrap && !s->freeLayout && s->orientation == UI_STACK_VERTICAL;
+        float lineCross0 = (horizWrap) ? cursorY : cursorX;
+        float lineCrossMax = 0.0f;
+        StackWrapRow rowBuf[STACK_WRAP_ROW];
+        int rowCount = 0;
+        const int useRoundedClip = !s->freeLayout && el->overflowClip && el->width && el->height
+            && *el->width > 0.0f && *el->height > 0.0f
+            && (el->clipRadius > 0.0f || s->radius > 0.0f);
+        const float maskRadius = el->clipRadius > 0.0f ? el->clipRadius : s->radius;
+#define STACK_FLUSH_ROW() do { \
+            if (rowCount > 0) { \
+                StackWrapRowCrossAlign(s, s->orientation == UI_STACK_HORIZONTAL ? 1 : 0, \
+                    (s->orientation == UI_STACK_HORIZONTAL) ? innerH : innerW, \
+                    lineCross0, rowBuf, rowCount); \
+                rowCount = 0; \
+                lineCrossMax = 0.0f; \
+            } \
+        } while (0)
+        /* Flex-grow: distribute spare main-axis space among children. */
+        float* flexExtra = NULL;
+        float totalGrow = 0.0f;
+        int visFlexN = 0;
+        float mainUsedFlex = 0.0f;
+        // Free-layout children overlap and do not consume main-axis space.
+        for (int fi = 0; !s->freeLayout && fi < s->items->count; fi++) {
+            UIWidget* it = s->items->children[fi];
+            if (!it || !it->visible) continue;
+            visFlexN++;
+            mainUsedFlex += (s->orientation == UI_STACK_HORIZONTAL)
+                ? (it->width ? *it->width : 0.0f) + it->marginLeft + it->marginRight
+                : (it->height ? *it->height : 0.0f) + it->marginTop + it->marginBottom;
+            totalGrow += it->flexGrow;
+        }
+        const float mainAvailFlex = (s->orientation == UI_STACK_HORIZONTAL) ? innerW : innerH;
+        const float gapTotal = s->spacing * (float)(visFlexN > 0 ? visFlexN - 1 : 0);
+        float flexFree = mainAvailFlex - mainUsedFlex - gapTotal;
+        if (flexFree < -0.5f) {
+            const float deficit = -flexFree;
+            float shrinkWeight = 0.0f;
+            for (int fi = 0; fi < s->items->count; fi++) {
+                UIWidget* it = s->items->children[fi];
+                if (!it || !it->visible) continue;
+                const float base = (s->orientation == UI_STACK_HORIZONTAL)
+                    ? (it->width ? *it->width : 0.0f)
+                    : (it->height ? *it->height : 0.0f);
+                const float sh = it->flexShrink > 0.0f ? it->flexShrink : 0.0f;
+                if (sh > 0.0f && base > 0.0f) shrinkWeight += sh * base;
+            }
+            if (shrinkWeight > 0.0f) {
+                for (int fi = 0; fi < s->items->count; fi++) {
+                    UIWidget* it = s->items->children[fi];
+                    if (!it || !it->visible) continue;
+                    const float sh = it->flexShrink > 0.0f ? it->flexShrink : 0.0f;
+                    if (sh <= 0.0f) continue;
+                    const float base = (s->orientation == UI_STACK_HORIZONTAL)
+                        ? (it->width ? *it->width : 0.0f)
+                        : (it->height ? *it->height : 0.0f);
+                    if (base <= 0.0f) continue;
+                    float cut = deficit * (sh * base / shrinkWeight);
+                    float newSz = base - cut;
+                    if (s->orientation == UI_STACK_HORIZONTAL) {
+                        newSz = UIWidget_ClampWidth(it, newSz);
+                        if (it->width) *it->width = newSz;
+                    } else {
+                        newSz = UIWidget_ClampHeight(it, newSz);
+                        if (it->height) *it->height = newSz;
+                    }
+                }
+                mainUsedFlex = 0.0f;
+                for (int fi = 0; fi < s->items->count; fi++) {
+                    UIWidget* it = s->items->children[fi];
+                    if (!it || !it->visible) continue;
+                    mainUsedFlex += (s->orientation == UI_STACK_HORIZONTAL)
+                        ? (it->width ? *it->width : 0.0f) + it->marginLeft + it->marginRight
+                        : (it->height ? *it->height : 0.0f) + it->marginTop + it->marginBottom;
+                }
+                flexFree = mainAvailFlex - mainUsedFlex - gapTotal;
+            }
+        }
+        if (totalGrow > 0.0f && flexFree > 0.0f) {
+            flexExtra = (float*)calloc((size_t)s->items->count, sizeof(float));
+            if (flexExtra) {
+                for (int fi = 0; fi < s->items->count; fi++) {
+                    UIWidget* it = s->items->children[fi];
+                    if (!it || !it->visible || it->flexGrow <= 0.0f) continue;
+                    flexExtra[fi] = flexFree * (it->flexGrow / totalGrow);
+                }
+            }
+        }
         float flowEnd = 0.0f;   // furthest visible content on the main axis
         int   shrunk  = 0;      // a hidden item (here or deeper) freed room
         for (int i = 0; i < s->items->count; i++) {
@@ -213,13 +615,48 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
                 // every toolbar/sidebar click (freeLayout cards pile at origin).
                 continue;
             }
-            const float iw = item->width  ? *item->width  : 0.0f;
-            const float ih = item->height ? *item->height : 0.0f;
+            float iw = item->width  ? *item->width  : 0.0f;
+            float ih = item->height ? *item->height : 0.0f;
+            if (flexExtra) {
+                const float extra = flexExtra[i];
+                if (extra > 0.0f) {
+                    if (s->orientation == UI_STACK_HORIZONTAL) {
+                        iw = UIWidget_ClampWidth(item, iw + extra);
+                        if (!item->width) {
+                            item->width = (float*)malloc(sizeof(float));
+                            if (item->width) *item->width = iw;
+                        } else *item->width = iw;
+                    } else {
+                        ih = UIWidget_ClampHeight(item, ih + extra);
+                        if (!item->height) {
+                            item->height = (float*)malloc(sizeof(float));
+                            if (item->height) *item->height = ih;
+                        } else *item->height = ih;
+                    }
+                }
+            }
             const float mL = item->marginLeft, mT = item->marginTop;
             const float mR = item->marginRight, mB = item->marginBottom;
             // A child's `selfAlign` (1=start,2=center,3=end) overrides the
             // stack's `align` for that child only; 0 = inherit the stack.
-            const int ea = item->selfAlign ? (item->selfAlign - 1) : s->align;
+            int ea = item->selfAlign ? (item->selfAlign - 1) : s->align;
+            if (ea == UI_STACK_ALIGN_STRETCH) {
+                if (s->orientation == UI_STACK_VERTICAL) {
+                    const float tw = UIWidget_ClampWidth(item, innerW - mL - mR);
+                    if (!item->width) {
+                        item->width = (float*)malloc(sizeof(float));
+                        if (item->width) *item->width = tw;
+                    } else *item->width = tw;
+                    iw = tw;
+                } else {
+                    const float th = UIWidget_ClampHeight(item, innerH - mT - mB);
+                    if (!item->height) {
+                        item->height = (float*)malloc(sizeof(float));
+                        if (item->height) *item->height = th;
+                    } else *item->height = th;
+                    ih = th;
+                }
+            }
             // Anchored child: Align owns position; still advance the flow cursor.
             if (item->alignment) {
                 if (UIWidget_GetParent(item) != el)
@@ -236,34 +673,138 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             }
             if (s->orientation == UI_STACK_HORIZONTAL) {
                 const float ew = ih + mT + mB; // cross extent incl. margins
-                float off = (ea == UI_STACK_ALIGN_CENTER) ? (innerH - ew) * 0.5f
-                          : (ea == UI_STACK_ALIGN_END)    ? (innerH - ew)
-                          :                                  0.0f;
-                if (off < 0.0f) off = 0.0f;
-                cursorX += mL;                 // leading main-axis margin
+                const float lineMainStart = el->x + s->paddingLeft + mainStart;
+                if (horizWrap && innerW > 0.0f
+                    && cursorX > lineMainStart + 0.5f
+                    && cursorX + mL + iw + mR > lineMainStart + innerW + 0.5f) {
+                    STACK_FLUSH_ROW();
+                    cursorY += lineCrossMax + crossGap;
+                    lineCross0 = cursorY;
+                    cursorX = lineMainStart;
+                }
+                float off = 0.0f;
+                if (!horizWrap) {
+                    off = (ea == UI_STACK_ALIGN_CENTER) ? (innerH - ew) * 0.5f
+                      : (ea == UI_STACK_ALIGN_END)    ? (innerH - ew)
+                      : (ea == UI_STACK_ALIGN_STRETCH) ? 0.0f
+                      : 0.0f;
+                    if (off < 0.0f) off = 0.0f;
+                }
+                cursorX += mL;
                 item->x = cursorX;
-                item->y = cursorY + off + mT;  // cross align + leading cross margin
-                RenderSingleWidget(window, item);
+                item->y = cursorY + off + mT;
+                if (horizWrap && rowCount < STACK_WRAP_ROW) {
+                    rowBuf[rowCount].w = item;
+                    rowBuf[rowCount].crossSz = ew;
+                    rowBuf[rowCount].ea = ea;
+                    rowBuf[rowCount].mainPos = cursorX;
+                    rowCount++;
+                    lineCrossMax = SDL_max(lineCrossMax, ew);
+                }
+                if (!useRoundedClip)
+                    RenderSingleWidget(window, item);
                 const float fw = StackFlowSize(item, 1);
                 if (fw < iw) shrunk = 1;
                 flowEnd = SDL_max(flowEnd, item->x - el->x + fw + mR);
-                cursorX += iw + mR + gap;      // trailing main-axis margin + gap
+                if (horizWrap)
+                    flowEnd = SDL_max(flowEnd, cursorY + lineCrossMax - el->y);
+                cursorX += iw + mR + gap;
             } else {
                 const float ew = iw + mL + mR;
-                float off = (ea == UI_STACK_ALIGN_CENTER) ? (innerW - ew) * 0.5f
-                          : (ea == UI_STACK_ALIGN_END)    ? (innerW - ew)
-                          :                                  0.0f;
-                if (off < 0.0f) off = 0.0f;
+                const float lineMainStart = el->y + s->paddingTop + mainStart;
+                if (vertWrap && innerH > 0.0f
+                    && cursorY > lineMainStart + 0.5f
+                    && cursorY + mT + ih + mB > lineMainStart + innerH + 0.5f) {
+                    STACK_FLUSH_ROW();
+                    cursorX += lineCrossMax + crossGap;
+                    lineCross0 = cursorX;
+                    cursorY = lineMainStart;
+                }
+                float off = 0.0f;
+                if (!vertWrap) {
+                    off = (ea == UI_STACK_ALIGN_CENTER) ? (innerW - ew) * 0.5f
+                      : (ea == UI_STACK_ALIGN_END)    ? (innerW - ew)
+                      : 0.0f;
+                    if (off < 0.0f) off = 0.0f;
+                }
                 cursorY += mT;
                 item->x = cursorX + off + mL;
                 item->y = cursorY;
-                RenderSingleWidget(window, item);
+                if (vertWrap && rowCount < STACK_WRAP_ROW) {
+                    rowBuf[rowCount].w = item;
+                    rowBuf[rowCount].crossSz = ew;
+                    rowBuf[rowCount].ea = ea;
+                    rowBuf[rowCount].mainPos = cursorY;
+                    rowCount++;
+                    lineCrossMax = SDL_max(lineCrossMax, ew);
+                }
+                if (!useRoundedClip)
+                    RenderSingleWidget(window, item);
                 const float fh = StackFlowSize(item, 0);
                 if (fh < ih) shrunk = 1;
                 flowEnd = SDL_max(flowEnd, item->y - el->y + fh + mB);
+                if (vertWrap)
+                    flowEnd = SDL_max(flowEnd, cursorX + lineCrossMax - el->x);
                 cursorY += ih + mB + gap;
             }
         }
+        STACK_FLUSH_ROW();
+        if (useRoundedClip) {
+            const int tw = (int)ceilf(*el->width);
+            const int th = (int)ceilf(*el->height);
+            SDL_Texture* scratch = (tw > 0 && th > 0)
+                ? SDL_CreateTexture(window->sdlRenderer, SDL_PIXELFORMAT_RGBA32,
+                                    SDL_TEXTUREACCESS_TARGET, tw, th)
+                : NULL;
+            if (scratch) {
+                const SDL_BlendMode kDstIn = SDL_ComposeCustomBlendMode(
+                    SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA,
+                    SDL_BLENDOPERATION_ADD,
+                    SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA,
+                    SDL_BLENDOPERATION_ADD);
+                SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND);
+                SDL_Texture* prevTarget = SDL_GetRenderTarget(window->sdlRenderer);
+                FlushRenderBatch(window->sdlRenderer);
+                SDL_SetRenderTarget(window->sdlRenderer, scratch);
+                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
+                SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
+                SDL_RenderClear(window->sdlRenderer);
+                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
+                for (int ri = 0; ri < s->items->count; ri++) {
+                    UIWidget* item = s->items->children[ri];
+                    if (!item || !item->visible) continue;
+                    const float ox = item->x, oy = item->y;
+                    item->x = ox - el->x;
+                    item->y = oy - el->y;
+                    RenderSingleWidget(window, item);
+                    item->x = ox;
+                    item->y = oy;
+                }
+                SDL_Texture* mask = SDL_CreateTexture(window->sdlRenderer,
+                    SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
+                if (mask) {
+                    SDL_SetTextureBlendMode(mask, SDL_BLENDMODE_BLEND);
+                    SDL_SetRenderTarget(window->sdlRenderer, mask);
+                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
+                    SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
+                    SDL_RenderClear(window->sdlRenderer);
+                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
+                    SDL_FRect maskRect = { 0, 0, *el->width, *el->height };
+                    const UIColor white = { 255, 255, 255, 1.0f };
+                    DrawRoundedRectFill(window->sdlRenderer, maskRect, white, maskRadius);
+                    SDL_SetRenderTarget(window->sdlRenderer, scratch);
+                    SDL_SetTextureBlendMode(mask, kDstIn);
+                    SDL_FRect full = { 0, 0, *el->width, *el->height };
+                    SDL_RenderTexture(window->sdlRenderer, mask, NULL, &full);
+                    SDL_DestroyTexture(mask);
+                }
+                SDL_SetRenderTarget(window->sdlRenderer, prevTarget);
+                SDL_FRect dst = { el->x, el->y, *el->width, *el->height };
+                SDL_RenderTexture(window->sdlRenderer, scratch, NULL, &dst);
+                SDL_DestroyTexture(scratch);
+            }
+        }
+#undef STACK_FLUSH_ROW
         // 0 = "use the box": only report a smaller extent when hidden items
         // actually freed room, so fixed-size rows keep their full size.
         // Always publish the visible main-axis extent. Scroll viewports read
@@ -279,6 +820,7 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             UILogicalClip_Pop();
             SDL_SetRenderClipRect(window->sdlRenderer, __stHadClip ? &__stPrevClip : NULL);
         }
+        free(flexExtra);
 }
 
 // Glass: a styled container. Where the OS provides a native region backdrop
@@ -496,6 +1038,7 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                 const float ew = ih + mT + mB;
                 float off = (ea == UI_STACK_ALIGN_CENTER) ? (innerH - ew) * 0.5f
                           : (ea == UI_STACK_ALIGN_END)    ? (innerH - ew)
+                          : (ea == UI_STACK_ALIGN_STRETCH) ? 0.0f
                           :                                  0.0f;
                 if (off < 0.0f) off = 0.0f;
                 cursorX += mL;
@@ -699,34 +1242,40 @@ static void RenderWidget_Rectangle(UIWindow* window, UIWidget* el,
         UIColor borderC = rect->borderColor; borderC.a *= op;
         UIShadow sh     = rect->shadow;      sh.color.a *= op;
 
+        const float effRadius = RectangleEffectiveRadius(rect);
         if (rect->hasShadow) {
-            DrawDropShadow(window->sdlRenderer, g_tempRect1, rect->radius, sh);
+            DrawDropShadow(window->sdlRenderer, g_tempRect1, effRadius, sh);
         }
+        if (rect->hasShadow2) {
+            UIShadow sh2 = rect->shadow2;
+            sh2.color.a *= op;
+            DrawDropShadow(window->sdlRenderer, g_tempRect1, effRadius, sh2);
+        }
+        const float bw = (rect->borderTop > 0.0f || rect->borderRight > 0.0f ||
+                          rect->borderBottom > 0.0f || rect->borderLeft > 0.0f)
+            ? SDL_max(SDL_max(rect->borderTop, rect->borderRight),
+                      SDL_max(rect->borderBottom, rect->borderLeft))
+            : rect->borderWidth;
         if (g_tempRect1.w > 0 && g_tempRect1.h > 0 && rect->hasGradient && el->rotation == 0.0f) {
-            // 2-stop linear gradient fill (drawn as a colored quad with per-corner
-            // colors — honours alpha; used for the color-picker square / hue / alpha
-            // bars). Border, if any, is stroked over it.
-            const float gx0 = g_tempRect1.x, gy0 = g_tempRect1.y;
-            const float gx1 = gx0 + g_tempRect1.w, gy1 = gy0 + g_tempRect1.h;
+            // 2-stop linear gradient fill (per-corner colors — honours alpha).
             const SDL_FColor gc1 = { rect->gradColor1.r / 255.0f, rect->gradColor1.g / 255.0f,
                                      rect->gradColor1.b / 255.0f, rect->gradColor1.a * op };
             const SDL_FColor gc2 = { rect->gradColor2.r / 255.0f, rect->gradColor2.g / 255.0f,
                                      rect->gradColor2.b / 255.0f, rect->gradColor2.a * op };
-            const SDL_FColor cTL = gc1;
-            const SDL_FColor cTR = rect->gradHorizontal ? gc2 : gc1;
-            const SDL_FColor cBR = gc2;
-            const SDL_FColor cBL = rect->gradHorizontal ? gc1 : gc2;
-            SDL_Vertex gv[4];
-            gv[0].position = (SDL_FPoint){ gx0, gy0 }; gv[0].tex_coord = (SDL_FPoint){ 0, 0 }; gv[0].color = cTL;
-            gv[1].position = (SDL_FPoint){ gx1, gy0 }; gv[1].tex_coord = (SDL_FPoint){ 0, 0 }; gv[1].color = cTR;
-            gv[2].position = (SDL_FPoint){ gx1, gy1 }; gv[2].tex_coord = (SDL_FPoint){ 0, 0 }; gv[2].color = cBR;
-            gv[3].position = (SDL_FPoint){ gx0, gy1 }; gv[3].tex_coord = (SDL_FPoint){ 0, 0 }; gv[3].color = cBL;
-            const int gidx[6] = { 0, 1, 2, 0, 2, 3 };
-            SDL_RenderGeometry(window->sdlRenderer, NULL, gv, 4, gidx, 6);
-            if (rect->borderWidth > 0) {
+            const int mode = rect->gradMode ? rect->gradMode : (rect->gradHorizontal ? 1 : 0);
+            if (mode == 4)
+                DrawRadialGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2);
+            else if (mode == 5)
+                DrawConicGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2);
+            else
+                DrawLinearGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2, mode);
+            if (bw > 0.0f && rect->borderStyle == 0) {
                 UIColor clear = { 0, 0, 0, 0.0f };
                 DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1, clear,
-                                          rect->radius, (int)rect->borderWidth, borderC);
+                                          effRadius, (int)bw, borderC);
+            } else if (bw > 0.0f) {
+                DrawStyledRectBorder(window->sdlRenderer, g_tempRect1, borderC,
+                                     rect->borderStyle, bw);
             }
         } else if (g_tempRect1.w > 0 && g_tempRect1.h > 0) {
             // Rotated path: render the rect's shape into an offscreen
@@ -757,21 +1306,52 @@ static void RenderWidget_Rectangle(UIWindow* window, UIWidget* el,
                 // really did want a border + rotation.
             }
             if (fabsf(g_tempRect1.w - g_tempRect1.h) < 0.5f &&
-                fabsf(rect->radius - g_tempRect1.w/2) < 0.5f) {
+                fabsf(effRadius - g_tempRect1.w/2) < 0.5f) {
                 float centerX = g_tempRect1.x + g_tempRect1.w/2;
                 float centerY = g_tempRect1.y + g_tempRect1.h/2;
                 float radius  = g_tempRect1.w/2;
-                if (rect->borderWidth > 0) {
+                if (bw > 0.0f && rect->borderStyle == 0) {
                     DrawCircle(window->sdlRenderer, centerX, centerY, radius, borderC);
-                    radius -= rect->borderWidth;
+                    radius -= bw;
                 }
                 if (radius > 0) {
                     DrawCircle(window->sdlRenderer, centerX, centerY, radius, fillC);
                 }
+                if (bw > 0.0f && rect->borderStyle != 0)
+                    DrawStyledRectBorder(window->sdlRenderer, g_tempRect1, borderC,
+                                         rect->borderStyle, bw);
             } else {
-                DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
-                                          fillC, rect->radius,
-                                          (int)rect->borderWidth, borderC);
+                const int perCorner = (rect->radiusTL > 0.0f || rect->radiusTR > 0.0f ||
+                                       rect->radiusBR > 0.0f || rect->radiusBL > 0.0f) &&
+                    (fabsf(rect->radiusTL - rect->radiusTR) > 0.5f ||
+                     fabsf(rect->radiusTL - rect->radiusBR) > 0.5f ||
+                     fabsf(rect->radiusTL - rect->radiusBL) > 0.5f);
+                if (rect->borderStyle == 0) {
+                    if (perCorner) {
+                        DrawRoundedRectFillCorners(window->sdlRenderer, g_tempRect1, fillC,
+                                                 rect->radiusTL, rect->radiusTR,
+                                                 rect->radiusBR, rect->radiusBL);
+                        if (bw > 0.0f) {
+                            UIColor clear = { 0, 0, 0, 0.0f };
+                            DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1, clear,
+                                                      effRadius, (int)bw, borderC);
+                        }
+                    } else {
+                        DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
+                                                  fillC, effRadius,
+                                                  (int)bw, borderC);
+                    }
+                } else {
+                    if (perCorner)
+                        DrawRoundedRectFillCorners(window->sdlRenderer, g_tempRect1, fillC,
+                                                 rect->radiusTL, rect->radiusTR,
+                                                 rect->radiusBR, rect->radiusBL);
+                    else
+                        DrawRoundedRectFill(window->sdlRenderer, g_tempRect1, fillC, effRadius);
+                    if (bw > 0.0f)
+                        DrawStyledRectBorder(window->sdlRenderer, g_tempRect1, borderC,
+                                             rect->borderStyle, bw);
+                }
             }
         }
         // Rectangle-as-container: render inner children top-to-bottom
@@ -1547,6 +2127,22 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
                 g_tempRect2.w = x1 - x0;
                 g_tempRect2.h = y1 - y0;
             }
+        }
+
+        if (twid->hasShadow && twid->shadow.color.a > 0.0f) {
+            SDL_FRect shDst = g_tempRect2;
+            shDst.x += twid->shadow.offsetX;
+            shDst.y += twid->shadow.offsetY;
+            const Uint8 sa = (Uint8)SDL_clamp((int)(twid->shadow.color.a * op * 255.0f), 0, 255);
+            SDL_SetTextureColorMod(twid->__SDL_textTexture,
+                                   (Uint8)twid->shadow.color.r,
+                                   (Uint8)twid->shadow.color.g,
+                                   (Uint8)twid->shadow.color.b);
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture, sa);
+            SDL_RenderTexture(window->sdlRenderer, twid->__SDL_textTexture,
+                              &srcBlit, &shDst);
+            SDL_SetTextureColorMod(twid->__SDL_textTexture, 255, 255, 255);
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture, (Uint8)(op * 255.0f + 0.5f));
         }
 
         if (twid->hasGradient && el->rotation == 0.0f) {
@@ -3126,6 +3722,26 @@ static float        g_lnW[LINENUM_CACHE], g_lnH[LINENUM_CACHE];
 static TTF_Font*    g_lnFont = NULL;
 static Uint32       g_lnColorKey = 0;
 
+/* Process-wide TextArea wallpaper (path → texture). File-scope so TrimCaches
+   can drop it before the renderer dies. */
+static char*        s_taBgPath = NULL;
+static SDL_Texture* s_taBgTex  = NULL;
+
+static void CleanupLineNumCache(void) {
+    for (int i = 0; i < LINENUM_CACHE; i++) {
+        if (g_lnTex[i]) { SDL_DestroyTexture(g_lnTex[i]); g_lnTex[i] = NULL; }
+        g_lnNum[i] = -1;
+        g_lnW[i] = g_lnH[i] = 0;
+    }
+    g_lnFont = NULL;
+    g_lnColorKey = 0;
+}
+
+static void CleanupTextAreaBgCache(void) {
+    if (s_taBgTex) { SDL_DestroyTexture(s_taBgTex); s_taBgTex = NULL; }
+    SDL_free(s_taBgPath); s_taBgPath = NULL;
+}
+
 static SDL_Texture* GetLineNumTexture(SDL_Renderer* r, TTF_Font* font,
                                       SDL_Color c, int num,
                                       float* outW, float* outH) {
@@ -3260,19 +3876,17 @@ static void RenderWidget_TextArea(UIWindow* window, UIWidget* el,
         // so a per-widget cache would re-decode the image from disk on every open — a
         // visible stutter. The global slot reloads only when the path actually changes.
         if (ta->__bgImagePath) {
-            static char* s_bgPath = NULL;
-            static SDL_Texture* s_bgTex = NULL;
-            if (!s_bgPath || strcmp(s_bgPath, ta->__bgImagePath) != 0) {
-                if (s_bgTex) { SDL_DestroyTexture(s_bgTex); s_bgTex = NULL; }
-                SDL_free(s_bgPath); s_bgPath = SDL_strdup(ta->__bgImagePath);
+            if (!s_taBgPath || strcmp(s_taBgPath, ta->__bgImagePath) != 0) {
+                if (s_taBgTex) { SDL_DestroyTexture(s_taBgTex); s_taBgTex = NULL; }
+                SDL_free(s_taBgPath); s_taBgPath = SDL_strdup(ta->__bgImagePath);
                 SDL_Surface* __bgs = UIAsset_LoadSurface(ta->__bgImagePath);
                 if (__bgs) {
-                    s_bgTex = SDL_CreateTextureFromSurface(window->sdlRenderer, __bgs);
-                    if (s_bgTex) SDL_SetTextureScaleMode(s_bgTex, SDL_SCALEMODE_LINEAR);
+                    s_taBgTex = SDL_CreateTextureFromSurface(window->sdlRenderer, __bgs);
+                    if (s_taBgTex) SDL_SetTextureScaleMode(s_taBgTex, SDL_SCALEMODE_LINEAR);
                     SDL_DestroySurface(__bgs);
                 }
             }
-            SDL_Texture* __btex = s_bgTex;
+            SDL_Texture* __btex = s_taBgTex;
             float __tw = 0.0f, __th = 0.0f;
             if (__btex) SDL_GetTextureSize(__btex, &__tw, &__th);
             if (__btex && __tw > 0.0f && __th > 0.0f) {

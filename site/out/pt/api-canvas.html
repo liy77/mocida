@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Canvas · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-canvas.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-canvas.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-canvas.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-canvas.html" hreflang="en">English</a><a href="../pt/api-canvas.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-canvas.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html" aria-current="page">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Canvas</h1>
+    <p>2D canvas surface.</p>
+    <p><code>src/headers/uikit/canvas.h</code>
+    · 47 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uicanvas_arc "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Arc</span> (UICanvas* canvas, float x, float y, float r, float startAngle, float endAngle);</div></div></div><div class="api-item" data-name="uicanvas_aswidget "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UICanvas_AsWidget</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_beginpath "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_BeginPath</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_beziercurveto "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_BezierCurveTo</span>(UICanvas* canvas, float cp1x, float cp1y, float cp2x, float cp2y, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_clearrect "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_ClearRect</span> (UICanvas* canvas, float x, float y, float w, float h);</div></div></div><div class="api-item" data-name="uicanvas_closepath "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_ClosePath</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Create</span>(float width, float height);</div></div></div><div class="api-item" data-name="uicanvas_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_Destroy</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_DispatchMouseDown</span>(UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uicanvas_dispatchmousemove "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_DispatchMouseMove</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_DispatchMouseUp</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uicanvas_drawimage "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_DrawImage</span>(UICanvas* canvas, UIImage* image, float x, float y, float w, float h);</div></div></div><div class="api-item" data-name="uicanvas_drawimageregion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_DrawImageRegion</span>(UICanvas* canvas, UIImage* image, float sx, float sy, float sw, float sh, float x, float y, float w, float h, float angle, int flip);</div></div></div><div class="api-item" data-name="uicanvas_drawtext "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_DrawText</span> (UICanvas* canvas, const char* text, float x, float y, const char* fontFamily, float size);</div></div></div><div class="api-item" data-name="uicanvas_fill "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Fill</span> (UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_fillcircle "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_FillCircle</span> (UICanvas* canvas, float x, float y, float r);</div></div></div><div class="api-item" data-name="uicanvas_fillrect "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_FillRect</span> (UICanvas* canvas, float x, float y, float w, float h);</div></div></div><div class="api-item" data-name="uicanvas_fromwidget "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_FromWidget</span>(UIWidget* widget);</div></div></div><div class="api-item" data-name="uicanvas_getheight "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UICanvas_GetHeight</span> (const UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_getmousepos "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_GetMousePos</span> (const UICanvas* canvas, float* x, float* y);</div></div></div><div class="api-item" data-name="uicanvas_getrenderer "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">SDL_Renderer* <span class="fn">UICanvas_GetRenderer</span>(const UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_getwidth "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UICanvas_GetWidth</span> (const UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_ismouseinside "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UICanvas_IsMouseInside</span> (const UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_lineto "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_LineTo</span> (UICanvas* canvas, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_moveto "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_MoveTo</span> (UICanvas* canvas, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_onframe "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnFrame</span> (UICanvas* canvas, UICanvasFrameCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_onhoverenter "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnHoverEnter</span>(UICanvas* canvas, UICanvasMouseCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_onhoverexit "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnHoverExit</span> (UICanvas* canvas, UICanvasMouseCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_onmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnMouseDown</span> (UICanvas* canvas, UICanvasMouseCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_onmousemove "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnMouseMove</span> (UICanvas* canvas, UICanvasMouseCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_onmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_OnMouseUp</span> (UICanvas* canvas, UICanvasMouseCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_restore "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Restore</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_rotate "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Rotate</span> (UICanvas* canvas, float radians);</div></div></div><div class="api-item" data-name="uicanvas_save "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Save</span> (UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_scale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Scale</span> (UICanvas* canvas, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_setblendmode "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_SetBlendMode</span> (UICanvas* canvas, SDL_BlendMode mode);</div></div></div><div class="api-item" data-name="uicanvas_setfillcolor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_SetFillColor</span> (UICanvas* canvas, UIColor color);</div></div></div><div class="api-item" data-name="uicanvas_setglobalalpha "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_SetGlobalAlpha</span>(UICanvas* canvas, float alpha);</div></div></div><div class="api-item" data-name="uicanvas_setlinewidth "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_SetLineWidth</span> (UICanvas* canvas, float width);</div></div></div><div class="api-item" data-name="uicanvas_setonkeydown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_SetOnKeyDown</span>(UICanvas* canvas, UICanvasKeyCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uicanvas_setorigin "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICanvas_SetOrigin</span>(UICanvas* canvas, float x, float y);</div></div></div><div class="api-item" data-name="uicanvas_setstrokecolor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_SetStrokeColor</span>(UICanvas* canvas, UIColor color);</div></div></div><div class="api-item" data-name="uicanvas_stroke "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Stroke</span> (UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_strokecircle "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_StrokeCircle</span>(UICanvas* canvas, float x, float y, float r);</div></div></div><div class="api-item" data-name="uicanvas_strokerect "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_StrokeRect</span>(UICanvas* canvas, float x, float y, float w, float h);</div></div></div><div class="api-item" data-name="uicanvas_towidget "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UICanvas_ToWidget</span>(UICanvas* canvas);</div></div></div><div class="api-item" data-name="uicanvas_translate "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UICanvas* <span class="fn">UICanvas_Translate</span>(UICanvas* canvas, float x, float y);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

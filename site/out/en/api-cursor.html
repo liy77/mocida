@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Cursor · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-cursor.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-cursor.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-cursor.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-cursor.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-cursor.html" hreflang="pt">Português</a><a href="../ja/api-cursor.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html" aria-current="page">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Cursor</h1>
+    <p>Cursor styles.</p>
+    <p><code>src/headers/uikit/cursor.h</code>
+    · 5 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uicursor logical mouse cursor used by interactive widgets. maps onto sdl&#x27;s
+system cursors but kept enum-stable so callers don&#x27;t need to pull in
+sdl headers. ui_cursor_default plain arrow. ui_cursor_pointer pointing hand (clickables). ui_cursor_text i-beam (text fields). ui_cursor_crosshair crosshair (precision picks). ui_cursor_move four-arrow move. ui_cursor_not_allowed forbidden / disabled. ui_cursor_wait busy / hourglass. ui_cursor_progress working in background. ui_cursor_ew_resize left-right resize. ui_cursor_ns_resize up-down resize. ui_cursor_nwse_resize diagonal resize. ui_cursor_nesw_resize other diagonal resize."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UICursor</span>;</div></div><p class="doc">Logical mouse cursor used by interactive widgets. Maps onto SDL&#x27;s system cursors but kept enum-stable so callers don&#x27;t need to pull in SDL headers.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_CURSOR_DEFAULT</code></td><td class="member-type"><code>UI_CURSOR_DEFAULT = 0</code></td><td class="member-doc-cell">Plain arrow.</td></tr><tr><td class="member-name"><code>UI_CURSOR_POINTER</code></td><td class="member-type"><code>UI_CURSOR_POINTER</code></td><td class="member-doc-cell">Pointing hand (clickables).</td></tr><tr><td class="member-name"><code>UI_CURSOR_TEXT</code></td><td class="member-type"><code>UI_CURSOR_TEXT</code></td><td class="member-doc-cell">I-beam (text fields).</td></tr><tr><td class="member-name"><code>UI_CURSOR_CROSSHAIR</code></td><td class="member-type"><code>UI_CURSOR_CROSSHAIR</code></td><td class="member-doc-cell">Crosshair (precision picks).</td></tr><tr><td class="member-name"><code>UI_CURSOR_MOVE</code></td><td class="member-type"><code>UI_CURSOR_MOVE</code></td><td class="member-doc-cell">Four-arrow move.</td></tr><tr><td class="member-name"><code>UI_CURSOR_NOT_ALLOWED</code></td><td class="member-type"><code>UI_CURSOR_NOT_ALLOWED</code></td><td class="member-doc-cell">Forbidden / disabled.</td></tr><tr><td class="member-name"><code>UI_CURSOR_WAIT</code></td><td class="member-type"><code>UI_CURSOR_WAIT</code></td><td class="member-doc-cell">Busy / hourglass.</td></tr><tr><td class="member-name"><code>UI_CURSOR_PROGRESS</code></td><td class="member-type"><code>UI_CURSOR_PROGRESS</code></td><td class="member-doc-cell">Working in background.</td></tr><tr><td class="member-name"><code>UI_CURSOR_EW_RESIZE</code></td><td class="member-type"><code>UI_CURSOR_EW_RESIZE</code></td><td class="member-doc-cell">Left-right resize.</td></tr><tr><td class="member-name"><code>UI_CURSOR_NS_RESIZE</code></td><td class="member-type"><code>UI_CURSOR_NS_RESIZE</code></td><td class="member-doc-cell">Up-down resize.</td></tr><tr><td class="member-name"><code>UI_CURSOR_NWSE_RESIZE</code></td><td class="member-type"><code>UI_CURSOR_NWSE_RESIZE</code></td><td class="member-doc-cell">Diagonal resize.</td></tr><tr><td class="member-name"><code>UI_CURSOR_NESW_RESIZE</code></td><td class="member-type"><code>UI_CURSOR_NESW_RESIZE</code></td><td class="member-doc-cell">Other diagonal resize.</td></tr></tbody></table></div></div><div class="api-item" data-name="uicursor_apply switches the active mouse cursor to the given logical kind. system
+cursors are allocated lazily on first use and cached for the rest of
+the process lifetime. safe to call multiple times with the same kind
+(sdl no-ops when the cursor is already active).
+
+a kind that has a custom image installed via `uicursor_setimage`
+shows that image instead of the system shape."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICursor_Apply</span>(UICursor kind);</div></div><p class="doc">Switches the active mouse cursor to the given logical kind. System cursors are allocated lazily on first use and cached for the rest of the process lifetime. Safe to call multiple times with the same kind (SDL no-ops when the cursor is already active).</p>
+<p class="doc">A kind that has a custom image installed via <code>UICursor_SetImage</code> shows that image instead of the system shape.</p></div><div class="api-item" data-name="uicursor_clearimages drops every custom cursor image. system cursors stay cached."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICursor_ClearImages</span>(void);</div></div><p class="doc">Drops every custom cursor image. System cursors stay cached.</p></div><div class="api-item" data-name="uicursor_setimage replaces the image used for one logical cursor kind.
+
+`path` is an image sdl_image can decode (png, cur, svg, …), resolved
+the same way as other assets (cwd, then next to the executable).
+`hot_x` / `hot_y` are the click point inside the image, in pixels.
+pass null (or an empty path) to drop the override and go back to the
+system cursor for that kind.
+
+the next `uicursor_apply` of this kind picks the new image up. widgets
+that already advertise the kind (pointer, text, resize, …) start
+showing it without any other change.
+
+@return 1 on success, 0 if the image could not be loaded."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UICursor_SetImage</span>(UICursor kind, const char* path, int hot_x, int hot_y);</div></div><p class="doc">Replaces the image used for one logical cursor kind.</p>
+<p class="doc"><code>path</code> is an image SDL_image can decode (PNG, CUR, SVG, …), resolved the same way as other assets (CWD, then next to the executable). <code>hot_x</code> / <code>hot_y</code> are the click point inside the image, in pixels. Pass NULL (or an empty path) to drop the override and go back to the system cursor for that kind.</p>
+<p class="doc">The next <code>UICursor_Apply</code> of this kind picks the new image up. Widgets that already advertise the kind (pointer, text, resize, …) start showing it without any other change.</p>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>1 on success, 0 if the image could not be loaded.</p></div></div><div class="api-item" data-name="uicursor_shutdown frees the cached system cursors and any custom images. called from
+uiapp_destroy; safe to call manually too."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UICursor_Shutdown</span>(void);</div></div><p class="doc">Frees the cached system cursors and any custom images. Called from UIApp_Destroy; safe to call manually too.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -19,7 +19,16 @@ typedef struct {
     float marginRight;         /**< Right outer margin (pixels). */
     float marginBottom;        /**< Bottom outer margin (pixels). */
     float radius;              /**< Corner radius. Equals min(w,h)/2 to render a circle. */
+    float radiusTL;
+    float radiusTR;
+    float radiusBR;
+    float radiusBL;
     float borderWidth;         /**< Border thickness (pixels). 0 = no border. */
+    float borderTop;
+    float borderRight;
+    float borderBottom;
+    float borderLeft;
+    int   borderStyle;         /**< 0=solid, 1=dashed, 2=dotted. */
 
     UIColor color;             /**< Fill color. */
     UIColor borderColor;       /**< Border color. */
@@ -27,14 +36,18 @@ typedef struct {
     /** When 0 the renderer skips the shadow pass entirely. Set via UIRectangle_SetShadow. */
     int hasShadow;
     UIShadow shadow;           /**< Shadow parameters (offset, blur, spread, color). */
+    int hasShadow2;
+    UIShadow shadow2;
 
     /** 2-stop linear gradient fill (instead of the flat `color`) — set via
-     *  UIRectangle_SetGradient. Drawn as a colored quad (per-corner colors) so it
-     *  honours alpha (used to build a color-picker square/bars). */
+     *  UIRectangle_SetGradient / SetGradientMode. Drawn as a colored quad
+     *  (per-corner colors) so it honours alpha. */
     int     hasGradient;
     UIColor gradColor1;        /**< Start (top, or left when horizontal). */
     UIColor gradColor2;        /**< End (bottom, or right when horizontal). */
-    int     gradHorizontal;    /**< 1 = left→right, 0 = top→bottom. */
+    int     gradHorizontal;    /**< 1 = left→right, 0 = top→bottom (legacy). */
+    /** 0 = vertical, 1 = horizontal, 2 = diagonal TL→BR, 3 = diagonal TR→BL. */
+    int     gradMode;
 
     /**
      * Optional inner content. A rectangle is the most basic container:
@@ -100,6 +113,20 @@ UIRectangle* UIRectangle_SetColor(UIRectangle* rect, UIColor color);
 /** Fill with a 2-stop linear gradient (`c1`→`c2`); `horizontal` 1 = left→right,
  *  0 = top→bottom. Honours alpha. Pass equal colors / call SetColor to clear. */
 UIRectangle* UIRectangle_SetGradient(UIRectangle* rect, UIColor c1, UIColor c2, int horizontal);
+
+/** Like SetGradient but `mode` selects direction: 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL, 4=radial. */
+UIRectangle* UIRectangle_SetGradientMode(UIRectangle* rect, UIColor c1, UIColor c2, int mode);
+
+/** Shorthand radial fill (mode 4). */
+UIRectangle* UIRectangle_SetGradientRadial(UIRectangle* rect, UIColor center, UIColor edge);
+
+UIRectangle* UIRectangle_SetCornerRadii(UIRectangle* rect,
+                                        float tl, float tr, float br, float bl);
+UIRectangle* UIRectangle_SetBorderStyle(UIRectangle* rect, int style);
+UIRectangle* UIRectangle_SetBorderWidths(UIRectangle* rect,
+                                         float top, float right, float bottom, float left);
+UIRectangle* UIRectangle_SetShadow2(UIRectangle* rect, UIShadow shadow);
+UIRectangle* UIRectangle_ClearShadow2(UIRectangle* rect);
 
 /**
  * Sets the border color of the rectangle.

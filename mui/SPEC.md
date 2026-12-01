@@ -1,22 +1,20 @@
-# MUI — language specification (draft v0)
+# MUI — language specification
 
-> **Status:** design draft (M0). Nothing here is implemented yet; this fixes
-> the surface so the parser, runtime, and codegen can be built against a
-> stable target. Decisions captured: **view-function** components,
-> **`.mui` + `.crm`** file split, **dual-mode** execution (interpret/JIT in
-> dev, transpile in release). See [`ARCHITECTURE.md`](ARCHITECTURE.md).
+> **Status:** implemented in `mui-syntax` + `mui-runtime` + `mui-dev`. This
+> document describes the live surface. Visual/layout props are catalogued in
+> [`STYLE.md`](STYLE.md). Architecture notes: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 MUI is the declarative UI layer for the [mocida](../mocida/README.md) toolkit.
-A document describes a tree of mocida widgets; logic and reactivity are written
-in [Copper](https://github.com/liy77/copper-lang). The two file types are:
+A document describes a tree of mocida widgets; logic and reactivity use
+Mikasa/Copper-style bindings (`mut`, `signal`, closures). File types:
 
 | Ext | Analogy | Contents |
 | --- | ------- | -------- |
-| `.mui`  | `.jsx` | **Markup-first.** One or more `view` functions; bindings and small handlers are inline Copper expressions. No top-level statements, imports of logic only. |
-| `.crm`  | `.tsx` | **Copper + Mocida.** The full Copper language (imports, types, functions, async) plus `view` blocks. This is where real apps live. |
+| `.mui`  | `.jsx` | **Markup-first.** One or more `view` functions; bindings and small handlers inline. |
+| `.mika` | — | Can declare a `view` / `App()` and be treated as a UI document. |
+| `.crm`  | `.tsx` | Legacy Copper + Mocida hybrid — still loads. |
 
-Both compile to the **same component AST**. A `.mui` file is just a `.crm`
-restricted to the view sub-language.
+Views share the **same component AST**.
 
 ---
 
@@ -100,8 +98,10 @@ inside `for`). See [§6](#6-reconciliation--hot-reload).
 
 ### Color & units
 
-- Color literal: `#rrggbb` or `#rrggbbaa`; or `rgba(r, g, b, a)` → `UIColor`.
-- Sizes/positions are numbers in logical px (floats allowed).
+- Color literal: `#rrggbb` / `#rrggbbaa`, or `rgba(r, g, b, a)` → `UIColor`.
+- Sizes/positions: logical **px** by default; also **`%`**, **`vw`/`vh`**, **`rem`**
+  (quoted strings), plus expressions like `Window.width - 40`.
+- Full unit/style catalogue: [`STYLE.md`](STYLE.md).
 
 ---
 
@@ -199,39 +199,42 @@ new component tree, and **diffs it against the live tree**:
 
 ---
 
-## 7. Initial widget mapping
+## 7. Widget mapping
 
-The first mapped set (every `UIWidget`-backed mocida type can be exposed; this
-is the starter surface). Element → mocida type; common props in parentheses.
+Element → mocida type. Layout/visual props that apply to many widgets are in
+[`STYLE.md`](STYLE.md) (gradients, blur, flex, position, overflow, …).
 
 | MUI element | mocida type | Common props |
 | ----------- | ----------- | ------------ |
-| `Stack`     | `UIStack`   | `orientation` (vertical\|horizontal), `gap`, `padding` |
-| `Glass`     | `UIGlass`   | `effect`, `radius`, `tint`, `tintOpacity`, `thickness`, `blur`, `refraction`, `noise`, `state` + all `Stack` layout props |
-| `Grid` / `GridView` | `UIGrid` / `UIGridView` | `columns`, `gap` |
-| `ListView`  | `UIListView` | `gap` |
-| `Scroll`    | `UIScroll`  | `direction` |
-| `Text`      | `UIText`    | *(label)*, `size`, `color`, `align`, `wrap`, `fontStyle` |
-| `Button`    | `UIButton`  | *(label)*, `size`, `fontStyle`, `colors`, `radius`, `borderWidth`, `cursor`, `onClick` |
-| `Image`     | `UIImage`   | *(source)*, `fillMode`, `tint` |
-| `Checkbox`  | `UICheckbox`| `value`, `onChange`, `colors` |
-| `Switch`    | `UISwitch`  | `value`, `onChange` |
-| `RadioButton`| `UIRadioButton` | `group`, `value`, `onChange` |
-| `Slider`    | `UISlider`  | `min`, `max`, `value`, `onChange` |
-| `ProgressBar`| `UIProgressBar` | `value`, `indeterminate` |
-| `Spinner`   | `UISpinner` | `radius`, `color` |
-| `TextField` | `UITextField` | `value`, `placeholder`, `onChange` |
-| `TextArea`  | `UITextArea`| `value`, `placeholder` |
-| `Dropdown` / `Menu` / `Tooltip` | `UIDropdown` / `UIMenu` / `UITooltip` | items, `onSelect` |
-| `Dialog`    | `UIDialog`  | `open`, `onClose` |
-| `TabView`   | `UITabView` | tabs |
-| `Video`     | `UIVideo`   | `source` |
-| `WebView`   | `UIWebView` | `url` |
-| `MouseArea` | `UIMouseArea` | `onPress`, `onDrag` |
+| `Stack` | `UIStack` | `orientation`, `gap`, `rowGap`, `wrap`, `align` (incl. `stretch`), `justify`, `padding`, `freeLayout`, bg/gradient/radius/border |
+| `Glass` | `UIGlass` | `effect`, `radius`, `tint`, `tintOpacity`, `blur`, `refraction`, `noise`, `state` + Stack layout |
+| `Rectangle` / `Rect` / `Box` / `Gradient` | `UIRectangle` | `fill`/`background`, `radius` / per-corner, `border*`, `shadow`/`shadow2`, gradients, children |
+| `Grid` / `GridView` | `UIGrid` / `UIGridView` | `columns` (int or `"1fr 2fr"`), `gap`, `cellHeight`; children `colSpan`/`rowSpan` |
+| `ListView` | `UIListView` | `gap` |
+| `Scroll` | `UIScroll` | `direction`, padding; hosts sticky children |
+| `Text` / `Label` | `UIText` | *(label)*, `size`, `color`, `align`, `wrap`, glyph `gradient*`, `textShadow` |
+| `Button` | `UIButton` | *(label)*, colors, `radius`, `shadow`, `onClick`, focus ring |
+| `Image` | `UIImage` | `source`/`src`, `srcset`, `fillMode`, `tint`, `radius` |
+| `Checkbox` | `UICheckbox` | `value`, `onChange` |
+| `Switch` | `UISwitch` | `value`, `onChange` |
+| `RadioButton` | `UIRadioButton` | `group`, `value`, `onChange` |
+| `Slider` | `UISlider` | `min`, `max`, `value`, `onChange` |
+| `ProgressBar` | `UIProgressBar` | `value`, `indeterminate` |
+| `Spinner` | `UISpinner` | `radius`, `color` |
+| `TextField` / `Input` | `UITextField` | `value`, `placeholder`, `onChange` |
+| `TextArea` | `UITextArea` | `value`, `placeholder` (multi-line) |
+| `Dropdown` / `Menu` / `Tooltip` | matching UI* | items, `onSelect` |
+| `Dialog` / `Popup` | `UIDialog` / … | `open`, `onClose` |
+| `TabView` / `TabBar` / `NavBar` | matching | tabs / nav |
+| `Video` | `UIVideo` | `source`, `fillMode`, `autoplay`, `repeat`, `muted` |
+| `WebView` | `UIWebView` | `url`, `radius` |
+| `MouseArea` / `GestureArea` | matching | pointer / gesture handlers |
+| `Canvas` | `UICanvas` | immediate-mode 2D |
+| `Scene3D` / `Scene25D` | `UIScene3D` | sprites, lights, shaders |
+| `FileDrop` | `UIFileDrop` | drop targets |
 
-Enums (`FontStyle`, `FillMode`, alignment, `Ease`, …) are referenced by their
-mocida names (`FontStyle.Bold`). `theme.h` values and `anim.h` easings are
-available as Copper values.
+`App(title:, width:, height:, background:, backdrop:, fonts:)` configures the
+host window (not a painted widget).
 
 ### 7.1 Glass & window backdrops
 
@@ -270,16 +273,18 @@ back to the in-app paint.
 
 ---
 
-## 8. Non-goals (v0)
+## 8. Non-goals
 
-- No CSS-like stylesheet language — styling is props + `theme`.
-- No HTML/DOM compatibility.
-- No raw-widget manipulation from MUI (use `mocida-rs` directly for that).
-- The markup is not a general document format; it only describes mocida trees.
+- No separate CSS stylesheet language — styling is **props** (see [`STYLE.md`](STYLE.md)).
+- No HTML/DOM compatibility (embed HTML via `WebView` when needed).
+- No raw-widget manipulation from MUI (use `mocida-rs` / C for that).
+- Markup only describes mocida trees, not arbitrary documents.
 
-## 9. Open questions
+## 9. Roadmap / open
 
 - Slots / children-as-prop for container components.
-- Scoped styling / theme overrides per subtree.
-- Animation syntax sugar (transitions on prop change via `anim.h`).
+- Scoped theme overrides per subtree.
+- Full sticky insets (bottom/left/right); grid `minmax()` / areas.
+- Multi-track `@keyframes` + stagger timelines from MUI.
 - Module/namespacing for view libraries.
+- Richer hot-reload reconcile (preserve more live state).

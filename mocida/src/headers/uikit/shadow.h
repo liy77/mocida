@@ -23,6 +23,7 @@ typedef struct {
     float blur;     /**< Radius of the soft halo. 0 = hard shadow.      */
     float spread;   /**< Expands (+) or contracts (-) the shape pre-blur. */
     UIColor color;  /**< Shadow color. Alpha controls intensity.         */
+    int inset;      /**< 1 = inner box-shadow (clipped to the shape bounds). */
 } UIShadow;
 
 // Convenience macro for a sensible material-design-ish default.

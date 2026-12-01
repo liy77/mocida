@@ -20,6 +20,14 @@ UIRectangle* UIRectangle_Create() {
     rect->__widget_type = UI_WIDGET_RECTANGLE; // Set the widget type
     rect->hasShadow = 0;
     rect->shadow = UI_SHADOW_NONE;
+    rect->hasShadow2 = 0;
+    rect->shadow2 = UI_SHADOW_NONE;
+    rect->radiusTL = rect->radiusTR = rect->radiusBR = rect->radiusBL = 0.0f;
+    rect->borderTop = rect->borderRight = rect->borderBottom = rect->borderLeft = 0.0f;
+    rect->borderStyle = 0;
+    rect->hasGradient = 0;
+    rect->gradHorizontal = 0;
+    rect->gradMode = 0; /* 0=vertical, 1=horizontal, 2=diag TL→BR, 3=diag TR→BL */
 
     // Container support: leaf by default (no children allocated).
     rect->children = NULL;
@@ -104,11 +112,66 @@ UIRectangle* UIRectangle_SetGradient(UIRectangle* rect, UIColor c1, UIColor c2, 
     rect->gradColor1     = c1;
     rect->gradColor2     = c2;
     rect->gradHorizontal = horizontal ? 1 : 0;
+    rect->gradMode       = horizontal ? 1 : 0;
+    return rect;
+}
+
+UIRectangle* UIRectangle_SetGradientMode(UIRectangle* rect, UIColor c1, UIColor c2, int mode) {
+    if (!rect) return rect;
+    rect->hasGradient    = 1;
+    rect->gradColor1     = c1;
+    rect->gradColor2     = c2;
+    rect->gradMode       = mode;
+    rect->gradHorizontal = (mode == 1) ? 1 : 0;
     return rect;
 }
 
 UIRectangle* UIRectangle_SetBorderColor(UIRectangle* rect, UIColor color) {
     rect->borderColor = color;
+    return rect;
+}
+
+UIRectangle* UIRectangle_SetGradientRadial(UIRectangle* rect, UIColor center, UIColor edge) {
+    return UIRectangle_SetGradientMode(rect, center, edge, 4);
+}
+
+UIRectangle* UIRectangle_SetCornerRadii(UIRectangle* rect,
+                                        float tl, float tr, float br, float bl) {
+    if (!rect) return NULL;
+    rect->radiusTL = tl < 0.0f ? 0.0f : tl;
+    rect->radiusTR = tr < 0.0f ? 0.0f : tr;
+    rect->radiusBR = br < 0.0f ? 0.0f : br;
+    rect->radiusBL = bl < 0.0f ? 0.0f : bl;
+    return rect;
+}
+
+UIRectangle* UIRectangle_SetBorderStyle(UIRectangle* rect, int style) {
+    if (!rect) return NULL;
+    rect->borderStyle = style < 0 ? 0 : (style > 2 ? 2 : style);
+    return rect;
+}
+
+UIRectangle* UIRectangle_SetBorderWidths(UIRectangle* rect,
+                                         float top, float right, float bottom, float left) {
+    if (!rect) return NULL;
+    rect->borderTop = top < 0.0f ? 0.0f : top;
+    rect->borderRight = right < 0.0f ? 0.0f : right;
+    rect->borderBottom = bottom < 0.0f ? 0.0f : bottom;
+    rect->borderLeft = left < 0.0f ? 0.0f : left;
+    return rect;
+}
+
+UIRectangle* UIRectangle_SetShadow2(UIRectangle* rect, UIShadow shadow) {
+    if (!rect) return NULL;
+    rect->hasShadow2 = 1;
+    rect->shadow2 = shadow;
+    return rect;
+}
+
+UIRectangle* UIRectangle_ClearShadow2(UIRectangle* rect) {
+    if (!rect) return NULL;
+    rect->hasShadow2 = 0;
+    rect->shadow2 = UI_SHADOW_NONE;
     return rect;
 }
 

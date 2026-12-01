@@ -23,6 +23,12 @@ UIWidget* UICanvas_ToWidget(UICanvas* canvas);
 UICanvas* UICanvas_FromWidget(UIWidget* widget);
 void      UICanvas_Destroy(UICanvas* canvas);
 
+/**
+ * Drops the process-wide Canvas `(path,size) → TTF_Font*` cache.
+ * Call from `UIWindow_TrimCaches` / teardown; fonts reopen lazily.
+ */
+void UICanvas_ClearFontCache(void);
+
 /* Escape hatch */
 SDL_Renderer* UICanvas_GetRenderer(const UICanvas* canvas);
 

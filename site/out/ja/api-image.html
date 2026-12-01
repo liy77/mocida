@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Image · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-image.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-image.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-image.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-image.html" hreflang="en">English</a><a href="../pt/api-image.html" hreflang="pt">Português</a><a href="../ja/api-image.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html" aria-current="page">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">モジュール</div>
+    <h1>Image</h1>
+    <p>PNG/JPG/BMP/SVG raster, fill modes, tint, rounded.</p>
+    <p><code>src/headers/uikit/image.h</code>
+    · 14 シンボル</p>
+    
+<input class="search" type="search" placeholder="シンボルを絞り込み…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiimage uiimage structure representing an image widget.
+it contains properties for margins, radius, border width,
+source, loaded state, animation state,
+nine-slice mode, and texture. __widget_type widget type tag (== ui_widget_image). marginleft left outer margin. margintop top outer margin. marginright right outer margin. marginbottom bottom outer margin. radius corner radius for the rendered image. borderwidth border thickness (pixels). source heap-owned path to the source file. loadstate current load result (success / failure / in-progress). animated 1 marks an animated gif (reserved). nineslice 1 enables nine-slice scaling (reserved). nineslicemargins borrowed nine-slice margins; not owned. __sdl_texture lazily-created gpu texture; null until first render. antialiasing 1 = smooth (linear) scaling [default], 0 = nearest/pixelated. fillmode how the texture fills the widget rect. tintcolor tint applied via sdl_settexturecolormod (alpha 0 = no tint). __roundedcache  __rcw  __rch  __rcfillmode  __rcradius  __rcborder  __rcrotation  __rcop  __rcsrc source-texture identity the cache was built from cache 1 = keep http/https downloads in the process-wide
+                                    in-memory cache (default); 0 = always refetch and
+                                    never store. mirrors qt&#x27;s `image { cache: }`. __download opaque in-flight remote-download job, or null.
+                                    set while an http(s) source is being fetched on a
+                                    background thread; cleared once consumed. __memfsretryms web: last memfs retry tick after a miss (boot
+                                    lazy-stages screenshots after first paint). __loadpixels preferred long-edge decode size (device px).
+                                    set by the renderer before pumpremote so
+                                    remote bitmaps downscale like memfs loads."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIImage</span>;</div></div><p class="doc">UIImage structure representing an image widget. It contains properties for margins, radius, border width, source, loaded state, animation state, nine-slice mode, and texture.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_IMAGE).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin.</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin.</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin.</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius for the rendered image.</td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels).</td></tr><tr><td class="member-name"><code>source</code></td><td class="member-type"><code>char* source</code></td><td class="member-doc-cell">Heap-owned path to the source file.</td></tr><tr><td class="member-name"><code>loadState</code></td><td class="member-type"><code>UIImageLoadState loadState</code></td><td class="member-doc-cell">Current load result (success / failure / in-progress).</td></tr><tr><td class="member-name"><code>animated</code></td><td class="member-type"><code>int animated</code></td><td class="member-doc-cell">1 marks an animated GIF (reserved).</td></tr><tr><td class="member-name"><code>nineSlice</code></td><td class="member-type"><code>int nineSlice</code></td><td class="member-doc-cell">1 enables nine-slice scaling (reserved).</td></tr><tr><td class="member-name"><code>nineSliceMargins</code></td><td class="member-type"><code>UIMarginsObject* nineSliceMargins</code></td><td class="member-doc-cell">Borrowed nine-slice margins; not owned.</td></tr><tr><td class="member-name"><code>__SDL_texture</code></td><td class="member-type"><code>SDL_Texture* __SDL_texture</code></td><td class="member-doc-cell">Lazily-created GPU texture; NULL until first render.</td></tr><tr><td class="member-name"><code>antialiasing</code></td><td class="member-type"><code>int antialiasing</code></td><td class="member-doc-cell">1 = smooth (linear) scaling [default], 0 = nearest/pixelated.</td></tr><tr><td class="member-name"><code>fillMode</code></td><td class="member-type"><code>UIFillMode fillMode</code></td><td class="member-doc-cell">How the texture fills the widget rect.</td></tr><tr><td class="member-name"><code>tintColor</code></td><td class="member-type"><code>UIColor tintColor</code></td><td class="member-doc-cell">Tint applied via SDL_SetTextureColorMod (alpha 0 = no tint).</td></tr><tr><td class="member-name"><code>__rcSrc</code></td><td class="member-type"><code>void* __rcSrc</code></td><td class="member-doc-cell">source-texture identity the cache was built from</td></tr><tr><td class="member-name"><code>cache</code></td><td class="member-type"><code>int cache</code></td><td class="member-doc-cell">1 = keep http/https downloads in the process-wide
+                                    in-memory cache (default); 0 = always refetch and
+                                    never store. Mirrors Qt&#x27;s <code>Image { cache: }</code>.</td></tr><tr><td class="member-name"><code>__download</code></td><td class="member-type"><code>void* __download</code></td><td class="member-doc-cell">Opaque in-flight remote-download job, or NULL.
+                                    Set while an http(s) source is being fetched on a
+                                    background thread; cleared once consumed.</td></tr><tr><td class="member-name"><code>__memfsRetryMs</code></td><td class="member-type"><code>Uint32 __memfsRetryMs</code></td><td class="member-doc-cell">Web: last MEMFS retry tick after a miss (boot
+                                    lazy-stages screenshots after first paint).</td></tr><tr><td class="member-name"><code>__loadPixels</code></td><td class="member-type"><code>int __loadPixels</code></td><td class="member-doc-cell">Preferred long-edge decode size (device px).
+                                    Set by the renderer before PumpRemote so
+                                    remote bitmaps downscale like MEMFS loads.</td></tr></tbody></table></div></div><div class="api-item" data-name="uifillmode uifillmode enumeration representing different fill modes for images.
+it includes options for no fill, stretch, scale, tile, center,
+fit, fit width, fit height, and cover.
+@enum uifillmode fill_none  fill_stretch  fill_scale  fill_tile  fill_center  fill_fit  fill_fit_width  fill_fit_height  fill_cover "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIFillMode</span>;</div></div><p class="doc">UIFillMode enumeration representing different fill modes for images. It includes options for no fill, stretch, scale, tile, center, fit, fit width, fit height, and cover.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>FILL_NONE</code></td><td class="member-type"><code>FILL_NONE = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_STRETCH</code></td><td class="member-type"><code>FILL_STRETCH</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_SCALE</code></td><td class="member-type"><code>FILL_SCALE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_TILE</code></td><td class="member-type"><code>FILL_TILE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_CENTER</code></td><td class="member-type"><code>FILL_CENTER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_FIT</code></td><td class="member-type"><code>FILL_FIT</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_FIT_WIDTH</code></td><td class="member-type"><code>FILL_FIT_WIDTH</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_FIT_HEIGHT</code></td><td class="member-type"><code>FILL_FIT_HEIGHT</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>FILL_COVER</code></td><td class="member-type"><code>FILL_COVER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uiimageloadstate uiimageloadstate enumeration representing the loading state of an image.
+it includes options for success, failure, and in progress.
+@enum uiimageloadstate image_load_success  image_load_failure  image_load_in_progress "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIImageLoadState</span>;</div></div><p class="doc">UIImageLoadState enumeration representing the loading state of an image. It includes options for success, failure, and in progress.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>IMAGE_LOAD_SUCCESS</code></td><td class="member-type"><code>IMAGE_LOAD_SUCCESS</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>IMAGE_LOAD_FAILURE</code></td><td class="member-type"><code>IMAGE_LOAD_FAILURE</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>IMAGE_LOAD_IN_PROGRESS</code></td><td class="member-type"><code>IMAGE_LOAD_IN_PROGRESS</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uiimage_clearremotecache drops every entry from the process-wide remote-image cache, freeing the
+memory held by previously downloaded urls. in-flight downloads and already
+decoded textures are unaffected; subsequent loads refetch."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_ClearRemoteCache</span>(void);</div></div><p class="doc">Drops every entry from the process-wide remote-image cache, freeing the memory held by previously downloaded URLs. In-flight downloads and already decoded textures are unaffected; subsequent loads refetch.</p></div><div class="api-item" data-name="uiimage_create creates a uiimage with full behaviour and appearance configuration.
+the texture is **not** loaded here - it is created on the first render
+(lazy load via uiasset_loadtexture).
+
+@param source            file path or remote url. accepts png, jpg, bmp,
+                         gif, webp, svg (via the vendored plutosvg). a
+                         local path is resolved relative to the cwd or the
+                         executable&#x27;s directory. an `http://` / `https://`
+                         url is downloaded on a background thread and decoded
+                         once it arrives (see uiimage_pumpremote); by default
+                         the bytes are kept in an in-memory cache keyed by
+                         url so the same image is not refetched while the
+                         process lives. toggle that with uiimage_setcache.
+@param animated          reserved for future animated gif support
+                         (only the first frame is loaded for now).
+@param nineslice         reserved for nine-slice scaling (not yet
+                         implemented).
+@param nineslicemargins  nine-slice margins (borrowed pointer, null
+                         accepted). not owned - the caller manages
+                         the object&#x27;s lifetime.
+@param fillmode          fill strategy. see uifillmode.
+@param tintcolor         tint applied via sdl_settexturecolormod.
+                         use ui_color_transparent (alpha 0) to
+                         disable it - the renderer preserves the
+                         original colours in that case.
+@return pointer to the uiimage, or null on allocation failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIImage* <span class="fn">UIImage_Create</span>(const char* source, int animated, int nineSlice, UIMarginsObject* nineSliceMargins, UIFillMode fillMode, UIColor tintColor);</div></div><p class="doc">Creates a UIImage with full behaviour and appearance configuration. The texture is <strong>not</strong> loaded here - it is created on the first render (lazy load via UIAsset_LoadTexture).</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>source</code> — File path or remote URL. Accepts PNG, JPG, BMP, GIF, WEBP, SVG (via the vendored plutosvg). A local path is resolved relative to the CWD or the executable&#x27;s directory. An <code>http://</code> / <code>https://</code> URL is downloaded on a background thread and decoded once it arrives (see UIImage_PumpRemote); by default the bytes are kept in an in-memory cache keyed by URL so the same image is not refetched while the process lives. Toggle that with UIImage_SetCache.</li><li><code>animated</code> — Reserved for future animated GIF support (only the first frame is loaded for now).</li><li><code>nineSlice</code> — Reserved for nine-slice scaling (not yet implemented).</li><li><code>nineSliceMargins</code> — Nine-slice margins (borrowed pointer, NULL accepted). Not owned - the caller manages the object&#x27;s lifetime.</li><li><code>fillMode</code> — Fill strategy. See UIFillMode.</li><li><code>tintColor</code> — Tint applied via SDL_SetTextureColorMod. Use UI_COLOR_TRANSPARENT (alpha 0) to disable it - the renderer preserves the original colours in that case.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the UIImage, or NULL on allocation failure.</p></div></div><div class="api-item" data-name="uiimage_destroy releases all resources of a uiimage: the sdl texture (if loaded) and
+the source string. nineslicemargins is not freed (borrowed pointer).
+
+@param image pointer to the uiimage. null is safe."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_Destroy</span>(UIImage* image);</div></div><p class="doc">Releases all resources of a UIImage: the SDL texture (if loaded) and the source string. nineSliceMargins is NOT freed (borrowed pointer).</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>image</code> — Pointer to the UIImage. NULL is safe.</li></ul></div></div><div class="api-item" data-name="uiimage_frommemory creates a uiimage from an in-memory byte buffer (png, jpg, svg, ...).
+used to embed assets directly in the binary so they don&#x27;t have to
+ship as files alongside the .exe.
+
+the texture is created **eagerly** from `renderer` — pass the active
+sdl renderer (e.g. `app-&gt;window-&gt;sdlrenderer`). unlike uiimage_create
+which lazy-loads at first render, this constructor needs the renderer
+up front because there is no source path to retry on later frames.
+
+@param renderer active sdl renderer.
+@param data     pointer to the raw image bytes.
+@param size     number of bytes at `data`.
+@param fillmode fill strategy (see uifillmode).
+@param tintcolor tint applied via sdl_settexturecolormod
+                 (ui_color_transparent disables tinting).
+@return uiimage with the texture pre-populated, or null on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIImage* <span class="fn">UIImage_FromMemory</span>(SDL_Renderer* renderer, const void* data, size_t size, UIFillMode fillMode, UIColor tintColor);</div></div><p class="doc">Creates a UIImage from an in-memory byte buffer (PNG, JPG, SVG, ...). Used to embed assets directly in the binary so they don&#x27;t have to ship as files alongside the .exe.</p>
+<p class="doc">The texture is created <strong>eagerly</strong> from <code>renderer</code> — pass the active SDL renderer (e.g. <code>app-&gt;window-&gt;sdlRenderer</code>). Unlike UIImage_Create which lazy-loads at first render, this constructor needs the renderer up front because there is no source path to retry on later frames.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>renderer</code> — Active SDL renderer.</li><li><code>data</code> — Pointer to the raw image bytes.</li><li><code>size</code> — Number of bytes at <code>data</code>.</li><li><code>fillMode</code> — Fill strategy (see UIFillMode).</li><li><code>tintColor</code> — Tint applied via SDL_SetTextureColorMod (UI_COLOR_TRANSPARENT disables tinting).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>UIImage with the texture pre-populated, or NULL on failure.</p></div></div><div class="api-item" data-name="uiimage_gettexturesize size of the image&#x27;s texture in texels. returns 0 (and leaves w/h alone)
+ while the image has no texture yet."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIImage_GetTextureSize</span>(const UIImage* image, float* w, float* h);</div></div><p class="doc">Size of the image&#x27;s texture in texels. Returns 0 (and leaves w/h alone) while the image has no texture yet.</p></div><div class="api-item" data-name="uiimage_isremotesource reports whether `source` is a remote url the image widget fetches over
+the network (an `http://` or `https://` address).
+
+@param source source string (null accepted).
+@return 1 for a remote url, 0 otherwise."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIImage_IsRemoteSource</span>(const char* source);</div></div><p class="doc">Reports whether <code>source</code> is a remote URL the image widget fetches over the network (an <code>http://</code> or <code>https://</code> address).</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>source</code> — Source string (NULL accepted).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>1 for a remote URL, 0 otherwise.</p></div></div><div class="api-item" data-name="uiimage_loadsource shortcut that creates a uiimage with sensible defaults for simple
+display: nineslice off, fillmode = fill_none, no tint.
+
+@param source    path to the image file.
+@param animated  1 to mark the image as an animated gif (reserved).
+@return pointer to the uiimage, or null on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIImage* <span class="fn">UIImage_LoadSource</span>(const char* source, int animated);</div></div><p class="doc">Shortcut that creates a UIImage with sensible defaults for simple display: nineSlice off, fillMode = FILL_NONE, no tint.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>source</code> — Path to the image file.</li><li><code>animated</code> — 1 to mark the image as an animated GIF (reserved).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">戻り値</div><p>Pointer to the UIImage, or NULL on failure.</p></div></div><div class="api-item" data-name="uiimage_pumpremote advances the asynchronous load of a remote (http/https) image. called by
+the renderer every frame while the texture is not yet ready: it kicks off
+the background download on first call and, once the bytes have arrived,
+decodes them into a texture on the render thread.
+
+no-op for local-file images and after the texture is loaded. safe to call
+repeatedly.
+
+@param image    uiimage with a remote source.
+@param renderer active sdl renderer (used to create the texture)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_PumpRemote</span>(UIImage* image, SDL_Renderer* renderer);</div></div><p class="doc">Advances the asynchronous load of a remote (http/https) image. Called by the renderer every frame while the texture is not yet ready: it kicks off the background download on first call and, once the bytes have arrived, decodes them into a texture on the render thread.</p>
+<p class="doc">No-op for local-file images and after the texture is loaded. Safe to call repeatedly.</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>image</code> — UIImage with a remote source.</li><li><code>renderer</code> — Active SDL renderer (used to create the texture).</li></ul></div></div><div class="api-item" data-name="uiimage_setantialiasing toggle smooth (linear) vs nearest/pixelated scaling. default 1 (smooth). applies
+ to the existing texture immediately and to any future (re)load."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_SetAntialiasing</span>(UIImage* image, int on);</div></div><p class="doc">Toggle smooth (linear) vs nearest/pixelated scaling. Default 1 (smooth). Applies to the existing texture immediately and to any future (re)load.</p></div><div class="api-item" data-name="uiimage_setcache enables or disables the in-memory cache for this image&#x27;s remote download.
+
+with caching on (the default) the bytes fetched for the image&#x27;s url are
+stored in a process-wide cache keyed by that url, so reusing the same url
+- including after the widget tree is rebuilt / the source is redefined -
+does not hit the network again. the cache is never written to disk, so a
+fresh launch always refetches and picks up a changed server image. with
+caching off the image always refetches and stores nothing.
+
+has no effect on local-file images. takes effect for the next load (call
+it before the image first renders).
+
+@param image uiimage to configure (null safe).
+@param cache 1 to cache (default), 0 to always refetch."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_SetCache</span>(UIImage* image, int cache);</div></div><p class="doc">Enables or disables the in-memory cache for this image&#x27;s remote download.</p>
+<p class="doc">With caching on (the default) the bytes fetched for the image&#x27;s URL are stored in a process-wide cache keyed by that URL, so reusing the same URL - including after the widget tree is rebuilt / the source is redefined - does not hit the network again. The cache is never written to disk, so a fresh launch always refetches and picks up a changed server image. With caching off the image always refetches and stores nothing.</p>
+<p class="doc">Has no effect on local-file images. Takes effect for the next load (call it before the image first renders).</p>
+<div class="doc-meta"><div class="doc-label">パラメータ</div><ul><li><code>image</code> — UIImage to configure (NULL safe).</li><li><code>cache</code> — 1 to cache (default), 0 to always refetch.</li></ul></div></div><div class="api-item" data-name="uiimage_webdecodeframebegin call once at the start of each ui frame on web. resets the per-frame image
+decode budget so at most one (time-capped) png→texture conversion runs per
+frame — keeps scroll/orbit fluid while screenshots stream in lazily."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIImage_WebDecodeFrameBegin</span>(void);</div></div><p class="doc">Call once at the start of each UI frame on web. Resets the per-frame image decode budget so at most one (time-capped) PNG→texture conversion runs per frame — keeps scroll/orbit fluid while screenshots stream in lazily.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

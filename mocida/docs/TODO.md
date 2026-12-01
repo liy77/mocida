@@ -3,16 +3,20 @@
 Inventory of gaps, bugs and proposed improvements. Each item links to
 the relevant file(s) and gives a rough effort tag (S / M / L).
 
-> **2026-05-21 status:** P0 items are all done. P1 widgets (textfield,
-> checkbox, slider, progressbar, spinner, tooltip, dialog, menu,
-> dropdown, tabview) are implemented. Text alignment, word-wrap,
-> UIImage rounded corners + border, font-cache LRU, widget culling,
-> double-click + right/middle mouse, clipboard wrapper, and the
-> bug-tail cleanup pass (USE_BATCHED_RENDERING, dead globals,
-> Doxyfile, alignment.c double-malloc, setup.ps1 helper) all landed.
-> The remaining gaps below are the larger features (multi-window,
-> hot reload, a11y, i18n, dirty-rect tracking) and the macOS/Linux
-> cross-compilation work, which is intentionally still pending.
+> **Docs index (current):** [mainpage.md](mainpage.md) · [VISUAL.md](VISUAL.md)
+> (gradients, Gaussian/backdrop blur, flex-wrap, sticky, grid fr, …) ·
+> MUI style catalogue [`../../mui/STYLE.md`](../../mui/STYLE.md).
+>
+> **2026-11 status:** Cross-platform + MUI runtime + CSS-parity visual/layout
+> polish have landed since the May note below. Treat older P0/P1 bullets as
+> **historical** until re-verified against `src/` — several (opacity/rotation
+> ignored, missing P1 widgets, etc.) are obsolete. Prefer filing new issues
+> against current headers rather than trusting unchecked items in this file.
+>
+> **2026-05-21 status (archived):** P0 items claimed done; P1 widgets
+> implemented; AA/shadows/culling landed. Remaining themes then: multi-window,
+> a11y, i18n, dirty-rect — plus cross-compilation (since shipped for
+> macOS/Linux/Web in later releases).
 
 ---
 

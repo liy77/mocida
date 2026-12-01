@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api.html">
+<link rel="alternate" hreflang="pt" href="../pt/api.html">
+<link rel="alternate" hreflang="ja" href="../ja/api.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api.html" hreflang="en">English</a><a href="../pt/api.html" hreflang="pt">Português</a><a href="../ja/api.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html" aria-current="page">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">リファレンス</div>
+    <h1>UIKit API</h1>
+    <p><code>src/headers/uikit/*.h</code> から自動生成。<code>/** … <em>/</code> がドキュメントになり、ドキュメントのない <code>UI</em></code> プロトタイプも一覧に入ります。</p>
+    <div class="module-grid">
+      <a class="module-card" href="api-alignment.html"><strong>Alignment</strong><span>3 シンボル · alignment.h</span></a><a class="module-card" href="api-anim.html"><strong>Anim</strong><span>25 シンボル · anim.h</span></a><a class="module-card" href="api-app.html"><strong>App</strong><span>77 シンボル · app.h</span></a><a class="module-card" href="api-arena.html"><strong>Arena</strong><span>9 シンボル · arena.h</span></a><a class="module-card" href="api-asset.html"><strong>Asset</strong><span>11 シンボル · asset.h</span></a><a class="module-card" href="api-backdrop.html"><strong>Backdrop</strong><span>7 シンボル · backdrop.h</span></a><a class="module-card" href="api-bind.html"><strong>Bind</strong><span>8 シンボル · bind.h</span></a><a class="module-card" href="api-bundle.html"><strong>Bundle</strong><span>7 シンボル · bundle.h</span></a><a class="module-card" href="api-button.html"><strong>Button</strong><span>25 シンボル · button.h</span></a><a class="module-card" href="api-canvas.html"><strong>Canvas</strong><span>47 シンボル · canvas.h</span></a><a class="module-card" href="api-children.html"><strong>Children</strong><span>10 シンボル · children.h</span></a><a class="module-card" href="api-chrome.html"><strong>Chrome</strong><span>53 シンボル · chrome.h</span></a><a class="module-card" href="api-clipboard.html"><strong>Clipboard</strong><span>4 シンボル · clipboard.h</span></a><a class="module-card" href="api-color.html"><strong>Color</strong><span>3 シンボル · color.h</span></a><a class="module-card" href="api-container.html"><strong>Container</strong><span>28 シンボル · container.h</span></a><a class="module-card" href="api-controls.html"><strong>Controls</strong><span>71 シンボル · controls.h</span></a><a class="module-card" href="api-crash.html"><strong>Crash</strong><span>8 シンボル · crash.h</span></a><a class="module-card" href="api-cursor.html"><strong>Cursor</strong><span>5 シンボル · cursor.h</span></a><a class="module-card" href="api-debug.html"><strong>Debug</strong><span>21 シンボル · debug.h</span></a><a class="module-card" href="api-device_simulator.html"><strong>Device Simulator</strong><span>18 シンボル · device_simulator.h</span></a><a class="module-card" href="api-dialog.html"><strong>Dialog</strong><span>12 シンボル · dialog.h</span></a><a class="module-card" href="api-event.html"><strong>Event</strong><span>5 シンボル · event.h</span></a><a class="module-card" href="api-extra.html"><strong>Extra</strong><span>1 シンボル · extra.h</span></a><a class="module-card" href="api-file_dialog.html"><strong>File Dialog</strong><span>3 シンボル · file_dialog.h</span></a><a class="module-card" href="api-file_drop.html"><strong>File Drop</strong><span>10 シンボル · file_drop.h</span></a><a class="module-card" href="api-font.html"><strong>Font</strong><span>7 シンボル · font.h</span></a><a class="module-card" href="api-gesture.html"><strong>Gesture</strong><span>28 シンボル · gesture.h</span></a><a class="module-card" href="api-glass.html"><strong>Glass</strong><span>32 シンボル · glass.h</span></a><a class="module-card" href="api-gpu.html"><strong>Gpu</strong><span>9 シンボル · gpu.h</span></a><a class="module-card" href="api-gpu_mesh.html"><strong>Gpu Mesh</strong><span>14 シンボル · gpu_mesh.h</span></a><a class="module-card" href="api-icon.html"><strong>Icon</strong><span>6 シンボル · icon.h</span></a><a class="module-card" href="api-image.html"><strong>Image</strong><span>14 シンボル · image.h</span></a><a class="module-card" href="api-input.html"><strong>Input</strong><span>16 シンボル · input.h</span></a><a class="module-card" href="api-mouse_area.html"><strong>Mouse Area</strong><span>31 シンボル · mouse_area.h</span></a><a class="module-card" href="api-net.html"><strong>Net</strong><span>7 シンボル · net.h</span></a><a class="module-card" href="api-overlay.html"><strong>Overlay</strong><span>8 シンボル · overlay.h</span></a><a class="module-card" href="api-popup.html"><strong>Popup</strong><span>26 シンボル · popup.h</span></a><a class="module-card" href="api-profile.html"><strong>Profile</strong><span>14 シンボル · profile.h</span></a><a class="module-card" href="api-reactive.html"><strong>Reactive</strong><span>18 シンボル · reactive.h</span></a><a class="module-card" href="api-rect.html"><strong>Rect</strong><span>21 シンボル · rect.h</span></a><a class="module-card" href="api-scene3d.html"><strong>Scene3D</strong><span>51 シンボル · scene3d.h</span></a><a class="module-card" href="api-screen.html"><strong>Screen</strong><span>6 シンボル · screen.h</span></a><a class="module-card" href="api-shader.html"><strong>Shader</strong><span>11 シンボル · shader.h</span></a><a class="module-card" href="api-shadow.html"><strong>Shadow</strong><span>1 シンボル · shadow.h</span></a><a class="module-card" href="api-sound.html"><strong>Sound</strong><span>7 シンボル · sound.h</span></a><a class="module-card" href="api-stack.html"><strong>Stack</strong><span>19 シンボル · stack.h</span></a><a class="module-card" href="api-tab.html"><strong>Tab</strong><span>8 シンボル · tab.h</span></a><a class="module-card" href="api-text.html"><strong>Text</strong><span>39 シンボル · text.h</span></a><a class="module-card" href="api-textarea.html"><strong>Textarea</strong><span>69 シンボル · textarea.h</span></a><a class="module-card" href="api-textfield.html"><strong>Textfield</strong><span>38 シンボル · textfield.h</span></a><a class="module-card" href="api-theme.html"><strong>Theme</strong><span>5 シンボル · theme.h</span></a><a class="module-card" href="api-upscale.html"><strong>Upscale</strong><span>12 シンボル · upscale.h</span></a><a class="module-card" href="api-video.html"><strong>Video</strong><span>21 シンボル · video.h</span></a><a class="module-card" href="api-walker.html"><strong>Walker</strong><span>3 シンボル · walker.h</span></a><a class="module-card" href="api-web.html"><strong>Web</strong><span>15 シンボル · web.h</span></a><a class="module-card" href="api-webview.html"><strong>Webview</strong><span>37 シンボル · webview.h</span></a><a class="module-card" href="api-webview_dcomp.html"><strong>Webview Dcomp</strong><span>12 シンボル · webview_dcomp.h</span></a><a class="module-card" href="api-widget.html"><strong>Widget</strong><span>65 シンボル · widget.h</span></a><a class="module-card" href="api-window.html"><strong>Window</strong><span>32 シンボル · window.h</span></a>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

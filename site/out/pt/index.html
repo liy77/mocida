@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/index.html">
+<link rel="alternate" hreflang="pt" href="../pt/index.html">
+<link rel="alternate" hreflang="ja" href="../ja/index.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html" aria-current="page">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/index.html" hreflang="en">English</a><a href="../pt/index.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/index.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main>
+  <section class="wrap hero">
+    <div class="reveal">
+      <div class="eyebrow">UI toolkit · C · MUI</div>
+      <h1>Documentação<br><span class="grad">Mocida</span></h1>
+      <p class="hero-lead">UIKit nativo com Stack, Grid, blur gaussiano, sticky e o dialeto MUI — gerado direto dos headers e dos guias do repositório.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="guide.html">Começar</a>
+        <a class="btn btn-ghost" href="api.html">Explorar API · 1075 símbolos</a>
+      </div>
+    </div>
+    <div class="hero-mark reveal" aria-hidden="true">
+      <img src="../assets/logo.jpg" alt="">
+    </div>
+  </section>
+
+  <section class="wrap section">
+    <div class="section-head">
+      <div>
+        <div class="eyebrow">mapa</div>
+        <h2>O que tem aqui</h2>
+      </div>
+    </div>
+    <div class="cards">
+      <a class="card reveal" href="style.html">
+        <h3>STYLE</h3>
+        <p>Propriedades MUI, unidades (% / vw / vh / rem), animações e srcset.</p>
+        <span class="chip">guia</span>
+      </a>
+      <a class="card reveal" href="visual.html">
+        <h3>VISUAL</h3>
+        <p>Blur, glass, reflection, fade, sheen — o motor visual por baixo.</p>
+        <span class="chip">guia</span>
+      </a>
+      <a class="card reveal" href="api.html">
+        <h3>API C</h3>
+        <p>59 módulos UIKit indexados a partir de <code>src/headers/uikit</code>.</p>
+        <span class="chip">referência</span>
+      </a>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

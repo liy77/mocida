@@ -29,6 +29,33 @@ unsafe extern "C" {
         pitch_max: f32,
         step_interval: f32,
     );
+    fn UIScene3D_FpsSetInput(
+        scene: *mut sys::UIScene3D,
+        forward: f32,
+        strafe: f32,
+        sprint: i32,
+        crouch: i32,
+        jump: i32,
+        uncapture: i32,
+        capture: i32,
+    );
+    fn UIScene3D_FpsSetSurface(scene: *mut sys::UIScene3D, surface: i32);
+    fn UIScene3D_CapsuleBlocked(
+        scene: *const sys::UIScene3D,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        eye: f32,
+    ) -> i32;
+    fn UIScene3D_ResolveCapsuleXZ(
+        scene: *mut sys::UIScene3D,
+        x: *mut f32,
+        y: f32,
+        z: *mut f32,
+        radius: f32,
+        eye: f32,
+    );
 }
 
 /// Render mode shared with the Mocidad graphics API.
@@ -434,6 +461,30 @@ impl Scene3D {
         self
     }
 
+    /// Feed remapped move / capture intents for the next FPS update.
+    /// Keybinds stay in the engine — call every frame while FPS is active.
+    pub fn set_fps_input(
+        &mut self,
+        forward: f32,
+        strafe: f32,
+        sprint: bool,
+        crouch: bool,
+        jump: bool,
+        uncapture: bool,
+        capture: bool,
+    ) -> &mut Self {
+        fps_set_input(
+            self.ptr, forward, strafe, sprint, crouch, jump, uncapture, capture,
+        );
+        self
+    }
+
+    /// Host-authored footstep surface (0=wood, 1=carpet).
+    pub fn set_fps_surface(&mut self, surface: i32) -> &mut Self {
+        fps_set_surface(self.ptr, surface);
+        self
+    }
+
     /// Consume into a sized [`Widget`].
     pub fn into_widget(mut self) -> Result<Widget> {
         self.moved = true;
@@ -449,6 +500,76 @@ impl Scene3D {
     /// Raw pointer.
     pub fn as_ptr(&self) -> *mut sys::UIScene3D {
         self.ptr
+    }
+}
+
+/// Feed remapped FPS intents on a raw scene pointer (mui-runtime poll path).
+pub fn fps_set_input(
+    scene: *mut sys::UIScene3D,
+    forward: f32,
+    strafe: f32,
+    sprint: bool,
+    crouch: bool,
+    jump: bool,
+    uncapture: bool,
+    capture: bool,
+) {
+    if scene.is_null() {
+        return;
+    }
+    unsafe {
+        UIScene3D_FpsSetInput(
+            scene,
+            forward,
+            strafe,
+            i32::from(sprint),
+            i32::from(crouch),
+            i32::from(jump),
+            i32::from(uncapture),
+            i32::from(capture),
+        );
+    }
+}
+
+/// Host-authored footstep surface on a raw scene pointer.
+pub fn fps_set_surface(scene: *mut sys::UIScene3D, surface: i32) {
+    if scene.is_null() {
+        return;
+    }
+    unsafe {
+        UIScene3D_FpsSetSurface(scene, if surface != 0 { 1 } else { 0 });
+    }
+}
+
+/// Capsule vs solid AABB query for engine first-person movement.
+pub fn capsule_blocked(
+    scene: *mut sys::UIScene3D,
+    x: f32,
+    y: f32,
+    z: f32,
+    radius: f32,
+    eye: f32,
+) -> bool {
+    if scene.is_null() {
+        return false;
+    }
+    unsafe { UIScene3D_CapsuleBlocked(scene, x, y, z, radius, eye) != 0 }
+}
+
+/// Push capsule out of overlapping solids on XZ.
+pub fn resolve_capsule_xz(
+    scene: *mut sys::UIScene3D,
+    x: &mut f32,
+    y: f32,
+    z: &mut f32,
+    radius: f32,
+    eye: f32,
+) {
+    if scene.is_null() {
+        return;
+    }
+    unsafe {
+        UIScene3D_ResolveCapsuleXZ(scene, x, y, z, radius, eye);
     }
 }
 

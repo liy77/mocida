@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Text · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-text.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-text.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-text.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-text.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-text.html" hreflang="pt">Português</a><a href="../ja/api-text.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html" aria-current="page">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Text</h1>
+    <p>TTF text, glyph gradients, text-shadow, wrap modes.</p>
+    <p><code>src/headers/uikit/text.h</code>
+    · 39 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uitext uitext structure representing a text widget.
+it contains properties for font size, font family, font style,
+color, background color, and the text itself. __widget_type widget type tag (== ui_widget_text). marginleft left outer margin (pixels). margintop top outer margin (pixels). marginright right outer margin (pixels). marginbottom bottom outer margin (pixels). paddingleft inner left padding around the glyph block. paddingtop inner top padding. paddingright inner right padding. paddingbottom inner bottom padding. fontsize font size in points. letterspacing extra pixels between glyphs. 0 = the font&#x27;s own advance. lineheight line box as a multiple of fontsize. 0 = 1.25. fontfamily heap-owned font path (.ttf / .otf). fontstyle bitmask of fontstyle flags (bold | italic | ...). color glyph color (flat fill; ignored when hasgradient). hasgradient 1 = use the gradient fill below. gradcolor1 gradient start (top, or left when horizontal). gradcolor2 gradient end (bottom, or right when horizontal). gradhorizontal 0 = vertical (top→bottom); 1 = horizontal (left→right). background owned background rect drawn behind the text. text heap-owned utf-8 text. textlength byte length of `text`, excluding the terminator. wrapwidth when &gt; 0, the text is wrapped to this pixel width via
+ttf_rendertext_blended_wrapped. 0 = single line (default).
+ignored when wrapmode is ui_wrap_char. wrapmode selects how text is broken into multiple visual lines.
+- ui_wrap_none  : no automatic wrap. defers to wrapwidth (&gt;0 -&gt; word wrap)
+                  for backwards compatibility.
+- ui_wrap_word  : word-boundary wrap. uses wrapwidth (or the widget
+                  width when wraptobounds is set).
+- ui_wrap_char  : break at any character once the width is exceeded.
+                  uses the widget width when wraptobounds is set,
+                  otherwise falls back to wrapwidth. wraptobounds when non-zero, wrap follows the widget&#x27;s explicit width instead
+of the fixed pixel value in wrapwidth. halign horizontal alignment of the text glyph block within the widget
+bounds. defaults to ui_text_halign_left. valign vertical alignment of the text glyph block within the widget
+bounds. defaults to ui_text_valign_top. selectable when non-zero, the text becomes interactive: the user can click
+and drag to select a range, double-click to select a word, ctrl+a
+to select all and ctrl+c to copy. layout switches to a per-line
+cache so wrap, selection highlights and click-to-position all
+work together. selectioncolor highlight color drawn behind selected glyphs. selanchor byte offset of the selection anchor; -1 = no selection. selcaret byte offset of the moving end of the selection. mouseselecting internal: 1 while the left button is held during a drag. focused 1 when this widget owns keyboard focus (ctrl+c / ctrl+a). lastclickms internal: sdl_getticks() of the previous click. lastclickpos internal: caret position at the previous click. clickcount internal: 1 = single, 2 = word, 3 = line (multi-click). cursor mouse cursor advertised while hovering when selectable. __sdl_texttexture internal: non-selectable single-texture cache. __linetextures internal: per visual-line glyph texture. __linestarts internal: byte offset where each line starts. __linelengths internal: byte length of each line (excludes \\n). __linecharoffsets internal: per-char x offsets for each line. __linecharoffsetslen internal: length of each line&#x27;s char-offset array. __lineissoft internal: 1 = soft (wrapped) line break, 0 = hard \\n. __lineslen internal: number of visual lines. __linescap internal: allocated capacity of the line arrays. __cachedtextlen internal: textlength the cache was built for. __cachedwrapmode internal: wrapmode the cache was built for. __cachedwrapw internal: wrapw the cache was built for. __ellipsisw internal: width the ellipsis texture was cut for. hasshadow css-like text-shadow (soft offset duplicate behind glyphs). shadow "><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct <span class="fn">UIText</span> { … } UIText;</div></div><p class="doc">UIText structure representing a text widget. It contains properties for font size, font family, font style, color, background color, and the text itself.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_TEXT).</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Left outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell">Top outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell">Right outer margin (pixels).</td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell">Bottom outer margin (pixels).</td></tr><tr><td class="member-name"><code>paddingLeft</code></td><td class="member-type"><code>float paddingLeft</code></td><td class="member-doc-cell">Inner left padding around the glyph block.</td></tr><tr><td class="member-name"><code>paddingTop</code></td><td class="member-type"><code>float paddingTop</code></td><td class="member-doc-cell">Inner top padding.</td></tr><tr><td class="member-name"><code>paddingRight</code></td><td class="member-type"><code>float paddingRight</code></td><td class="member-doc-cell">Inner right padding.</td></tr><tr><td class="member-name"><code>paddingBottom</code></td><td class="member-type"><code>float paddingBottom</code></td><td class="member-doc-cell">Inner bottom padding.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Font size in points.</td></tr><tr><td class="member-name"><code>letterSpacing</code></td><td class="member-type"><code>float letterSpacing</code></td><td class="member-doc-cell">Extra pixels between glyphs. 0 = the font&#x27;s own advance.</td></tr><tr><td class="member-name"><code>lineHeight</code></td><td class="member-type"><code>float lineHeight</code></td><td class="member-doc-cell">Line box as a multiple of fontSize. 0 = 1.25.</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path (.ttf / .otf).</td></tr><tr><td class="member-name"><code>fontStyle</code></td><td class="member-type"><code>int fontStyle</code></td><td class="member-doc-cell">Bitmask of FontStyle flags (Bold | Italic | ...).</td></tr><tr><td class="member-name"><code>color</code></td><td class="member-type"><code>UIColor color</code></td><td class="member-doc-cell">Glyph color (flat fill; ignored when hasGradient).</td></tr><tr><td class="member-name"><code>hasGradient</code></td><td class="member-type"><code>int hasGradient</code></td><td class="member-doc-cell">1 = use the gradient fill below.</td></tr><tr><td class="member-name"><code>gradColor1</code></td><td class="member-type"><code>UIColor gradColor1</code></td><td class="member-doc-cell">Gradient start (top, or left when horizontal).</td></tr><tr><td class="member-name"><code>gradColor2</code></td><td class="member-type"><code>UIColor gradColor2</code></td><td class="member-doc-cell">Gradient end (bottom, or right when horizontal).</td></tr><tr><td class="member-name"><code>gradHorizontal</code></td><td class="member-type"><code>int gradHorizontal</code></td><td class="member-doc-cell">0 = vertical (top→bottom); 1 = horizontal (left→right).</td></tr><tr><td class="member-name"><code>background</code></td><td class="member-type"><code>UIRectangle* background</code></td><td class="member-doc-cell">Owned background rect drawn behind the text.</td></tr><tr><td class="member-name"><code>text</code></td><td class="member-type"><code>char* text</code></td><td class="member-doc-cell">Heap-owned UTF-8 text.</td></tr><tr><td class="member-name"><code>textLength</code></td><td class="member-type"><code>int textLength</code></td><td class="member-doc-cell">Byte length of <code>text</code>, excluding the terminator.</td></tr><tr><td class="member-name"><code>wrapWidth</code></td><td class="member-type"><code>int wrapWidth</code></td><td class="member-doc-cell">When &gt; 0, the text is wrapped to this pixel width via
+TTF_RenderText_Blended_Wrapped. 0 = single line (default).
+Ignored when wrapMode is UI_WRAP_CHAR.</td></tr><tr><td class="member-name"><code>wrapMode</code></td><td class="member-type"><code>UIWrapMode wrapMode</code></td><td class="member-doc-cell">Selects how text is broken into multiple visual lines.
+- UI_WRAP_NONE  : no automatic wrap. Defers to wrapWidth (&gt;0 -&gt; word wrap)
+                  for backwards compatibility.
+- UI_WRAP_WORD  : word-boundary wrap. Uses wrapWidth (or the widget
+                  width when wrapToBounds is set).
+- UI_WRAP_CHAR  : break at any character once the width is exceeded.
+                  Uses the widget width when wrapToBounds is set,
+                  otherwise falls back to wrapWidth.</td></tr><tr><td class="member-name"><code>wrapToBounds</code></td><td class="member-type"><code>int wrapToBounds</code></td><td class="member-doc-cell">When non-zero, wrap follows the widget&#x27;s explicit width instead
+of the fixed pixel value in wrapWidth.</td></tr><tr><td class="member-name"><code>hAlign</code></td><td class="member-type"><code>UITextHAlign hAlign</code></td><td class="member-doc-cell">Horizontal alignment of the text glyph block within the widget
+bounds. Defaults to UI_TEXT_HALIGN_LEFT.</td></tr><tr><td class="member-name"><code>vAlign</code></td><td class="member-type"><code>UITextVAlign vAlign</code></td><td class="member-doc-cell">Vertical alignment of the text glyph block within the widget
+bounds. Defaults to UI_TEXT_VALIGN_TOP.</td></tr><tr><td class="member-name"><code>selectable</code></td><td class="member-type"><code>int selectable</code></td><td class="member-doc-cell">When non-zero, the text becomes interactive: the user can click
+and drag to select a range, double-click to select a word, Ctrl+A
+to select all and Ctrl+C to copy. Layout switches to a per-line
+cache so wrap, selection highlights and click-to-position all
+work together.</td></tr><tr><td class="member-name"><code>selectionColor</code></td><td class="member-type"><code>UIColor selectionColor</code></td><td class="member-doc-cell">Highlight color drawn behind selected glyphs.</td></tr><tr><td class="member-name"><code>selAnchor</code></td><td class="member-type"><code>int selAnchor</code></td><td class="member-doc-cell">Byte offset of the selection anchor; -1 = no selection.</td></tr><tr><td class="member-name"><code>selCaret</code></td><td class="member-type"><code>int selCaret</code></td><td class="member-doc-cell">Byte offset of the moving end of the selection.</td></tr><tr><td class="member-name"><code>mouseSelecting</code></td><td class="member-type"><code>int mouseSelecting</code></td><td class="member-doc-cell">Internal: 1 while the left button is held during a drag.</td></tr><tr><td class="member-name"><code>focused</code></td><td class="member-type"><code>int focused</code></td><td class="member-doc-cell">1 when this widget owns keyboard focus (Ctrl+C / Ctrl+A).</td></tr><tr><td class="member-name"><code>lastClickMs</code></td><td class="member-type"><code>Uint64 lastClickMs</code></td><td class="member-doc-cell">Internal: SDL_GetTicks() of the previous click.</td></tr><tr><td class="member-name"><code>lastClickPos</code></td><td class="member-type"><code>int lastClickPos</code></td><td class="member-doc-cell">Internal: caret position at the previous click.</td></tr><tr><td class="member-name"><code>clickCount</code></td><td class="member-type"><code>int clickCount</code></td><td class="member-doc-cell">Internal: 1 = single, 2 = word, 3 = line (multi-click).</td></tr><tr><td class="member-name"><code>cursor</code></td><td class="member-type"><code>UICursor cursor</code></td><td class="member-doc-cell">Mouse cursor advertised while hovering when selectable.</td></tr><tr><td class="member-name"><code>__SDL_textTexture</code></td><td class="member-type"><code>SDL_Texture* __SDL_textTexture</code></td><td class="member-doc-cell">Internal: non-selectable single-texture cache.</td></tr><tr><td class="member-name"><code>__lineTextures</code></td><td class="member-type"><code>SDL_Texture** __lineTextures</code></td><td class="member-doc-cell">Internal: per visual-line glyph texture.</td></tr><tr><td class="member-name"><code>__lineStarts</code></td><td class="member-type"><code>int* __lineStarts</code></td><td class="member-doc-cell">Internal: byte offset where each line starts.</td></tr><tr><td class="member-name"><code>__lineLengths</code></td><td class="member-type"><code>int* __lineLengths</code></td><td class="member-doc-cell">Internal: byte length of each line (excludes \\n).</td></tr><tr><td class="member-name"><code>__lineCharOffsets</code></td><td class="member-type"><code>int** __lineCharOffsets</code></td><td class="member-doc-cell">Internal: per-char X offsets for each line.</td></tr><tr><td class="member-name"><code>__lineCharOffsetsLen</code></td><td class="member-type"><code>int* __lineCharOffsetsLen</code></td><td class="member-doc-cell">Internal: length of each line&#x27;s char-offset array.</td></tr><tr><td class="member-name"><code>__lineIsSoft</code></td><td class="member-type"><code>int* __lineIsSoft</code></td><td class="member-doc-cell">Internal: 1 = soft (wrapped) line break, 0 = hard \\n.</td></tr><tr><td class="member-name"><code>__linesLen</code></td><td class="member-type"><code>int __linesLen</code></td><td class="member-doc-cell">Internal: number of visual lines.</td></tr><tr><td class="member-name"><code>__linesCap</code></td><td class="member-type"><code>int __linesCap</code></td><td class="member-doc-cell">Internal: allocated capacity of the line arrays.</td></tr><tr><td class="member-name"><code>__cachedTextLen</code></td><td class="member-type"><code>int __cachedTextLen</code></td><td class="member-doc-cell">Internal: textLength the cache was built for.</td></tr><tr><td class="member-name"><code>__cachedWrapMode</code></td><td class="member-type"><code>int __cachedWrapMode</code></td><td class="member-doc-cell">Internal: wrapMode the cache was built for.</td></tr><tr><td class="member-name"><code>__cachedWrapW</code></td><td class="member-type"><code>int __cachedWrapW</code></td><td class="member-doc-cell">Internal: wrapW the cache was built for.</td></tr><tr><td class="member-name"><code>__ellipsisW</code></td><td class="member-type"><code>int __ellipsisW</code></td><td class="member-doc-cell">Internal: width the ellipsis texture was cut for.</td></tr><tr><td class="member-name"><code>hasShadow</code></td><td class="member-type"><code>int hasShadow</code></td><td class="member-doc-cell">CSS-like text-shadow (soft offset duplicate behind glyphs).</td></tr><tr><td class="member-name"><code>shadow</code></td><td class="member-type"><code>UIShadow shadow</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="fontstyle font styles for text rendering. bitmask — combine flags with `|`.
+
+    uitext_setfontstyle(label, bold | italic);
+
+the bit values intentionally mirror sdl_ttf&#x27;s ttf_style_* constants
+so the renderer can pass them through directly:
+
+    bold          == ttf_style_bold
+    italic        == ttf_style_italic
+    underscore    == ttf_style_underline   (alias: underline)
+    strikethrough == ttf_style_strikethrough
+
+applies to: uitext, uibutton (via the label), uitextfield, uitextarea. normal  bold  italic  underscore  underline alias for underscore — more conventional name. strikethrough "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum <span class="fn">FontStyle</span> { … } FontStyle;</div></div><p class="doc">Font styles for text rendering. Bitmask — combine flags with <code>|</code>.</p>
+<p class="doc">UIText_SetFontStyle(label, Bold | Italic);</p>
+<p class="doc">The bit values intentionally mirror SDL_ttf&#x27;s TTF_STYLE_* constants so the renderer can pass them through directly:</p>
+<p class="doc">Bold          == TTF_STYLE_BOLD Italic        == TTF_STYLE_ITALIC Underscore    == TTF_STYLE_UNDERLINE   (alias: Underline) Strikethrough == TTF_STYLE_STRIKETHROUGH</p>
+<p class="doc">Applies to: UIText, UIButton (via the label), UITextField, UITextArea.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>Normal</code></td><td class="member-type"><code>Normal = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>Bold</code></td><td class="member-type"><code>Bold = 1 &lt;&lt; 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>Italic</code></td><td class="member-type"><code>Italic = 1 &lt;&lt; 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>Underscore</code></td><td class="member-type"><code>Underscore = 1 &lt;&lt; 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>Underline</code></td><td class="member-type"><code>Underline = 1 &lt;&lt; 2</code></td><td class="member-doc-cell">Alias for Underscore — more conventional name.</td></tr><tr><td class="member-name"><code>Strikethrough</code></td><td class="member-type"><code>Strikethrough = 1 &lt;&lt; 3</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uitexthalign horizontal alignment of the rendered text glyph block inside the
+widget&#x27;s defined bounds. only has an observable effect when the
+widget&#x27;s explicit width is larger than the natural text width. ui_text_halign_left  ui_text_halign_center  ui_text_halign_right "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum <span class="fn">UITextHAlign</span> { … } UITextHAlign;</div></div><p class="doc">Horizontal alignment of the rendered text glyph block inside the widget&#x27;s defined bounds. Only has an observable effect when the widget&#x27;s explicit width is larger than the natural text width.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_TEXT_HALIGN_LEFT</code></td><td class="member-type"><code>UI_TEXT_HALIGN_LEFT = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_TEXT_HALIGN_CENTER</code></td><td class="member-type"><code>UI_TEXT_HALIGN_CENTER = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_TEXT_HALIGN_RIGHT</code></td><td class="member-type"><code>UI_TEXT_HALIGN_RIGHT = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uitextvalign vertical alignment of the glyph block inside the widget&#x27;s bounds.
+only has an observable effect when the widget&#x27;s explicit height is
+larger than the natural text height (single line) or wrapped block. ui_text_valign_top  ui_text_valign_center  ui_text_valign_bottom "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum <span class="fn">UITextVAlign</span> { … } UITextVAlign;</div></div><p class="doc">Vertical alignment of the glyph block inside the widget&#x27;s bounds. Only has an observable effect when the widget&#x27;s explicit height is larger than the natural text height (single line) or wrapped block.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_TEXT_VALIGN_TOP</code></td><td class="member-type"><code>UI_TEXT_VALIGN_TOP = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_TEXT_VALIGN_CENTER</code></td><td class="member-type"><code>UI_TEXT_VALIGN_CENTER = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_TEXT_VALIGN_BOTTOM</code></td><td class="member-type"><code>UI_TEXT_VALIGN_BOTTOM = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uiwrapmode text wrap mode shared by uitext / uitextarea.
+ - ui_wrap_none : no automatic wrap. only explicit &quot;\n&quot; breaks lines.
+ - ui_wrap_word : wrap at word boundaries (spaces). words longer than
+                  the available width fall back to character wrap so
+                  nothing overflows the bounds.
+ - ui_wrap_char : wrap at any character once the available width is
+                  exceeded (no word awareness). ui_wrap_none  ui_wrap_word  ui_wrap_char  ui_wrap_fit shrink-to-fit. the text is laid out on a single line (no wrap)
+and scaled down uniformly when its natural width exceeds the
+available width. if it already fits, it is rendered at the
+natural size. supported by uitext. ui_wrap_ellipsis one line, cut with &quot;…&quot; where it stops fitting the available width
+(file names in a list, tab titles). follows width changes live.
+supported by uitext."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum <span class="fn">UIWrapMode</span> { … } UIWrapMode;</div></div><p class="doc">Text wrap mode shared by UIText / UITextArea. - UI_WRAP_NONE : no automatic wrap. Only explicit &quot;\n&quot; breaks lines. - UI_WRAP_WORD : wrap at word boundaries (spaces). Words longer than the available width fall back to character wrap so nothing overflows the bounds. - UI_WRAP_CHAR : wrap at any character once the available width is exceeded (no word awareness).</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_WRAP_NONE</code></td><td class="member-type"><code>UI_WRAP_NONE = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WRAP_WORD</code></td><td class="member-type"><code>UI_WRAP_WORD = 1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WRAP_CHAR</code></td><td class="member-type"><code>UI_WRAP_CHAR = 2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_WRAP_FIT</code></td><td class="member-type"><code>UI_WRAP_FIT = 3</code></td><td class="member-doc-cell">Shrink-to-fit. The text is laid out on a single line (no wrap)
+and scaled down uniformly when its natural width exceeds the
+available width. If it already fits, it is rendered at the
+natural size. Supported by UIText.</td></tr><tr><td class="member-name"><code>UI_WRAP_ELLIPSIS</code></td><td class="member-type"><code>UI_WRAP_ELLIPSIS = 4</code></td><td class="member-doc-cell">One line, cut with &quot;…&quot; where it stops fitting the available width
+(file names in a list, tab titles). Follows width changes live.
+Supported by UIText.</td></tr></tbody></table></div></div><div class="api-item" data-name="uitext_cleargradient clears the gradient fill, reverting to the flat `color`.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_ClearGradient</span>(UIText* text);</div></div><p class="doc">Clears the gradient fill, reverting to the flat <code>color</code>.</p>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_clearselection clears the current selection (no-op when not selectable)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_ClearSelection</span>(UIText* text);</div></div><p class="doc">Clears the current selection (no-op when not selectable).</p></div><div class="api-item" data-name="uitext_clearshadow "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_ClearShadow</span>(UIText* text);</div></div></div><div class="api-item" data-name="uitext_create creates a uitext object with the specified text and font size.
+@param text text to be displayed.
+@param fontsize font size of the text.
+@return a pointer to the uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_Create</span>(char* text, float fontSize);</div></div><p class="doc">Creates a UIText object with the specified text and font size.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Text to be displayed.</li><li><code>fontSize</code> — Font size of the text.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>A pointer to the UIText object.</p></div></div><div class="api-item" data-name="uitext_destroy destroys the uitext object and frees its memory.
+@param text pointer to the uitext object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_Destroy</span>(UIText* text);</div></div><p class="doc">Destroys the UIText object and frees its memory.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>None.</p></div></div><div class="api-item" data-name="uitext_destroytexture destroys the uitext object and frees its resources.
+@param text pointer to the uitext object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_DestroyTexture</span>(UIText* text);</div></div><p class="doc">Destroys the UIText object and frees its resources.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>None.</p></div></div><div class="api-item" data-name="uitext_dispatchkeydown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_DispatchKeyDown</span> (UIChildren* children, SDL_Window* win, SDL_Scancode key, Uint16 mod);</div></div></div><div class="api-item" data-name="uitext_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_DispatchMouseDown</span> (UIChildren* children, SDL_Window* win, float x, float y, int button);</div></div></div><div class="api-item" data-name="uitext_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uitext_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIText_DispatchMouseUp</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uitext_isfocused whether this text currently has keyboard focus (ctrl+c / ctrl+a)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIText_IsFocused</span>(const UIText* text);</div></div><p class="doc">Whether this text currently has keyboard focus (Ctrl+C / Ctrl+A).</p></div><div class="api-item" data-name="uitext_measurestring measures one line of utf-8 text in logical points with the same font
+cache the renderer uses, so layout code can size a uitext to its real
+glyph run instead of guessing.
+@param fontfamily font file path (or mocida:// path); null = the default font.
+@param fontstyle  uifontstyle bits (bold, italic, ...).
+@return 1 on success. 0 off the main thread (sdl_ttf is single-threaded)
+        or when the font can&#x27;t be opened; the outputs are left untouched."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIText_MeasureString</span>(const char* fontFamily, float fontSize, int fontStyle, const char* text, float* outW, float* outH);</div></div><p class="doc">Measures one line of UTF-8 text in logical points with the same font cache the renderer uses, so layout code can size a UIText to its real glyph run instead of guessing.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>fontFamily</code> — Font file path (or mocida:// path); NULL = the default font.</li><li><code>fontStyle</code> — UIFontStyle bits (bold, italic, ...).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>1 on success. 0 off the main thread (SDL_ttf is single-threaded) or when the font can&#x27;t be opened; the outputs are left untouched.</p></div></div><div class="api-item" data-name="uitext_setalignment convenience: sets both horizontal and vertical alignment at once."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetAlignment</span>(UIText* text, UITextHAlign h, UITextVAlign v);</div></div><p class="doc">Convenience: sets both horizontal and vertical alignment at once.</p></div><div class="api-item" data-name="uitext_setbackground sets the background of the uitext object.
+@param text pointer to the uitext object.
+@param background background to be set.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetBackground</span>(UIText* text, UIRectangle* backgroundRect);</div></div><p class="doc">Sets the background of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>background</code> — Background to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setcolor sets the color of the uitext object.
+@param text pointer to the uitext object.
+@param color color to be set.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetColor</span>(UIText* text, UIColor color);</div></div><p class="doc">Sets the color of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>color</code> — Color to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setcursor mouse cursor advertised while hovering when selectable."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetCursor</span>(UIText* text, UICursor cursor);</div></div><p class="doc">Mouse cursor advertised while hovering when selectable.</p></div><div class="api-item" data-name="uitext_setfocus programmatic focus control for selectable text. pass 1 to focus,
+0 to blur. focusing unfocuses every other selectable uitext in the
+active window&#x27;s children. no-op when the widget isn&#x27;t selectable."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetFocus</span>(UIText* text, int focused);</div></div><p class="doc">Programmatic focus control for selectable text. Pass 1 to focus, 0 to blur. Focusing unfocuses every other selectable UIText in the active window&#x27;s children. No-op when the widget isn&#x27;t selectable.</p></div><div class="api-item" data-name="uitext_setfontfamily sets the font family of the uitext object.
+@param text pointer to the uitext object.
+@param fontfamily font family to be set.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetFontFamily</span>(UIText* text, char* fontFamily);</div></div><p class="doc">Sets the font family of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>fontFamily</code> — Font family to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setfontsize sets the font size (points) and invalidates the cached glyph texture so
+the next render rebuilds at the new size. enables responsive text sizing
+(e.g. scaling against uiscreen_getsize())."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetFontSize</span>(UIText* text, float fontSize);</div></div><p class="doc">Sets the font size (points) and invalidates the cached glyph texture so the next render rebuilds at the new size. Enables responsive text sizing (e.g. scaling against UIScreen_GetSize()).</p></div><div class="api-item" data-name="uitext_setfontstyle sets the font style of the uitext object.
+@param text pointer to the uitext object.
+@param fontstyle font style to be set.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetFontStyle</span>(UIText* text, int fontStyle);</div></div><p class="doc">Sets the font style of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>fontStyle</code> — Font style to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setgradient fills the glyphs with a 2-stop linear gradient (`c1` → `c2`) instead of a
+flat color. `horizontal` = 0 → vertical (top → bottom); non-zero → left →
+right. invalidates the cached glyph texture (it is re-rasterized white so
+the gradient can modulate it at draw time).
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetGradient</span>(UIText* text, UIColor c1, UIColor c2, int horizontal);</div></div><p class="doc">Fills the glyphs with a 2-stop linear gradient (<code>c1</code> → <code>c2</code>) instead of a flat color. <code>horizontal</code> = 0 → vertical (top → bottom); non-zero → left → right. Invalidates the cached glyph texture (it is re-rasterized white so the gradient can modulate it at draw time).</p>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_sethalign sets the horizontal alignment of the text inside the widget bounds.
+only observable when the widget has an explicit width wider than the
+rendered glyph block."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetHAlign</span>(UIText* text, UITextHAlign hAlign);</div></div><p class="doc">Sets the horizontal alignment of the text inside the widget bounds. Only observable when the widget has an explicit width wider than the rendered glyph block.</p></div><div class="api-item" data-name="uitext_setletterspacing extra pixels added after every glyph. negative tightens the run."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetLetterSpacing</span>(UIText* text, float px);</div></div><p class="doc">Extra pixels added after every glyph. Negative tightens the run.</p></div><div class="api-item" data-name="uitext_setlineheight line box as a multiple of the font size. 1.0 is tight, 1.5 is the
+cinematic body copy. 0 restores the default 1.25."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetLineHeight</span>(UIText* text, float multiple);</div></div><p class="doc">Line box as a multiple of the font size. 1.0 is tight, 1.5 is the cinematic body copy. 0 restores the default 1.25.</p></div><div class="api-item" data-name="uitext_setmargins sets the margins of the uitext object.
+@param text pointer to the uitext object.
+@param left left margin.
+@param top top margin.
+@param right right margin.
+@param bottom bottom margin.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetMargins</span>(UIText* text, float left, float top, float right, float bottom);</div></div><p class="doc">Sets the margins of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>left</code> — Left margin.</li><li><code>top</code> — Top margin.</li><li><code>right</code> — Right margin.</li><li><code>bottom</code> — Bottom margin.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setpadding sets the padding of the uitext object.
+@param text pointer to the uitext object.
+@param left left padding.
+@param top top padding.
+@param right right padding.
+@param bottom bottom padding.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetPadding</span>(UIText* text, float left, float top, float right, float bottom);</div></div><p class="doc">Sets the padding of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>left</code> — Left padding.</li><li><code>top</code> — Top padding.</li><li><code>right</code> — Right padding.</li><li><code>bottom</code> — Bottom padding.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setselectable enables / disables interactive text selection. default off."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetSelectable</span>(UIText* text, int enabled);</div></div><p class="doc">Enables / disables interactive text selection. Default off.</p></div><div class="api-item" data-name="uitext_setselectioncolor color used to fill the highlight behind selected glyphs."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetSelectionColor</span>(UIText* text, UIColor color);</div></div><p class="doc">Color used to fill the highlight behind selected glyphs.</p></div><div class="api-item" data-name="uitext_setshadow "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetShadow</span>(UIText* text, UIShadow shadow);</div></div></div><div class="api-item" data-name="uitext_settext sets the text of the uitext object.
+@param text pointer to the uitext object.
+@param newtext new text to be set.
+@return pointer to the updated uitext object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetText</span>(UIText* text, char* newText);</div></div><p class="doc">Sets the text of the UIText object.</p>
+<div class="doc-meta"><div class="doc-label">Parameters</div><ul><li><code>text</code> — Pointer to the UIText object.</li><li><code>newText</code> — New text to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Returns</div><p>Pointer to the updated UIText object.</p></div></div><div class="api-item" data-name="uitext_setvalign sets the vertical alignment of the text inside the widget bounds.
+only observable when the widget has an explicit height taller than
+the rendered glyph block."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetVAlign</span>(UIText* text, UITextVAlign vAlign);</div></div><p class="doc">Sets the vertical alignment of the text inside the widget bounds. Only observable when the widget has an explicit height taller than the rendered glyph block.</p></div><div class="api-item" data-name="uitext_setwrapmode sets the wrap mode (none / word / char). combine with
+uitext_setwraptobounds(1) to auto-wrap to the widget&#x27;s width, or with
+uitext_setwrapwidth(px) for a fixed wrap width."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetWrapMode</span>(UIText* text, UIWrapMode mode);</div></div><p class="doc">Sets the wrap mode (none / word / char). Combine with UIText_SetWrapToBounds(1) to auto-wrap to the widget&#x27;s width, or with UIText_SetWrapWidth(px) for a fixed wrap width.</p></div><div class="api-item" data-name="uitext_setwraptobounds when enabled, wrap uses the widget&#x27;s explicit width instead of
+wrapwidth. useful for responsive text inside a sized container."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetWrapToBounds</span>(UIText* text, int enabled);</div></div><p class="doc">When enabled, wrap uses the widget&#x27;s explicit width instead of wrapWidth. Useful for responsive text inside a sized container.</p></div><div class="api-item" data-name="uitext_setwrapwidth enables word-wrap rendering at a fixed pixel width. pass 0 to disable
+(single-line). equivalent to ui_wrap_word with an explicit width."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIText* <span class="fn">UIText_SetWrapWidth</span>(UIText* text, int wrapWidth);</div></div><p class="doc">Enables word-wrap rendering at a fixed pixel width. Pass 0 to disable (single-line). Equivalent to UI_WRAP_WORD with an explicit width.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

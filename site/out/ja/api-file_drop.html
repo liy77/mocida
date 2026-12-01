@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · File Drop · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-file_drop.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-file_drop.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-file_drop.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">ホーム</a>
+      <a href="guide.html">ガイド</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-file_drop.html" hreflang="en">English</a><a href="../pt/api-file_drop.html" hreflang="pt">Português</a><a href="../ja/api-file_drop.html" aria-current="page" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">概要</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html" aria-current="page">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>ガイド</h4>
+<a href="guide.html">ガイド</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">モジュール</div>
+    <h1>File Drop</h1>
+    <p>Drag-and-drop files.</p>
+    <p><code>src/headers/uikit/file_drop.h</code>
+    · 10 シンボル</p>
+    
+<input class="search" type="search" placeholder="シンボルを絞り込み…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uifiledrop drop target. when the os drops a file inside this widget&#x27;s bounds,
+`ondrop` fires with the absolute path. visually it renders a
+dashed-style background with a prompt; during a drag-over the
+border switches to `activecolor` so the user knows the drop will
+land here.
+
+used together with sdl&#x27;s drag-and-drop events; the dispatchers
+(called by app.c) translate `sdl_event_drop_*` into filedrop state. __widget_type widget type tag (== ui_widget_file_drop). prompt heap-owned prompt text shown in the centre. fontfamily heap-owned font path for the prompt. fontsize prompt font size in points. bgcolor background fill when idle. activebgcolor background fill while a file is being dragged over. bordercolor border color when idle. activebordercolor border color while a file is being dragged over. textcolor prompt text color. borderwidth border thickness (pixels). radius corner radius (pixels). dragover internal: 1 while a file is being dragged over. ondrop fires once per dropped file with its absolute path. userdata opaque pointer forwarded to ondrop."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIFileDrop</span> { … };</div></div><p class="doc">Drop target. When the OS drops a file inside this widget&#x27;s bounds, <code>onDrop</code> fires with the absolute path. Visually it renders a dashed-style background with a prompt; during a drag-over the border switches to <code>activeColor</code> so the user knows the drop will land here.</p>
+<p class="doc">Used together with SDL&#x27;s drag-and-drop events; the dispatchers (called by app.c) translate <code>SDL_EVENT_DROP_*</code> into FileDrop state.</p><div class="members"><div class="doc-label">メンバ</div><table><thead><tr><th>名前</th><th>型 / 署名</th><th>説明</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_FILE_DROP).</td></tr><tr><td class="member-name"><code>prompt</code></td><td class="member-type"><code>char* prompt</code></td><td class="member-doc-cell">Heap-owned prompt text shown in the centre.</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path for the prompt.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Prompt font size in points.</td></tr><tr><td class="member-name"><code>bgColor</code></td><td class="member-type"><code>UIColor bgColor</code></td><td class="member-doc-cell">Background fill when idle.</td></tr><tr><td class="member-name"><code>activeBgColor</code></td><td class="member-type"><code>UIColor activeBgColor</code></td><td class="member-doc-cell">Background fill while a file is being dragged over.</td></tr><tr><td class="member-name"><code>borderColor</code></td><td class="member-type"><code>UIColor borderColor</code></td><td class="member-doc-cell">Border color when idle.</td></tr><tr><td class="member-name"><code>activeBorderColor</code></td><td class="member-type"><code>UIColor activeBorderColor</code></td><td class="member-doc-cell">Border color while a file is being dragged over.</td></tr><tr><td class="member-name"><code>textColor</code></td><td class="member-type"><code>UIColor textColor</code></td><td class="member-doc-cell">Prompt text color.</td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels).</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius (pixels).</td></tr><tr><td class="member-name"><code>dragOver</code></td><td class="member-type"><code>int dragOver</code></td><td class="member-doc-cell">Internal: 1 while a file is being dragged over.</td></tr><tr><td class="member-name"><code>onDrop</code></td><td class="member-type"><code>UIFileDropCallback onDrop</code></td><td class="member-doc-cell">Fires once per dropped file with its absolute path.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onDrop.</td></tr></tbody></table></div></div><div class="api-item" data-name="uifiledrop_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIFileDrop* <span class="fn">UIFileDrop_Create</span>(const char* prompt);</div></div></div><div class="api-item" data-name="uifiledrop_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFileDrop_Destroy</span> (UIFileDrop* fd);</div></div></div><div class="api-item" data-name="uifiledrop_dispatchdragend "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFileDrop_DispatchDragEnd</span> (UIChildren* children);</div></div></div><div class="api-item" data-name="uifiledrop_dispatchdragposition "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFileDrop_DispatchDragPosition</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uifiledrop_dispatchdropfile "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFileDrop_DispatchDropFile</span> (UIChildren* children, float x, float y, const char* path);</div></div></div><div class="api-item" data-name="uifiledrop_ondrop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIFileDrop* <span class="fn">UIFileDrop_OnDrop</span> (UIFileDrop* fd, UIFileDropCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uifiledrop_setcolors "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIFileDrop* <span class="fn">UIFileDrop_SetColors</span> (UIFileDrop* fd, UIColor bg, UIColor activeBg, UIColor border, UIColor activeBorder, UIColor text);</div></div></div><div class="api-item" data-name="uifiledrop_setfontfamily "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIFileDrop* <span class="fn">UIFileDrop_SetFontFamily</span>(UIFileDrop* fd, char* family);</div></div></div><div class="api-item" data-name="uifiledrop_setfontsize "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIFileDrop* <span class="fn">UIFileDrop_SetFontSize</span> (UIFileDrop* fd, float size);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · ヘッダとガイドから生成したドキュメント</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

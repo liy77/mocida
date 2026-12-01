@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 /**
  * Decoded audio sample plus its playback stream. Created from a WAV
@@ -14,6 +15,10 @@ struct UISound {
     Uint32           pcmLen;  /**< Length of `pcm` in bytes. */
     SDL_AudioSpec    spec;    /**< Audio format of the loaded sample. */
     SDL_AudioStream* stream;  /**< Stream bound to the default playback device. */
+    Uint8* stereoPcm;
+    float* pannedPcm;
+    int stereoLength;
+    bool stereoSource;
     unsigned         epoch;   /**< UIAudio__Epoch() when `stream` was opened. */
 };
 
@@ -128,7 +133,47 @@ void UISound_Play(UISound* s) {
     if (!s || !StreamAlive(s->stream, s->epoch) || !s->pcm) return;
     // Clear anything still queued so a rapid re-trigger restarts cleanly.
     SDL_ClearAudioStream(s->stream);
+    if (s->stereoSource) {
+        if (!SDL_SetAudioStreamFormat(s->stream, &s->spec, NULL)) return;
+        s->stereoSource = false;
+    }
     SDL_PutAudioStreamData(s->stream, s->pcm, (int)s->pcmLen);
+    SDL_ResumeAudioStreamDevice(s->stream);
+}
+
+void UISound_PlayPanned(UISound* s, float pan) {
+    if (!s || !StreamAlive(s->stream, s->epoch)) return;
+    SDL_AudioSpec stereo = {SDL_AUDIO_F32, 2, s->spec.freq};
+    if (!s->stereoPcm) {
+        if (!SDL_ConvertAudioSamples(&s->spec, s->pcm, (int)s->pcmLen, &stereo,
+                                    &s->stereoPcm, &s->stereoLength)) {
+            UISound_Play(s);
+            return;
+        }
+        s->pannedPcm = SDL_malloc(s->stereoLength);
+        if (!s->pannedPcm) {
+            SDL_free(s->stereoPcm);
+            s->stereoPcm = NULL;
+            UISound_Play(s);
+            return;
+        }
+    }
+    SDL_ClearAudioStream(s->stream);
+    if (!s->stereoSource) {
+        if (!SDL_SetAudioStreamFormat(s->stream, &stereo, NULL)) {
+            UISound_Play(s);
+            return;
+        }
+        s->stereoSource = true;
+    }
+    const float angle = (SDL_clamp(pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
+    const float left = cosf(angle), right = sinf(angle);
+    const float* src = (const float*)s->stereoPcm;
+    for (size_t i = 0; i + 1 < (size_t)s->stereoLength / sizeof(float); i += 2) {
+        s->pannedPcm[i] = src[i] * left;
+        s->pannedPcm[i + 1] = src[i + 1] * right;
+    }
+    SDL_PutAudioStreamData(s->stream, s->pannedPcm, s->stereoLength);
     SDL_ResumeAudioStreamDevice(s->stream);
 }
 
@@ -153,5 +198,7 @@ void UISound_Destroy(UISound* s) {
     if (!s) return;
     if (StreamAlive(s->stream, s->epoch)) SDL_DestroyAudioStream(s->stream);
     if (s->pcm)    SDL_free(s->pcm);
+    SDL_free(s->stereoPcm);
+    SDL_free(s->pannedPcm);
     free(s);
 }

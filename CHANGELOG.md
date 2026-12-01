@@ -2,6 +2,28 @@
 
 All notable changes to this monorepo.
 
+## [Unreleased] — visual & layout polish
+
+### Added
+- **CSS-parity visual APIs** on `UIWidget` / Stack / Rectangle / Grid / Text:
+  multi-stop + radial + conic gradients; separable Gaussian `filterBlur`;
+  `backdropBlur`; sheen / reflection; inset + dual shadows; dashed/dotted
+  borders; per-corner radii; scale/translate/origin; hover/focus styles;
+  flex wrap/grow/shrink/stretch; min/max/aspect; position fixed/sticky;
+  grid `fr` weights + col/row span; Stack rounded overflow mask.
+- **MUI props** mirroring the above (`STYLE.md`); units `%` / `vw` / `vh` /
+  `rem`; `srcset` (`Nx`); `animateIn` presets (`fadeIn` / `popIn` / `slideUp`);
+  multi-prop `transition`.
+- Demos: `mui/examples/visual_fx.mui`, `css_polish.mui`, `css_rest.mui`.
+- Docs: `mui/STYLE.md`, `mocida/docs/VISUAL.md`; MUI README/SPEC brought current.
+
+### Changed
+- `filterBlur` no longer draws a frost veil — real blur of painted pixels.
+
+### Known limits
+- Sticky: top in Scroll first. Grid: no `minmax()` yet. SVG remains raster.
+- Huge blur regions may use mip dual-filter instead of Gaussian.
+
 ## [v0.5.0] - 2026-06-03
 
 This release introduces **MUI**, a declarative UI layer over mocida — write a

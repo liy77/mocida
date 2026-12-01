@@ -1,0 +1,51 @@
+// css_polish.mui — CSS-parity polish APIs (radial, transform, clip, flex, …)
+//
+//   cargo run -p mui-dev -- examples/css_polish.mui
+
+view CssPolish() {
+  App(title: "CSS Polish", width: 820, height: 620, background: #0d0d12) {
+    Stack(orientation: vertical, gap: 20, padding: 28,
+          width: Window.width, height: Window.height,
+          gradientFrom: #12121a, gradientTo: #1a1a28, gradientDir: radial) {
+
+      Text("CSS-parity polish demo",
+           size: 22, color: #f2f2f7,
+           textShadow: "0 2px 8px rgba(0,0,0,0.45)")
+
+      Stack(orientation: horizontal, gap: 18, align: stretch, height: 200,
+            overflow: clip, clipRadius: 16, radius: 16,
+            gradientFrom: #1c1c22, gradientTo: #2a2a34, gradientDir: horizontal,
+            filterBlur: 0) {
+
+        Rectangle(
+          width: 160, flexGrow: 1, radiusTL: 12, radiusTR: 4, radiusBR: 16, radiusBL: 4,
+          gradientFrom: #0a84ff, gradientTo: #5e5ce6, gradientDir: radial,
+          borderStyle: dashed, borderWidth: 2, borderColor: #ffffff44,
+          shadow: "0 8px 24px rgba(0,0,0,0.35)",
+          scale: 1, hoverScale: 1.06, hoverBackground: #ffffff18,
+          transition: 220, transitionEase: 2
+        )
+
+        Stack(orientation: vertical, gap: 8, flexGrow: 1, align: stretch,
+              padding: 14, radius: 12, background: #2c2c34) {
+          Text("Stretch + flexGrow", size: 15, color: #e5e5ea)
+          Text("Overflow clip parent", size: 13, color: #98989d)
+        }
+      }
+
+      Stack(orientation: horizontal, gap: 16, align: center) {
+        Rectangle(width: 120, height: 80, radius: 10, background: #30d15866,
+                    filterBlur: 6, blendMode: screen)
+        Text("Frost blur + screen blend", size: 14, color: #f5f5f7)
+      }
+
+      Stack(orientation: horizontal, gap: 12) {
+        Button("Focus ring", width: 140, height: 40,
+               focusRingColor: #0a84ff, focusRingWidth: 3,
+               transition: 150)
+        Input(placeholder: "Tab here for ring", width: 200, height: 40,
+              focusRing: #ff9f0a, focusRingWidth: 2)
+      }
+    }
+  }
+}

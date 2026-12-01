@@ -252,6 +252,22 @@ instead of relying on `get_font`.
 `bindgen` couldn't find `clang`. Install LLVM (the upstream
 `setup.py` does this for you) and re-run.
 
+## 4. MUI demos (`mui-dev`)
+
+Declarative `.mui` files — hot-reload on save. Style reference:
+[`../mui/STYLE.md`](../mui/STYLE.md).
+
+```powershell
+$env:PATH = "$env:LOCALAPPDATA\Programs\Mocida\lib;$env:PATH"
+cargo run -p mui-dev -- ../mui/examples/hello.mui
+cargo run -p mui-dev -- ../mui/examples/glass.mui
+cargo run -p mui-dev -- ../mui/examples/visual_fx.mui   # gradients, sheen, reflection, fade
+cargo run -p mui-dev -- ../mui/examples/css_polish.mui  # Gaussian / backdrop blur, conic, flexShrink
+cargo run -p mui-dev -- ../mui/examples/css_rest.mui    # wrap, %, sticky, grid fr, clip, animateIn
+```
+
+Copies also live under `mocida-rs/examples/` (`visual_fx.mui`, `css_polish.mui`, `css_rest.mui`).
+
 ## 5. Writing your own example
 
 1. Drop a file in `mocida/examples/your_thing.rs`.

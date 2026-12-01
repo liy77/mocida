@@ -1,4 +1,5 @@
 #include <uikit/window.h>
+#include <uikit/app.h>
 #include <uikit/web.h>
 #include <uikit/upscale.h>
 #include <uikit/button.h>
@@ -29,6 +30,7 @@
 #include <uikit/perf.h>
 #include <uikit/bundle.h>
 #include <uikit/screen.h>
+#include <math.h>
 #include <SDL3_image/SDL_image.h>
 #if !defined(MOCIDA_IOS) && !defined(MOCIDA_WEB)
 #include <curl/curl.h>   /* vestigial; not linked on iOS or Emscripten */
@@ -1489,30 +1491,17 @@ void UIWindow_Destroy(UIWindow* window) {
     UIBackdropCompanion_Detach(window->sdlWindow);
     UIWindow_DisableDeviceSimulator(window);
 
-    // Clean smooth texture
-    if (g_smoothTexture) {
-        SDL_DestroyTexture(g_smoothTexture);
-        g_smoothTexture = NULL;
-        g_smoothW = g_smoothH = 0;
-    }
-    
-    // Free font cache
-    FontCacheEntry *e = g_fontCache;
-    while (e) {
-        if (e->font) TTF_CloseFont(e->font);
-        free(e->path);
-        FontCacheEntry *n = e->next;
-        free(e);
-        e = n;
-    }
-    g_fontCache = NULL;
-    TTF_Quit();
-
-    // Destroy children
+    // Destroy children while the renderer is still alive so widget
+    // teardown can SDL_DestroyTexture safely.
     if (window->children) {
         UIChildren_Destroy(window->children);
         window->children = NULL;
     }
+
+    // Process GPU/TTF caches MUST be released before DestroyRenderer —
+    // DestroyTexture after the renderer dies is UB / dangling.
+    UIWindow_TrimCaches();
+    TTF_Quit();
 
     // Free events
     if (window->events) {
@@ -1555,9 +1544,6 @@ void UIWindow_Destroy(UIWindow* window) {
     if (g_activeWindow == window) g_activeWindow = NULL;
 
     free(window->title);
-    CleanupCircleCache();
-    CleanupShadowCache();
-    CleanupTaaHistory();
     free(window);
 }
 

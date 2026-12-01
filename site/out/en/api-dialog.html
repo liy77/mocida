@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Dialog · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-dialog.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-dialog.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-dialog.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-dialog.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-dialog.html" hreflang="pt">Português</a><a href="../ja/api-dialog.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html" aria-current="page">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Dialog</h1>
+    <p>Modal dialogs.</p>
+    <p><code>src/headers/uikit/dialog.h</code>
+    · 12 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uidialog modal-ish dialog: draws a translucent backdrop over the whole window
+and a centered card with arbitrary content. clicks on the backdrop
+are absorbed; if dismissonbackdrop is set, they also close the
+dialog. the dialog widget itself should be added to the window&#x27;s
+children with a very high z-index so it draws on top. __widget_type widget type tag (== ui_widget_dialog). visible 0 hides the dialog entirely (no backdrop, no card). dismissonbackdrop when 1, clicking outside the card closes the dialog. cardw card width in pixels. cardh card height in pixels. radius card corner radius (pixels). cardcolor card background fill. backdropcolor translucent overlay drawn behind the card. content owned content tree positioned relative to the card&#x27;s top-left. ondismiss fires when the dialog is closed (backdrop click / programmatic). userdata opaque pointer forwarded to ondismiss."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIDialog</span> { … };</div></div><p class="doc">Modal-ish dialog: draws a translucent backdrop over the whole window and a centered card with arbitrary content. Clicks on the backdrop are absorbed; if dismissOnBackdrop is set, they also close the dialog. The dialog widget itself should be added to the window&#x27;s children with a very high z-index so it draws on top.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_DIALOG).</td></tr><tr><td class="member-name"><code>visible</code></td><td class="member-type"><code>int visible</code></td><td class="member-doc-cell">0 hides the dialog entirely (no backdrop, no card).</td></tr><tr><td class="member-name"><code>dismissOnBackdrop</code></td><td class="member-type"><code>int dismissOnBackdrop</code></td><td class="member-doc-cell">When 1, clicking outside the card closes the dialog.</td></tr><tr><td class="member-name"><code>cardW</code></td><td class="member-type"><code>float cardW</code></td><td class="member-doc-cell">Card width in pixels.</td></tr><tr><td class="member-name"><code>cardH</code></td><td class="member-type"><code>float cardH</code></td><td class="member-doc-cell">Card height in pixels.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Card corner radius (pixels).</td></tr><tr><td class="member-name"><code>cardColor</code></td><td class="member-type"><code>UIColor cardColor</code></td><td class="member-doc-cell">Card background fill.</td></tr><tr><td class="member-name"><code>backdropColor</code></td><td class="member-type"><code>UIColor backdropColor</code></td><td class="member-doc-cell">Translucent overlay drawn behind the card.</td></tr><tr><td class="member-name"><code>content</code></td><td class="member-type"><code>UIChildren* content</code></td><td class="member-doc-cell">Owned content tree positioned relative to the card&#x27;s top-left.</td></tr><tr><td class="member-name"><code>onDismiss</code></td><td class="member-type"><code>UIDialogCallback onDismiss</code></td><td class="member-doc-cell">Fires when the dialog is closed (backdrop click / programmatic).</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onDismiss.</td></tr></tbody></table></div></div><div class="api-item" data-name="uidialog_addcontent adds a widget that lives inside the card. position is relative to
+    the card&#x27;s top-left (set via uiwidget_setposition)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDialog_AddContent</span> (UIDialog* d, UIWidget* w);</div></div><p class="doc">Adds a widget that lives inside the card. Position is relative to the card&#x27;s top-left (set via UIWidget_SetPosition).</p></div><div class="api-item" data-name="uidialog_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_Create</span>(float cardW, float cardH);</div></div></div><div class="api-item" data-name="uidialog_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDialog_Destroy</span>(UIDialog* d);</div></div></div><div class="api-item" data-name="uidialog_dispatchmousedown forwarded mouse click. used by app.c to detect backdrop dismisses."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDialog_DispatchMouseDown</span>(UIChildren* children, float x, float y, int button);</div></div><p class="doc">Forwarded mouse click. Used by app.c to detect backdrop dismisses.</p></div><div class="api-item" data-name="uidialog_hide "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_Hide</span>(UIDialog* d);</div></div></div><div class="api-item" data-name="uidialog_ondismiss "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_OnDismiss</span> (UIDialog* d, UIDialogCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uidialog_setbackdropcolor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_SetBackdropColor</span>(UIDialog* d, UIColor color);</div></div></div><div class="api-item" data-name="uidialog_setcardcolor "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_SetCardColor</span> (UIDialog* d, UIColor color);</div></div></div><div class="api-item" data-name="uidialog_setdismissonbackdrop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_SetDismissOnBackdrop</span>(UIDialog* d, int yes);</div></div></div><div class="api-item" data-name="uidialog_setradius "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_SetRadius</span> (UIDialog* d, float r);</div></div></div><div class="api-item" data-name="uidialog_show "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDialog* <span class="fn">UIDialog_Show</span>(UIDialog* d);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

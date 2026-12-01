@@ -16,6 +16,7 @@ HTML_FILE_EXTENSION    = .html
 INPUT                  = src/headers \
                          src/uikit \
                          docs/mainpage.md \
+                         docs/VISUAL.md \
                          README.md
 USE_MDFILE_AS_MAINPAGE = docs/mainpage.md
 FILE_PATTERNS          = *.c *.h *.md

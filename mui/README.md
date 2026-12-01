@@ -1,50 +1,66 @@
 # MUI — the mocida UI language
 
-> **Design draft (M0).** This folder fixes the *design* of MUI before any
-> compiler/runtime code is written. Nothing here is wired up yet.
+Declarative UI for the [mocida](../mocida/README.md) toolkit. You write a
+`.mui` (or `.mika` view) tree; **mui-runtime** builds a live mocida widget
+tree with signals, hot-reload, and native visual polish (gradients, Gaussian
+blur, flex-wrap, sticky, …).
 
-MUI is a declarative UI language for the [mocida](../mocida/README.md) toolkit,
-with logic written in [Copper](https://github.com/liy77/copper-lang). It
-renders mocida widget trees and is built to **hot-reload designs live**.
-
-## Files
+## Docs in this folder
 
 | File | What |
 | ---- | ---- |
-| [`SPEC.md`](SPEC.md) | The language: component model, syntax, grammar (EBNF), reactivity, widget mapping. |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Dual-mode execution, crates, the `Evaluator` trait (TreeWalk → Cranelift), reconciliation, release codegen, milestones. |
-| [`examples/`](examples/) | Canonical `.mui` / `.crm` samples. |
+| [`STYLE.md`](STYLE.md) | **Style & layout reference** — colors, units, Stack/Grid, gradients, blur, transforms, overflow, images |
+| [`SPEC.md`](SPEC.md) | Language: views, reactivity, grammar, widget mapping |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Runtime crates, hot-reload, dual-mode notes |
+| [`examples/`](examples/) | Runnable samples |
 
-## The shape, in one screen
+## Quick start
 
-```crm
-// counter.mui
+```sh
+# From mocida-rs/ (mocida.dll on PATH or %LOCALAPPDATA%\Programs\Mocida\lib)
+cargo run -p mui-dev -- ../mui/examples/hello.mui
+cargo run -p mui-dev -- ../mui/examples/css_polish.mui
+cargo run -p mui-dev -- ../mui/examples/css_rest.mui
+cargo run -p mui-dev -- ../mui/examples/visual_fx.mui
+cargo run -p mui-dev -- ../mui/examples/glass.mui
+```
+
+Edit + save → hot-reload (mtime watch). Window config comes from `App(…) { … }`
+inside the entry `view`.
+
+## Shape
+
+```mui
 view Counter(start: int = 0) {
-  mut count = signal(start)                  // Copper binding: `mut` (no `let`)
-  Stack(orientation: vertical, gap: 12) {
-    Text("Count: ${count}", size: 24)
-    Button("+", onClick: { count += 1 })
-    Slider(min: 0, max: 100, value: count)   // two-way bound to the signal
+  mut count = signal(start)
+
+  App(title: "Counter", width: 360, height: 220, background: #0b0b0f) {
+    Stack(orientation: vertical, gap: 12, padding: 24, align: center) {
+      Text("Count: ${count}", size: 24, color: #f5f5f7)
+      Button("+", onClick: { count += 1 })
+    }
   }
 }
 ```
 
-## Decisions locked in M0
+- **Components** = `view Name(props) { … }`
+- **State** = `mut x = signal(…)` (no `let` — Mikasa/Copper binding style)
+- **Props** = camelCase; elements = PascalCase
+- **Styling** = props on the element (see [`STYLE.md`](STYLE.md)) — no separate CSS file
 
-- **Components are `view` functions** (`view Name(props) { ... }`) — React/
-  Leptos-style; props are typed params, state is `signal(...)`.
-- **Two file types**: `.mui` (markup-first, like `.jsx`) and `.crm`
-  (Copper + Mocida, like `.tsx`). Same component AST.
-- **Dual-mode execution**: interpret/JIT in **dev** (instant hot-reload),
-  transpile to Copper→Rust calling `mocida-rs` in **release** (native, no JIT
-  shipped).
-- **Reactivity reuses mocida `Signal`** — no second reactivity system.
-- **Hot-reload engine target is a Cranelift JIT**, introduced behind a stable
-  `Evaluator` trait so a tree-walk interpreter can bring the design loop up
-  first and be swapped without changing syntax or runtime.
+## File types
 
-## What's next (M1)
+| Ext | Role |
+| --- | ---- |
+| `.mui` | Markup-first views (+ small handlers / signals) |
+| `.mika` | Can host a `view` / `App()` as a UI document (`source_is_mui`) |
+| `.crm` | Legacy Copper+MUI hybrid — still loads |
 
-Stand up `mui-syntax` (parser → component AST) and `mui-runtime` (build a tree
-via `mocida-rs`) so a `.mui` renders. See the milestones in
-[`ARCHITECTURE.md`](ARCHITECTURE.md#milestones).
+## Status
+
+**Shipped:** parser (`mui-syntax`), runtime (`mui-runtime`), host (`mui-dev`),
+reactive signals, hot-reload, Glass/backdrops, and the visual/layout surface in
+[`STYLE.md`](STYLE.md).
+
+**Still evolving:** richer reconcile-on-hot-reload, full handler interpreter,
+grid `minmax()`, sticky insets beyond top, SVG DOM, multi-track keyframes.

@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Reactive · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-reactive.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-reactive.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-reactive.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-reactive.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-reactive.html" hreflang="pt">Português</a><a href="../ja/api-reactive.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html" aria-current="page">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Reactive</h1>
+    <p>Reactive bindings.</p>
+    <p><code>src/headers/uikit/reactive.h</code>
+    · 18 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uisignaltype  ui_signal_int  ui_signal_float  ui_signal_string  ui_signal_pointer "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UISignalType</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_SIGNAL_INT</code></td><td class="member-type"><code>UI_SIGNAL_INT</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SIGNAL_FLOAT</code></td><td class="member-type"><code>UI_SIGNAL_FLOAT</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SIGNAL_STRING</code></td><td class="member-type"><code>UI_SIGNAL_STRING</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SIGNAL_POINTER</code></td><td class="member-type"><code>UI_SIGNAL_POINTER</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uisignal_createfloat "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISignal* <span class="fn">UISignal_CreateFloat</span>(float v);</div></div></div><div class="api-item" data-name="uisignal_createint "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISignal* <span class="fn">UISignal_CreateInt</span>(int v);</div></div></div><div class="api-item" data-name="uisignal_createpointer "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISignal* <span class="fn">UISignal_CreatePointer</span>(void* v);</div></div></div><div class="api-item" data-name="uisignal_createstring "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISignal* <span class="fn">UISignal_CreateString</span>(const char* v);</div></div></div><div class="api-item" data-name="uisignal_destroy frees the signal and all remaining subscriptions. any uisubscription*
+previously returned for this signal becomes invalid."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_Destroy</span>(UISignal* s);</div></div><p class="doc">Frees the signal and all remaining subscriptions. Any UISubscription* previously returned for this signal becomes invalid.</p></div><div class="api-item" data-name="uisignal_getfloat "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UISignal_GetFloat</span>(const UISignal* s);</div></div></div><div class="api-item" data-name="uisignal_getint "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UISignal_GetInt</span>(const UISignal* s);</div></div></div><div class="api-item" data-name="uisignal_getpointer "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void* <span class="fn">UISignal_GetPointer</span>(const UISignal* s);</div></div></div><div class="api-item" data-name="uisignal_getstring "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UISignal_GetString</span>(const UISignal* s);</div></div></div><div class="api-item" data-name="uisignal_gettype "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISignalType <span class="fn">UISignal_GetType</span>(const UISignal* s);</div></div></div><div class="api-item" data-name="uisignal_notify force-notify subscribers without changing the value. use when the
+signal carries a pointer whose pointee was mutated in place."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_Notify</span>(UISignal* s);</div></div><p class="doc">Force-notify subscribers without changing the value. Use when the signal carries a pointer whose pointee was mutated in place.</p></div><div class="api-item" data-name="uisignal_setfloat "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_SetFloat</span>(UISignal* s, float v);</div></div></div><div class="api-item" data-name="uisignal_setint setters. they:
+  1. dedupe (no-op when the new value equals the current value), and
+  2. notify all subscribers in registration order.
+
+calling a setter of the wrong type is a no-op."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_SetInt</span>(UISignal* s, int v);</div></div><p class="doc">Setters. They: 1. dedupe (no-op when the new value equals the current value), and 2. notify all subscribers in registration order.</p>
+<p class="doc">Calling a setter of the wrong type is a no-op.</p></div><div class="api-item" data-name="uisignal_setpointer "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_SetPointer</span>(UISignal* s, void* v);</div></div></div><div class="api-item" data-name="uisignal_setstring "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_SetString</span>(UISignal* s, const char* v);</div></div></div><div class="api-item" data-name="uisignal_subscribe registers a listener. returns an opaque handle to be passed to
+uisignal_unsubscribe (or null on oom).
+
+the callback is invoked synchronously from uisignal_set* / notify.
+if a callback mutates the same signal, the recursive set is dropped
+(reentrancy guard) - design your handlers so that does not happen."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UISubscription* <span class="fn">UISignal_Subscribe</span>(UISignal* s, UISignalCallback cb, void* userdata);</div></div><p class="doc">Registers a listener. Returns an opaque handle to be passed to UISignal_Unsubscribe (or NULL on OOM).</p>
+<p class="doc">The callback is invoked synchronously from UISignal_Set* / Notify. If a callback mutates the same signal, the recursive Set is dropped (reentrancy guard) - design your handlers so that does not happen.</p></div><div class="api-item" data-name="uisignal_unsubscribe removes a listener. safe to call from inside a callback - the unsub
+is deferred until after the current notification finishes."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISignal_Unsubscribe</span>(UISubscription* sub);</div></div><p class="doc">Removes a listener. Safe to call from inside a callback - the unsub is deferred until after the current notification finishes.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

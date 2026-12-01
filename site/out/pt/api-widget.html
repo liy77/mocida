@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Widget · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-widget.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-widget.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-widget.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-widget.html" hreflang="en">English</a><a href="../pt/api-widget.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-widget.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html" aria-current="page">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Widget</h1>
+    <p>Envelope: size, z, opacity, transform, flex, blur, gradients, clip.</p>
+    <p><code>src/headers/uikit/widget.h</code>
+    · 65 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiwidget uiwidget structure representing a ui widget.
+it contains properties for position, visibility, and a pointer to the actual widget data. id user-assigned identifier for lookups (uichildren_getbyid). x x position in parent space (pixels). y y position in parent space (pixels). z stacking order; higher draws on top of lower. visible 0 = skipped during render and hit-testing, 1 = drawn. rotation rotation around the widget centre, in degrees. width explicit width pointer; null = dynamic (intrinsic size). height explicit height pointer; null = dynamic. opacity [0..1] alpha multiplier applied to the whole subtree. alignment optional anchor rules; null = absolute positioning. parent owning parent (uiwidget*) or null for root. focused generic keyboard-focus flag. updated by uiwidget_setfocus and the
+mouse-down dispatchers; mirrored to widget-specific focused
+fields (uitextfield.focused, uitextarea.focused, uitext.focused)
+for the widgets that already had them. read it via
+uiwidget_isfocused. clipchildren when non-zero, any widget anchored to this one (via uialignment with
+this widget as target) is rendered with an sdl clip rect set to
+this widget&#x27;s bounds — overflow is hidden. useful when a sibling
+&quot;follower&quot; chip would otherwise extend past its parent card. the
+widget&#x27;s own draw is unaffected; only anchored children are clipped.
+off by default for backwards compatibility. propagatingevents z-order event occlusion control. when 0 (the default) this widget
+occludes input events: an event (mouse wheel/scroll, button click,
+hover) whose point falls inside this widget&#x27;s bounds (or the bounds of
+an opaque descendant) is consumed by the topmost subtree and does not
+leak to lower-z sibling subtrees underneath it — so a modal/overlay
+stops scroll/clicks from reaching the editor behind it.
+
+set to 1 to make the widget transparent to events: the event also
+passes through to whatever sits below it. mirrors `visible`/`clipchildren`
+— lives on every widget, defaults off (occlude). selfalign per-child cross-axis alignment inside a parent stack, overriding the
+stack&#x27;s own `align` for this child. 0 = inherit the stack; 1 = start,
+2 = center, 3 = end (mapped to the cross axis: left/center/right in a
+vertical stack, top/center/bottom in a horizontal one). lets a single
+`text(align: left)` sit left in an otherwise-centered column. marginleft outer margins (pixels) honoured by container layout (uistack). space
+reserved outside the widget&#x27;s box: a stack offsets the item by the
+leading margin and advances its cursor past the trailing one, so a
+single child can push itself away from its siblings/edges. 0 = none. margintop  marginright  marginbottom  onkeydownuserdata  data concrete widget payload (uirectangle*, uitext*, ...). freelocalx authored position inside a freelayout parent. after the first paint,
+x/y are window-absolute (hit-testing reads them between frames).
+freeabs* is the absolute this parent last wrote; if x/y still match it,
+freelocal* is the offset to reapply when the parent moves (scroll).
+a signal or place() that overwrites x/y is a new local and is recaptured.
+appended so existing field offsets stay stable for already-built hosts. freelocaly  freeabsx  freeabsy  freelocalset  hasfillgradient optional fill gradient drawn under the widget&#x27;s own paint (any type).
+lets stack/button/image/… share the same `gradientfrom`/`gradientto`
+mui props without wrapping in a rectangle. fillgrad1  fillgrad2  fillgradmode 0=v, 1=h, 2=diag tl→br, 3=diag tr→bl. reflection soft floor reflection: after the widget draws, a faded mirror strip is
+painted below it. `reflection` is height as a fraction of the widget
+(0 = off, typical 0.25–0.45). `reflectionopacity` scales the strip. reflectionopacity  sheen moving sheen highlight (0 = off, 0.15–0.6 typical). uses wall-clock
+time so glass/cards get a subtle living highlight without host code. scalex css-like transform: applied in rendersinglewidget_inner before paint. scaley  translatex  translatey  originx transform origin as a fraction of the box (0..1). default centre (0.5). originy  overflowclip overflow:hidden — clip descendants + own paint to the widget aabb.
+`clipradius` is recorded for api parity; sdl clip is axis-aligned only
+(rounded mask is best-effort via clipchildren — no corner eraser yet).
+setoverflowclip also enables clipchildren. clipradius  fillgradstops multi-stop widget fill gradient (2–4). when &lt;=2, fillgrad1/2 are used. fillgradstopcount  filterblur css filter:blur(px). desktop: true separable gaussian (σ≈px/2) for
+regions ≤512²; larger/web falls back to mip dual-filter. 0 = off. backdropblur css backdrop-filter:blur — blurs content behind this widget. 0 = off. blendmode 0=normal, 1=add, 2=multiply, 3=screen (sdl blend around widget paint). minwidth  minheight  maxwidth  maxheight  aspectratio  flexgrow  flexshrink  hovered  pressed  hoverbackground  hashoverbackground  hoveropacity 0 = unset. hoverscale 0 = unset (absolute scale on hover). focusringcolor  focusringwidth  transitionms  transitionease  positionmode 0=flow, 1=absolute (free-layout parent), 2=fixed (viewport insets), 3=sticky. stickytop inset px; &lt;0 = unset. stickyright  stickybottom  stickyleft  gridcolumnspan default 1 — uigrid placement. gridrowspan "><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIWidget</span>;</div></div><p class="doc">UIWidget structure representing a UI widget. It contains properties for position, visibility, and a pointer to the actual widget data.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>id</code></td><td class="member-type"><code>char* id</code></td><td class="member-doc-cell">User-assigned identifier for lookups (UIChildren_GetById).</td></tr><tr><td class="member-name"><code>x</code></td><td class="member-type"><code>float x</code></td><td class="member-doc-cell">X position in parent space (pixels).</td></tr><tr><td class="member-name"><code>y</code></td><td class="member-type"><code>float y</code></td><td class="member-doc-cell">Y position in parent space (pixels).</td></tr><tr><td class="member-name"><code>z</code></td><td class="member-type"><code>int z</code></td><td class="member-doc-cell">Stacking order; higher draws on top of lower.</td></tr><tr><td class="member-name"><code>visible</code></td><td class="member-type"><code>int visible</code></td><td class="member-doc-cell">0 = skipped during render and hit-testing, 1 = drawn.</td></tr><tr><td class="member-name"><code>rotation</code></td><td class="member-type"><code>float rotation</code></td><td class="member-doc-cell">Rotation around the widget centre, in degrees.</td></tr><tr><td class="member-name"><code>width</code></td><td class="member-type"><code>float* width</code></td><td class="member-doc-cell">Explicit width pointer; NULL = dynamic (intrinsic size).</td></tr><tr><td class="member-name"><code>height</code></td><td class="member-type"><code>float* height</code></td><td class="member-doc-cell">Explicit height pointer; NULL = dynamic.</td></tr><tr><td class="member-name"><code>opacity</code></td><td class="member-type"><code>float opacity</code></td><td class="member-doc-cell">[0..1] alpha multiplier applied to the whole subtree.</td></tr><tr><td class="member-name"><code>alignment</code></td><td class="member-type"><code>UIAlignment* alignment</code></td><td class="member-doc-cell">Optional anchor rules; NULL = absolute positioning.</td></tr><tr><td class="member-name"><code>parent</code></td><td class="member-type"><code>UIWidgetData parent</code></td><td class="member-doc-cell">Owning parent (UIWidget*) or NULL for root.</td></tr><tr><td class="member-name"><code>focused</code></td><td class="member-type"><code>int focused</code></td><td class="member-doc-cell">Generic keyboard-focus flag. Updated by UIWidget_SetFocus and the
+mouse-down dispatchers; mirrored to widget-specific focused
+fields (UITextField.focused, UITextArea.focused, UIText.focused)
+for the widgets that already had them. Read it via
+UIWidget_IsFocused.</td></tr><tr><td class="member-name"><code>clipChildren</code></td><td class="member-type"><code>int clipChildren</code></td><td class="member-doc-cell">When non-zero, any widget anchored to this one (via UIAlignment with
+this widget as target) is rendered with an SDL clip rect set to
+this widget&#x27;s bounds — overflow is hidden. Useful when a sibling
+&quot;follower&quot; chip would otherwise extend past its parent card. The
+widget&#x27;s OWN draw is unaffected; only anchored children are clipped.
+Off by default for backwards compatibility.</td></tr><tr><td class="member-name"><code>propagatingEvents</code></td><td class="member-type"><code>int propagatingEvents</code></td><td class="member-doc-cell">Z-order event occlusion control. When 0 (the DEFAULT) this widget
+OCCLUDES input events: an event (mouse wheel/scroll, button click,
+hover) whose point falls inside this widget&#x27;s bounds (or the bounds of
+an opaque descendant) is consumed by the topmost subtree and does NOT
+leak to lower-z sibling subtrees underneath it — so a modal/overlay
+stops scroll/clicks from reaching the editor behind it.
+
+Set to 1 to make the widget transparent to events: the event also
+passes through to whatever sits below it. Mirrors <code>visible</code>/<code>clipChildren</code>
+— lives on every widget, defaults off (occlude).</td></tr><tr><td class="member-name"><code>selfAlign</code></td><td class="member-type"><code>int selfAlign</code></td><td class="member-doc-cell">Per-child cross-axis alignment inside a parent Stack, overriding the
+Stack&#x27;s own <code>align</code> for THIS child. 0 = inherit the stack; 1 = start,
+2 = center, 3 = end (mapped to the cross axis: left/center/right in a
+vertical stack, top/center/bottom in a horizontal one). Lets a single
+<code>Text(align: left)</code> sit left in an otherwise-centered column.</td></tr><tr><td class="member-name"><code>marginLeft</code></td><td class="member-type"><code>float marginLeft</code></td><td class="member-doc-cell">Outer margins (pixels) honoured by container layout (UIStack). Space
+reserved OUTSIDE the widget&#x27;s box: a Stack offsets the item by the
+leading margin and advances its cursor past the trailing one, so a
+single child can push itself away from its siblings/edges. 0 = none.</td></tr><tr><td class="member-name"><code>marginTop</code></td><td class="member-type"><code>float marginTop</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>marginRight</code></td><td class="member-type"><code>float marginRight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>marginBottom</code></td><td class="member-type"><code>float marginBottom</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>onKeyDownUserdata</code></td><td class="member-type"><code>void* onKeyDownUserdata</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>data</code></td><td class="member-type"><code>UIWidgetData data</code></td><td class="member-doc-cell">Concrete widget payload (UIRectangle<em>, UIText</em>, ...).</td></tr><tr><td class="member-name"><code>freeLocalX</code></td><td class="member-type"><code>float freeLocalX</code></td><td class="member-doc-cell">Authored position inside a freeLayout parent. After the first paint,
+x/y are window-absolute (hit-testing reads them between frames).
+freeAbs<em> is the absolute this parent last wrote; if x/y still match it,
+freeLocal</em> is the offset to reapply when the parent moves (scroll).
+A signal or place() that overwrites x/y is a new local and is recaptured.
+Appended so existing field offsets stay stable for already-built hosts.</td></tr><tr><td class="member-name"><code>freeLocalY</code></td><td class="member-type"><code>float freeLocalY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>freeAbsX</code></td><td class="member-type"><code>float freeAbsX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>freeAbsY</code></td><td class="member-type"><code>float freeAbsY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>freeLocalSet</code></td><td class="member-type"><code>int freeLocalSet</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hasFillGradient</code></td><td class="member-type"><code>int hasFillGradient</code></td><td class="member-doc-cell">Optional fill gradient drawn UNDER the widget&#x27;s own paint (any type).
+Lets Stack/Button/Image/… share the same <code>gradientFrom</code>/<code>gradientTo</code>
+MUI props without wrapping in a Rectangle.</td></tr><tr><td class="member-name"><code>fillGrad1</code></td><td class="member-type"><code>UIColor fillGrad1</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>fillGrad2</code></td><td class="member-type"><code>UIColor fillGrad2</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>fillGradMode</code></td><td class="member-type"><code>int fillGradMode</code></td><td class="member-doc-cell">0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL.</td></tr><tr><td class="member-name"><code>reflection</code></td><td class="member-type"><code>float reflection</code></td><td class="member-doc-cell">Soft floor reflection: after the widget draws, a faded mirror strip is
+painted below it. <code>reflection</code> is height as a fraction of the widget
+(0 = off, typical 0.25–0.45). <code>reflectionOpacity</code> scales the strip.</td></tr><tr><td class="member-name"><code>reflectionOpacity</code></td><td class="member-type"><code>float reflectionOpacity</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>sheen</code></td><td class="member-type"><code>float sheen</code></td><td class="member-doc-cell">Moving sheen highlight (0 = off, 0.15–0.6 typical). Uses wall-clock
+time so Glass/cards get a subtle living highlight without host code.</td></tr><tr><td class="member-name"><code>scaleX</code></td><td class="member-type"><code>float scaleX</code></td><td class="member-doc-cell">CSS-like transform: applied in RenderSingleWidget_Inner before paint.</td></tr><tr><td class="member-name"><code>scaleY</code></td><td class="member-type"><code>float scaleY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>translateX</code></td><td class="member-type"><code>float translateX</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>translateY</code></td><td class="member-type"><code>float translateY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>originX</code></td><td class="member-type"><code>float originX</code></td><td class="member-doc-cell">Transform origin as a fraction of the box (0..1). Default centre (0.5).</td></tr><tr><td class="member-name"><code>originY</code></td><td class="member-type"><code>float originY</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>overflowClip</code></td><td class="member-type"><code>int overflowClip</code></td><td class="member-doc-cell">overflow:hidden — clip descendants + own paint to the widget AABB.
+<code>clipRadius</code> is recorded for API parity; SDL clip is axis-aligned only
+(rounded mask is best-effort via clipChildren — no corner eraser yet).
+SetOverflowClip also enables clipChildren.</td></tr><tr><td class="member-name"><code>clipRadius</code></td><td class="member-type"><code>float clipRadius</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>fillGradStops</code></td><td class="member-type"><code>UIColor fillGradStops[4]</code></td><td class="member-doc-cell">Multi-stop widget fill gradient (2–4). When &lt;=2, fillGrad1/2 are used.</td></tr><tr><td class="member-name"><code>fillGradStopCount</code></td><td class="member-type"><code>int fillGradStopCount</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>filterBlur</code></td><td class="member-type"><code>float filterBlur</code></td><td class="member-doc-cell">CSS filter:blur(px). Desktop: true separable Gaussian (σ≈px/2) for
+regions ≤512²; larger/Web falls back to mip dual-filter. 0 = off.</td></tr><tr><td class="member-name"><code>backdropBlur</code></td><td class="member-type"><code>float backdropBlur</code></td><td class="member-doc-cell">CSS backdrop-filter:blur — blurs content behind this widget. 0 = off.</td></tr><tr><td class="member-name"><code>blendMode</code></td><td class="member-type"><code>int blendMode</code></td><td class="member-doc-cell">0=normal, 1=add, 2=multiply, 3=screen (SDL blend around widget paint).</td></tr><tr><td class="member-name"><code>minWidth</code></td><td class="member-type"><code>float minWidth</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>minHeight</code></td><td class="member-type"><code>float minHeight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>maxWidth</code></td><td class="member-type"><code>float maxWidth</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>maxHeight</code></td><td class="member-type"><code>float maxHeight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>aspectRatio</code></td><td class="member-type"><code>float aspectRatio</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>flexGrow</code></td><td class="member-type"><code>float flexGrow</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>flexShrink</code></td><td class="member-type"><code>float flexShrink</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hovered</code></td><td class="member-type"><code>int hovered</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>pressed</code></td><td class="member-type"><code>int pressed</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hoverBackground</code></td><td class="member-type"><code>UIColor hoverBackground</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hasHoverBackground</code></td><td class="member-type"><code>int hasHoverBackground</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>hoverOpacity</code></td><td class="member-type"><code>float hoverOpacity</code></td><td class="member-doc-cell">0 = unset.</td></tr><tr><td class="member-name"><code>hoverScale</code></td><td class="member-type"><code>float hoverScale</code></td><td class="member-doc-cell">0 = unset (absolute scale on hover).</td></tr><tr><td class="member-name"><code>focusRingColor</code></td><td class="member-type"><code>UIColor focusRingColor</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>focusRingWidth</code></td><td class="member-type"><code>float focusRingWidth</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>transitionMs</code></td><td class="member-type"><code>unsigned transitionMs</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>transitionEase</code></td><td class="member-type"><code>int transitionEase</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>positionMode</code></td><td class="member-type"><code>int positionMode</code></td><td class="member-doc-cell">0=flow, 1=absolute (free-layout parent), 2=fixed (viewport insets), 3=sticky.</td></tr><tr><td class="member-name"><code>stickyTop</code></td><td class="member-type"><code>float stickyTop</code></td><td class="member-doc-cell">Inset px; &lt;0 = unset.</td></tr><tr><td class="member-name"><code>stickyRight</code></td><td class="member-type"><code>float stickyRight</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>stickyBottom</code></td><td class="member-type"><code>float stickyBottom</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>stickyLeft</code></td><td class="member-type"><code>float stickyLeft</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>gridColumnSpan</code></td><td class="member-type"><code>int gridColumnSpan</code></td><td class="member-doc-cell">Default 1 — UIGrid placement.</td></tr><tr><td class="member-name"><code>gridRowSpan</code></td><td class="member-type"><code>int gridRowSpan</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uiwidgetbase uiwidgetbase structure representing the base structure for all ui widgets.
+this structure contains common properties for all widgets. __widget_type type tag (&quot;@uikit/text&quot;, &quot;@uikit/button&quot;, ...); first field of every widget data struct."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIWidgetBase</span>;</div></div><p class="doc">UIWidgetBase structure representing the base structure for all UI widgets. This structure contains common properties for all widgets.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Type tag (&quot;@uikit/text&quot;, &quot;@uikit/button&quot;, ...); first field of every widget data struct.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiwidgetdata "><div class="sig-row"><span class="kind-chip">typedef</span><div class="sig">typedef void* <span class="fn">UIWidgetData</span>;</div></div></div><div class="api-item" data-name="uialignment_align gets the vertical alignment value of a uialignment object.
+@param alignment pointer to the uialignment object.
+@return vertical alignment value (e.g., ui_align_v_center)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIAlignment_Align</span>(UIWidget* widget);</div></div><p class="doc">Gets the vertical alignment value of a UIAlignment object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>alignment</code> — Pointer to the UIAlignment object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Vertical alignment value (e.g., UI_ALIGN_V_CENTER).</p></div></div><div class="api-item" data-name="uialignment_gethtarget gets the horizontal target of a uialignment object.
+@param alignment pointer to the uialignment object.
+@return pointer to the horizontal target uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIAlignment_GetHTarget</span>(UIAlignment* alignment);</div></div><p class="doc">Gets the horizontal target of a UIAlignment object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>alignment</code> — Pointer to the UIAlignment object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the horizontal target UIWidget object.</p></div></div><div class="api-item" data-name="uialignment_getvtarget gets the vertical target of a uialignment object.
+@param alignment pointer to the uialignment object.
+@return pointer to the vertical target uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIAlignment_GetVTarget</span>(UIAlignment* alignment);</div></div><p class="doc">Gets the vertical target of a UIAlignment object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>alignment</code> — Pointer to the UIAlignment object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the vertical target UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget__releaseowned internal: retire every hook attached to `owner` (called by uiwidget_destroy)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget__ReleaseOwned</span>(const void* owner);</div></div><p class="doc">Internal: retire every hook attached to <code>owner</code> (called by UIWidget_Destroy).</p></div><div class="api-item" data-name="uiwidget_adoptchildren links every direct child of a container widget (stack / glass / grid /
+rectangle / dialog / tabview / scroll content) to `widget` via
+uiwidget_setparent, then relayouts. call after widgcs() so children that
+received `anchor:` / setalignmentbyparent before the parent widget existed
+resolve against this container."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_AdoptChildren</span>(UIWidget* widget);</div></div><p class="doc">Links every direct child of a container widget (Stack / Glass / Grid / Rectangle / Dialog / TabView / Scroll content) to <code>widget</code> via UIWidget_SetParent, then relayouts. Call after widgcs() so children that received <code>anchor:</code> / SetAlignmentByParent before the parent Widget existed resolve against this container.</p></div><div class="api-item" data-name="uiwidget_attachowned "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_AttachOwned</span>(const void* owner, void* userdata, UIOwnedFreeFn freeFn);</div></div></div><div class="api-item" data-name="uiwidget_clampheight "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIWidget_ClampHeight</span>(UIWidget* widget, float h);</div></div></div><div class="api-item" data-name="uiwidget_clampwidth "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIWidget_ClampWidth</span>(UIWidget* widget, float w);</div></div></div><div class="api-item" data-name="uiwidget_clearfillgradient "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_ClearFillGradient</span>(UIWidget* widget);</div></div></div><div class="api-item" data-name="uiwidget_clearfocus clears focus from whatever widget currently owns it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_ClearFocus</span>(void);</div></div><p class="doc">Clears focus from whatever widget currently owns it.</p></div><div class="api-item" data-name="uiwidget_create creates a uiwidget object with the specified data.
+@param data pointer to the widget data (e.g., uirectangle, uitext, etc.).
+@return a pointer to the created uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_Create</span>(UIWidgetData data);</div></div><p class="doc">Creates a UIWidget object with the specified data.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>data</code> — Pointer to the widget data (e.g., UIRectangle, UIText, etc.).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>A pointer to the created UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_destroy destroys the uiwidget object and frees its memory.
+@param widget pointer to the uiwidget object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_Destroy</span>(UIWidget* widget);</div></div><p class="doc">Destroys the UIWidget object and frees its memory.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwidget_dispatchpointerstate recompute generic hovered/pressed from a hit-test walk (called from input)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_DispatchPointerState</span>(void* children, float x, float y, int buttonsDown);</div></div><p class="doc">Recompute generic hovered/pressed from a hit-test walk (called from input).</p></div><div class="api-item" data-name="uiwidget_eventocclusionallows z-order event-occlusion query used by the input dispatchers.
+
+the event loop (app.c) computes, once per spatial event, the topmost
+non-propagating widget whose bounds cover the event point (the &quot;occluder&quot;).
+a dispatcher calls this for each candidate leaf target it is about to deliver
+to: it returns 1 when the leaf may receive the event (no occluder, the leaf
+is the occluder, or the leaf sits on top of it), and 0 when the leaf is hidden
+behind the occluder and must be skipped. with no occluder active it always
+returns 1, so the call is a safe no-op outside an event dispatch."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_EventOcclusionAllows</span>(const UIWidget* leaf);</div></div><p class="doc">Z-order event-occlusion query used by the input dispatchers.</p>
+<p class="doc">The event loop (app.c) computes, once per spatial event, the topmost NON-propagating widget whose bounds cover the event point (the &quot;occluder&quot;). A dispatcher calls this for each candidate leaf target it is about to deliver to: it returns 1 when the leaf may receive the event (no occluder, the leaf IS the occluder, or the leaf sits on top of it), and 0 when the leaf is hidden BEHIND the occluder and must be skipped. With no occluder active it always returns 1, so the call is a safe no-op outside an event dispatch.</p></div><div class="api-item" data-name="uiwidget_fadefromto "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_FadeFromTo</span>(UIWidget* widget, float from, float to, unsigned durationMs, unsigned delayMs, int ease);</div></div></div><div class="api-item" data-name="uiwidget_fadeto tween `widget-&gt;opacity` to `to` over `durationms`. `ease` is a uiease value
+(pass 0 for linear). returns 1 on success."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_FadeTo</span>(UIWidget* widget, float to, unsigned durationMs, int ease);</div></div><p class="doc">Tween <code>widget-&gt;opacity</code> to <code>to</code> over <code>durationMs</code>. <code>ease</code> is a UIEase value (pass 0 for linear). Returns 1 on success.</p></div><div class="api-item" data-name="uiwidget_findbydata reverse-lookup: finds the uiwidget in the active window&#x27;s children
+whose `data` matches the given pointer. returns null when not found.
+used by widget-type-specific helpers (uitextfield_setfocus, etc.)
+that want to flow through the generic focus system."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_FindByData</span>(void* data);</div></div><p class="doc">Reverse-lookup: finds the UIWidget in the active window&#x27;s children whose <code>data</code> matches the given pointer. Returns NULL when not found. Used by widget-type-specific helpers (UITextField_SetFocus, etc.) that want to flow through the generic focus system.</p></div><div class="api-item" data-name="uiwidget_flushowned runs the freefn of every retired hook. called by the app at the top of each
+frame and on shutdown — never while a widget callback is on the stack."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_FlushOwned</span>(void);</div></div><p class="doc">Runs the freeFn of every retired hook. Called by the app at the top of each frame and on shutdown — never while a widget callback is on the stack.</p></div><div class="api-item" data-name="uiwidget_getclipchildren true when clipchildren was previously enabled on `widget`."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_GetClipChildren</span>(const UIWidget* widget);</div></div><p class="doc">True when clipChildren was previously enabled on <code>widget</code>.</p></div><div class="api-item" data-name="uiwidget_getfocused returns the widget that currently has keyboard focus, or null when
+no widget is focused. pointer is borrowed; do not free."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_GetFocused</span>(void);</div></div><p class="doc">Returns the widget that currently has keyboard focus, or NULL when no widget is focused. Pointer is borrowed; do not free.</p></div><div class="api-item" data-name="uiwidget_getparent gets the parent of a uiwidget object.
+@param widget pointer to the uiwidget object.
+@return pointer to the parent uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_GetParent</span>(UIWidget* widget);</div></div><p class="doc">Gets the parent of a UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the parent UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_getpropagatingevents true when this widget lets events pass through to widgets behind it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_GetPropagatingEvents</span>(const UIWidget* widget);</div></div><p class="doc">True when this widget lets events pass through to widgets behind it.</p></div><div class="api-item" data-name="uiwidget_invalidatefocus drops the cached focus owner without dereferencing it. call before freeing
+ the widget tree (e.g. in uiapp_setchildren) so a later focus change can&#x27;t
+ blur a now-freed widget."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_InvalidateFocus</span>(void);</div></div><p class="doc">Drops the cached focus owner WITHOUT dereferencing it. Call before freeing the widget tree (e.g. in UIApp_SetChildren) so a later focus change can&#x27;t blur a now-freed widget.</p></div><div class="api-item" data-name="uiwidget_isfocused true when this widget currently has keyboard focus."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWidget_IsFocused</span>(const UIWidget* widget);</div></div><p class="doc">True when this widget currently has keyboard focus.</p></div><div class="api-item" data-name="uiwidget_setalignment sets the alignment of a widget within its parent.
+@param widget pointer to the uiwidget object.
+@param alignment uialignment object specifying the alignment.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_SetAlignment</span>(UIWidget* widget, UIAlignment alignment);</div></div><p class="doc">Sets the alignment of a widget within its parent.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>alignment</code> — UIAlignment object specifying the alignment.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwidget_setalignmentbyparent sets the alignment of a widget based on its parent.
+@param widget pointer to the uiwidget object.
+@param valign vertical alignment (e.g., ui_align_v_center).
+@param halign horizontal alignment (e.g., ui_align_h_center).
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_SetAlignmentByParent</span>(UIWidget* widget, uint8_t valign, uint8_t halign);</div></div><p class="doc">Sets the alignment of a widget based on its parent.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>valign</code> — Vertical alignment (e.g., UI_ALIGN_V_CENTER).</li><li><code>halign</code> — Horizontal alignment (e.g., UI_ALIGN_H_CENTER).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwidget_setaspectratio "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetAspectRatio</span>(UIWidget* widget, float ratio);</div></div></div><div class="api-item" data-name="uiwidget_setbackdropblur "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetBackdropBlur</span>(UIWidget* widget, float blur);</div></div></div><div class="api-item" data-name="uiwidget_setblendmode "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetBlendMode</span>(UIWidget* widget, int mode);</div></div></div><div class="api-item" data-name="uiwidget_setclipchildren marks `widget` as a clipping ancestor: any widget anchored to it via
+uialignment is rendered with an sdl clip rect set to this widget&#x27;s
+own bounds. draws that would extend past the bounds are cut off.
+useful for &quot;card&quot; containers where overflowing children would look
+broken.
+
+pass `enabled = 0` to disable (the default). the widget&#x27;s own draw
+is never affected — only anchored followers.
+
+@return the widget, for chaining."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetClipChildren</span>(UIWidget* widget, int enabled);</div></div><p class="doc">Marks <code>widget</code> as a clipping ancestor: any widget anchored to it via UIAlignment is rendered with an SDL clip rect set to this widget&#x27;s own bounds. Draws that would extend past the bounds are cut off. Useful for &quot;card&quot; containers where overflowing children would look broken.</p>
+<p class="doc">Pass <code>enabled = 0</code> to disable (the default). The widget&#x27;s own draw is never affected — only anchored followers.</p>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>The widget, for chaining.</p></div></div><div class="api-item" data-name="uiwidget_setfillgradient paint a 2-stop linear gradient behind any widget (`mode`: 0=v 1=h 2/3=diag).
+drawn in the common render path before the typed paint."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFillGradient</span>(UIWidget* widget, UIColor c1, UIColor c2, int mode);</div></div><p class="doc">Paint a 2-stop linear gradient behind any widget (<code>mode</code>: 0=V 1=H 2/3=diag). Drawn in the common render path before the typed paint.</p></div><div class="api-item" data-name="uiwidget_setfillgradientstops "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFillGradientStops</span>(UIWidget* widget, UIColor* colors, int count, int mode);</div></div></div><div class="api-item" data-name="uiwidget_setfilterblur "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFilterBlur</span>(UIWidget* widget, float blur);</div></div></div><div class="api-item" data-name="uiwidget_setflex "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFlex</span>(UIWidget* widget, float grow, float shrink);</div></div></div><div class="api-item" data-name="uiwidget_setfocus generic keyboard focus control. works on any widget (button, text
+field, slider, ...). when focusing, the previously focused widget is
+blurred first, so only one widget at a time owns keyboard focus.
+
+for text-input widgets (uitextfield, uitextarea) this also drives
+sdl_starttextinput / sdl_stoptextinput on the active window.
+
+returns the widget for chaining."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFocus</span>(UIWidget* widget, int focused);</div></div><p class="doc">Generic keyboard focus control. Works on ANY widget (button, text field, slider, ...). When focusing, the previously focused widget is blurred first, so only one widget at a time owns keyboard focus.</p>
+<p class="doc">For text-input widgets (UITextField, UITextArea) this also drives SDL_StartTextInput / SDL_StopTextInput on the active window.</p>
+<p class="doc">Returns the widget for chaining.</p></div><div class="api-item" data-name="uiwidget_setfocusring "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetFocusRing</span>(UIWidget* widget, UIColor color, float width);</div></div></div><div class="api-item" data-name="uiwidget_setgridspan "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetGridSpan</span>(UIWidget* widget, int colSpan, int rowSpan);</div></div></div><div class="api-item" data-name="uiwidget_sethoverstyle "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetHoverStyle</span>(UIWidget* widget, UIColor bg, int hasBg, float hoverOpacity, float hoverScale);</div></div></div><div class="api-item" data-name="uiwidget_setid sets the id of the uiwidget object.
+@param widget pointer to the uiwidget object.
+@param id unique identifier for the widget.
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetId</span>(UIWidget* widget, const char* id);</div></div><p class="doc">Sets the ID of the UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>id</code> — Unique identifier for the widget.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_setmargin sets this widget&#x27;s outer margins (pixels), honoured by container layout
+(uistack offsets the item by the leading margin and advances past the
+trailing one).
+@param widget pointer to the uiwidget object.
+@param left   left margin.
+@param top    top margin.
+@param right  right margin.
+@param bottom bottom margin."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_SetMargin</span>(UIWidget* widget, float left, float top, float right, float bottom);</div></div><p class="doc">Sets this widget&#x27;s outer margins (pixels), honoured by container layout (UIStack offsets the item by the leading margin and advances past the trailing one).</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>left</code> — Left margin.</li><li><code>top</code> — Top margin.</li><li><code>right</code> — Right margin.</li><li><code>bottom</code> — Bottom margin.</li></ul></div></div><div class="api-item" data-name="uiwidget_setmaxsize "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetMaxSize</span>(UIWidget* widget, float maxW, float maxH);</div></div></div><div class="api-item" data-name="uiwidget_setminsize "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetMinSize</span>(UIWidget* widget, float minW, float minH);</div></div></div><div class="api-item" data-name="uiwidget_setoverflowclip "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetOverflowClip</span>(UIWidget* widget, int enabled, float radius);</div></div></div><div class="api-item" data-name="uiwidget_setparent sets the parent of a uiwidget object.
+@param widget pointer to the uiwidget object.
+@param parent pointer to the parent uiwidget object.
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetParent</span>(UIWidget* widget, UIWidget* parent);</div></div><p class="doc">Sets the parent of a UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>parent</code> — Pointer to the parent UIWidget object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_setposition sets the position of the uiwidget object.
+@param widget pointer to the uiwidget object.
+@param x x-coordinate of the widget.
+@param y y-coordinate of the widget.
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget *<span class="fn">UIWidget_SetPosition</span>(UIWidget *widget, float x, float y);</div></div><p class="doc">Sets the position of the UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>x</code> — X-coordinate of the widget.</li><li><code>y</code> — Y-coordinate of the widget.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_setpositionmode "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetPositionMode</span>(UIWidget* widget, int mode);</div></div></div><div class="api-item" data-name="uiwidget_setpropagatingevents controls z-order event occlusion for this widget. by default (`enabled = 0`)
+the widget occludes events: any wheel/click/hover whose point falls inside it
+is consumed by this subtree and never reaches lower-z widgets behind it. pass
+`enabled = 1` to let events pass through to whatever is below as well.
+
+@return the widget, for chaining."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetPropagatingEvents</span>(UIWidget* widget, int enabled);</div></div><p class="doc">Controls z-order event occlusion for this widget. By default (<code>enabled = 0</code>) the widget occludes events: any wheel/click/hover whose point falls inside it is consumed by this subtree and never reaches lower-z widgets behind it. Pass <code>enabled = 1</code> to let events pass through to whatever is below as well.</p>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>The widget, for chaining.</p></div></div><div class="api-item" data-name="uiwidget_setreflection soft floor reflection under the widget. `heightfrac` of the widget height
+(0 disables); `opacity` scales the strip (typical 0.2–0.45)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetReflection</span>(UIWidget* widget, float heightFrac, float opacity);</div></div><p class="doc">Soft floor reflection under the widget. <code>heightFrac</code> of the widget height (0 disables); <code>opacity</code> scales the strip (typical 0.2–0.45).</p></div><div class="api-item" data-name="uiwidget_setscale "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetScale</span>(UIWidget* widget, float sx, float sy);</div></div></div><div class="api-item" data-name="uiwidget_setselfalign sets this widget&#x27;s per-child cross-axis alignment inside a parent stack,
+overriding the stack&#x27;s `align` for this child only.
+@param widget pointer to the uiwidget object.
+@param align 0 = inherit the stack, 1 = start, 2 = center, 3 = end."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWidget_SetSelfAlign</span>(UIWidget* widget, int align);</div></div><p class="doc">Sets this widget&#x27;s per-child cross-axis alignment inside a parent Stack, overriding the Stack&#x27;s <code>align</code> for this child only.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>align</code> — 0 = inherit the stack, 1 = start, 2 = center, 3 = end.</li></ul></div></div><div class="api-item" data-name="uiwidget_setsheen moving sheen highlight strength (0 disables)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetSheen</span>(UIWidget* widget, float strength);</div></div><p class="doc">Moving sheen highlight strength (0 disables).</p></div><div class="api-item" data-name="uiwidget_setsize sets the size of the uiwidget object.
+@param widget pointer to the uiwidget object.
+@param width pointer to the width value (float).
+@param height pointer to the height value (float).
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetSize</span>(UIWidget* widget, float width, float height);</div></div><p class="doc">Sets the size of the UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>width</code> — Pointer to the width value (float).</li><li><code>height</code> — Pointer to the height value (float).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_setstickyinsets "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetStickyInsets</span>(UIWidget* widget, float top, float right, float bottom, float left);</div></div></div><div class="api-item" data-name="uiwidget_settransformorigin "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetTransformOrigin</span>(UIWidget* widget, float ox, float oy);</div></div></div><div class="api-item" data-name="uiwidget_settransition "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetTransition</span>(UIWidget* widget, unsigned ms, int ease);</div></div></div><div class="api-item" data-name="uiwidget_settranslate "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIWidget_SetTranslate</span>(UIWidget* widget, float tx, float ty);</div></div></div><div class="api-item" data-name="uiwidget_setvisible sets the visibility of the uiwidget object.
+@param widget pointer to the uiwidget object.
+@param visible visibility flag (1 for visible, 0 for hidden).
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget *<span class="fn">UIWidget_SetVisible</span>(UIWidget *widget, int visible);</div></div><p class="doc">Sets the visibility of the UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>visible</code> — Visibility flag (1 for visible, 0 for hidden).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_setzindex sets the z-index of the uiwidget object.
+@param widget pointer to the uiwidget object.
+@param z z-index value.
+@return pointer to the updated uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget *<span class="fn">UIWidget_SetZIndex</span>(UIWidget* widget, int z);</div></div><p class="doc">Sets the z-index of the UIWidget object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>widget</code> — Pointer to the UIWidget object.</li><li><code>z</code> — Z-index value.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the updated UIWidget object.</p></div></div><div class="api-item" data-name="uiwidget_typeis fast widget-type compare. used in the render dispatch (called per
+widget per frame, ~20× per call). every ui_widget_* tag is a single
+string literal pooled by the toolchain (msvc /gf, gcc/clang
+.rodata.str1.1 with shf_merge|shf_strings), so the same tag has the
+same address across tus in practice and the pointer compare is a
+single cmp. the strcmp fallback keeps the function correct even if
+the linker ever decides not to merge a particular constant."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">static inline int <span class="fn">UIWidget_TypeIs</span>(const char* a, const char* b);</div></div><p class="doc">Fast widget-type compare. Used in the render dispatch (called per widget per frame, ~20× per call). Every UI_WIDGET_* tag is a single string literal pooled by the toolchain (MSVC /GF, GCC/Clang .rodata.str1.1 with SHF_MERGE|SHF_STRINGS), so the same tag has the same address across TUs in practice and the pointer compare is a single CMP. The strcmp fallback keeps the function correct even if the linker ever decides not to merge a particular constant.</p></div><div class="api-item" data-name="void binding ownership hook: `freefn(userdata)` runs when the widget identified by
+`owner` (its data pointer, e.g. the uibutton*, or the uiwidget* itself) is
+destroyed by uiwidget_destroy (deferred to the next uiwidget_flushowned).
+language bindings attach the closure state behind a callback&#x27;s userdata here
+once the widget is handed to a parent, so it lives as long as the widget
+instead of leaking. main thread only."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig"><span class="fn">void</span> UIWidget_SetOnKeyDown(UIWidget* widget, void (*cb)(void* self, const char* key, int mods, void* userdata), void* userdata);</div></div><p class="doc">Binding ownership hook: <code>freeFn(userdata)</code> runs when the widget identified by <code>owner</code> (its data pointer, e.g. the UIButton<em>, or the UIWidget</em> itself) is destroyed by UIWidget_Destroy (deferred to the next UIWidget_FlushOwned). Language bindings attach the closure state behind a callback&#x27;s userdata here once the widget is handed to a parent, so it lives as long as the widget instead of leaking. Main thread only.</p></div><div class="api-item" data-name="widgc an alias for `uiwidget_create` function.
+@param data pointer to the widget data (e.g., uirectangle, uitext, etc.).
+@return a pointer to the created uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">widgc</span>(UIWidgetData data);</div></div><p class="doc">An alias for <code>UIWidget_Create</code> function.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>data</code> — Pointer to the widget data (e.g., UIRectangle, UIText, etc.).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>A pointer to the created UIWidget object.</p></div></div><div class="api-item" data-name="widgcs an alias for `uiwidget_create` function with size parameters.
+@param data pointer to the widget data (e.g., uirectangle, uitext, etc.).
+@param width pointer to the width value (float).
+@param height pointer to the height value (float).
+@return a pointer to the created uiwidget object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">widgcs</span>(UIWidgetData data, float width, float height);</div></div><p class="doc">An alias for <code>UIWidget_Create</code> function with size parameters.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>data</code> — Pointer to the widget data (e.g., UIRectangle, UIText, etc.).</li><li><code>width</code> — Pointer to the width value (float).</li><li><code>height</code> — Pointer to the height value (float).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>A pointer to the created UIWidget object.</p></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

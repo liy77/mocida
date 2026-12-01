@@ -763,7 +763,11 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
         let watch_list: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(initial));
         let dirty = Arc::new(AtomicBool::new(false));
-        spawn_watcher(watch_list.clone(), dirty.clone());
+        let dirty_assets = Arc::new(AtomicBool::new(false));
+        let asset_root = std::env::var_os("MOCIDA_ASSET_ROOT").map(PathBuf::from)
+            .or_else(|| watch_path.ancestors().find(|dir| dir.join("mocidad.project").is_file()).map(PathBuf::from))
+            .map(|dir| dir.join("assets"));
+        spawn_watcher(watch_list.clone(), asset_root, dirty.clone(), dirty_assets.clone());
 
         let app_ptr = app.as_ptr();
         let reactive_slot = reactive_slot.clone();
@@ -778,7 +782,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         let sim_fit_tick = sim_fit.clone();
 
         println!(
-            "mui-dev: watching {p} (+{} imported file(s)) for changes — edit + save to hot-reload",
+            "mui-dev: watching {p} (+{} imported file(s)) and project assets — edit + save to hot-reload",
             watch_list
                 .lock()
                 .map(|l| l.len().saturating_sub(1))
@@ -930,8 +934,16 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            match build(&s, watch_path.to_str()) {
+            let asset_changed = dirty_assets.swap(false, Ordering::AcqRel);
+            // Source edits shift Timer persist spans — drop orphan cadence keys.
+            Reactive::reset_reload_caches();
+            if asset_changed { Reactive::invalidate_preview_assets(); }
+            let seed = with_platform(reactive_slot.borrow().as_ref().map(|r| r.values()).unwrap_or_default());
+            match build_seeded(&s, watch_path.to_str(), &seed) {
                 Ok(built) => {
+                    if let Some(old) = reactive_slot.borrow().as_ref() {
+                        old.carry_preview_camera_to(&built.reactive);
+                    }
                     *source_cell.borrow_mut() = s;
                     let raw = built.children.into_raw();
                     unsafe { mocida::sys::UIApp_SetChildren(app_ptr, raw) };
@@ -943,7 +955,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(mut list) = watch_list_tick.lock() {
                         *list = next;
                     }
-                    println!("mui-dev: reloaded {}", watch_path.display());
+                    println!("mui-dev: reloaded {}{}", watch_path.display(), if asset_changed { " (project assets changed)" } else { "" });
                 }
                 Err(e) => {
                     eprintln!("mui-dev: reload failed: {e}");
@@ -963,56 +975,66 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Spawn a background thread that flips `dirty` whenever ANY watched file's
-/// modified-time changes. The watched set (`paths`) is the whole import graph
-/// and is refreshed by the UI tick after each reload, so newly-added imports
-/// start being watched too. A coarse 150 ms poll — cheap, off the UI thread,
-/// and plenty responsive for editing. No external crate, no notification API.
-fn spawn_watcher(paths: Arc<Mutex<Vec<PathBuf>>>, dirty: Arc<AtomicBool>) {
-    // Browser/wasm builds have no OS threads unless linked with pthreads.
-    // Skip the watcher so listen hosts still render (imports already loaded).
-    #[cfg(target_os = "emscripten")]
-    {
-        let _ = (paths, dirty);
-        return;
+/// Poll source files and local project assets off the UI thread. Wait for a
+/// short quiet period so an exporter can replace a mesh and its maps together.
+#[cfg(not(target_os = "emscripten"))]
+fn spawn_watcher(paths: Arc<Mutex<Vec<PathBuf>>>, assets: Option<PathBuf>, dirty: Arc<AtomicBool>, dirty_assets: Arc<AtomicBool>) {
+    type Stamp = Option<(SystemTime, u64)>;
+    fn stamp(path: &std::path::Path) -> Stamp {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
     }
-    #[cfg(not(target_os = "emscripten"))]
-    {
-        let _ = std::thread::Builder::new()
-            .name("mui-dev-watch".into())
-            .spawn(move || {
-                let mtime = |p: &PathBuf| -> Option<SystemTime> {
-                    std::fs::metadata(p).and_then(|m| m.modified()).ok()
-                };
-                let mut last: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
-                if let Ok(list) = paths.lock() {
-                    for p in list.iter() {
-                        last.insert(p.clone(), mtime(p));
-                    }
+    fn asset_stamps(root: &std::path::Path, out: &mut HashMap<PathBuf, Stamp>) {
+        let Ok(entries) = std::fs::read_dir(root) else { return };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                asset_stamps(&entry.path(), out);
+            } else if kind.is_file() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| {
+                    matches!(ext.to_string_lossy().to_ascii_lowercase().as_str(),
+                        "obj" | "gltf" | "glb" | "bin" | "mva" | "jpg" | "jpeg" | "png" |
+                        "webp" | "bmp" | "tga" | "avif" | "svg" | "wav" | "ogg" |
+                        "mp3" | "spv" | "ttf" | "otf" | "mp4" | "webm")
+                }) {
+                    out.insert(path.clone(), stamp(&path));
                 }
-                loop {
-                    std::thread::sleep(Duration::from_millis(150));
-                    let list = match paths.lock() {
-                        Ok(l) => l.clone(),
-                        Err(_) => continue,
-                    };
-                    let mut changed = false;
-                    for p in &list {
-                        let now = mtime(p);
-                        match last.get(p) {
-                            Some(prev) if *prev == now => {}
-                            _ => {
-                                last.insert(p.clone(), now);
-                                changed = true;
-                            }
-                        }
-                    }
-                    if changed {
-                        dirty.store(true, Ordering::Release);
-                    }
-                }
-            });
+            }
+        }
     }
+    let _ = std::thread::Builder::new().name("mui-dev-watch".into()).spawn(move || {
+        let sources = || paths.lock().map_or_else(|_| HashMap::new(), |list| {
+            list.iter().map(|p| (p.clone(), stamp(p))).collect()
+        });
+        let scan_assets = || {
+            let mut out = HashMap::new();
+            if let Some(root) = &assets { asset_stamps(root, &mut out); }
+            out
+        };
+        let mut last_sources = sources();
+        let mut last_assets = scan_assets();
+        let mut pending_assets = false;
+        let mut latest_change = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(160));
+            let new_sources = sources();
+            let new_assets = scan_assets();
+            let source_changed = new_sources.iter().any(|(p, s)| last_sources.get(p).is_some_and(|prev| prev != s));
+            let assets_changed = new_assets != last_assets;
+            last_sources = new_sources;
+            last_assets = new_assets;
+            if source_changed || assets_changed {
+                pending_assets |= assets_changed;
+                latest_change = Some(std::time::Instant::now());
+            } else if latest_change.is_some_and(|time| time.elapsed() >= Duration::from_millis(240)) {
+                if pending_assets { dirty_assets.store(true, Ordering::Release); }
+                dirty.store(true, Ordering::Release);
+                pending_assets = false;
+                latest_change = None;
+            }
+        }
+    });
 }
 
 /// Best-effort "same file" check across possibly-different path spellings

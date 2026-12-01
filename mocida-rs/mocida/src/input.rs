@@ -103,3 +103,27 @@ pub fn set_key(name: &str, down: bool) {
         unsafe { sys::UIInput_SetKey(c.as_ptr(), down as i32) };
     }
 }
+
+unsafe extern "C" {
+    fn UIInput_SetRelativeMouse(enabled: i32) -> i32;
+    fn UIInput_RelativeMouse() -> i32;
+    fn UIInput_ConsumeMouseDelta(dx: *mut f32, dy: *mut f32);
+}
+
+/// Enable/disable relative mouse (FPS look). Returns whether it succeeded.
+pub fn set_relative_mouse(enabled: bool) -> bool {
+    unsafe { UIInput_SetRelativeMouse(i32::from(enabled)) != 0 }
+}
+
+/// True while relative mouse mode is active.
+pub fn relative_mouse() -> bool {
+    unsafe { UIInput_RelativeMouse() != 0 }
+}
+
+/// Accumulated mouse motion since the last consume, then clears it.
+pub fn consume_mouse_delta() -> (f32, f32) {
+    let mut dx = 0.0f32;
+    let mut dy = 0.0f32;
+    unsafe { UIInput_ConsumeMouseDelta(&mut dx, &mut dy) };
+    (dx, dy)
+}

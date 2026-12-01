@@ -449,15 +449,43 @@ int UIWindow_GetTAAMotionThreshold(void) {
     return g_taaMotionThreshold;
 }
 
+static void CleanupGlassCaches(void); /* defined with glass blur statics below */
+static void CleanupWindowFontCache(void);
+/* Defined in window_widgets.inc (same TU, later include). */
+static void CleanupLineNumCache(void);
+static void CleanupTextAreaBgCache(void);
+
+static void CleanupWindowFontCache(void) {
+    FontCacheEntry* e = g_fontCache;
+    g_fontCache = NULL;
+    while (e) {
+        if (e->font) TTF_CloseFont(e->font);
+        free(e->path);
+        FontCacheEntry* n = e->next;
+        free(e);
+        e = n;
+    }
+}
+
 void UIWindow_TrimCaches(void) {
     CleanupCircleCache();
     CleanupShadowCache();
     CleanupTaaHistory();
+    CleanupGlassCaches();
+    CleanupLineNumCache();
+    CleanupTextAreaBgCache();
+    CleanupWindowFontCache();
     if (g_smoothTexture) {
         SDL_DestroyTexture(g_smoothTexture);
         g_smoothTexture = NULL;
         g_smoothW = g_smoothH = 0;
     }
+    /* Drop process-wide Image texture + remote-byte caches (were TrimCaches-blind). */
+    UIImage_ClearTexCache();
+    UIImage_ClearRemoteCache();
+    UICanvas_ClearFontCache();
+    UIScene3D_ClearProcessCaches();
+    UIWindow_ClearDeviceSimulatorCaches();
 }
 
 // ---------------------------------------------------------------------
@@ -889,6 +917,26 @@ static void DrawDropShadow(SDL_Renderer* renderer, SDL_FRect rect,
     // has been flushed (otherwise the paint order would be wrong).
     FlushRenderBatch(renderer);
 
+    if (shadow.inset) {
+        const bool hadClip = SDL_RenderClipEnabled(renderer);
+        SDL_Rect prevClip = {0, 0, 0, 0};
+        if (hadClip) SDL_GetRenderClipRect(renderer, &prevClip);
+        SDL_Rect cr = { (int)rect.x, (int)rect.y, (int)ceilf(rect.w), (int)ceilf(rect.h) };
+        if (hadClip) {
+            SDL_Rect isect;
+            if (SDL_GetRectIntersection(&cr, &prevClip, &isect)) cr = isect;
+            else cr = (SDL_Rect){ prevClip.x, prevClip.y, 0, 0 };
+        }
+        SDL_SetRenderClipRect(renderer, &cr);
+        UIShadow inner = shadow;
+        inner.offsetX = -shadow.offsetX;
+        inner.offsetY = -shadow.offsetY;
+        inner.inset = 0;
+        DrawDropShadow(renderer, rect, radius, inner);
+        SDL_SetRenderClipRect(renderer, hadClip ? &prevClip : NULL);
+        return;
+    }
+
     int pad = 0;
     SDL_Texture* mask = GetCachedShadow(renderer,
                                         (int)ceilf(rect.w), (int)ceilf(rect.h),
@@ -1170,6 +1218,82 @@ void DrawRoundedRectFill(SDL_Renderer* rend, SDL_FRect rect, UIColor color, floa
     SDL_RenderGeometry(rend, corner, v, 16, idx, 24);
 }
 
+/** Per-corner fill when radii differ; uniform path delegates to DrawRoundedRectFill. */
+void DrawRoundedRectFillCorners(SDL_Renderer* rend, SDL_FRect rect, UIColor color,
+                                float tl, float tr, float br, float bl) {
+    if (!rend || rect.w <= 0.0f || rect.h <= 0.0f) return;
+    const float eps = 0.5f;
+    if (fabsf(tl - tr) < eps && fabsf(tl - br) < eps && fabsf(tl - bl) < eps) {
+        DrawRoundedRectFill(rend, rect, color, tl);
+        return;
+    }
+    tl = SDL_max(0.0f, tl); tr = SDL_max(0.0f, tr);
+    br = SDL_max(0.0f, br); bl = SDL_max(0.0f, bl);
+    const float halfW = rect.w * 0.5f;
+    const float halfH = rect.h * 0.5f;
+    const float cx = rect.x + halfW;
+    const float cy = rect.y + halfH;
+
+    const int x0 = (int)floorf(rect.x);
+    const int y0 = (int)floorf(rect.y);
+    const int W = (int)ceilf(rect.w);
+    const int H = (int)ceilf(rect.h);
+    if (W <= 0 || H <= 0 || W > 512 || H > 512) {
+        DrawRoundedRectFill(rend, rect, color,
+                            (tl + tr + br + bl) * 0.25f);
+        return;
+    }
+
+    Uint32* pixels = (Uint32*)malloc((size_t)W * (size_t)H * sizeof(Uint32));
+    if (!pixels) return;
+
+    const Uint8 fR = (Uint8)color.r;
+    const Uint8 fG = (Uint8)color.g;
+    const Uint8 fB = (Uint8)color.b;
+    const float fA = color.a;
+
+    for (int py = 0; py < H; py++) {
+        const float fy = (float)(y0 + py) + 0.5f;
+        Uint32* row = pixels + py * W;
+        for (int px = 0; px < W; px++) {
+            const float fx = (float)(x0 + px) + 0.5f;
+            const float lx = fx - cx;
+            const float ly = -(fy - cy); /* y-up for quadrant picks */
+            float r;
+            if      (lx >= 0.0f && ly >= 0.0f) r = tr;
+            else if (lx >= 0.0f && ly <  0.0f) r = br;
+            else if (lx <  0.0f && ly >= 0.0f) r = tl;
+            else                                 r = bl;
+            if (r > halfW) r = halfW;
+            if (r > halfH) r = halfH;
+            const float qx = fabsf(lx) - halfW + r;
+            const float qy = fabsf(ly) - halfH + r;
+            const float outDist = sqrtf(SDL_max(qx, 0.0f) * SDL_max(qx, 0.0f) +
+                                        SDL_max(qy, 0.0f) * SDL_max(qy, 0.0f));
+            const float inDist  = SDL_min(SDL_max(qx, qy), 0.0f);
+            const float sdf     = outDist + inDist - r;
+            float cov;
+            if      (sdf <= -0.5f) cov = 1.0f;
+            else if (sdf >=  0.5f) cov = 0.0f;
+            else                   cov = 0.5f - sdf;
+            const Uint8 a = (Uint8)(fA * 255.0f * cov + 0.5f);
+            row[px] = ((Uint32)a << 24) | ((Uint32)fR << 16) |
+                      ((Uint32)fG <<  8) | ((Uint32)fB);
+        }
+    }
+
+    SDL_Texture* tex = SDL_CreateTexture(rend, SDL_PIXELFORMAT_ARGB8888,
+                                         SDL_TEXTUREACCESS_STATIC, W, H);
+    if (tex) {
+        SDL_UpdateTexture(tex, NULL, pixels, W * (int)sizeof(Uint32));
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_FRect dst = { (float)x0, (float)y0, (float)W, (float)H };
+        SDL_RenderTexture(rend, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    free(pixels);
+}
+
 // Version optimized for speed, not quality
 void DrawCircle(SDL_Renderer* renderer, float centerX, float centerY, float radius, UIColor color) {
     // Use pre-rendered texture for circles
@@ -1407,6 +1531,26 @@ static SDL_Texture* g_glassBlurLevels[GLASS_BLUR_LEVELS];
 static int g_glassBlurLevelW[GLASS_BLUR_LEVELS];
 static int g_glassBlurLevelH[GLASS_BLUR_LEVELS];
 
+static void CleanupGlassCaches(void) {
+    if (g_glassNoise) {
+        SDL_DestroyTexture(g_glassNoise);
+        g_glassNoise = NULL;
+        g_glassNoiseW = g_glassNoiseH = 0;
+    }
+    if (g_glassBlurCap) {
+        SDL_DestroyTexture(g_glassBlurCap);
+        g_glassBlurCap = NULL;
+        g_glassBlurCapW = g_glassBlurCapH = 0;
+    }
+    for (int i = 0; i < GLASS_BLUR_LEVELS; i++) {
+        if (g_glassBlurLevels[i]) {
+            SDL_DestroyTexture(g_glassBlurLevels[i]);
+            g_glassBlurLevels[i] = NULL;
+        }
+        g_glassBlurLevelW[i] = g_glassBlurLevelH[i] = 0;
+    }
+}
+
 static SDL_Texture* GlassAcquireTarget(SDL_Renderer* r, SDL_Texture** slot,
                                        int* ow, int* oh, int w, int h) {
     if (!r || w < 2 || h < 2) return NULL;
@@ -1422,6 +1566,267 @@ static SDL_Texture* GlassAcquireTarget(SDL_Renderer* r, SDL_Texture** slot,
         *ow = *oh = 0;
     }
     return *slot;
+}
+
+// Capture `rect` from the live render target into persistent `cap` (sw×sh texels).
+static int GlassCaptureRegion(SDL_Renderer* r, SDL_FRect rect, int sw, int sh,
+                              SDL_Texture* cap, SDL_Texture* target,
+                              float sx, float sy) {
+    if (!r || !cap) return 0;
+    if (target) {
+        SDL_FRect srcF = { rect.x * sx, rect.y * sy, rect.w * sx, rect.h * sy };
+        SDL_SetRenderTarget(r, cap);
+        SDL_SetRenderScale(r, 1.0f, 1.0f);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+        SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE);
+        SDL_RenderTexture(r, target, &srcF, NULL);
+        return 1;
+    }
+#if defined(MOCIDA_WEB)
+    return 0;
+#else
+    SDL_Rect rr = { (int)(rect.x * sx), (int)(rect.y * sy),
+                    (int)(rect.w * sx + 0.5f), (int)(rect.h * sy + 0.5f) };
+    SDL_Surface* snap = SDL_RenderReadPixels(r, &rr);
+    if (!snap) return 0;
+    SDL_Texture* t = SDL_CreateTextureFromSurface(r, snap);
+    SDL_DestroySurface(snap);
+    if (!t) return 0;
+    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
+    SDL_SetRenderTarget(r, cap);
+    SDL_SetRenderScale(r, 1.0f, 1.0f);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    SDL_RenderTexture(r, t, NULL, NULL);
+    SDL_DestroyTexture(t);
+    return 1;
+#endif
+}
+
+// Dual-filter mip down+up on `src` (sw×sh). Result texture is `src` or a level.
+static SDL_Texture* GlassRunMipDualFilter(SDL_Renderer* r, SDL_Texture* src,
+                                          int sw, int sh, float blurPx) {
+    if (!r || !src || blurPx < 1.0f) return src;
+#if defined(MOCIDA_WEB)
+    const int maxPasses = 6;
+#else
+    const int maxPasses = GLASS_BLUR_LEVELS;
+#endif
+    int passes = (int)(blurPx / 4.0f);
+    if (passes < 1) passes = 1;
+    if (passes > maxPasses) passes = maxPasses;
+    if (passes > 8) passes = 8;
+
+    SDL_Texture* levels[GLASS_BLUR_LEVELS] = { 0 };
+    int nLevels = 0;
+    SDL_Texture* cur = src;
+    int dw = sw, dh = sh;
+    for (int p = 0; p < passes; p++) {
+        int nw = dw / 2, nh = dh / 2;
+        if (nw < 2 || nh < 2) break;
+        SDL_Texture* down = GlassAcquireTarget(r, &g_glassBlurLevels[p],
+                                               &g_glassBlurLevelW[p],
+                                               &g_glassBlurLevelH[p], nw, nh);
+        if (!down) break;
+        SDL_SetRenderTarget(r, down);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+        SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(cur, 255);
+        SDL_SetTextureColorMod(cur, 255, 255, 255);
+        SDL_RenderTexture(r, cur, NULL, NULL);
+        cur = down;
+        levels[nLevels++] = down;
+        dw = nw; dh = nh;
+    }
+    for (int i = nLevels - 2; i >= 0; i--) {
+        SDL_SetRenderTarget(r, levels[i]);
+        SDL_SetRenderScale(r, 1.0f, 1.0f);
+        SDL_SetTextureAlphaMod(cur, 255);
+        SDL_SetTextureColorMod(cur, 255, 255, 255);
+        SDL_SetTextureScaleMode(cur, SDL_SCALEMODE_LINEAR);
+        SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_NONE);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+        SDL_RenderTexture(r, cur, NULL, NULL);
+        cur = levels[i];
+    }
+    return cur;
+}
+
+void DrawMipBlurTexture(SDL_Renderer* r, SDL_Texture* src, int sw, int sh,
+                        float blurPx, SDL_Texture* dstTarget, SDL_FRect dstRect) {
+    if (!r || !src || sw < 2 || sh < 2 || blurPx < 1.0f) return;
+    SDL_Texture* cur = GlassRunMipDualFilter(r, src, sw, sh, blurPx);
+    if (blurPx >= 8.0f)
+        cur = GlassRunMipDualFilter(r, cur, sw, sh, blurPx);
+    if (dstTarget) SDL_SetRenderTarget(r, dstTarget);
+    SDL_SetTextureScaleMode(cur, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_BLEND);
+    SDL_RenderTexture(r, cur, NULL, &dstRect);
+}
+
+/** Separable Gaussian on an RGBA8888 surface in-place (true σ kernel). */
+static void SurfaceSeparableGaussian(SDL_Surface* surf, float blurPx) {
+    if (!surf || !surf->pixels || blurPx < 1.0f) return;
+    const int w = surf->w, h = surf->h;
+    if (w < 2 || h < 2) return;
+    float sigma = blurPx * 0.5f;
+    if (sigma < 0.45f) sigma = 0.45f;
+    int radius = (int)ceilf(sigma * 2.5f);
+    if (radius < 1) radius = 1;
+    if (radius > 32) radius = 32;
+
+    float weights[65];
+    float wsum = 0.0f;
+    for (int i = -radius; i <= radius; i++) {
+        const float g = expf(-(float)(i * i) / (2.0f * sigma * sigma));
+        weights[i + radius] = g;
+        wsum += g;
+    }
+    for (int i = 0; i <= radius * 2; i++) weights[i] /= wsum;
+
+    Uint8* src = (Uint8*)surf->pixels;
+    const int pitch = surf->pitch;
+    Uint8* tmp = (Uint8*)malloc((size_t)pitch * (size_t)h);
+    if (!tmp) return;
+    memcpy(tmp, src, (size_t)pitch * (size_t)h);
+
+    /* Horizontal */
+    for (int y = 0; y < h; y++) {
+        Uint8* rowDst = src + y * pitch;
+        const Uint8* rowSrc = tmp + y * pitch;
+        for (int x = 0; x < w; x++) {
+            float r = 0, g = 0, b = 0, a = 0;
+            for (int k = -radius; k <= radius; k++) {
+                int xx = x + k;
+                if (xx < 0) xx = 0;
+                else if (xx >= w) xx = w - 1;
+                const float wt = weights[k + radius];
+                const Uint8* p = rowSrc + xx * 4;
+                r += p[0] * wt; g += p[1] * wt; b += p[2] * wt; a += p[3] * wt;
+            }
+            Uint8* d = rowDst + x * 4;
+            d[0] = (Uint8)(r + 0.5f); d[1] = (Uint8)(g + 0.5f);
+            d[2] = (Uint8)(b + 0.5f); d[3] = (Uint8)(a + 0.5f);
+        }
+    }
+    memcpy(tmp, src, (size_t)pitch * (size_t)h);
+    /* Vertical */
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            float r = 0, g = 0, b = 0, a = 0;
+            for (int k = -radius; k <= radius; k++) {
+                int yy = y + k;
+                if (yy < 0) yy = 0;
+                else if (yy >= h) yy = h - 1;
+                const float wt = weights[k + radius];
+                const Uint8* p = tmp + yy * pitch + x * 4;
+                r += p[0] * wt; g += p[1] * wt; b += p[2] * wt; a += p[3] * wt;
+            }
+            Uint8* d = src + y * pitch + x * 4;
+            d[0] = (Uint8)(r + 0.5f); d[1] = (Uint8)(g + 0.5f);
+            d[2] = (Uint8)(b + 0.5f); d[3] = (Uint8)(a + 0.5f);
+        }
+    }
+    free(tmp);
+}
+
+// CSS filter:blur — true separable Gaussian for UI-sized rects; mip dual-filter
+// fallback for huge regions / Web where ReadPixels is costly or unavailable.
+void DrawWidgetContentBlur(SDL_Renderer* r, SDL_FRect rect, float blurPx) {
+    if (!r || rect.w < 2.0f || rect.h < 2.0f || blurPx < 1.0f) return;
+    g_glassBlurSeen = 1;
+
+    float sx = 1.0f, sy = 1.0f;
+    SDL_GetRenderScale(r, &sx, &sy);
+    int sw = (int)(rect.w * sx + 0.5f);
+    int sh = (int)(rect.h * sy + 0.5f);
+    if (sw < 2 || sh < 2) return;
+#if defined(MOCIDA_WEB)
+    const int maxEdge = 640;
+    if (sw > maxEdge || sh > maxEdge) {
+        if (sw >= sh) { sh = (int)((float)sh * (float)maxEdge / (float)sw); sw = maxEdge; }
+        else          { sw = (int)((float)sw * (float)maxEdge / (float)sh); sh = maxEdge; }
+        if (sw < 2) sw = 2;
+        if (sh < 2) sh = 2;
+    }
+#endif
+
+    SDL_Texture* target = SDL_GetRenderTarget(r);
+#if defined(MOCIDA_WEB)
+    if (!target) return;
+#endif
+
+    /* Prefer true Gaussian when the region is modest (typical UI chrome). */
+    const int pixels = sw * sh;
+    const int useGauss = (pixels > 0 && pixels <= 512 * 512);
+#if !defined(MOCIDA_WEB)
+    if (useGauss) {
+        SDL_Rect rr = { (int)(rect.x * sx), (int)(rect.y * sy), sw, sh };
+        SDL_Surface* snap = NULL;
+        if (target) {
+            /* Copy via temporary TARGET then ReadPixels from that — avoids
+             * reading the backbuffer when an offscreen target is active. */
+            SDL_Texture* cap = GlassAcquireTarget(r, &g_glassBlurCap,
+                                                  &g_glassBlurCapW, &g_glassBlurCapH, sw, sh);
+            if (cap && GlassCaptureRegion(r, rect, sw, sh, cap, target, sx, sy)) {
+                SDL_SetRenderTarget(r, cap);
+                snap = SDL_RenderReadPixels(r, NULL);
+                SDL_SetRenderTarget(r, target);
+            }
+        } else {
+            snap = SDL_RenderReadPixels(r, &rr);
+        }
+        if (snap) {
+            SDL_Surface* rgba = snap;
+            if (snap->format != SDL_PIXELFORMAT_RGBA32 &&
+                snap->format != SDL_PIXELFORMAT_ABGR8888 &&
+                snap->format != SDL_PIXELFORMAT_ARGB8888) {
+                rgba = SDL_ConvertSurface(snap, SDL_PIXELFORMAT_RGBA32);
+                SDL_DestroySurface(snap);
+                snap = NULL;
+            }
+            if (rgba) {
+                if (SDL_MUSTLOCK(rgba)) SDL_LockSurface(rgba);
+                SurfaceSeparableGaussian(rgba, blurPx);
+                if (SDL_MUSTLOCK(rgba)) SDL_UnlockSurface(rgba);
+                SDL_Texture* tex = SDL_CreateTextureFromSurface(r, rgba);
+                SDL_DestroySurface(rgba);
+                if (tex) {
+                    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+                    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+                    SDL_SetRenderTarget(r, target);
+                    SDL_SetRenderScale(r, sx, sy);
+                    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+                    SDL_RenderTexture(r, tex, NULL, &rect);
+                    SDL_DestroyTexture(tex);
+                    return;
+                }
+            }
+        }
+        /* Fall through to mip path on failure. */
+        if (target) SDL_SetRenderTarget(r, target);
+    }
+#else
+    (void)useGauss;
+#endif
+
+    SDL_Texture* cap = GlassAcquireTarget(r, &g_glassBlurCap,
+                                          &g_glassBlurCapW, &g_glassBlurCapH, sw, sh);
+    if (!cap) return;
+    if (!GlassCaptureRegion(r, rect, sw, sh, cap, target, sx, sy)) return;
+
+    SDL_Texture* cur = GlassRunMipDualFilter(r, cap, sw, sh, blurPx);
+    if (blurPx >= 8.0f)
+        cur = GlassRunMipDualFilter(r, cur, sw, sh, blurPx);
+
+    SDL_SetRenderTarget(r, target);
+    SDL_SetRenderScale(r, sx, sy);
+    SDL_SetTextureScaleMode(cur, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureColorMod(cur, 255, 255, 255);
+    SDL_SetTextureAlphaMod(cur, 255);
+    SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_RenderTexture(r, cur, NULL, &rect);
 }
 
 // In-app glass "backdrop filter": blur the already-rendered framebuffer BEHIND
@@ -1446,8 +1851,6 @@ void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
     if (sw < 2 || sh < 2) return;
 
 #if defined(MOCIDA_WEB)
-    // Cap capture size so the mip chain fits typical WebGL2 texture budgets
-    // and stays cheap on mobile GPUs.
     const int maxEdge = 640;
     if (sw > maxEdge || sh > maxEdge) {
         if (sw >= sh) { sh = (int)((float)sh * (float)maxEdge / (float)sw); sw = maxEdge; }
@@ -1457,92 +1860,20 @@ void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
     }
 #endif
 
-    SDL_Texture* target = SDL_GetRenderTarget(r); // offscreen texture, or NULL=backbuffer
+    SDL_Texture* target = SDL_GetRenderTarget(r);
 #if defined(MOCIDA_WEB)
-    // Never ReadPixels on WebGL — arm offscreen and skip this paint if we are
-    // still on the default framebuffer (first tick before window.c reacts).
     if (!target) return;
 #endif
 
     SDL_Texture* cap = GlassAcquireTarget(r, &g_glassBlurCap,
                                           &g_glassBlurCapW, &g_glassBlurCapH, sw, sh);
     if (!cap) return;
+    if (!GlassCaptureRegion(r, rect, sw, sh, cap, target, sx, sy)) return;
 
-    // Grab the glass region into `cap`.
-    if (target) {
-        // GPU copy from the offscreen target (no readback, no swapchain touch).
-        SDL_FRect srcF = { rect.x * sx, rect.y * sy,
-                           rect.w * sx, rect.h * sy };
-        SDL_SetRenderTarget(r, cap);
-        SDL_SetRenderScale(r, 1.0f, 1.0f);
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-        SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE);
-        SDL_RenderTexture(r, target, &srcF, NULL);
-    } else {
-        // Backbuffer fallback (desktop first frame before offscreen kicks in).
-        SDL_Rect rr = { (int)(rect.x * sx), (int)(rect.y * sy),
-                        (int)(rect.w * sx + 0.5f), (int)(rect.h * sy + 0.5f) };
-        SDL_Surface* snap = SDL_RenderReadPixels(r, &rr);
-        if (!snap) return;
-        SDL_Texture* t = SDL_CreateTextureFromSurface(r, snap);
-        SDL_DestroySurface(snap);
-        if (!t) return;
-        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
-        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
-        SDL_SetRenderTarget(r, cap);
-        SDL_SetRenderScale(r, 1.0f, 1.0f);
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-        SDL_RenderTexture(r, t, NULL, NULL);
-        SDL_DestroyTexture(t);
-    }
+    SDL_Texture* cur = GlassRunMipDualFilter(r, cap, sw, sh, blurPx);
+    if (blurPx >= 8.0f)
+        cur = GlassRunMipDualFilter(r, cur, sw, sh, blurPx);
 
-    // Progressive halving — more passes = wider blur (scaled by blurPx).
-#if defined(MOCIDA_WEB)
-    const int maxPasses = 6; // GLES-friendly
-#else
-    const int maxPasses = GLASS_BLUR_LEVELS; // Strong intensity still reads heavier
-#endif
-    int passes = (int)(blurPx / 4.0f);
-    if (passes < 1) passes = 1;
-    if (passes > maxPasses) passes = maxPasses;
-
-    SDL_Texture* levels[GLASS_BLUR_LEVELS] = { 0 };
-    int nLevels = 0;
-    SDL_Texture* cur = cap;
-    int dw = sw, dh = sh;
-    for (int p = 0; p < passes; p++) {
-        int nw = dw / 2, nh = dh / 2;
-        if (nw < 2 || nh < 2) break;
-        SDL_Texture* down = GlassAcquireTarget(r, &g_glassBlurLevels[p],
-                                               &g_glassBlurLevelW[p],
-                                               &g_glassBlurLevelH[p], nw, nh);
-        if (!down) break;
-        SDL_SetRenderTarget(r, down);
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-        SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_NONE);
-        SDL_SetTextureAlphaMod(cur, 255);
-        SDL_SetTextureColorMod(cur, 255, 255, 255);
-        SDL_RenderTexture(r, cur, NULL, NULL); // half-res bilinear down-sample
-        cur = down;
-        levels[nLevels++] = down;
-        dw = nw; dh = nh;
-    }
-
-    // Reconstruct the blur by walking the mip chain back UP one level at a time
-    // (dual-filter / Kawase style). Avoids the blocky single-shot upscale.
-    for (int i = nLevels - 2; i >= 0; i--) {
-        SDL_SetRenderTarget(r, levels[i]);
-        SDL_SetRenderScale(r, 1.0f, 1.0f);
-        SDL_SetTextureAlphaMod(cur, 255);
-        SDL_SetTextureColorMod(cur, 255, 255, 255);
-        SDL_SetTextureScaleMode(cur, SDL_SCALEMODE_LINEAR);
-        SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_NONE);
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-        SDL_RenderTexture(r, cur, NULL, NULL);
-        cur = levels[i];
-    }
-
-    // Final composite into the live target.
     SDL_SetRenderTarget(r, target);
     SDL_SetRenderScale(r, sx, sy);
     SDL_SetTextureScaleMode(cur, SDL_SCALEMODE_LINEAR);

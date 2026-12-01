@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Font · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-font.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-font.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-font.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-font.html" hreflang="en">English</a><a href="../pt/api-font.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-font.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html" aria-current="page">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Font</h1>
+    <p>Font registration and metrics.</p>
+    <p><code>src/headers/uikit/font.h</code>
+    · 7 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uifont_destroy destroys the uifont object and frees allocated memory.
+@param font the uifont object to destroy."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFont_Destroy</span>(FontEntry* font);</div></div><p class="doc">Destroys the UIFont object and frees allocated memory.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>font</code> — The UIFont object to destroy.</li></ul></div></div><div class="api-item" data-name="uifont_register css `@font-face`-style registration: bind `family` to a font file or url.
+
+`src` may be:
+  - an absolute / relative filesystem (or memfs) path to `.ttf` / `.otf` / `.ttc`
+  - an `http://` / `https://` url (downloaded into a cache file, then opened)
+
+when `family` is null/empty, the family name embedded in the font file is used.
+returns 1 on success, 0 on failure (see debug log / `uinet_error` for urls)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIFont_Register</span>(const char* family, const char* src);</div></div><p class="doc">CSS <code>@font-face</code>-style registration: bind <code>family</code> to a font file or URL.</p>
+<p class="doc"><code>src</code> may be: - an absolute / relative filesystem (or MEMFS) path to <code>.ttf</code> / <code>.otf</code> / <code>.ttc</code> - an <code>http://</code> / <code>https://</code> URL (downloaded into a cache file, then opened)</p>
+<p class="doc">When <code>family</code> is NULL/empty, the family name embedded in the font file is used. Returns 1 on success, 0 on failure (see debug log / <code>UINet_Error</code> for URLs).</p></div><div class="api-item" data-name="uifont_registerdata like [`uifont_register`], but from already-loaded bytes (e.g. a bundled asset).
+`ext` is a hint such as `&quot;.ttf&quot;` / `&quot;.otf&quot;` (default `.ttf`)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIFont_RegisterData</span>(const char* family, const void* data, size_t size, const char* ext);</div></div><p class="doc">Like [<code>UIFont_Register</code>], but from already-loaded bytes (e.g. a bundled asset). <code>ext</code> is a hint such as <code>&quot;.ttf&quot;</code> / <code>&quot;.otf&quot;</code> (default <code>.ttf</code>).</p></div><div class="api-item" data-name="uifonts_destroy destroys the uifonts map and frees allocated memory.
+this function should be called when the application is closing or when fonts are no longer needed."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIFonts_Destroy</span>();</div></div><p class="doc">Destroys the UIFonts map and frees allocated memory. This function should be called when the application is closing or when fonts are no longer needed.</p></div><div class="api-item" data-name="uigetdefaultfontpath returns the path of the default font for widgets that don&#x27;t set a family.
+desktop: a fixed system path. ios: the first font bundled in the .app
+(call uisearchfonts() first). may return null on ios if no font shipped.
+the returned string is borrowed — copy if you need to keep it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIGetDefaultFontPath</span>(void);</div></div><p class="doc">Returns the path of the default font for widgets that don&#x27;t set a family. Desktop: a fixed system path. iOS: the first font bundled in the .app (call UISearchFonts() first). May return NULL on iOS if no font shipped. The returned string is borrowed — copy if you need to keep it.</p></div><div class="api-item" data-name="uigetfont retrieves the font file path for a given font family name.
+@param family_name the name of the font family.
+@return the file path of the font, or null if not found."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">char* <span class="fn">UIGetFont</span>(const char* family_name);</div></div><p class="doc">Retrieves the font file path for a given font family name.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>family_name</code> — The name of the font family.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>The file path of the font, or NULL if not found.</p></div></div><div class="api-item" data-name="uisearchfonts searches for available fonts in the system and populates the uifonts map.
+the map contains font family names as keys and their file paths as values."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UISearchFonts</span>();</div></div><p class="doc">Searches for available fonts in the system and populates the UIFonts map. The map contains font family names as keys and their file paths as values.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Popup · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-popup.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-popup.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-popup.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-popup.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-popup.html" hreflang="pt">Português</a><a href="../ja/api-popup.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html" aria-current="page">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Popup</h1>
+    <p>Popup surfaces.</p>
+    <p><code>src/headers/uikit/popup.h</code>
+    · 26 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uidropdown single-select control with a labelled button and a popup list. the
+button area shows the currently selected option; clicking opens a
+uimenu-flavoured popup, and choosing an item closes it and fires
+`onchange` with the new index. __widget_type widget type tag (== ui_widget_dropdown). selectedindex index of the currently selected option (-1 = none). open 1 while the popup list is showing. hovered internal: mouse currently over the field. pressed internal: mouse-down without release. hoverindex index of the popup row currently highlighted (-1 = none). labels heap-owned array of option labels, length itemcount. itemcount number of options. itemcapacity allocated capacity of `labels`. fontfamily heap-owned font path. fontsize font size in points. bgcolor field background fill. textcolor text color (field and popup). bordercolor border color around the field. itemhovercolor background fill of the hovered popup row. borderwidth border thickness (pixels). radius corner radius (pixels). paddingx inner horizontal padding (pixels). paddingy inner vertical padding (pixels). popupitemheight height of each row in the popup list. onchange fires when selectedindex changes. userdata opaque pointer forwarded to onchange."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIDropdown</span> { … };</div></div><p class="doc">Single-select control with a labelled button and a popup list. The button area shows the currently selected option; clicking opens a UIMenu-flavoured popup, and choosing an item closes it and fires <code>onChange</code> with the new index.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_DROPDOWN).</td></tr><tr><td class="member-name"><code>selectedIndex</code></td><td class="member-type"><code>int selectedIndex</code></td><td class="member-doc-cell">Index of the currently selected option (-1 = none).</td></tr><tr><td class="member-name"><code>open</code></td><td class="member-type"><code>int open</code></td><td class="member-doc-cell">1 while the popup list is showing.</td></tr><tr><td class="member-name"><code>hovered</code></td><td class="member-type"><code>int hovered</code></td><td class="member-doc-cell">Internal: mouse currently over the field.</td></tr><tr><td class="member-name"><code>pressed</code></td><td class="member-type"><code>int pressed</code></td><td class="member-doc-cell">Internal: mouse-down without release.</td></tr><tr><td class="member-name"><code>hoverIndex</code></td><td class="member-type"><code>int hoverIndex</code></td><td class="member-doc-cell">Index of the popup row currently highlighted (-1 = none).</td></tr><tr><td class="member-name"><code>labels</code></td><td class="member-type"><code>char** labels</code></td><td class="member-doc-cell">Heap-owned array of option labels, length itemCount.</td></tr><tr><td class="member-name"><code>itemCount</code></td><td class="member-type"><code>int itemCount</code></td><td class="member-doc-cell">Number of options.</td></tr><tr><td class="member-name"><code>itemCapacity</code></td><td class="member-type"><code>int itemCapacity</code></td><td class="member-doc-cell">Allocated capacity of <code>labels</code>.</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Font size in points.</td></tr><tr><td class="member-name"><code>bgColor</code></td><td class="member-type"><code>UIColor bgColor</code></td><td class="member-doc-cell">Field background fill.</td></tr><tr><td class="member-name"><code>textColor</code></td><td class="member-type"><code>UIColor textColor</code></td><td class="member-doc-cell">Text color (field and popup).</td></tr><tr><td class="member-name"><code>borderColor</code></td><td class="member-type"><code>UIColor borderColor</code></td><td class="member-doc-cell">Border color around the field.</td></tr><tr><td class="member-name"><code>itemHoverColor</code></td><td class="member-type"><code>UIColor itemHoverColor</code></td><td class="member-doc-cell">Background fill of the hovered popup row.</td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels).</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius (pixels).</td></tr><tr><td class="member-name"><code>paddingX</code></td><td class="member-type"><code>float paddingX</code></td><td class="member-doc-cell">Inner horizontal padding (pixels).</td></tr><tr><td class="member-name"><code>paddingY</code></td><td class="member-type"><code>float paddingY</code></td><td class="member-doc-cell">Inner vertical padding (pixels).</td></tr><tr><td class="member-name"><code>popupItemHeight</code></td><td class="member-type"><code>float popupItemHeight</code></td><td class="member-doc-cell">Height of each row in the popup list.</td></tr><tr><td class="member-name"><code>onChange</code></td><td class="member-type"><code>UIDropdownChangedCallback onChange</code></td><td class="member-doc-cell">Fires when selectedIndex changes.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onChange.</td></tr></tbody></table></div></div><div class="api-item" data-name="uimenu floating popup with a vertical list of clickable items. call
+uimenu_showat() to display the menu at a screen point; selecting
+an item runs `onitem` and hides the menu. clicks outside the menu
+dismiss it. __widget_type widget type tag (== ui_widget_menu). visible 0 hides the menu entirely. anchorx top-left x of the menu when visible. anchory top-left y of the menu when visible. itemheight height of each item row (pixels). itemwidth item row width; 0 means auto-size from longest label. radius corner radius (pixels). bgcolor menu background fill. itemhovercolor background fill of the hovered item. textcolor item text color. bordercolor border color around the menu. borderwidth border thickness (pixels). paddingx inner horizontal padding (pixels). paddingy inner vertical padding (pixels). fontfamily heap-owned font path. fontsize item font size in points. labels heap-owned array of item labels, length itemcount. itemcount number of items currently in the menu. itemcapacity allocated capacity of `labels`. hoverindex index of the hovered item, or -1 for none. onitem fires when an item is clicked. userdata opaque pointer forwarded to onitem."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UIMenu</span> { … };</div></div><p class="doc">Floating popup with a vertical list of clickable items. Call UIMenu_ShowAt() to display the menu at a screen point; selecting an item runs <code>onItem</code> and hides the menu. Clicks outside the menu dismiss it.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_MENU).</td></tr><tr><td class="member-name"><code>visible</code></td><td class="member-type"><code>int visible</code></td><td class="member-doc-cell">0 hides the menu entirely.</td></tr><tr><td class="member-name"><code>anchorX</code></td><td class="member-type"><code>float anchorX</code></td><td class="member-doc-cell">Top-left X of the menu when visible.</td></tr><tr><td class="member-name"><code>anchorY</code></td><td class="member-type"><code>float anchorY</code></td><td class="member-doc-cell">Top-left Y of the menu when visible.</td></tr><tr><td class="member-name"><code>itemHeight</code></td><td class="member-type"><code>float itemHeight</code></td><td class="member-doc-cell">Height of each item row (pixels).</td></tr><tr><td class="member-name"><code>itemWidth</code></td><td class="member-type"><code>float itemWidth</code></td><td class="member-doc-cell">Item row width; 0 means auto-size from longest label.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius (pixels).</td></tr><tr><td class="member-name"><code>bgColor</code></td><td class="member-type"><code>UIColor bgColor</code></td><td class="member-doc-cell">Menu background fill.</td></tr><tr><td class="member-name"><code>itemHoverColor</code></td><td class="member-type"><code>UIColor itemHoverColor</code></td><td class="member-doc-cell">Background fill of the hovered item.</td></tr><tr><td class="member-name"><code>textColor</code></td><td class="member-type"><code>UIColor textColor</code></td><td class="member-doc-cell">Item text color.</td></tr><tr><td class="member-name"><code>borderColor</code></td><td class="member-type"><code>UIColor borderColor</code></td><td class="member-doc-cell">Border color around the menu.</td></tr><tr><td class="member-name"><code>borderWidth</code></td><td class="member-type"><code>float borderWidth</code></td><td class="member-doc-cell">Border thickness (pixels).</td></tr><tr><td class="member-name"><code>paddingX</code></td><td class="member-type"><code>float paddingX</code></td><td class="member-doc-cell">Inner horizontal padding (pixels).</td></tr><tr><td class="member-name"><code>paddingY</code></td><td class="member-type"><code>float paddingY</code></td><td class="member-doc-cell">Inner vertical padding (pixels).</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Item font size in points.</td></tr><tr><td class="member-name"><code>labels</code></td><td class="member-type"><code>char** labels</code></td><td class="member-doc-cell">Heap-owned array of item labels, length itemCount.</td></tr><tr><td class="member-name"><code>itemCount</code></td><td class="member-type"><code>int itemCount</code></td><td class="member-doc-cell">Number of items currently in the menu.</td></tr><tr><td class="member-name"><code>itemCapacity</code></td><td class="member-type"><code>int itemCapacity</code></td><td class="member-doc-cell">Allocated capacity of <code>labels</code>.</td></tr><tr><td class="member-name"><code>hoverIndex</code></td><td class="member-type"><code>int hoverIndex</code></td><td class="member-doc-cell">Index of the hovered item, or -1 for none.</td></tr><tr><td class="member-name"><code>onItem</code></td><td class="member-type"><code>UIMenuItemCallback onItem</code></td><td class="member-doc-cell">Fires when an item is clicked.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onItem.</td></tr></tbody></table></div></div><div class="api-item" data-name="uitooltip hover-triggered floating label. watches its `target` widget; when
+the cursor sits inside the target&#x27;s bounds for at least `delayms`,
+the tooltip appears next to the cursor. moving out hides it
+immediately. __widget_type widget type tag (== ui_widget_tooltip). target borrowed pointer to the hover area. text heap-owned tooltip text. fontfamily heap-owned font path. fontsize font size in points. bgcolor background fill. textcolor text color. radius corner radius (pixels). paddingx horizontal text padding (pixels). paddingy vertical text padding (pixels). delayms hover time required before showing (ms). _visible internal: 1 once the tooltip is on screen. _insidetarget internal: 1 while the cursor is over `target`. _enterms internal: sdl_getticks() when the cursor entered. _cursorx internal: last known cursor x (anchor). _cursory internal: last known cursor y (anchor). __sdl_texttexture internal: lazy text texture rebuilt on change. __cachedtextlen internal: length the texture was rendered for."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UITooltip</span>;</div></div><p class="doc">Hover-triggered floating label. Watches its <code>target</code> widget; when the cursor sits inside the target&#x27;s bounds for at least <code>delayMs</code>, the tooltip appears next to the cursor. Moving out hides it immediately.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_TOOLTIP).</td></tr><tr><td class="member-name"><code>target</code></td><td class="member-type"><code>UIWidget* target</code></td><td class="member-doc-cell">Borrowed pointer to the hover area.</td></tr><tr><td class="member-name"><code>text</code></td><td class="member-type"><code>char* text</code></td><td class="member-doc-cell">Heap-owned tooltip text.</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Font size in points.</td></tr><tr><td class="member-name"><code>bgColor</code></td><td class="member-type"><code>UIColor bgColor</code></td><td class="member-doc-cell">Background fill.</td></tr><tr><td class="member-name"><code>textColor</code></td><td class="member-type"><code>UIColor textColor</code></td><td class="member-doc-cell">Text color.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius (pixels).</td></tr><tr><td class="member-name"><code>paddingX</code></td><td class="member-type"><code>float paddingX</code></td><td class="member-doc-cell">Horizontal text padding (pixels).</td></tr><tr><td class="member-name"><code>paddingY</code></td><td class="member-type"><code>float paddingY</code></td><td class="member-doc-cell">Vertical text padding (pixels).</td></tr><tr><td class="member-name"><code>delayMs</code></td><td class="member-type"><code>Uint32 delayMs</code></td><td class="member-doc-cell">Hover time required before showing (ms).</td></tr><tr><td class="member-name"><code>_visible</code></td><td class="member-type"><code>int _visible</code></td><td class="member-doc-cell">Internal: 1 once the tooltip is on screen.</td></tr><tr><td class="member-name"><code>_insideTarget</code></td><td class="member-type"><code>int _insideTarget</code></td><td class="member-doc-cell">Internal: 1 while the cursor is over <code>target</code>.</td></tr><tr><td class="member-name"><code>_enterMs</code></td><td class="member-type"><code>Uint64 _enterMs</code></td><td class="member-doc-cell">Internal: SDL_GetTicks() when the cursor entered.</td></tr><tr><td class="member-name"><code>_cursorX</code></td><td class="member-type"><code>float _cursorX</code></td><td class="member-doc-cell">Internal: last known cursor X (anchor).</td></tr><tr><td class="member-name"><code>_cursorY</code></td><td class="member-type"><code>float _cursorY</code></td><td class="member-doc-cell">Internal: last known cursor Y (anchor).</td></tr><tr><td class="member-name"><code>__SDL_textTexture</code></td><td class="member-type"><code>SDL_Texture* __SDL_textTexture</code></td><td class="member-doc-cell">Internal: lazy text texture rebuilt on change.</td></tr><tr><td class="member-name"><code>__cachedTextLen</code></td><td class="member-type"><code>int __cachedTextLen</code></td><td class="member-doc-cell">Internal: length the texture was rendered for.</td></tr></tbody></table></div></div><div class="api-item" data-name="uidropdown_addoption "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDropdown_AddOption</span> (UIDropdown* d, const char* label);</div></div></div><div class="api-item" data-name="uidropdown_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDropdown* <span class="fn">UIDropdown_Create</span>(void);</div></div></div><div class="api-item" data-name="uidropdown_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIDropdown_Destroy</span> (UIDropdown* d);</div></div></div><div class="api-item" data-name="uidropdown_getselected "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIDropdown_GetSelected</span>(UIDropdown* d);</div></div></div><div class="api-item" data-name="uidropdown_onchange "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDropdown* <span class="fn">UIDropdown_OnChange</span> (UIDropdown* d, UIDropdownChangedCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uidropdown_setfont "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDropdown* <span class="fn">UIDropdown_SetFont</span> (UIDropdown* d, char* family, float size);</div></div></div><div class="api-item" data-name="uidropdown_setselected "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIDropdown* <span class="fn">UIDropdown_SetSelected</span>(UIDropdown* d, int index);</div></div></div><div class="api-item" data-name="uimenu_additem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIMenu_AddItem</span> (UIMenu* m, const char* label);</div></div></div><div class="api-item" data-name="uimenu_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMenu* <span class="fn">UIMenu_Create</span> (float itemHeight, float itemWidth);</div></div></div><div class="api-item" data-name="uimenu_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIMenu_Destroy</span> (UIMenu* m);</div></div></div><div class="api-item" data-name="uimenu_hide "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMenu* <span class="fn">UIMenu_Hide</span> (UIMenu* m);</div></div></div><div class="api-item" data-name="uimenu_onitem "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMenu* <span class="fn">UIMenu_OnItem</span> (UIMenu* m, UIMenuItemCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uimenu_setfont "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMenu* <span class="fn">UIMenu_SetFont</span> (UIMenu* m, char* family, float size);</div></div></div><div class="api-item" data-name="uimenu_showat "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIMenu* <span class="fn">UIMenu_ShowAt</span> (UIMenu* m, float x, float y);</div></div></div><div class="api-item" data-name="uipopup_dispatchmousedown "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIPopup_DispatchMouseDown</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uipopup_dispatchmousemotion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIPopup_DispatchMouseMotion</span>(UIChildren* children, float x, float y);</div></div></div><div class="api-item" data-name="uipopup_dispatchmouseup "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIPopup_DispatchMouseUp</span> (UIChildren* children, float x, float y, int button);</div></div></div><div class="api-item" data-name="uitooltip_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITooltip* <span class="fn">UITooltip_Create</span> (UIWidget* target, const char* text, float fontSize);</div></div></div><div class="api-item" data-name="uitooltip_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UITooltip_Destroy</span> (UITooltip* tt);</div></div></div><div class="api-item" data-name="uitooltip_setcolors "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITooltip* <span class="fn">UITooltip_SetColors</span>(UITooltip* tt, UIColor bg, UIColor text);</div></div></div><div class="api-item" data-name="uitooltip_setdelay "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITooltip* <span class="fn">UITooltip_SetDelay</span>(UITooltip* tt, Uint32 delayMs);</div></div></div><div class="api-item" data-name="uitooltip_setfontfamily "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITooltip* <span class="fn">UITooltip_SetFontFamily</span>(UITooltip* tt, char* family);</div></div></div><div class="api-item" data-name="uitooltip_settext "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITooltip* <span class="fn">UITooltip_SetText</span> (UITooltip* tt, const char* text);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

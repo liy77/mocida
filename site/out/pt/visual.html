@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VISUAL · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/visual.html">
+<link rel="alternate" hreflang="pt" href="../pt/visual.html">
+<link rel="alternate" hreflang="ja" href="../ja/visual.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html" aria-current="page">Visual</a>
+      <a href="api.html">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/visual.html" hreflang="en">English</a><a href="../pt/visual.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/visual.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html" aria-current="page">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <p class="tech-note">Guia técnico mantido em inglês; a interface segue o seu idioma.</p>
+    <h1 id="mocida-c-visual-polish-layout-apis">Mocida C — visual polish &amp; layout APIs</h1>
+<p>Companion to the Doxygen main page. Documents the <strong>CSS-parity</strong> surface added</p>
+<p>to <code>UIWidget</code> / <code>UIStack</code> / <code>UIRectangle</code> / <code>UIGrid</code> / <code>UIText</code>. MUI maps these</p>
+<p>1:1 — see <a href="style.html"><code>../../mui/STYLE.md</code></a>.</p>
+<hr>
+<h2 id="gradients">Gradients</h2>
+<table>
+<tr><th>API</th><th>Modes</th></tr>
+<tr><td><code>UIRectangle_SetGradient</code> / <code>SetGradientMode</code></td><td>0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL, 4=radial, 5=conic</td></tr>
+<tr><td><code>UIRectangle_SetGradientRadial</code></td><td>shorthand mode 4</td></tr>
+<tr><td><code>UIStack_SetBackgroundGradient</code> / <code>SetBackgroundGradientRadial</code></td><td>stack chrome</td></tr>
+<tr><td><code>UIWidget_SetFillGradient</code> / <code>SetFillGradientStops</code></td><td>underpaint on <strong>any</strong> widget (2–4 stops)</td></tr>
+<tr><td><code>UIText_SetGradient</code></td><td>glyph fill</td></tr>
+</table>
+<p>Drawn via colored geometry (<code>DrawLinearGradientRect</code>, <code>DrawRadialGradientRect</code>,</p>
+<p><code>DrawConicGradientRect</code>, multi-stop helpers in <code>window_widgets.inc</code>).</p>
+<hr>
+<h2 id="blur">Blur</h2>
+<table>
+<tr><th>API</th><th>Behavior</th></tr>
+<tr><td><code>UIWidget_SetFilterBlur(w, px)</code></td><td>CSS <strong><code>filter: blur</code></strong>. Desktop: <strong>separable Gaussian</strong> (σ≈px/2) for regions ≤512²; else mip dual-filter. Implemented in <code>DrawWidgetContentBlur</code>.</td></tr>
+<tr><td><code>UIWidget_SetBackdropBlur(w, px)</code></td><td>CSS <strong><code>backdrop-filter: blur</code></strong>. Reuses <code>DrawGlassBackdropBlur</code> (mip dual-filter / Kawase-style) on the framebuffer behind the widget.</td></tr>
+<tr><td><code>UIGlass</code> + <code>UIGlass_SetBlur</code></td><td>Material recipes (acrylic, liquid, vibrancy, …)</td></tr>
+</table>
+<p>Both blur paths set <code>g_glassBlurSeen</code> so the next frame uses an offscreen target</p>
+<p>(required for reliable GPU capture). Frost-veil overlays were removed.</p>
+<hr>
+<h2 id="transform-motion">Transform &amp; motion</h2>
+<table>
+<tr><th>API</th><th>Fields</th></tr>
+<tr><td><code>UIWidget_SetScale</code></td><td><code>scaleX</code>, <code>scaleY</code></td></tr>
+<tr><td><code>UIWidget_SetTranslate</code></td><td><code>translateX</code>, <code>translateY</code></td></tr>
+<tr><td><code>UIWidget_SetTransformOrigin</code></td><td><code>originX</code>, <code>originY</code> (0–1)</td></tr>
+<tr><td><code>UIWidget_FadeTo</code> / <code>FadeFromTo</code></td><td>tween <code>opacity</code> via <code>UIAnim</code></td></tr>
+<tr><td><code>UIWidget_SetTransition</code></td><td>default duration/ease for hover style changes</td></tr>
+<tr><td><code>UIWidget_SetHoverStyle</code></td><td>hover bg / opacity / scale</td></tr>
+<tr><td><code>UIWidget_SetFocusRing</code></td><td>focus outline</td></tr>
+<tr><td><code>UIWidget_DispatchPointerState</code></td><td>engine hover/press from hit-test</td></tr>
+</table>
+<p><code>rotation</code> (degrees) remains the classic field on <code>UIWidget</code>.</p>
+<hr>
+<h2 id="layout">Layout</h2>
+<table>
+<tr><th>API</th><th>Meaning</th></tr>
+<tr><td><code>UIStack_SetWrap</code> / <code>SetRowGap</code></td><td>flex-wrap + cross-axis gap</td></tr>
+<tr><td><code>UI_STACK_ALIGN_STRETCH</code></td><td>stretch cross-axis</td></tr>
+<tr><td><code>UIWidget_SetFlex</code></td><td><code>flexGrow</code> / <code>flexShrink</code></td></tr>
+<tr><td><code>UIWidget_SetMinSize</code> / <code>SetMaxSize</code> / <code>SetAspectRatio</code></td><td>constraints + clamps</td></tr>
+<tr><td><code>UIGrid_SetColumnWeights</code></td><td><code>fr</code>-style column weights</td></tr>
+<tr><td><code>UIWidget_SetGridSpan</code></td><td><code>gridColumnSpan</code> / <code>gridRowSpan</code></td></tr>
+<tr><td><code>UIWidget_SetPositionMode</code></td><td>0 flow · 1 absolute · 2 fixed · 3 sticky</td></tr>
+<tr><td><code>UIWidget_SetStickyInsets</code></td><td>sticky/fixed insets (<code>stickyTop</code> used in scroll)</td></tr>
+</table>
+<hr>
+<h2 id="borders-corners-shadows-clip">Borders, corners, shadows, clip</h2>
+<table>
+<tr><th>API</th><th>Notes</th></tr>
+<tr><td><code>UIRectangle_SetCornerRadii</code></td><td>TL/TR/BR/BL; SDF multi-radius when they differ</td></tr>
+<tr><td><code>UIRectangle_SetBorderStyle</code></td><td>0 solid · 1 dashed · 2 dotted</td></tr>
+<tr><td><code>UIRectangle_SetBorderWidths</code></td><td>per-side</td></tr>
+<tr><td><code>UIRectangle_SetShadow</code> / <code>SetShadow2</code></td><td>drop shadows; <code>UIShadow.inset</code></td></tr>
+<tr><td><code>UIText_SetShadow</code></td><td>text-shadow</td></tr>
+<tr><td><code>UIWidget_SetOverflowClip</code></td><td>AABB scissor + <code>clipChildren</code>; Stack + radius uses offscreen rounded mask</td></tr>
+<tr><td><code>UIWidget_SetBlendMode</code></td><td>0 normal · 1 add · 2 multiply · 3 screen (custom blend)</td></tr>
+<tr><td><code>UIWidget_SetReflection</code> / <code>SetSheen</code></td><td>polish highlights</td></tr>
+</table>
+<hr>
+<h2 id="density-images">Density / images</h2>
+<p><code>UIApp_GetPixelDensityG()</code> — used by MUI <code>srcset</code> selection (<code>&quot;a.png 1x, b.png 2x&quot;</code>).</p>
+<hr>
+<h2 id="limits">Limits</h2>
+<ul>
+<li>- Sticky: <strong>top</strong> in scroll viewports first.</li>
+<li>- Grid: <code>fr</code> + span; no <code>minmax()</code> / named areas yet.</li>
+<li>- Rounded overflow mask: Stack path; generic AABB elsewhere.</li>
+<li>- Huge <code>filterBlur</code> regions may use mip fallback instead of Gaussian.</li>
+<li>- No SVG DOM — SVG assets rasterize through SDL_image / nanosvg.</li>
+</ul>
+<p>Keep this file aligned with headers under <code>src/headers/uikit/</code></p>
+<p>(<code>.skills/code-doc-parity.md</code>).</p>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

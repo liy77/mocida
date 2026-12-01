@@ -12,6 +12,8 @@ void UIAudio__Invalidate(void);
 
 #ifdef _WIN32
 #include <windows.h>  // SetCurrentProcessExplicitAppUserModelID via shell32
+#include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
 #endif
 
 #include <uikit/app.h>
@@ -23,6 +25,7 @@ void UIAudio__Invalidate(void);
 #include <uikit/container.h>
 #include <uikit/asset.h>
 #include <uikit/window.h>
+#include "canvas_internal.h"
 #include <uikit/widget.h>
 #include <uikit/button.h>
 #include <uikit/mouse_area.h>
@@ -948,6 +951,8 @@ static void DispatchHoverMotion(UIApp* app, float rx, float ry) {
     UITextField_DispatchMouseMotion(app->window->children, rx, ry);
     UITextArea_DispatchMouseMotion (app->window->children, rx, ry);
     UIText_DispatchMouseMotion     (app->window->children, rx, ry);
+    UIWidget_DispatchPointerState(app->window->children, rx, ry,
+        (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) ? 1 : 0);
 }
 
 static void ApplySimulatorMouseTransform(UIApp* app, float* rx, float* ry) {
@@ -1000,6 +1005,8 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             // loop - forward mouse motion via SendMouseInput.
             UIWebView_DispatchMouseMotion  (app->window->children, rx, ry);
             UICanvas_DispatchMouseMove     (app->window->children, rx, ry);
+            UIWidget_DispatchPointerState(app->window->children, rx, ry,
+                (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) ? 1 : 0);
             UICursor_Apply(PickHoverCursor(app->window->children, rx, ry));
             break;
         }
@@ -1747,8 +1754,68 @@ void UIApp_OpenURL(const char* url) {
 void UIApp_SetTitleG(const char* title) {
     if (g_currentApp && title) UIApp_SetWindowTitle(g_currentApp, title);
 }
+static int g_uiResizePolicy;
+static int g_uiResizeAspectW;
+static int g_uiResizeAspectH;
+static int g_uiSizeLocked;
+
+#ifdef _WIN32
+static LRESULT CALLBACK UIApp_ResizePolicyProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                               UINT_PTR id, DWORD_PTR data) {
+    (void)data;
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, UIApp_ResizePolicyProc, id);
+    if (g_uiResizePolicy == 1 && msg == WM_SIZING && (wp == WMSZ_TOP || wp == WMSZ_BOTTOM)) {
+        if (GetWindowRect(hwnd, (RECT*)lp)) return TRUE;
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (g_uiResizePolicy == 1 && msg == WM_NCHITTEST && (result == HTTOP || result == HTBOTTOM))
+        return HTBORDER;
+    return result;
+}
+#endif
+
+static void UIApp_ApplyResizePolicy(SDL_Window* window) {
+    SDL_SetWindowResizable(window, g_uiResizePolicy != 2);
+    const float ratio = g_uiResizePolicy == 1 && g_uiResizeAspectH > 0
+        ? (float)g_uiResizeAspectW / (float)g_uiResizeAspectH : 0.0f;
+    SDL_SetWindowAspectRatio(window, ratio, ratio);
+#ifdef _WIN32
+    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                            SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    if (hwnd && g_uiResizePolicy == 1) SetWindowSubclass(hwnd, UIApp_ResizePolicyProc, 71, 0);
+    else if (hwnd) RemoveWindowSubclass(hwnd, UIApp_ResizePolicyProc, 71);
+#endif
+}
+
+void UIApp_SetResizePolicyG(int policy, int lock_size) {
+#if !defined(MOCIDA_WEB)
+    if (!g_currentApp || !g_currentApp->window || !g_currentApp->window->sdlWindow) return;
+    SDL_Window* window = g_currentApp->window->sdlWindow;
+    /* Docked game viewports are sized by the editor, not by player policy. */
+    const char* embedded = SDL_getenv("MOCIDAD_EDITOR_PREVIEW");
+    if (embedded && embedded[0] == '1') return;
+    if (lock_size) g_uiSizeLocked = 1;
+    const int effective = g_uiSizeLocked ? 2 : SDL_clamp(policy, 0, 2);
+    if (g_uiResizeAspectW > 0 && g_uiResizePolicy == effective) return;
+    g_uiResizePolicy = effective;
+    SDL_GetWindowSize(window, &g_uiResizeAspectW, &g_uiResizeAspectH);
+    UIApp_ApplyResizePolicy(window);
+#else
+    (void)policy; (void)lock_size;
+#endif
+}
+
 void UIApp_SetSizeG(int width, int height) {
-    if (g_currentApp) UIApp_SetWindowSize(g_currentApp, width, height);
+    if (!g_currentApp || !g_currentApp->window || !g_currentApp->window->sdlWindow ||
+        g_uiSizeLocked || width < 320 || height < 240) return;
+    const char* embedded = SDL_getenv("MOCIDAD_EDITOR_PREVIEW");
+    if (embedded && embedded[0] == '1') return;
+    if (g_uiResizeAspectW > 0) {
+        g_uiResizeAspectW = width;
+        g_uiResizeAspectH = height;
+        UIApp_ApplyResizePolicy(g_currentApp->window->sdlWindow);
+    }
+    UIApp_SetWindowSize(g_currentApp, width, height);
 }
 void UIApp_SetMaxFpsG(int fps) {
     if (g_currentApp) UIApp_SetTargetFPS(g_currentApp, fps);
@@ -1763,6 +1830,9 @@ int UIApp_GetWidthG(void) {
 int UIApp_GetHeightG(void) {
     return g_currentApp ? UIApp_GetHeight(g_currentApp) : 0;
 }
+float UIApp_GetPixelDensityG(void) {
+    return UIWindow__DrawDensity();
+}
 const char* UIApp_GetTitleG(void) {
     if (g_currentApp && g_currentApp->window && g_currentApp->window->sdlWindow) {
         const char* t = SDL_GetWindowTitle(g_currentApp->window->sdlWindow);
@@ -1776,9 +1846,11 @@ UIWidget* UIApp_GetWindow(UIApp* app) {
         UI_WARN(UI_CAT_CORE, "UIApp_GetWindow called with NULL app/window");
         return NULL;
     }
-
-    UIWidget* widget = widgcs(app->window, (float)app->window->width, (float)app->window->height); 
-    return widget;
+    /* Non-owning: historically typed as UIWidget* but the value IS the
+       live UIWindow*. Do NOT UIWidget_Destroy the result — that would
+       free the window. Callers (and the Rust binding) cast back to
+       UIWindow*. */
+    return (UIWidget*)app->window;
 }
 
 void UIApp_SetChildren(UIApp* app, UIChildren* children) {

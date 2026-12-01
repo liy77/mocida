@@ -167,6 +167,11 @@ typedef struct TexCacheNode {
 } TexCacheNode;
 
 static TexCacheNode* g_texCache = NULL;
+static int           g_texCacheCount = 0;
+
+/* Soft cap so icon-heavy sessions don't pin every decoded texture forever.
+   TrimCaches still does a full clear; this only bounds growth between trims. */
+#define IMAGE_TEX_CACHE_MAX 64
 
 static SDL_Texture* TexCache_Get(const char* path) {
     if (!path || !*path) return NULL;
@@ -176,9 +181,26 @@ static SDL_Texture* TexCache_Get(const char* path) {
     return NULL;
 }
 
+static void TexCache_EvictOldest(void) {
+    if (!g_texCache) return;
+    TexCacheNode* prev = NULL;
+    TexCacheNode* n = g_texCache;
+    while (n->next) {
+        prev = n;
+        n = n->next;
+    }
+    if (prev) prev->next = NULL;
+    else g_texCache = NULL;
+    if (n->tex) SDL_DestroyTexture(n->tex);
+    free(n->path);
+    free(n);
+    if (g_texCacheCount > 0) g_texCacheCount--;
+}
+
 static void TexCache_Put(const char* path, SDL_Texture* tex) {
     if (!path || !*path || !tex) return;
     if (TexCache_Get(path)) return;
+    while (g_texCacheCount >= IMAGE_TEX_CACHE_MAX) TexCache_EvictOldest();
     TexCacheNode* n = (TexCacheNode*)calloc(1, sizeof(TexCacheNode));
     if (!n) return;
     n->path = _strdup(path);
@@ -186,6 +208,7 @@ static void TexCache_Put(const char* path, SDL_Texture* tex) {
     n->tex = tex;
     n->next = g_texCache;
     g_texCache = n;
+    g_texCacheCount++;
 }
 
 static int TexCache_Owns(SDL_Texture* tex) {
@@ -309,6 +332,19 @@ void UIImage_ClearRemoteCache(void) {
     g_remoteCacheHead = g_remoteCacheTail = NULL;
     g_remoteCacheBytes = 0;
     SDL_UnlockMutex(g_remoteCacheMutex);
+}
+
+void UIImage_ClearTexCache(void) {
+    TexCacheNode* n = g_texCache;
+    g_texCache = NULL;
+    g_texCacheCount = 0;
+    while (n) {
+        TexCacheNode* next = n->next;
+        if (n->tex) SDL_DestroyTexture(n->tex);
+        free(n->path);
+        free(n);
+        n = next;
+    }
 }
 
 /* --- blocking HTTP GET into a heap buffer (runs on the worker thread) -- */

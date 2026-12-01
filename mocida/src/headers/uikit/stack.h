@@ -14,9 +14,10 @@ typedef enum {
 
 /** Cross-axis alignment of items within the stack's content box. */
 typedef enum {
-    UI_STACK_ALIGN_START  = 0, /**< Left (vertical stack) / top (horizontal). */
-    UI_STACK_ALIGN_CENTER = 1, /**< Centered on the cross axis. */
-    UI_STACK_ALIGN_END    = 2  /**< Right (vertical) / bottom (horizontal). */
+    UI_STACK_ALIGN_START   = 0, /**< Left (vertical stack) / top (horizontal). */
+    UI_STACK_ALIGN_CENTER  = 1, /**< Centered on the cross axis. */
+    UI_STACK_ALIGN_END     = 2, /**< Right (vertical) / bottom (horizontal). */
+    UI_STACK_ALIGN_STRETCH = 3  /**< Stretch to the cross-axis content box. */
 } UIStackAlign;
 
 /** Main-axis distribution of items along the stack's content box. Needs the
@@ -52,12 +53,21 @@ typedef struct {
     UIColor borderColor;       /**< Border color (drawn when borderWidth > 0). */
     float   borderWidth;       /**< Border thickness (pixels). */
 
+    /** Optional 2-stop gradient behind items (overrides flat bgColor when set). */
+    int     hasGradient;
+    UIColor gradColor1;
+    UIColor gradColor2;
+    int     gradMode;          /**< 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL. */
+
     UIChildren* items;         /**< Owned items. Destroyed with the stack. */
 
     int freeLayout;            /**< 1 = don't flow items; render each at its own
                                 *   explicit x/y relative to this stack (parent
                                 *   origin + padding added at render). A root
                                 *   canvas at (0,0) keeps window-absolute coords. */
+    int   wrap;                /**< 1 = wrap items to the next line/column when the
+                                *   main axis overflows the content box. */
+    float rowGap;              /**< Gap between wrapped lines/columns; 0 = use spacing. */
     float __flowExtent;        /**< Main-axis extent of the visible items plus
                                 *   padding, recorded by each render when hidden
                                 *   items freed room (0 = the box size applies).
@@ -70,9 +80,14 @@ UIStack* UIStack_SetPadding(UIStack* s, float l, float t, float r, float b);
 UIStack* UIStack_SetAlign  (UIStack* s, UIStackAlign align);
 UIStack* UIStack_SetJustify(UIStack* s, UIStackJustify justify);
 UIStack* UIStack_SetBackground(UIStack* s, UIColor color);
+/** Paint the stack chrome with a 2-stop gradient (`mode`: 0=V 1=H 2/3=diag). */
+UIStack* UIStack_SetBackgroundGradient(UIStack* s, UIColor c1, UIColor c2, int mode);
+UIStack* UIStack_SetBackgroundGradientRadial(UIStack* s, UIColor center, UIColor edge);
 UIStack* UIStack_SetRadius (UIStack* s, float radius);
 UIStack* UIStack_SetBorder (UIStack* s, UIColor color, float width);
 UIStack* UIStack_SetFreeLayout(UIStack* s, int enabled);
+UIStack* UIStack_SetWrap(UIStack* s, int wrap);
+UIStack* UIStack_SetRowGap(UIStack* s, float gap);
 int      UIStack_AddItem   (UIStack* s, UIWidget* item);
 void     UIStack_Destroy   (UIStack* s);
 

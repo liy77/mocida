@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Shader · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-shader.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-shader.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-shader.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-shader.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-shader.html" hreflang="pt">Português</a><a href="../ja/api-shader.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html" aria-current="page">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Shader</h1>
+    <p>Custom shaders.</p>
+    <p><code>src/headers/uikit/shader.h</code>
+    · 11 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uishaderpass  name  vertexpath  fragmentpath  computepath  lang  requirescompute  requiresrt  loaded 1 when gpu bytecode was accepted (or built-in)."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct <span class="fn">UIShaderPass</span> { … } UIShaderPass;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>name</code></td><td class="member-type"><code>char* name</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>vertexPath</code></td><td class="member-type"><code>char* vertexPath</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>fragmentPath</code></td><td class="member-type"><code>char* fragmentPath</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>computePath</code></td><td class="member-type"><code>char* computePath</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>lang</code></td><td class="member-type"><code>UIShaderLang lang</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>requiresCompute</code></td><td class="member-type"><code>int requiresCompute</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>requiresRt</code></td><td class="member-type"><code>int requiresRt</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>loaded</code></td><td class="member-type"><code>int loaded</code></td><td class="member-doc-cell">1 when GPU bytecode was accepted (or built-in).</td></tr></tbody></table></div></div><div class="api-item" data-name="uishaderlang  ui_shader_lang_auto  ui_shader_lang_metal  ui_shader_lang_hlsl  ui_shader_lang_glsl  ui_shader_lang_wgsl  ui_shader_lang_spirv "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIShaderLang</span>;</div></div><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>UI_SHADER_LANG_AUTO</code></td><td class="member-type"><code>UI_SHADER_LANG_AUTO = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SHADER_LANG_METAL</code></td><td class="member-type"><code>UI_SHADER_LANG_METAL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SHADER_LANG_HLSL</code></td><td class="member-type"><code>UI_SHADER_LANG_HLSL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SHADER_LANG_GLSL</code></td><td class="member-type"><code>UI_SHADER_LANG_GLSL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SHADER_LANG_WGSL</code></td><td class="member-type"><code>UI_SHADER_LANG_WGSL</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>UI_SHADER_LANG_SPIRV</code></td><td class="member-type"><code>UI_SHADER_LANG_SPIRV</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uishader_active "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIShader_Active</span>(const UIShaderLibrary* lib);</div></div></div><div class="api-item" data-name="uishader_createlibrary creates a library bound to `gpu` (null → uigpu_default())."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIShaderLibrary* <span class="fn">UIShader_CreateLibrary</span>(UIGpu* gpu);</div></div><p class="doc">Creates a library bound to <code>gpu</code> (NULL → UIGpu_Default()).</p></div><div class="api-item" data-name="uishader_destroylibrary "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIShader_DestroyLibrary</span>(UIShaderLibrary* lib);</div></div></div><div class="api-item" data-name="uishader_get looks up a pass by name (borrowed). null if missing."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const UIShaderPass* <span class="fn">UIShader_Get</span>(const UIShaderLibrary* lib, const char* name);</div></div><p class="doc">Looks up a pass by name (borrowed). NULL if missing.</p></div><div class="api-item" data-name="uishader_gpu "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIGpu* <span class="fn">UIShader_Gpu</span>(UIShaderLibrary* lib);</div></div></div><div class="api-item" data-name="uishader_has "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIShader_Has</span>(const UIShaderLibrary* lib, const char* name);</div></div></div><div class="api-item" data-name="uishader_registerbuiltins registers the three built-ins. safe to call more than once."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIShader_RegisterBuiltins</span>(UIShaderLibrary* lib);</div></div><p class="doc">Registers the three built-ins. Safe to call more than once.</p></div><div class="api-item" data-name="uishader_registerpass registers a named pass from source/bytecode paths. missing files do
+not abort — the pass stays registered but paints as unlit and logs a
+warning. returns 1 on success, 0 on oom / duplicate name."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIShader_RegisterPass</span>(UIShaderLibrary* lib, const char* name, const char* vertexPath, const char* fragmentPath, const char* computePath, UIShaderLang lang, int requiresCompute, int requiresRt);</div></div><p class="doc">Registers a named pass from source/bytecode paths. Missing files do not abort — the pass stays registered but paints as unlit and logs a warning. Returns 1 on success, 0 on OOM / duplicate name.</p></div><div class="api-item" data-name="uishader_use selects the active program for subsequent scene3d / host draws."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIShader_Use</span>(UIShaderLibrary* lib, const char* name);</div></div><p class="doc">Selects the active program for subsequent Scene3D / host draws.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Net · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-net.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-net.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-net.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-net.html" hreflang="en">English</a><a href="../pt/api-net.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-net.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html" aria-current="page">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Net</h1>
+    <p>Networking helpers.</p>
+    <p><code>src/headers/uikit/net.h</code>
+    · 7 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uinet_bytesdone bytes received by the current or last download."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UINet_BytesDone</span>(void);</div></div><p class="doc">Bytes received by the current or last download.</p></div><div class="api-item" data-name="uinet_bytestotal total bytes if the server sent a length, else 0."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UINet_BytesTotal</span>(void);</div></div><p class="doc">Total bytes if the server sent a length, else 0.</p></div><div class="api-item" data-name="uinet_download saves `url` to `path`, creating parent folders as needed.
+`uinet_progress` moves from 0 to 1 while this runs.
+returns 1 when the file is complete."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UINet_Download</span>(const char* url, const char* path);</div></div><p class="doc">Saves <code>url</code> to <code>path</code>, creating parent folders as needed. <code>UINet_Progress</code> moves from 0 to 1 while this runs. Returns 1 when the file is complete.</p></div><div class="api-item" data-name="uinet_error last error string, or &quot;&quot;."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UINet_Error</span>(void);</div></div><p class="doc">Last error string, or &quot;&quot;.</p></div><div class="api-item" data-name="uinet_get get `url` into a freshly allocated buffer. caller frees `*out_data`
+with sdl_free. returns 1 on http 2xx."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UINet_Get</span>(const char* url, void** out_data, int* out_size);</div></div><p class="doc">GET <code>url</code> into a freshly allocated buffer. Caller frees <code>*out_data</code> with SDL_free. Returns 1 on HTTP 2xx.</p></div><div class="api-item" data-name="uinet_progress 0..1 for the download in progress. 1 when idle after success."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UINet_Progress</span>(void);</div></div><p class="doc">0..1 for the download in progress. 1 when idle after success.</p></div><div class="api-item" data-name="uinet_reachable 1 when `url` answers. a short connect, not a full download."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UINet_Reachable</span>(const char* url);</div></div><p class="doc">1 when <code>url</code> answers. A short connect, not a full download.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

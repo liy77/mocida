@@ -74,7 +74,10 @@ float UIAnim_GetTimeScale(void);
  */
 void UIAnim_Tick(uint32_t dtMs);
 
-/** Frees all in-flight tweens (timelines keep their definitions). */
+/**
+ * Cancels every tween and unregisters every timeline (hosts still own
+ * timeline structs — call UIAnimTimeline_Destroy to free them).
+ */
 void UIAnim_ClearAll(void);
 
 /* -------- Timelines -------- */

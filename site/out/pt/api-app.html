@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · App · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-app.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-app.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-app.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-app.html" hreflang="en">English</a><a href="../pt/api-app.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-app.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html" aria-current="page">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>App</h1>
+    <p>Lifecycle, device, event loop, FPS, render quality, pixel density.</p>
+    <p><code>src/headers/uikit/app.h</code>
+    · 77 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiapp top-level application object. owns the main window, the root widget,
+and global render / animation tuning knobs. one uiapp is enough for
+the vast majority of programs; multi-window apps share these
+settings across windows. window backing window the app is rendering into. mainwidget root widget mounted under `window-&gt;children`. backgroundcolor window clear color used between frames. targetfps target frame rate; 60 by default. &lt;= 0 unlocks. msaasamples samples-per-side for analytic-coverage aa. default 4. aamode uiaamode; default ui_aa_coverage. taablend [0..1] history weight when aamode == ui_aa_taa. 0.5 default. onresize fires on every window resize (incl. live-drag). onresizeuserdata opaque pointer forwarded to onresize. ontick fires once per frame at the top of the loop. null = no-op. ontickuserdata opaque pointer forwarded to ontick. runinbackground 1 = keep the run loop alive when the window is hidden (e.g. minimized to tray). tray sdl_tray* for the desktop tray icon, or null. orientations ios: allowed uiorientation bitmask. default ui_orientation_all. statusbarhidden ios: 0 = status bar visible (default), 1 = hidden. __lastresizew resize/safe-area debounce (used by uiapp_runoneframe): previous window width. __lastresizeh resize/safe-area debounce (used by uiapp_runoneframe): previous window height. __lastsafearea resize/safe-area debounce (used by uiapp_runoneframe): previous safe area insets."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct <span class="fn">UIApp</span> { … } UIApp;</div></div><p class="doc">Top-level application object. Owns the main window, the root widget, and global render / animation tuning knobs. One UIApp is enough for the vast majority of programs; multi-window apps share these settings across windows.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>window</code></td><td class="member-type"><code>UIWindow* window</code></td><td class="member-doc-cell">Backing window the app is rendering into.</td></tr><tr><td class="member-name"><code>mainWidget</code></td><td class="member-type"><code>UIWidget* mainWidget</code></td><td class="member-doc-cell">Root widget mounted under <code>window-&gt;children</code>.</td></tr><tr><td class="member-name"><code>backgroundColor</code></td><td class="member-type"><code>UIColor backgroundColor</code></td><td class="member-doc-cell">Window clear color used between frames.</td></tr><tr><td class="member-name"><code>targetFps</code></td><td class="member-type"><code>int targetFps</code></td><td class="member-doc-cell">Target frame rate; 60 by default. &lt;= 0 unlocks.</td></tr><tr><td class="member-name"><code>msaaSamples</code></td><td class="member-type"><code>int msaaSamples</code></td><td class="member-doc-cell">Samples-per-side for analytic-coverage AA. Default 4.</td></tr><tr><td class="member-name"><code>aaMode</code></td><td class="member-type"><code>int aaMode</code></td><td class="member-doc-cell">UIAAMode; default UI_AA_COVERAGE.</td></tr><tr><td class="member-name"><code>taaBlend</code></td><td class="member-type"><code>float taaBlend</code></td><td class="member-doc-cell">[0..1] history weight when aaMode == UI_AA_TAA. 0.5 default.</td></tr><tr><td class="member-name"><code>onResize</code></td><td class="member-type"><code>UIAppResizeCallback onResize</code></td><td class="member-doc-cell">Fires on every window resize (incl. live-drag).</td></tr><tr><td class="member-name"><code>onResizeUserdata</code></td><td class="member-type"><code>void* onResizeUserdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onResize.</td></tr><tr><td class="member-name"><code>onTick</code></td><td class="member-type"><code>UIAppTickCallback onTick</code></td><td class="member-doc-cell">Fires once per frame at the top of the loop. NULL = no-op.</td></tr><tr><td class="member-name"><code>onTickUserdata</code></td><td class="member-type"><code>void* onTickUserdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onTick.</td></tr><tr><td class="member-name"><code>runInBackground</code></td><td class="member-type"><code>int runInBackground</code></td><td class="member-doc-cell">1 = keep the run loop alive when the window is hidden (e.g. minimized to tray).</td></tr><tr><td class="member-name"><code>tray</code></td><td class="member-type"><code>void* tray</code></td><td class="member-doc-cell">SDL_Tray* for the desktop tray icon, or NULL.</td></tr><tr><td class="member-name"><code>orientations</code></td><td class="member-type"><code>unsigned orientations</code></td><td class="member-doc-cell">iOS: allowed UIOrientation bitmask. Default UI_ORIENTATION_ALL.</td></tr><tr><td class="member-name"><code>statusBarHidden</code></td><td class="member-type"><code>int statusBarHidden</code></td><td class="member-doc-cell">iOS: 0 = status bar visible (default), 1 = hidden.</td></tr><tr><td class="member-name"><code>__lastResizeW</code></td><td class="member-type"><code>int __lastResizeW</code></td><td class="member-doc-cell">Resize/safe-area debounce (used by UIApp_RunOneFrame): previous window width.</td></tr><tr><td class="member-name"><code>__lastResizeH</code></td><td class="member-type"><code>int __lastResizeH</code></td><td class="member-doc-cell">Resize/safe-area debounce (used by UIApp_RunOneFrame): previous window height.</td></tr><tr><td class="member-name"><code>__lastSafeArea</code></td><td class="member-type"><code>UIScreenInsets __lastSafeArea</code></td><td class="member-doc-cell">Resize/safe-area debounce (used by UIApp_RunOneFrame): previous safe area insets.</td></tr></tbody></table></div></div><div class="api-item" data-name="uimemorystats snapshot of allocator stats reported by mimalloc when mocida_use_mimalloc
+is on. all sizes are in bytes. when the build was made without
+mimalloc, every field is 0. current live allocated bytes right now. peak highest live bytes during this run. reserved virtual address space reserved. committed physically committed bytes. mallocrequests total bytes requested by callers."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIMemoryStats</span>;</div></div><p class="doc">Snapshot of allocator stats reported by mimalloc when MOCIDA_USE_MIMALLOC is on. All sizes are in bytes. When the build was made without mimalloc, every field is 0.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>current</code></td><td class="member-type"><code>size_t current</code></td><td class="member-doc-cell">Live allocated bytes right now.</td></tr><tr><td class="member-name"><code>peak</code></td><td class="member-type"><code>size_t peak</code></td><td class="member-doc-cell">Highest live bytes during this run.</td></tr><tr><td class="member-name"><code>reserved</code></td><td class="member-type"><code>size_t reserved</code></td><td class="member-doc-cell">Virtual address space reserved.</td></tr><tr><td class="member-name"><code>committed</code></td><td class="member-type"><code>size_t committed</code></td><td class="member-doc-cell">Physically committed bytes.</td></tr><tr><td class="member-name"><code>mallocRequests</code></td><td class="member-type"><code>size_t mallocRequests</code></td><td class="member-doc-cell">Total bytes requested by callers.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiaamode anti-aliasing pipeline. ui_aa_coverage is the default and uses the
+analytic-coverage rasterizer at the quality configured via
+uiapp_setrenderquality. the other modes add a full-frame stage on
+top of it:
+
+  - ssaa_2x / ssaa_4x : renders the whole frame to a 2x / 4x texture
+                        and bilinear-downscales to the window. best
+                        pure quality, gpu-bound.
+  - fxaa              : after the frame is composed, a cpu edge-blur
+                        pass detects high-contrast luma edges and
+                        softens them. cheap visual smoothing for
+                        everything (text, image borders, geometry).
+  - taa               : blends the current frame with the previous
+                        frame (final = lerp(prev, current, alpha)).
+                        excellent for static ui; can ghost on motion. ui_aa_none coverage aa disabled (samples-per-side = 1). ui_aa_coverage default: analytic-coverage aa only. ui_aa_ssaa_2x render at 2x, downscale.   ~4x fill cost. ui_aa_ssaa_4x render at 4x, downscale.   ~16x fill cost. ui_aa_fxaa coverage + post-process fxaa-style edge blur. ui_aa_taa coverage + temporal accumulation."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIAAMode</span>;</div></div><p class="doc">Anti-aliasing pipeline. UI_AA_COVERAGE is the default and uses the analytic-coverage rasterizer at the quality configured via UIApp_SetRenderQuality. The other modes add a full-frame stage on top of it:</p>
+<p class="doc">- SSAA_2X / SSAA_4X : renders the whole frame to a 2x / 4x texture and bilinear-downscales to the window. Best pure quality, GPU-bound. - FXAA              : after the frame is composed, a CPU edge-blur pass detects high-contrast luma edges and softens them. Cheap visual smoothing for everything (text, image borders, geometry). - TAA               : blends the current frame with the previous frame (final = lerp(prev, current, alpha)). Excellent for static UI; can ghost on motion.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_AA_NONE</code></td><td class="member-type"><code>UI_AA_NONE = 0</code></td><td class="member-doc-cell">Coverage AA disabled (samples-per-side = 1).</td></tr><tr><td class="member-name"><code>UI_AA_COVERAGE</code></td><td class="member-type"><code>UI_AA_COVERAGE = 1</code></td><td class="member-doc-cell">Default: analytic-coverage AA only.</td></tr><tr><td class="member-name"><code>UI_AA_SSAA_2X</code></td><td class="member-type"><code>UI_AA_SSAA_2X = 2</code></td><td class="member-doc-cell">Render at 2x, downscale.   ~4x fill cost.</td></tr><tr><td class="member-name"><code>UI_AA_SSAA_4X</code></td><td class="member-type"><code>UI_AA_SSAA_4X = 3</code></td><td class="member-doc-cell">Render at 4x, downscale.   ~16x fill cost.</td></tr><tr><td class="member-name"><code>UI_AA_FXAA</code></td><td class="member-type"><code>UI_AA_FXAA = 4</code></td><td class="member-doc-cell">Coverage + post-process FXAA-style edge blur.</td></tr><tr><td class="member-name"><code>UI_AA_TAA</code></td><td class="member-type"><code>UI_AA_TAA = 5</code></td><td class="member-doc-cell">Coverage + temporal accumulation.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiorientation screen-orientation bit flags for the ios rotation lock. combine with
+bitwise-or and pass to uiapp_setorientation to restrict which
+orientations the device may rotate into. default is ui_orientation_all
+(every orientation allowed - the current behavior).
+
+no-op on desktop (sdl ignores the orientation hint off-device). ui_orientation_portrait portrait, upright. ui_orientation_portrait_upside_down portrait, upside-down. ui_orientation_landscape_left landscape, home left. ui_orientation_landscape_right landscape, home right."><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum { … } <span class="fn">UIOrientation</span>;</div></div><p class="doc">Screen-orientation bit flags for the iOS rotation lock. Combine with bitwise-OR and pass to UIApp_SetOrientation to restrict which orientations the device may rotate into. Default is UI_ORIENTATION_ALL (every orientation allowed - the current behavior).</p>
+<p class="doc">No-op on desktop (SDL ignores the orientation hint off-device).</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>UI_ORIENTATION_PORTRAIT</code></td><td class="member-type"><code>UI_ORIENTATION_PORTRAIT = (1 &lt;&lt; 0)</code></td><td class="member-doc-cell">Portrait, upright.</td></tr><tr><td class="member-name"><code>UI_ORIENTATION_PORTRAIT_UPSIDE_DOWN</code></td><td class="member-type"><code>UI_ORIENTATION_PORTRAIT_UPSIDE_DOWN = (1 &lt;&lt; 1)</code></td><td class="member-doc-cell">Portrait, upside-down.</td></tr><tr><td class="member-name"><code>UI_ORIENTATION_LANDSCAPE_LEFT</code></td><td class="member-type"><code>UI_ORIENTATION_LANDSCAPE_LEFT = (1 &lt;&lt; 2)</code></td><td class="member-doc-cell">Landscape, home left.</td></tr><tr><td class="member-name"><code>UI_ORIENTATION_LANDSCAPE_RIGHT</code></td><td class="member-type"><code>UI_ORIENTATION_LANDSCAPE_RIGHT = (1 &lt;&lt; 3)</code></td><td class="member-doc-cell">Landscape, home right.</td></tr></tbody></table></div></div><div class="api-item" data-name="uirenderdriver "><div class="sig-row"><span class="kind-chip">typedef</span><div class="sig">typedef int <span class="fn">UIRenderDriver</span>;</div></div></div><div class="api-item" data-name="ui_orientation_landscape both landscape orientations."><div class="sig-row"><span class="kind-chip">define</span><div class="sig">#define <span class="fn">UI_ORIENTATION_LANDSCAPE</span> \</div></div><p class="doc">Both landscape orientations.</p></div><div class="api-item" data-name="uiapp_addtraymenuitem appends a clickable item to the tray icon&#x27;s menu. `cb(userdata)` fires
+when the user selects it. requires uiapp_settrayicon first. no-op on ios."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_AddTrayMenuItem</span>(UIApp* app, const char* label, UITrayCallback cb, void* userdata);</div></div><p class="doc">Appends a clickable item to the tray icon&#x27;s menu. <code>cb(userdata)</code> fires when the user selects it. Requires UIApp_SetTrayIcon first. No-op on iOS.</p></div><div class="api-item" data-name="uiapp_closeg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_CloseG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_create creates a uiapp object with the specified title, width, and height.
+@param title title of the application window.
+@param width width of the application window.
+@param height height of the application window.
+@return a pointer to the created uiapp object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIApp* <span class="fn">UIApp_Create</span>(const char* title, int width, int height);</div></div><p class="doc">Creates a UIApp object with the specified title, width, and height.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>title</code> — Title of the application window.</li><li><code>width</code> — Width of the application window.</li><li><code>height</code> — Height of the application window.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>A pointer to the created UIApp object.</p></div></div><div class="api-item" data-name="uiapp_destroy destroys the uiapp object and frees its resources.
+@param app pointer to the uiapp object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_Destroy</span>(UIApp* app);</div></div><p class="doc">Destroys the UIApp object and frees its resources.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_emitevent emits an event to the uiapp object.
+@param app pointer to the uiapp object.
+@param event event type to be emitted.
+@param data data associated with the event.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_EmitEvent</span>(UIApp* app, UI_EVENT event, UIEventData data);</div></div><p class="doc">Emits an event to the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>event</code> — Event type to be emitted.</li><li><code>data</code> — Data associated with the event.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_enableconsole console window control (windows only). mocida apps link as the
+gui subsystem, so no console window appears by default. in debug
+builds (mocida_debug defined) uiapp_create automatically allocates
+a console at startup so logs are visible — you can suppress that by
+setting the env var mocida_no_console=1 before launching, or by
+calling uiapp_hideconsole() right after uiapp_create.
+
+in release builds no console is allocated and these calls are
+no-ops; the logs simply have nowhere to go."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_EnableConsole</span>(void);</div></div><p class="doc">Console window control (Windows only). Mocida apps link as the GUI subsystem, so no console window appears by default. In Debug builds (MOCIDA_DEBUG defined) UIApp_Create automatically allocates a console at startup so logs are visible — you can suppress that by setting the env var MOCIDA_NO_CONSOLE=1 before launching, or by calling UIApp_HideConsole() right after UIApp_Create.</p>
+<p class="doc">In Release builds no console is allocated and these calls are no-ops; the logs simply have nowhere to go.</p></div><div class="api-item" data-name="uiapp_findwidgetboundsg finds the first visible, on-screen widget matching an automation selector
+(`&quot;run&quot;`, `tip:&quot;add node&quot;`, `~&quot;assets&quot;`, `id:panel`; see app_automation.inc)
+in the current app and writes its window-space box. returns 1 if found.
+used for guided tours that point at live ui."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_FindWidgetBoundsG</span>(const char* selector, float* x, float* y, float* w, float* h);</div></div><p class="doc">Finds the first visible, on-screen widget matching an automation selector (<code>&quot;Run&quot;</code>, <code>tip:&quot;Add node&quot;</code>, <code>~&quot;Assets&quot;</code>, <code>id:panel</code>; see app_automation.inc) in the current app and writes its window-space box. Returns 1 if found. Used for guided tours that point at live UI.</p></div><div class="api-item" data-name="uiapp_getaamode returns the current aa mode."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIAAMode <span class="fn">UIApp_GetAAMode</span>(UIApp* app);</div></div><p class="doc">Returns the current AA mode.</p></div><div class="api-item" data-name="uiapp_getheight "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetHeight</span>(UIApp* app);</div></div></div><div class="api-item" data-name="uiapp_getheightg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetHeightG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_getmemorystats "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_GetMemoryStats</span>(UIApp* app, UIMemoryStats* out);</div></div></div><div class="api-item" data-name="uiapp_getmsaasamples returns the currently configured samples-per-side."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetMSAASamples</span>(UIApp* app);</div></div><p class="doc">Returns the currently configured samples-per-side.</p></div><div class="api-item" data-name="uiapp_getorientation returns the currently configured orientation bitmask, or
+ui_orientation_all if never set."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">unsigned <span class="fn">UIApp_GetOrientation</span>(UIApp* app);</div></div><p class="doc">Returns the currently configured orientation bitmask, or UI_ORIENTATION_ALL if never set.</p></div><div class="api-item" data-name="uiapp_getpixeldensityg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIApp_GetPixelDensityG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_getproperty gets a property of the uiapp object.
+@param app pointer to the uiapp object.
+@param property property name to be retrieved.
+@return pointer to the property value."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void* <span class="fn">UIApp_GetProperty</span>(UIApp* app, const char* property);</div></div><p class="doc">Gets a property of the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>property</code> — Property name to be retrieved.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the property value.</p></div></div><div class="api-item" data-name="uiapp_gettargetfps returns the currently configured target fps (0 = unlimited).
+@param app pointer to the uiapp object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetTargetFPS</span>(UIApp* app);</div></div><p class="doc">Returns the currently configured target FPS (0 = unlimited).</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li></ul></div></div><div class="api-item" data-name="uiapp_gettitleg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">const char* <span class="fn">UIApp_GetTitleG</span> (void);</div></div></div><div class="api-item" data-name="uiapp_getwidth current window size in logical points (real device size on ios)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetWidth</span>(UIApp* app);</div></div><p class="doc">Current window size in logical points (real device size on iOS).</p></div><div class="api-item" data-name="uiapp_getwidthg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_GetWidthG</span> (void);</div></div></div><div class="api-item" data-name="uiapp_getwindow gets the main window of the uiapp object.
+@param app pointer to the uiapp object.
+@return pointer to the uiwindow object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWidget* <span class="fn">UIApp_GetWindow</span>(UIApp* app);</div></div><p class="doc">Gets the main window of the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the UIWindow object.</p></div></div><div class="api-item" data-name="uiapp_hideconsole "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_HideConsole</span> (void);</div></div></div><div class="api-item" data-name="uiapp_hidewindow hides the application window.
+@param app pointer to the uiapp object.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_HideWindow</span>(UIApp* app);</div></div><p class="doc">Hides the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_isconsolevisible "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_IsConsoleVisible</span>(void);</div></div></div><div class="api-item" data-name="uiapp_ismaximizedg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_IsMaximizedG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_minimizeg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_MinimizeG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_onresize registers a callback fired every time the window is resized. the
+callback receives the new width/height and the userdata pointer passed
+here. useful for updating widget sizes (the alignment system
+repositions widgets but doesn&#x27;t resize them)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_OnResize</span>(UIApp* app, UIAppResizeCallback cb, void* userdata);</div></div><p class="doc">Registers a callback fired every time the window is resized. The callback receives the new width/height and the userdata pointer passed here. Useful for updating widget sizes (the alignment system repositions widgets but doesn&#x27;t resize them).</p></div><div class="api-item" data-name="uiapp_ontick registers a per-frame tick callback (see uiapptickcallback). fires once at
+the top of every main-loop iteration on the ui thread. pass null to clear.
+intended for lightweight per-frame work such as hot-reload polling."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_OnTick</span>(UIApp* app, UIAppTickCallback cb, void* userdata);</div></div><p class="doc">Registers a per-frame tick callback (see UIAppTickCallback). Fires once at the top of every main-loop iteration on the UI thread. Pass NULL to clear. Intended for lightweight per-frame work such as hot-reload polling.</p></div><div class="api-item" data-name="uiapp_openurl open a url / uri in the platform-correct way.
+
+- `http(s):` / `mailto:` → system browser (native) or `window.open` (web).
+- internal forms (`docs:…`, `#…`, `/docs/…`, `mocidad://…`) → on web they
+  become a `#/docs/…` hash navigation so the same mui app can deep-link;
+  on native they still go through `sdl_openurl` after normalization when
+  there is no in-app handler.
+
+safe to call from any thread that owns the ui (mui link onclick, app.openurl)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_OpenURL</span>(const char* url);</div></div><p class="doc">Open a URL / URI in the platform-correct way.</p>
+<p class="doc">- <code>http(s):</code> / <code>mailto:</code> → system browser (native) or <code>window.open</code> (web). - Internal forms (<code>docs:…</code>, <code>#…</code>, <code>/docs/…</code>, <code>mocidad://…</code>) → on web they become a <code>#/docs/…</code> hash navigation so the same MUI app can deep-link; on native they still go through <code>SDL_OpenURL</code> after normalization when there is no in-app handler.</p>
+<p class="doc">Safe to call from any thread that owns the UI (MUI Link onClick, App.openUrl).</p></div><div class="api-item" data-name="uiapp_raisewindowg brings the window to the front and gives it keyboard focus (a game window
+ opened from another app). no effect on a hidden window."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_RaiseWindowG</span>(void);</div></div><p class="doc">Brings the window to the front and gives it keyboard focus (a game window opened from another app). No effect on a hidden window.</p></div><div class="api-item" data-name="uiapp_run runs the main loop of the application.
+@param app pointer to the uiapp object.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_Run</span>(UIApp* app);</div></div><p class="doc">Runs the main loop of the application.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_runoneframe "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_RunOneFrame</span>(UIApp* app, Uint32 dtMs);</div></div></div><div class="api-item" data-name="uiapp_runweb "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_RunWeb</span>(UIApp* app);</div></div></div><div class="api-item" data-name="uiapp_sendeditkey delivers an editing shortcut (ctrl + `scancode`, plus shift when `shift`)
+to the focused textfield / textarea, exactly as if typed. lets a native
+menu (edit ▸ copy, whose ⌘c the os menu consumes) drive whichever text
+widget has focus."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SendEditKey</span>(UIApp* app, int scancode, int shift);</div></div><p class="doc">Delivers an editing shortcut (Ctrl + <code>scancode</code>, plus Shift when <code>shift</code>) to the focused TextField / TextArea, exactly as if typed. Lets a native menu (Edit ▸ Copy, whose ⌘C the OS menu consumes) drive whichever text widget has focus.</p></div><div class="api-item" data-name="uiapp_sendeditkeyg uiapp_sendeditkey on the current app."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SendEditKeyG</span>(int scancode, int shift);</div></div><p class="doc">UIApp_SendEditKey on the current app.</p></div><div class="api-item" data-name="uiapp_setaamode selects the anti-aliasing pipeline. see uiaamode for the trade-offs.
+can be changed at runtime - the per-frame pipeline picks up the new
+value on the next uiwindow_render call."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetAAMode</span>(UIApp* app, UIAAMode mode);</div></div><p class="doc">Selects the anti-aliasing pipeline. See UIAAMode for the trade-offs. Can be changed at runtime - the per-frame pipeline picks up the new value on the next UIWindow_Render call.</p></div><div class="api-item" data-name="uiapp_setalwaysontop toggle the always-on-top flag on the current app&#x27;s window. global (no app
+handle needed) so a ui event handler can call it from anywhere.
+@param on non-zero to keep the window above others; zero to clear."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetAlwaysOnTop</span>(int on);</div></div><p class="doc">Toggle the always-on-top flag on the current app&#x27;s window. Global (no app handle needed) so a UI event handler can call it from anywhere.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>on</code> — Non-zero to keep the window above others; zero to clear.</li></ul></div></div><div class="api-item" data-name="uiapp_setappid declares this process&#x27;s appusermodelid (aumid). windows uses it as
+the app identity for taskbar pinning, jump lists, and crucially
+task manager grouping. without it, webview2&#x27;s child processes show
+up as &quot;gerenciador webview2&quot; in task manager; with it, they nest
+under your app&#x27;s name (similar to how whatsapp desktop groups).
+
+call this very early - ideally right after uiapp_create, before any
+uiwebview is constructed. webview2 child processes inherit the
+aumid from their parent at spawn time, so anything started before
+this call keeps the default group.
+
+format: &quot;vendor.product&quot; or &quot;vendor.product.component&quot; (max 128
+ascii chars, no whitespace). example: &quot;mocida.demo&quot;.
+
+no-op on non-windows. note: 100%-clean task manager grouping
+(matching whatsapp&#x27;s msix behaviour) requires distributing the app
+as an msix/appx package; aumid is the 90% solution for plain .exe."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetAppId</span>(UIApp* app, const char* aumid);</div></div><p class="doc">Declares this process&#x27;s AppUserModelID (AUMID). Windows uses it as the app identity for taskbar pinning, jump lists, and crucially Task Manager grouping. Without it, WebView2&#x27;s child processes show up as &quot;Gerenciador WebView2&quot; in Task Manager; with it, they nest under your app&#x27;s name (similar to how WhatsApp Desktop groups).</p>
+<p class="doc">Call this VERY early - ideally right after UIApp_Create, before any UIWebView is constructed. WebView2 child processes inherit the AUMID from their parent at spawn time, so anything started before this call keeps the default group.</p>
+<p class="doc">Format: &quot;Vendor.Product&quot; or &quot;Vendor.Product.Component&quot; (max 128 ASCII chars, no whitespace). Example: &quot;Mocida.Demo&quot;.</p>
+<p class="doc">No-op on non-Windows. Note: 100%-clean Task Manager grouping (matching WhatsApp&#x27;s MSIX behaviour) requires distributing the app as an MSIX/AppX package; AUMID is the 90% solution for plain .exe.</p></div><div class="api-item" data-name="uiapp_setbackgroundcolor sets the background color of the uiapp object.
+@param app pointer to the uiapp object.
+@param color background color to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetBackgroundColor</span>(UIApp* app, UIColor color);</div></div><p class="doc">Sets the background color of the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>color</code> — Background color to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setchildren sets the child widgets of the uiapp object.
+@param app pointer to the uiapp object.
+@param children pointer to the uichildren object containing child widgets.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetChildren</span>(UIApp* app, UIChildren* children);</div></div><p class="doc">Sets the child widgets of the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>children</code> — Pointer to the UIChildren object containing child widgets.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setcustomtitlebar "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetCustomTitlebar</span>(int on);</div></div></div><div class="api-item" data-name="uiapp_setdragregion "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetDragRegion</span>(float x, float y, float w, float h);</div></div></div><div class="api-item" data-name="uiapp_seteventcallback sets an event callback to the uiapp object.
+@param app pointer to the uiapp object.
+@param event event type to listen for.
+@param callback callback function to be called when the event occurs.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetEventCallback</span>(UIApp* app, UI_EVENT event, UIEventCallback callback);</div></div><p class="doc">Sets an event callback to the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>event</code> — Event type to listen for.</li><li><code>callback</code> — Callback function to be called when the event occurs.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setmaxfpsg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetMaxFpsG</span>(int fps);</div></div></div><div class="api-item" data-name="uiapp_setmaxsize mirror of uiapp_setminsize for the upper bound."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetMaxSize</span>(UIApp* app, int width, int height);</div></div><p class="doc">Mirror of UIApp_SetMinSize for the upper bound.</p></div><div class="api-item" data-name="uiapp_setminsize constrains how small the user can resize the window. useful for apps
+whose layout assumes a minimum viewport (e.g. fixed-size widgets
+arranged in a 3-row anchor matrix that overlap when squeezed).
+pass any dimension &lt; 1 and it is clamped back to 1.
+
+forwards to sdl_setwindowminimumsize."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetMinSize</span>(UIApp* app, int width, int height);</div></div><p class="doc">Constrains how small the user can resize the window. Useful for apps whose layout assumes a minimum viewport (e.g. fixed-size widgets arranged in a 3-row anchor matrix that overlap when squeezed). Pass any dimension &lt; 1 and it is clamped back to 1.</p>
+<p class="doc">Forwards to SDL_SetWindowMinimumSize.</p></div><div class="api-item" data-name="uiapp_setmsaasamples sets the number of samples-per-side used by the analytic-coverage aa
+(rasterization of circles and rounded corners). recommended values
+come from the uirenderquality enum (1, 2, 4, 8). invalidates the
+texture cache so it can be regenerated at the new quality.
+
+note: for the opengl hardware msaa hint to take effect, this must be
+called before uiapp_create. after the window is created only the
+cpu coverage aa is affected."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetMSAASamples</span>(UIApp* app, int samples);</div></div><p class="doc">Sets the number of samples-per-side used by the analytic-coverage AA (rasterization of circles and rounded corners). Recommended values come from the UIRenderQuality enum (1, 2, 4, 8). Invalidates the texture cache so it can be regenerated at the new quality.</p>
+<p class="doc">Note: for the OpenGL hardware MSAA hint to take effect, this must be called BEFORE UIApp_Create. After the window is created only the CPU coverage AA is affected.</p></div><div class="api-item" data-name="uiapp_setname sets the app&#x27;s display name: updates the bundle name (the name shown on
+ios / in the manifest, see uiapp_setbundlename) and the desktop window
+title in one call. on ios the home-screen name itself is fixed at build
+time (from app.bundle); this still updates the in-app title state."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetName</span>(UIApp* app, const char* name);</div></div><p class="doc">Sets the app&#x27;s display name: updates the bundle name (the name shown on iOS / in the manifest, see UIApp_SetBundleName) AND the desktop window title in one call. On iOS the home-screen name itself is fixed at build time (from app.bundle); this still updates the in-app title state.</p></div><div class="api-item" data-name="uiapp_setorientation restricts the device orientations the app may rotate into. pass a
+bitmask of uiorientation flags, e.g.:
+  uiapp_setorientation(app, ui_orientation_portrait);  // portrait only
+  uiapp_setorientation(app, ui_orientation_landscape); // landscape only
+  uiapp_setorientation(app, ui_orientation_all);       // all (default)
+
+on ios this is honored live: rotation into a disallowed orientation is
+blocked. call it any time (typically right after uiapp_create). the
+info.plist lists all four orientations so this runtime mask is the real
+gate. no-op on desktop (sdl ignores the orientation hint there)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetOrientation</span>(UIApp* app, unsigned orientations);</div></div><p class="doc">Restricts the device orientations the app may rotate into. Pass a bitmask of UIOrientation flags, e.g.: UIApp_SetOrientation(app, UI_ORIENTATION_PORTRAIT);  // portrait only UIApp_SetOrientation(app, UI_ORIENTATION_LANDSCAPE); // landscape only UIApp_SetOrientation(app, UI_ORIENTATION_ALL);       // all (default)</p>
+<p class="doc">On iOS this is honored live: rotation into a disallowed orientation is blocked. Call it any time (typically right after UIApp_Create). The Info.plist lists all four orientations so this runtime mask is the real gate. No-op on desktop (SDL ignores the orientation hint there).</p></div><div class="api-item" data-name="uiapp_setproperty sets a property of the uiapp object.
+@param app pointer to the uiapp object.
+@param property property name to be set.
+@param value value to be set for the property.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetProperty</span>(UIApp* app, const char* property, void* value);</div></div><p class="doc">Sets a property of the UIApp object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>property</code> — Property name to be set.</li><li><code>value</code> — Value to be set for the property.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setrenderdriver sets the render driver of the application window.
+@param app pointer to the uiapp object.
+@param renderdriver render driver to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetRenderDriver</span>(UIApp* app, UIRenderDriver renderDriver);</div></div><p class="doc">Sets the render driver of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>renderDriver</code> — Render driver to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setrenderquality sets the render quality for the app (shortcut that forwards to
+uiapp_setmsaasamples)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetRenderQuality</span>(UIApp* app, UIRenderQuality quality);</div></div><p class="doc">Sets the render quality for the app (shortcut that forwards to UIApp_SetMSAASamples).</p></div><div class="api-item" data-name="uiapp_setresizable toggles whether the user can resize the application window. the
+window is resizable by default. pass 0 to lock it to the size given
+at uiapp_create (or the last uiapp_setwindowsize call); pass 1 to
+re-enable the resize grip and the os maximize button.
+
+forwards to sdl_setwindowresizable. no-op if the window has not
+been created yet."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetResizable</span>(UIApp* app, int resizable);</div></div><p class="doc">Toggles whether the user can resize the application window. The window is resizable by default. Pass 0 to lock it to the size given at UIApp_Create (or the last UIApp_SetWindowSize call); pass 1 to re-enable the resize grip and the OS maximize button.</p>
+<p class="doc">Forwards to SDL_SetWindowResizable. No-op if the window has not been created yet.</p></div><div class="api-item" data-name="uiapp_setresizepolicyg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetResizePolicyG</span>(int policy, int lock_size);</div></div></div><div class="api-item" data-name="uiapp_setruninbackground keep the run loop alive while the window is hidden (e.g. after minimizing
+to the tray) instead of exiting when it stops being visible. events still
+pump (so the tray menu works); rendering is skipped while hidden. desktop
+feature — ios controls background execution itself."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetRunInBackground</span>(UIApp* app, int enabled);</div></div><p class="doc">Keep the run loop alive while the window is hidden (e.g. after minimizing to the tray) instead of exiting when it stops being visible. Events still pump (so the tray menu works); rendering is skipped while hidden. Desktop feature — iOS controls background execution itself.</p></div><div class="api-item" data-name="uiapp_setsizeg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetSizeG</span> (int width, int height);</div></div></div><div class="api-item" data-name="uiapp_setstatusbarhidden controls ios system status bar (clock / battery / signal) visibility.
+the status bar is visible by default (hidden = 0); pass 1 to hide it.
+honored live - call before or after the window exists. no-op on desktop.
+
+@param app    pointer to the uiapp object.
+@param hidden 0 = status bar visible (default), 1 = status bar hidden."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetStatusBarHidden</span>(UIApp* app, int hidden);</div></div><p class="doc">Controls iOS system status bar (clock / battery / signal) visibility. The status bar is VISIBLE by default (hidden = 0); pass 1 to hide it. Honored live - call before or after the window exists. No-op on desktop.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>hidden</code> — 0 = status bar visible (default), 1 = status bar hidden.</li></ul></div></div><div class="api-item" data-name="uiapp_settaablend sets the blend weight used by ui_aa_taa. 0.0 = ignore history (no
+smoothing), 1.0 = ignore current frame (frozen). sensible range
+is 0.3 .. 0.7. default 0.5."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetTAABlend</span>(UIApp* app, float alpha);</div></div><p class="doc">Sets the blend weight used by UI_AA_TAA. 0.0 = ignore history (no smoothing), 1.0 = ignore current frame (frozen). Sensible range is 0.3 .. 0.7. Default 0.5.</p></div><div class="api-item" data-name="uiapp_settargetfps sets the main loop&#x27;s target fps.
+@param app pointer to the uiapp object.
+@param fps target fps (&gt;= 1). pass ui_fps_unlimited (0) or any value
+           &lt;= 0 to unlock the frame rate."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetTargetFPS</span>(UIApp* app, int fps);</div></div><p class="doc">Sets the main loop&#x27;s target FPS.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>fps</code> — Target FPS (&gt;= 1). Pass UI_FPS_UNLIMITED (0) or any value &lt;= 0 to unlock the frame rate.</li></ul></div></div><div class="api-item" data-name="uiapp_settitleg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetTitleG</span> (const char* title);</div></div></div><div class="api-item" data-name="uiapp_settrayicon installs a desktop system-tray (menu-bar / notification-area) icon from
+an image path (a mocida:// uri works). `tooltip` may be null. returns 1
+on success. no-op (returns 0) on ios. add menu items with
+uiapp_addtraymenuitem; without any items the icon is still shown."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_SetTrayIcon</span>(UIApp* app, const char* iconPath, const char* tooltip);</div></div><p class="doc">Installs a desktop system-tray (menu-bar / notification-area) icon from an image path (a mocida:// URI works). <code>tooltip</code> may be NULL. Returns 1 on success. No-op (returns 0) on iOS. Add menu items with UIApp_AddTrayMenuItem; without any items the icon is still shown.</p></div><div class="api-item" data-name="uiapp_setwindowdisplaymode sets the scale mode of the application window.
+@param app pointer to the uiapp object.
+@param displaymode display mode to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetWindowDisplayMode</span>(UIApp* app, UIWindowDisplayMode displayMode);</div></div><p class="doc">Sets the scale mode of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>displayMode</code> — Display mode to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setwindowicon sets the window icon from an image file (png, jpg, bmp, ico - any
+format supported by sdl_image). for sharp results in taskbars, prefer
+png/ico with multiple sizes (16, 32, 48, 256).
+
+@param app  pointer to the uiapp object.
+@param path icon file path (absolute or relative; resolved via
+            uiasset_loadsurface, which tries cwd then exe dir).
+@return 1 on success, 0 on failure (see stderr for details)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_SetWindowIcon</span>(UIApp* app, const char* path);</div></div><p class="doc">Sets the window icon from an image file (PNG, JPG, BMP, ICO - any format supported by SDL_image). For sharp results in taskbars, prefer PNG/ICO with multiple sizes (16, 32, 48, 256).</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>path</code> — Icon file path (absolute or relative; resolved via UIAsset_LoadSurface, which tries CWD then exe dir).</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>1 on success, 0 on failure (see stderr for details).</p></div></div><div class="api-item" data-name="uiapp_setwindowiconfromsurface variant taking an already-loaded sdl_surface. useful when the icon
+comes from memory (e.g. embedded resources, procedural generation).
+the surface is not consumed; the caller remains its owner."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_SetWindowIconFromSurface</span>(UIApp* app, SDL_Surface* surface);</div></div><p class="doc">Variant taking an already-loaded SDL_Surface. Useful when the icon comes from memory (e.g. embedded resources, procedural generation). The surface is NOT consumed; the caller remains its owner.</p></div><div class="api-item" data-name="uiapp_setwindowposition sets the position of the application window.
+@param app pointer to the uiapp object.
+@param x x-coordinate to be set.
+@param y y-coordinate to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetWindowPosition</span>(UIApp* app, int x, int y);</div></div><p class="doc">Sets the position of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>x</code> — X-coordinate to be set.</li><li><code>y</code> — Y-coordinate to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setwindowsize sets the size of the application window.
+@param app pointer to the uiapp object.
+@param width width to be set.
+@param height height to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetWindowSize</span>(UIApp* app, int width, int height);</div></div><p class="doc">Sets the size of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>width</code> — Width to be set.</li><li><code>height</code> — Height to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_setwindowtitle sets the title of the application window.
+@param app pointer to the uiapp object.
+@param title title to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_SetWindowTitle</span>(UIApp* app, const char* title);</div></div><p class="doc">Sets the title of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>title</code> — Title to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_showwindow sets the render driver of the application window.
+@param app pointer to the uiapp object.
+@param renderdriver render driver to be set.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_ShowWindow</span>(UIApp* app);</div></div><p class="doc">Sets the render driver of the application window.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>app</code> — Pointer to the UIApp object.</li><li><code>renderDriver</code> — Render driver to be set.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiapp_texthasfocusg 1 when a visible textfield / textarea of the current app has keyboard
+focus. lets a host route edit ▸ undo to the text being edited, or to its
+own document history otherwise."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIApp_TextHasFocusG</span>(void);</div></div><p class="doc">1 when a visible TextField / TextArea of the current app has keyboard focus. Lets a host route Edit ▸ Undo to the text being edited, or to its own document history otherwise.</p></div><div class="api-item" data-name="uiapp_togglemaximizeg "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_ToggleMaximizeG</span>(void);</div></div></div><div class="api-item" data-name="uiapp_trimcaches releases every cached renderer resource (circle/shadow textures,
+aa target, taa history). subsequent renders rebuild what&#x27;s needed
+lazily. call this when transitioning between heavy and light ui
+states (eg leaving a gallery screen) to free gpu/ram."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIApp_TrimCaches</span>(UIApp* app);</div></div><p class="doc">Releases every cached renderer resource (circle/shadow textures, AA target, TAA history). Subsequent renders rebuild what&#x27;s needed lazily. Call this when transitioning between heavy and light UI states (eg leaving a gallery screen) to free GPU/RAM.</p></div><div class="api-item" data-name="void resize callback: fires every time the window changes size, including
+mid-drag during the os modal sizing loop. use it to adjust widget
+dimensions that aren&#x27;t covered by the alignment system (e.g. to keep
+a uiwebview filling the available area)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">typedef <span class="fn">void</span> (*UIAppResizeCallback)(int width, int height, void* userdata);</div></div><p class="doc">Resize callback: fires every time the window changes size, including mid-drag during the OS modal sizing loop. Use it to adjust widget dimensions that aren&#x27;t covered by the alignment system (e.g. to keep a UIWebView filling the available area).</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

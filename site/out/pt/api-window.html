@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Window · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-window.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-window.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-window.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-window.html" hreflang="en">English</a><a href="../pt/api-window.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-window.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html" aria-current="page">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Window</h1>
+    <p>SDL window + renderer; OS backdrops; per-frame pass.</p>
+    <p><code>src/headers/uikit/window.h</code>
+    · 32 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiprop uiprop structure representing a property of the uiwindow object.
+it contains a key-value pair for the property. key property name (e.g. ui_prop_max_events). value caller-owned value pointer (type depends on key)."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIProp</span>;</div></div><p class="doc">UIProp structure representing a property of the UIWindow object. It contains a key-value pair for the property.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>key</code></td><td class="member-type"><code>const char* key</code></td><td class="member-doc-cell">Property name (e.g. UI_PROP_MAX_EVENTS).</td></tr><tr><td class="member-name"><code>value</code></td><td class="member-type"><code>void* value</code></td><td class="member-doc-cell">Caller-owned value pointer (type depends on key).</td></tr></tbody></table></div></div><div class="api-item" data-name="uiprops uiprops structure representing a collection of properties.
+it contains an array of uiprop pointers, count, and capacity. props heap array of property pointers, length == capacity. count number of valid entries in `props`. capacity allocated slot count in `props`."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIProps</span>;</div></div><p class="doc">UIProps structure representing a collection of properties. It contains an array of UIProp pointers, count, and capacity.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>props</code></td><td class="member-type"><code>UIProp** props</code></td><td class="member-doc-cell">Heap array of property pointers, length == capacity.</td></tr><tr><td class="member-name"><code>count</code></td><td class="member-type"><code>unsigned int count</code></td><td class="member-doc-cell">Number of valid entries in <code>props</code>.</td></tr><tr><td class="member-name"><code>capacity</code></td><td class="member-type"><code>unsigned int capacity</code></td><td class="member-doc-cell">Allocated slot count in <code>props</code>.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiwindow uiwindow structure representing a window in the ui framework.
+it contains properties for size, position, visibility,
+title, background color, and child widgets. width logical width in pixels. height logical height in pixels. x window x on the screen. y window y on the screen. z z-order hint for multi-window setups. title heap-owned window title string. visible 0 = hidden, 1 = shown. framerate last measured fps (driven by uiapp_run). children root children tree rendered into this window. backgroundcolor clear color used at the start of each frame. displaymode windowed / borderless / fullscreen. sdlrenderer backing sdl renderer; null after destroy. sdlwindow backing sdl window; null after destroy. events sparse array of registered callbacks, indexed by ui_event. __ui_props internal property bag (see uiwindow_getproperty). backdrop active window-wide os backdrop (mica/acrylic/kde), or none. backdroptint optional tint forwarded to the os backdrop. backdroptintopacity 0..1 strength of backdroptint. backdropnative 1 when a native compositor effect is active (window made transparent). __devicesimulator internal device simulator state."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct <span class="fn">UIWindow</span> { … } UIWindow;</div></div><p class="doc">UIWindow structure representing a window in the UI framework. It contains properties for size, position, visibility, title, background color, and child widgets.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>width</code></td><td class="member-type"><code>int width</code></td><td class="member-doc-cell">Logical width in pixels.</td></tr><tr><td class="member-name"><code>height</code></td><td class="member-type"><code>int height</code></td><td class="member-doc-cell">Logical height in pixels.</td></tr><tr><td class="member-name"><code>x</code></td><td class="member-type"><code>float x</code></td><td class="member-doc-cell">Window X on the screen.</td></tr><tr><td class="member-name"><code>y</code></td><td class="member-type"><code>float y</code></td><td class="member-doc-cell">Window Y on the screen.</td></tr><tr><td class="member-name"><code>z</code></td><td class="member-type"><code>int z</code></td><td class="member-doc-cell">Z-order hint for multi-window setups.</td></tr><tr><td class="member-name"><code>title</code></td><td class="member-type"><code>char* title</code></td><td class="member-doc-cell">Heap-owned window title string.</td></tr><tr><td class="member-name"><code>visible</code></td><td class="member-type"><code>int visible</code></td><td class="member-doc-cell">0 = hidden, 1 = shown.</td></tr><tr><td class="member-name"><code>framerate</code></td><td class="member-type"><code>float framerate</code></td><td class="member-doc-cell">Last measured FPS (driven by UIApp_Run).</td></tr><tr><td class="member-name"><code>children</code></td><td class="member-type"><code>UIChildren* children</code></td><td class="member-doc-cell">Root children tree rendered into this window.</td></tr><tr><td class="member-name"><code>backgroundColor</code></td><td class="member-type"><code>UIColor backgroundColor</code></td><td class="member-doc-cell">Clear color used at the start of each frame.</td></tr><tr><td class="member-name"><code>displayMode</code></td><td class="member-type"><code>UIWindowDisplayMode displayMode</code></td><td class="member-doc-cell">Windowed / borderless / fullscreen.</td></tr><tr><td class="member-name"><code>sdlRenderer</code></td><td class="member-type"><code>SDL_Renderer* sdlRenderer</code></td><td class="member-doc-cell">Backing SDL renderer; NULL after destroy.</td></tr><tr><td class="member-name"><code>sdlWindow</code></td><td class="member-type"><code>SDL_Window* sdlWindow</code></td><td class="member-doc-cell">Backing SDL window; NULL after destroy.</td></tr><tr><td class="member-name"><code>events</code></td><td class="member-type"><code>UIEventCallbackData** events</code></td><td class="member-doc-cell">Sparse array of registered callbacks, indexed by UI_EVENT.</td></tr><tr><td class="member-name"><code>__ui_props</code></td><td class="member-type"><code>UIProps __ui_props</code></td><td class="member-doc-cell">Internal property bag (see UIWindow_GetProperty).</td></tr><tr><td class="member-name"><code>backdrop</code></td><td class="member-type"><code>UIBackdropMaterial backdrop</code></td><td class="member-doc-cell">Active window-wide OS backdrop (Mica/Acrylic/KDE), or NONE.</td></tr><tr><td class="member-name"><code>backdropTint</code></td><td class="member-type"><code>UIColor backdropTint</code></td><td class="member-doc-cell">Optional tint forwarded to the OS backdrop.</td></tr><tr><td class="member-name"><code>backdropTintOpacity</code></td><td class="member-type"><code>float backdropTintOpacity</code></td><td class="member-doc-cell">0..1 strength of backdropTint.</td></tr><tr><td class="member-name"><code>backdropNative</code></td><td class="member-type"><code>int backdropNative</code></td><td class="member-doc-cell">1 when a native compositor effect is active (window made transparent).</td></tr><tr><td class="member-name"><code>__deviceSimulator</code></td><td class="member-type"><code>void* __deviceSimulator</code></td><td class="member-doc-cell">Internal device simulator state.</td></tr></tbody></table></div></div><div class="api-item" data-name="uiwindowdisplaymode  window_windowed  window_fullscreen  window_borderless "><div class="sig-row"><span class="kind-chip">enum</span><div class="sig">typedef enum <span class="fn">UIWindowDisplayMode</span> { … } UIWindowDisplayMode;</div></div><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>WINDOW_WINDOWED</code></td><td class="member-type"><code>WINDOW_WINDOWED = 0</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>WINDOW_FULLSCREEN</code></td><td class="member-type"><code>WINDOW_FULLSCREEN</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr><tr><td class="member-name"><code>WINDOW_BORDERLESS</code></td><td class="member-type"><code>WINDOW_BORDERLESS</code></td><td class="member-doc-cell"><span class="dim">—</span></td></tr></tbody></table></div></div><div class="api-item" data-name="uiwindow_applynativedecorations "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_ApplyNativeDecorations</span>(SDL_Window* window);</div></div></div><div class="api-item" data-name="uiwindow_create creates a uiwindow object with the specified title, width, and height.
+@param title title of the window.
+@param width width of the window.
+@param height height of the window.
+@return a pointer to the created uiwindow object."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWindow* <span class="fn">UIWindow_Create</span>(const char* title, int width, int height);</div></div><p class="doc">Creates a UIWindow object with the specified title, width, and height.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>title</code> — Title of the window.</li><li><code>width</code> — Width of the window.</li><li><code>height</code> — Height of the window.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>A pointer to the created UIWindow object.</p></div></div><div class="api-item" data-name="uiwindow_destroy destroys the uiwindow object and frees its resources.
+@param window pointer to the uiwindow object to be destroyed.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_Destroy</span>(UIWindow* window);</div></div><p class="doc">Destroys the UIWindow object and frees its resources.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object to be destroyed.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwindow_emitevent emits an event to the uiwindow object.
+@param window pointer to the uiwindow object.
+@param event event type to be emitted.
+@param data data associated with the event.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_EmitEvent</span>(UIWindow* app, UI_EVENT event, UIEventData data);</div></div><p class="doc">Emits an event to the UIWindow object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object.</li><li><code>event</code> — Event type to be emitted.</li><li><code>data</code> — Data associated with the event.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwindow_getaamode "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_GetAAMode</span>(void);</div></div></div><div class="api-item" data-name="uiwindow_getactive returns the active window - the last one created via uiwindow_create
+or assigned via uiwindow_setactive. used by widget-level focus
+helpers (uitextfield_setfocus, etc.) so callers don&#x27;t have to thread
+a window pointer through. returns null when no window exists."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIWindow* <span class="fn">UIWindow_GetActive</span>(void);</div></div><p class="doc">Returns the active window - the last one created via UIWindow_Create or assigned via UIWindow_SetActive. Used by widget-level focus helpers (UITextField_SetFocus, etc.) so callers don&#x27;t have to thread a window pointer through. Returns NULL when no window exists.</p></div><div class="api-item" data-name="uiwindow_getmsaasamples returns the currently configured samples-per-side."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_GetMSAASamples</span>(void);</div></div><p class="doc">Returns the currently configured samples-per-side.</p></div><div class="api-item" data-name="uiwindow_getproperty gets a property of the uiwindow object.
+@param window pointer to the uiwindow object.
+@param property property name to be retrieved.
+@return pointer to the property value."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void* <span class="fn">UIWindow_GetProperty</span>(UIWindow* window, const char* property);</div></div><p class="doc">Gets a property of the UIWindow object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object.</li><li><code>property</code> — Property name to be retrieved.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>Pointer to the property value.</p></div></div><div class="api-item" data-name="uiwindow_gettaablend "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">float <span class="fn">UIWindow_GetTAABlend</span>(void);</div></div></div><div class="api-item" data-name="uiwindow_gettaamotionthreshold "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_GetTAAMotionThreshold</span>(void);</div></div></div><div class="api-item" data-name="uiwindow_islightprofile 1 when running the no-acceleration fallback (software renderer or
+`mocida_light=1`): no ssaa, 1× text raster, hosts may lower target fps.
+0 when a real gpu/backend is in use — full quality path."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_IsLightProfile</span>(void);</div></div><p class="doc">1 when running the no-acceleration fallback (software renderer or <code>MOCIDA_LIGHT=1</code>): no SSAA, 1× text raster, hosts may lower target FPS. 0 when a real GPU/backend is in use — full quality path.</p></div><div class="api-item" data-name="uiwindow_ismacos 1 when running on macos, 0 elsewhere. the mui/host uses this to keep its own
+min/max/close window-control buttons windows/linux-only (macos keeps its
+native traffic-lights) and to offset the top bar for the traffic-lights.
+a compile-time constant — no window needed."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_IsMacOS</span>(void);</div></div><p class="doc">1 when running on macOS, 0 elsewhere. The MUI/host uses this to keep its own min/max/close window-control buttons Windows/Linux-only (macOS keeps its native traffic-lights) and to offset the top bar for the traffic-lights. A compile-time constant — no window needed.</p></div><div class="api-item" data-name="uiwindow_render renders the uiwindow and its child widgets.
+@param window pointer to the uiwindow object.
+@return 0 on success, -1 on failure."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_Render</span>(UIWindow* window);</div></div><p class="doc">Renders the UIWindow and its child widgets.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>0 on success, -1 on failure.</p></div></div><div class="api-item" data-name="uiwindow_requestcustomtitlebar requests client-side window decorations (a custom title bar). must be
+called before uiwindow_create / uiapp_create — it controls the
+sdl_window_borderless flag at creation time. when on, the window is created
+without the native title bar/frame (still resizable); the app paints its own
+bar and marks the drag region + resize borders via the hit-test wired in
+app.c (see uiapp_setdragregion). pass 0 for the default native chrome."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_RequestCustomTitlebar</span>(int on);</div></div><p class="doc">Requests client-side window decorations (a custom title bar). Must be called BEFORE UIWindow_Create / UIApp_Create — it controls the SDL_WINDOW_BORDERLESS flag at creation time. When on, the window is created without the native title bar/frame (still resizable); the app paints its own bar and marks the drag region + resize borders via the hit-test wired in app.c (see UIApp_SetDragRegion). Pass 0 for the default native chrome.</p></div><div class="api-item" data-name="uiwindow_requestshot saves the next rendered frame (before present) as a png at `path`.
+debug/testing aid; works with a hidden window."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_RequestShot</span>(const char* path);</div></div><p class="doc">Saves the next rendered frame (before present) as a PNG at <code>path</code>. Debug/testing aid; works with a hidden window.</p></div><div class="api-item" data-name="uiwindow_requesttransparent requests a transparent (per-pixel alpha) window. must be called before
+uiwindow_create / uiapp_create — it adds sdl_window_transparent at creation
+time so sdl builds a composition swapchain (directcomposition on the d3d11
+renderer) that dwm can blend its system backdrop (mica/acrylic) behind. the
+app still clears opaque by default, so the window looks identical until a
+backdrop zeroes the clear alpha (uiwindow_setbackdrop). only the d3d11
+renderer honors this on windows; vulkan/gl create an opaque swapchain. pass 0
+for the default opaque window."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_RequestTransparent</span>(int on);</div></div><p class="doc">Requests a transparent (per-pixel alpha) window. Must be called BEFORE UIWindow_Create / UIApp_Create — it adds SDL_WINDOW_TRANSPARENT at creation time so SDL builds a composition swapchain (DirectComposition on the D3D11 renderer) that DWM can blend its system backdrop (Mica/Acrylic) behind. The app still clears opaque by default, so the window looks identical until a backdrop zeroes the clear alpha (UIWindow_SetBackdrop). Only the D3D11 renderer honors this on Windows; Vulkan/GL create an opaque swapchain. Pass 0 for the default opaque window.</p></div><div class="api-item" data-name="uiwindow_setaamode sets the aa pipeline (1 = coverage only, 2 = ssaa 2x, 3 = ssaa 4x,
+4 = fxaa post, 5 = taa). forwarded by uiapp_setaamode. mirrors the
+integer values of uiaamode in app.h to avoid pulling that header
+here."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetAAMode</span>(int mode);</div></div><p class="doc">Sets the AA pipeline (1 = COVERAGE only, 2 = SSAA 2x, 3 = SSAA 4x, 4 = FXAA post, 5 = TAA). Forwarded by UIApp_SetAAMode. Mirrors the integer values of UIAAMode in app.h to avoid pulling that header here.</p></div><div class="api-item" data-name="uiwindow_setactive override the active window. pass null to clear."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetActive</span>(UIWindow* window);</div></div><p class="doc">Override the active window. Pass NULL to clear.</p></div><div class="api-item" data-name="uiwindow_setbackdrop enables (or updates / disables) the os-level window backdrop. `material`
+should be a window-wide family (mica / mica alt / kde blur-window);
+ui_backdrop_auto resolves to the platform default and ui_backdrop_none
+disables. when a native effect is applied the window clear color is made
+transparent so the compositor&#x27;s blur shows through.
+
+region materials (acrylic / liquid glass / vibrancy) passed here degrade to
+the closest window-wide equivalent."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetBackdrop</span>(UIWindow* window, UIBackdropMaterial material, UIColor tint, float tintOpacity);</div></div><p class="doc">Enables (or updates / disables) the OS-level window backdrop. <code>material</code> should be a window-wide family (Mica / Mica Alt / KDE blur-window); UI_BACKDROP_AUTO resolves to the platform default and UI_BACKDROP_NONE disables. When a native effect is applied the window clear color is made transparent so the compositor&#x27;s blur shows through.</p>
+<p class="doc">Region materials (Acrylic / Liquid Glass / Vibrancy) passed here degrade to the closest window-wide equivalent.</p></div><div class="api-item" data-name="uiwindow_seteventcallback sets the event callback for the uiwindow object.
+@param window pointer to the uiwindow object.
+@param event event type to be set.
+@param callback callback function to be called on the event.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetEventCallback</span>(UIWindow* window, UI_EVENT event, UIEventCallback callback);</div></div><p class="doc">Sets the event callback for the UIWindow object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object.</li><li><code>event</code> — Event type to be set.</li><li><code>callback</code> — Callback function to be called on the event.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwindow_setmsaasamples sets how many samples-per-side the analytic-coverage aa pipeline uses
+for circles and rounded corners. when called before any uiwindow_create,
+also enables hardware msaa on the opengl backend. when called later,
+it merely invalidates the cache and regenerates the textures at the
+new quality.
+
+typical values: 1 (no aa), 2, 4 (default), 8 (ultra)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetMSAASamples</span>(int samples);</div></div><p class="doc">Sets how many samples-per-side the analytic-coverage AA pipeline uses for circles and rounded corners. When called before any UIWindow_Create, also enables hardware MSAA on the OpenGL backend. When called later, it merely invalidates the cache and regenerates the textures at the new quality.</p>
+<p class="doc">Typical values: 1 (no AA), 2, 4 (default), 8 (ultra).</p></div><div class="api-item" data-name="uiwindow_setproperty sets a property of the uiwindow object.
+@param window pointer to the uiwindow object.
+@param property property name to be set.
+@param value value to be set for the property.
+@return none."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetProperty</span>(UIWindow* window, const char* property, void* value);</div></div><p class="doc">Sets a property of the UIWindow object.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>window</code> — Pointer to the UIWindow object.</li><li><code>property</code> — Property name to be set.</li><li><code>value</code> — Value to be set for the property.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>None.</p></div></div><div class="api-item" data-name="uiwindow_settaablend history weight for the taa pass (0..1). 0.5 by default."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetTAABlend</span>(float alpha);</div></div><p class="doc">History weight for the TAA pass (0..1). 0.5 by default.</p></div><div class="api-item" data-name="uiwindow_settaamotionthreshold sets the motion threshold (0..255) used by taa&#x27;s per-pixel rejection.
+lower = more sensitive (less ghosting but also less smoothing on slow
+motion); higher = more permissive blending (smoother but a bit of
+ghosting can appear on fast motion). default 24 (~9% per channel)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetTAAMotionThreshold</span>(int threshold);</div></div><p class="doc">Sets the motion threshold (0..255) used by TAA&#x27;s per-pixel rejection. Lower = more sensitive (less ghosting but also less smoothing on slow motion); higher = more permissive blending (smoother but a bit of ghosting can appear on fast motion). Default 24 (~9% per channel).</p></div><div class="api-item" data-name="uiwindow_settitlebarheight "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_SetTitlebarHeight</span>(int height);</div></div></div><div class="api-item" data-name="uiwindow_trimcaches drops every renderer-owned cache: circle textures, shadow textures,
+the aa offscreen target and the taa history. useful in low-memory
+situations or when the user finishes an interaction-heavy screen.
+the next render rebuilds whatever it needs lazily."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIWindow_TrimCaches</span>(void);</div></div><p class="doc">Drops every renderer-owned cache: circle textures, shadow textures, the AA offscreen target and the TAA history. Useful in low-memory situations or when the user finishes an interaction-heavy screen. The next render rebuilds whatever it needs lazily.</p></div><div class="api-item" data-name="uiwindow_wantscustomtitlebar returns 1 if a custom (client-side) title bar was requested."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_WantsCustomTitlebar</span>(void);</div></div><p class="doc">Returns 1 if a custom (client-side) title bar was requested.</p></div><div class="api-item" data-name="uiwindow_wantstransparent returns 1 if a transparent (per-pixel alpha) window was requested."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIWindow_WantsTransparent</span>(void);</div></div><p class="doc">Returns 1 if a transparent (per-pixel alpha) window was requested.</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

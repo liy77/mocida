@@ -73,6 +73,14 @@ SDL_Texture* UIAsset_CreateTextureFromSurface(SDL_Renderer* renderer,
 SDL_Surface* UIAsset_LoadSurface(const char* path);
 
 /**
+ * Like UIAsset_LoadSurface, but downscales so the long edge is at most
+ * `maxEdge` pixels (0 = no scale). Mesh albedos/normals should use this
+ * with the atlas tile size so 2K/4K authoring maps don't sit decoded at
+ * full RGBA in RAM.
+ */
+SDL_Surface* UIAsset_LoadSurfaceSized(const char* path, int maxEdge);
+
+/**
  * Decodes an image from an in-memory byte buffer (PNG, JPG, BMP, GIF,
  * WEBP, SVG — anything SDL_image accepts). Useful for embedding
  * assets directly inside the executable so they don't ship as files.

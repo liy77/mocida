@@ -232,6 +232,18 @@ SDL_Surface* UIAsset_LoadSurface(const char* path) {
     return NULL;
 }
 
+SDL_Surface* UIAsset_LoadSurfaceSized(const char* path, int maxEdge) {
+    SDL_Surface* full = UIAsset_LoadSurface(path);
+    if (!full || maxEdge <= 0) return full;
+    const int longer = full->w > full->h ? full->w : full->h;
+    if (longer <= maxEdge) return full;
+    const int dw = SDL_max(1, (full->w * maxEdge + longer / 2) / longer);
+    const int dh = SDL_max(1, (full->h * maxEdge + longer / 2) / longer);
+    SDL_Surface* scaled = SDL_ScaleSurface(full, dw, dh, SDL_SCALEMODE_LINEAR);
+    SDL_DestroySurface(full);
+    return scaled;
+}
+
 SDL_Surface* UIAsset_LoadSurfaceFromMemory(const void* data, size_t size) {
     if (!data || size == 0) return NULL;
     // SDL_IOFromConstMem wraps the buffer; IMG_Load_IO with closeio=true

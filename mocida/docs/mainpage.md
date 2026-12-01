@@ -13,16 +13,24 @@ A Mocida program is built around these pieces:
 
 | Concept                     | Header                | What it does                                                                                |
 |-----------------------------|-----------------------|---------------------------------------------------------------------------------------------|
-| `UIApp`                     | @ref app.h            | Application lifecycle, window, event loop, FPS target, render quality.                      |
-| `UIWindow`                  | @ref window.h         | SDL window + renderer; owns the per-frame render pass.                                      |
-| `UIWidget`                  | @ref widget.h         | Generic wrapper (position, size, z-index, alignment, parent).                               |
-| `UIRectangle`               | @ref rect.h           | Rounded rectangle with optional border and drop shadow.                                     |
-| `UIText`                    | @ref text.h           | TTF text with background rect, padding, margins.                                            |
-| `UIImage`                   | @ref image.h          | Image widget (PNG/JPG/BMP/SVG) with fill modes and tint.                                    |
-| `UIButton`                  | @ref button.h         | Button with NORMAL/HOVER/PRESSED/DISABLED states and an `onClick` callback.                 |
-| `UIShadow`                  | @ref shadow.h         | CSS-like drop shadow (offset, blur, spread, color).                                         |
-| `UIChildren`                | @ref children.h       | Z-index ordered list of widgets attached to a window.                                       |
-| `UIAlignment`               | @ref alignment.h      | Alignment of one widget relative to another (V/H + target widget).                          |
+| `UIApp`                     | @ref app.h            | Application lifecycle, window, event loop, FPS target, render quality, pixel density.     |
+| `UIWindow`                  | @ref window.h         | SDL window + renderer; owns the per-frame render pass; OS backdrops.                        |
+| `UIWidget`                  | @ref widget.h         | Envelope: size, z, opacity, transform, flex, blur, gradients, hover/focus, clip.            |
+| `UIStack`                   | @ref stack.h          | Flex row/column: align/justify/stretch, wrap, rowGap, bg gradient.                          |
+| `UIGrid`                    | @ref container.h      | Fixed or `fr`-weighted columns; cell spans.                                                 |
+| `UIScroll`                  | @ref container.h      | Scroll viewport; sticky-top descendants.                                                    |
+| `UIRectangle`               | @ref rect.h           | Rounded rect: per-corner radii, dashed borders, multi/inset shadows, gradients.             |
+| `UIText`                    | @ref text.h           | TTF text: glyph gradient, text-shadow, wrap modes.                                          |
+| `UIImage`                   | @ref image.h          | PNG/JPG/BMP/SVG (raster), fill modes, tint, rounded.                                        |
+| `UIGlass`                   | @ref glass.h          | Region backdrop-filter materials (acrylic / liquid / vibrancy / …).                         |
+| `UIButton`                  | @ref button.h         | NORMAL/HOVER/PRESSED/DISABLED + `onClick`.                                                  |
+| `UIShadow`                  | @ref shadow.h         | CSS-like drop shadow (offset, blur, spread, color, inset).                                  |
+| `UIAnim`                    | @ref anim.h           | Float tweens + timelines (ease, stagger, loop).                                             |
+| `UIChildren`                | @ref children.h       | Z-ordered widget list.                                                                      |
+| `UIAlignment`               | @ref alignment.h      | Align one widget relative to another (V/H + target).                                        |
+
+**Visual polish (gradients, Gaussian blur, flex-wrap, position, …):** see
+[VISUAL.md](VISUAL.md). MUI prop catalogue: [`../../mui/STYLE.md`](../../mui/STYLE.md).
 
 ---
 
@@ -102,12 +110,18 @@ int main(void) {
   result matches what 16x or 64x MSAA would produce, but is
   mathematically exact and consistent across backends (D3D11/12,
   Vulkan, OpenGL, Metal).
-- **SDF-based drop shadows.** `RasterizeShadowMask` in `window.c` uses
-  the signed-distance function of a rounded rect with a smoothstep
-  falloff. Soft edges in one pass — no multi-pass CPU/GPU blur needed.
+- **SDF-based drop shadows.** `RasterizeShadowMask` uses the signed-distance
+  function of a rounded rect with a smoothstep falloff. Soft edges in one
+  pass — no multi-pass blur needed for shadows.
+- **Gradients.** Linear, diagonal, radial, and conic fills on rectangles,
+  stacks, text glyphs, and any widget underpaint.
+- **Blur.** `filterBlur` = separable Gaussian on the painted rect (mip
+  fallback for huge/Web regions). `backdropBlur` / `UIGlass` = mip dual-filter
+  over the framebuffer behind the widget (same family as CSS backdrop-filter).
 - **Texture cache.** Circles cached by display size; shadows cached by
-  `(w, h, radius, blur, spread)`. Color is applied via
-  `SDL_SetTextureColorMod` at draw time — re-coloring is free.
+  `(w, h, radius, blur, spread)`. Color via `SDL_SetTextureColorMod`.
+
+Details and API tables: [VISUAL.md](VISUAL.md).
 
 ---
 

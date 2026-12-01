@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guide · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/guide.html">
+<link rel="alternate" hreflang="pt" href="../pt/guide.html">
+<link rel="alternate" hreflang="ja" href="../ja/guide.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html" aria-current="page">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/guide.html" aria-current="page" hreflang="en">English</a><a href="../pt/guide.html" hreflang="pt">Português</a><a href="../ja/guide.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html" aria-current="page">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    
+    <h1 id="mocida">Mocida</h1>
+<blockquote><p>Modular UI toolkit in C, built on top of</p></blockquote>
+<blockquote><p><a href="https://github.com/libsdl-org/SDL">SDL3</a>. Focused on visual quality</p></blockquote>
+<blockquote><p>(analytic-coverage anti-aliasing, SDF-based drop shadows, configurable</p></blockquote>
+<blockquote><p>MSAA) and a simple, typed API.</p></blockquote>
+<hr>
+<h2 id="overview">Overview</h2>
+<p>A Mocida program is built around these pieces:</p>
+<table>
+<tr><th>Concept</th><th>Header</th><th>What it does</th></tr>
+<tr><td><code>UIApp</code></td><td><code>app.h</code></td><td>Application lifecycle, window, event loop, FPS target, render quality, pixel density.</td></tr>
+<tr><td><code>UIWindow</code></td><td><code>window.h</code></td><td>SDL window + renderer; owns the per-frame render pass; OS backdrops.</td></tr>
+<tr><td><code>UIWidget</code></td><td><code>widget.h</code></td><td>Envelope: size, z, opacity, transform, flex, blur, gradients, hover/focus, clip.</td></tr>
+<tr><td><code>UIStack</code></td><td><code>stack.h</code></td><td>Flex row/column: align/justify/stretch, wrap, rowGap, bg gradient.</td></tr>
+<tr><td><code>UIGrid</code></td><td><code>container.h</code></td><td>Fixed or <code>fr</code>-weighted columns; cell spans.</td></tr>
+<tr><td><code>UIScroll</code></td><td><code>container.h</code></td><td>Scroll viewport; sticky-top descendants.</td></tr>
+<tr><td><code>UIRectangle</code></td><td><code>rect.h</code></td><td>Rounded rect: per-corner radii, dashed borders, multi/inset shadows, gradients.</td></tr>
+<tr><td><code>UIText</code></td><td><code>text.h</code></td><td>TTF text: glyph gradient, text-shadow, wrap modes.</td></tr>
+<tr><td><code>UIImage</code></td><td><code>image.h</code></td><td>PNG/JPG/BMP/SVG (raster), fill modes, tint, rounded.</td></tr>
+<tr><td><code>UIGlass</code></td><td><code>glass.h</code></td><td>Region backdrop-filter materials (acrylic / liquid / vibrancy / …).</td></tr>
+<tr><td><code>UIButton</code></td><td><code>button.h</code></td><td>NORMAL/HOVER/PRESSED/DISABLED + <code>onClick</code>.</td></tr>
+<tr><td><code>UIShadow</code></td><td><code>shadow.h</code></td><td>CSS-like drop shadow (offset, blur, spread, color, inset).</td></tr>
+<tr><td><code>UIAnim</code></td><td><code>anim.h</code></td><td>Float tweens + timelines (ease, stagger, loop).</td></tr>
+<tr><td><code>UIChildren</code></td><td><code>children.h</code></td><td>Z-ordered widget list.</td></tr>
+<tr><td><code>UIAlignment</code></td><td><code>alignment.h</code></td><td>Align one widget relative to another (V/H + target).</td></tr>
+</table>
+<p><strong>Visual polish (gradients, Gaussian blur, flex-wrap, position, …):</strong> see</p>
+<p><a href="visual.html">VISUAL.md</a>. MUI prop catalogue: <a href="style.html"><code>../../mui/STYLE.md</code></a>.</p>
+<hr>
+<h2 id="building">Building</h2>
+<p>First time on a fresh PC:</p>
+<pre><code class="lang-sh"># from the project root (same command on Windows / Linux / macOS)
+python setup.py</code></pre>
+<p>That will install (if missing) Git, CMake, LLVM/clang, Ninja, and Make</p>
+<p>via winget; bootstrap a local vcpkg + libcurl; clone SDL/SDL_image/SDL_ttf</p>
+<p>at pinned commits; and run the first build.</p>
+<p>After that, incremental builds are just:</p>
+<pre><code class="lang-sh">python build.py            # Debug
+python release.py          # Release + distribution zip
+python build.py --clean    # force CMake reconfiguration</code></pre>
+<p>Each file in <code>tests/</code> becomes its own executable:</p>
+<pre><code class="lang-bat">.\build\win32\demo.exe              :: original demo
+.\build\win32\test_image.exe        :: fill-mode gallery + tint
+.\build\win32\test_shadows.exe      :: drop shadows + icon
+.\build\win32\test_quality.exe      :: cycles MSAA LOW/MEDIUM/HIGH/ULTRA
+.\build\win32\test_button.exe       :: interactive buttons
+.\build\win32\test_fps.exe          :: FPS cap cycle</code></pre>
+<hr>
+<h2 id="hello-world">Hello World</h2>
+<pre><code class="lang-c">#include &lt;uikit/app.h&gt;
+
+int main(void) {
+    UIApp* app = UIApp_Create(&quot;My app&quot;, 800, 600);
+
+    UIApp_SetWindowIcon(app, &quot;assets/logo.svg&quot;);
+    UISearchFonts();
+
+    UIChildren* children = UIChildren_Create(8);
+
+    UIButton* btn = UIButton_Create(&quot;Click me&quot;, 22.0f);
+    UIButton_SetFontFamily(btn, UIGetFont(&quot;Arial&quot;));
+    UIButton_SetRadius(btn, 8.0f);
+    UIButton_SetShadow(btn, UI_SHADOW_DEFAULT);
+
+    UIWidget* w = widgcs(btn, 220.0f, 56.0f);
+    UIWidget_SetPosition(w, 290.0f, 270.0f);
+    UIChildren_Add(children, w);
+
+    UIApp_SetChildren(app, children);
+    UIApp_SetBackgroundColor(app, (UIColor){ 248, 250, 252, 1.0f });
+
+    UIApp_ShowWindow(app);
+    UIApp_Run(app);
+    UIApp_Destroy(app);
+    return 0;
+}</code></pre>
+<hr>
+<h2 id="visual-quality-pipeline">Visual quality pipeline</h2>
+<ul>
+<li>- <strong>Analytic-coverage AA on the CPU.</strong> For circles and rounded corners,</li>
+</ul>
+<p>  the renderer computes <code>coverage = samples_inside / N^2</code> per pixel of</p>
+<p>  the cached texture. N is tunable via <code>UIApp_SetRenderQuality</code>. The</p>
+<p>  result matches what 16x or 64x MSAA would produce, but is</p>
+<p>  mathematically exact and consistent across backends (D3D11/12,</p>
+<p>  Vulkan, OpenGL, Metal).</p>
+<ul>
+<li>- <strong>SDF-based drop shadows.</strong> <code>RasterizeShadowMask</code> uses the signed-distance</li>
+</ul>
+<p>  function of a rounded rect with a smoothstep falloff. Soft edges in one</p>
+<p>  pass — no multi-pass blur needed for shadows.</p>
+<ul>
+<li>- <strong>Gradients.</strong> Linear, diagonal, radial, and conic fills on rectangles,</li>
+</ul>
+<p>  stacks, text glyphs, and any widget underpaint.</p>
+<ul>
+<li>- <strong>Blur.</strong> <code>filterBlur</code> = separable Gaussian on the painted rect (mip</li>
+</ul>
+<p>  fallback for huge/Web regions). <code>backdropBlur</code> / <code>UIGlass</code> = mip dual-filter</p>
+<p>  over the framebuffer behind the widget (same family as CSS backdrop-filter).</p>
+<ul>
+<li>- <strong>Texture cache.</strong> Circles cached by display size; shadows cached by</li>
+</ul>
+<p>  <code>(w, h, radius, blur, spread)</code>. Color via <code>SDL_SetTextureColorMod</code>.</p>
+<p>Details and API tables: <a href="visual.html">VISUAL.md</a>.</p>
+<hr>
+<h2 id="generating-these-docs">Generating these docs</h2>
+<p>If <code>doxygen</code> is on the PATH:</p>
+<pre><code class="lang-bat">python docs.py                           :: from the repo root
+:: or, from a configured build dir:
+cmake --build build --target docs</code></pre>
+<p>The site lands in <code>docs/generated/html/index.html</code>.</p>
+<p>To install Doxygen on Windows:</p>
+<pre><code class="lang-bat">winget install --id DimitriVanHeesch.Doxygen</code></pre>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

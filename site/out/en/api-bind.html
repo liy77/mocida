@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Bind · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-bind.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-bind.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-bind.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-bind.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-bind.html" hreflang="pt">Português</a><a href="../ja/api-bind.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html" aria-current="page">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Bind</h1>
+    <p>Property binding.</p>
+    <p><code>src/headers/uikit/bind.h</code>
+    · 8 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uibind_buttontexttoformat same as uibind_texttoformat but writes into a uibutton&#x27;s label."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_ButtonTextToFormat</span>(UIButton* target, UISignal* signal, const char* fmt);</div></div><p class="doc">Same as UIBind_TextToFormat but writes into a UIButton&#x27;s label.</p></div><div class="api-item" data-name="uibind_destroy tears the binding down: unsubscribes from the signal and releases any
+internal context. safe to call with null."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIBind_Destroy</span>(UIBinding* binding);</div></div><p class="doc">Tears the binding down: unsubscribes from the signal and releases any internal context. Safe to call with NULL.</p></div><div class="api-item" data-name="uibind_opacitytosignal sets target-&gt;opacity from a ui_signal_float."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_OpacityToSignal</span>(UIWidget* target, UISignal* signal);</div></div><p class="doc">Sets target-&gt;opacity from a UI_SIGNAL_FLOAT.</p></div><div class="api-item" data-name="uibind_positionxtosignal sets target-&gt;x from a ui_signal_float."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_PositionXToSignal</span>(UIWidget* target, UISignal* signal);</div></div><p class="doc">Sets target-&gt;x from a UI_SIGNAL_FLOAT.</p></div><div class="api-item" data-name="uibind_positionytosignal sets target-&gt;y from a ui_signal_float."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_PositionYToSignal</span>(UIWidget* target, UISignal* signal);</div></div><p class="doc">Sets target-&gt;y from a UI_SIGNAL_FLOAT.</p></div><div class="api-item" data-name="uibind_texttoformat formats the signal&#x27;s value into `fmt` (printf-style) and writes the
+result into the text widget. supported signal types:
+  - ui_signal_int     -&gt; use a %d / %i / %u format
+  - ui_signal_float   -&gt; use a %f / %g format
+  - ui_signal_string  -&gt; use %s
+
+pass exactly one conversion in `fmt`. the format string is copied
+internally - the caller can free it after this call returns."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_TextToFormat</span>(UIText* target, UISignal* signal, const char* fmt);</div></div><p class="doc">Formats the signal&#x27;s value into <code>fmt</code> (printf-style) and writes the result into the text widget. Supported signal types: - UI_SIGNAL_INT     -&gt; use a %d / %i / %u format - UI_SIGNAL_FLOAT   -&gt; use a %f / %g format - UI_SIGNAL_STRING  -&gt; use %s</p>
+<p class="doc">Pass exactly one conversion in <code>fmt</code>. The format string is copied internally - the caller can free it after this call returns.</p></div><div class="api-item" data-name="uibind_texttosignal sets the widget&#x27;s text to the signal&#x27;s current value and updates it
+whenever the signal changes. signal must be ui_signal_string."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_TextToSignal</span>(UIText* target, UISignal* signal);</div></div><p class="doc">Sets the widget&#x27;s text to the signal&#x27;s current value and updates it whenever the signal changes. Signal must be UI_SIGNAL_STRING.</p></div><div class="api-item" data-name="uibind_visibletosignal sets target-&gt;visible from a ui_signal_int (truthy = visible)."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UIBinding* <span class="fn">UIBind_VisibleToSignal</span>(UIWidget* target, UISignal* signal);</div></div><p class="doc">Sets target-&gt;visible from a UI_SIGNAL_INT (truthy = visible).</p></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

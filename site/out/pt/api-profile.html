@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Profile · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-profile.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-profile.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-profile.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guia</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-profile.html" hreflang="en">English</a><a href="../pt/api-profile.html" aria-current="page" hreflang="pt">Português</a><a href="../ja/api-profile.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Visão geral</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html" aria-current="page">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guias</h4>
+<a href="guide.html">Guia</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">módulo</div>
+    <h1>Profile</h1>
+    <p>Profiling hooks.</p>
+    <p><code>src/headers/uikit/profile.h</code>
+    · 14 símbolos</p>
+    
+<input class="search" type="search" placeholder="Filtrar símbolos…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uiframestats  frametimems last frame wall-clock time eventtimems accumulated time in &quot;event&quot; scopes layouttimems accumulated time in &quot;layout&quot; scopes rendertimems accumulated time in &quot;render&quot; scopes presenttimems accumulated time in &quot;present&quot; scopes fpssmoothed ema, alpha=0.1 framecount monotonic, since process start lastdrawcalls via uiprofile_adddrawcalls()"><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIFrameStats</span>;</div></div><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>frameTimeMs</code></td><td class="member-type"><code>double frameTimeMs</code></td><td class="member-doc-cell">last frame wall-clock time</td></tr><tr><td class="member-name"><code>eventTimeMs</code></td><td class="member-type"><code>double eventTimeMs</code></td><td class="member-doc-cell">accumulated time in &quot;event&quot; scopes</td></tr><tr><td class="member-name"><code>layoutTimeMs</code></td><td class="member-type"><code>double layoutTimeMs</code></td><td class="member-doc-cell">accumulated time in &quot;layout&quot; scopes</td></tr><tr><td class="member-name"><code>renderTimeMs</code></td><td class="member-type"><code>double renderTimeMs</code></td><td class="member-doc-cell">accumulated time in &quot;render&quot; scopes</td></tr><tr><td class="member-name"><code>presentTimeMs</code></td><td class="member-type"><code>double presentTimeMs</code></td><td class="member-doc-cell">accumulated time in &quot;present&quot; scopes</td></tr><tr><td class="member-name"><code>fpsSmoothed</code></td><td class="member-type"><code>double fpsSmoothed</code></td><td class="member-doc-cell">EMA, alpha=0.1</td></tr><tr><td class="member-name"><code>frameCount</code></td><td class="member-type"><code>Uint32 frameCount</code></td><td class="member-doc-cell">monotonic, since process start</td></tr><tr><td class="member-name"><code>lastDrawCalls</code></td><td class="member-type"><code>Uint32 lastDrawCalls</code></td><td class="member-doc-cell">via UIProfile_AddDrawCalls()</td></tr></tbody></table></div></div><div class="api-item" data-name="uiprofilescope raii-style profiler scope marker. captures a name + start timestamp
+when constructed; on close, uiprofile_record() is called with the
+elapsed duration. use the ui_profile_scope() macro instead of
+constructing one by hand. startticks sdl_getperformancecounter() at scope begin. name user-facing scope name (must outlive the scope). category optional grouping label (e.g. &quot;render&quot;)."><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">typedef struct { … } <span class="fn">UIProfileScope</span>;</div></div><p class="doc">RAII-style profiler scope marker. Captures a name + start timestamp when constructed; on close, UIProfile_Record() is called with the elapsed duration. Use the UI_PROFILE_SCOPE() macro instead of constructing one by hand.</p><div class="members"><div class="doc-label">Membros</div><table><thead><tr><th>Nome</th><th>Tipo / assinatura</th><th>Descrição</th></tr></thead><tbody><tr><td class="member-name"><code>startTicks</code></td><td class="member-type"><code>Uint64 startTicks</code></td><td class="member-doc-cell">SDL_GetPerformanceCounter() at scope begin.</td></tr><tr><td class="member-name"><code>name</code></td><td class="member-type"><code>const char* name</code></td><td class="member-doc-cell">User-facing scope name (must outlive the scope).</td></tr><tr><td class="member-name"><code>category</code></td><td class="member-type"><code>const char* category</code></td><td class="member-doc-cell">Optional grouping label (e.g. &quot;render&quot;).</td></tr></tbody></table></div></div><div class="api-item" data-name="uiprofile_adddrawcalls "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_AddDrawCalls</span>(Uint32 n);</div></div></div><div class="api-item" data-name="uiprofile_framebegin "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_FrameBegin</span>(void);</div></div></div><div class="api-item" data-name="uiprofile_frameend "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_FrameEnd</span>(void);</div></div></div><div class="api-item" data-name="uiprofile_getframestats "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_GetFrameStats</span>(UIFrameStats* out);</div></div></div><div class="api-item" data-name="uiprofile_isenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIProfile_IsEnabled</span>(void);</div></div></div><div class="api-item" data-name="uiprofile_record "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_Record</span>(const char* name, const char* category, Uint64 startTicks);</div></div></div><div class="api-item" data-name="uiprofile_setenabled "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_SetEnabled</span>(int enabled);</div></div></div><div class="api-item" data-name="uiprofile_traceclear "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_TraceClear</span>(void);</div></div></div><div class="api-item" data-name="uiprofile_traceeventcount "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">size_t <span class="fn">UIProfile_TraceEventCount</span>(void);</div></div></div><div class="api-item" data-name="uiprofile_tracesave "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIProfile_TraceSave</span>(const char* path);</div></div></div><div class="api-item" data-name="uiprofile_tracestart start collecting scope events into an in-memory buffer.
+@param max_events 0 = default 65536 events (~3mb). trace stops appending
+                  silently once the buffer fills.
+@return 1 on success, 0 if allocation failed."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UIProfile_TraceStart</span>(size_t max_events);</div></div><p class="doc">Start collecting scope events into an in-memory buffer.</p>
+<div class="doc-meta"><div class="doc-label">Parâmetros</div><ul><li><code>max_events</code> — 0 = default 65536 events (~3MB). Trace stops appending silently once the buffer fills.</li></ul></div>
+<div class="doc-meta"><div class="doc-label">Retorno</div><p>1 on success, 0 if allocation failed.</p></div></div><div class="api-item" data-name="uiprofile_tracestop "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UIProfile_TraceStop</span>(void);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs gerados de headers + guias</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

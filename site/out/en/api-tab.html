@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API · Tab · Mocida</title>
+<meta name="description" content="Mocida — UI toolkit docs">
+<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="alternate" hreflang="en" href="../en/api-tab.html">
+<link rel="alternate" hreflang="pt" href="../pt/api-tab.html">
+<link rel="alternate" hreflang="ja" href="../ja/api-tab.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+
+<script>
+(() => {
+  try {
+    const here = location.pathname.split('/').filter(Boolean);
+    const lang = here.find(p => ['en','pt','ja'].includes(p));
+    if (lang) localStorage.setItem('mocida-docs-lang', lang);
+  } catch (_) {}
+})();
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html">
+      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
+      Mocida
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="index.html">Home</a>
+      <a href="guide.html">Guide</a>
+      <a href="style.html">Style</a>
+      <a href="visual.html">Visual</a>
+      <a href="api.html" aria-current="page">API</a>
+      <a href="mui.html">MUI</a>
+    </nav>
+    <div class="lang-switch" role="navigation" aria-label="Language"><a href="../en/api-tab.html" aria-current="page" hreflang="en">English</a><a href="../pt/api-tab.html" hreflang="pt">Português</a><a href="../ja/api-tab.html" hreflang="ja">日本語</a></div>
+  </div>
+</header>
+
+<main class="wrap docs-layout">
+  <aside class="side"><h4>API</h4>
+<a href="api.html">Overview</a>
+<a href="api-alignment.html">Alignment</a>
+<a href="api-anim.html">Anim</a>
+<a href="api-app.html">App</a>
+<a href="api-arena.html">Arena</a>
+<a href="api-asset.html">Asset</a>
+<a href="api-backdrop.html">Backdrop</a>
+<a href="api-bind.html">Bind</a>
+<a href="api-bundle.html">Bundle</a>
+<a href="api-button.html">Button</a>
+<a href="api-canvas.html">Canvas</a>
+<a href="api-children.html">Children</a>
+<a href="api-chrome.html">Chrome</a>
+<a href="api-clipboard.html">Clipboard</a>
+<a href="api-color.html">Color</a>
+<a href="api-container.html">Container</a>
+<a href="api-controls.html">Controls</a>
+<a href="api-crash.html">Crash</a>
+<a href="api-cursor.html">Cursor</a>
+<a href="api-debug.html">Debug</a>
+<a href="api-device_simulator.html">Device Simulator</a>
+<a href="api-dialog.html">Dialog</a>
+<a href="api-event.html">Event</a>
+<a href="api-extra.html">Extra</a>
+<a href="api-file_dialog.html">File Dialog</a>
+<a href="api-file_drop.html">File Drop</a>
+<a href="api-font.html">Font</a>
+<a href="api-gesture.html">Gesture</a>
+<a href="api-glass.html">Glass</a>
+<a href="api-gpu.html">Gpu</a>
+<a href="api-gpu_mesh.html">Gpu Mesh</a>
+<a href="api-icon.html">Icon</a>
+<a href="api-image.html">Image</a>
+<a href="api-input.html">Input</a>
+<a href="api-mouse_area.html">Mouse Area</a>
+<a href="api-net.html">Net</a>
+<a href="api-overlay.html">Overlay</a>
+<a href="api-popup.html">Popup</a>
+<a href="api-profile.html">Profile</a>
+<a href="api-reactive.html">Reactive</a>
+<a href="api-rect.html">Rect</a>
+<a href="api-scene3d.html">Scene3D</a>
+<a href="api-screen.html">Screen</a>
+<a href="api-shader.html">Shader</a>
+<a href="api-shadow.html">Shadow</a>
+<a href="api-sound.html">Sound</a>
+<a href="api-stack.html">Stack</a>
+<a href="api-tab.html" aria-current="page">Tab</a>
+<a href="api-text.html">Text</a>
+<a href="api-textarea.html">Textarea</a>
+<a href="api-textfield.html">Textfield</a>
+<a href="api-theme.html">Theme</a>
+<a href="api-upscale.html">Upscale</a>
+<a href="api-video.html">Video</a>
+<a href="api-walker.html">Walker</a>
+<a href="api-web.html">Web</a>
+<a href="api-webview.html">Webview</a>
+<a href="api-webview_dcomp.html">Webview Dcomp</a>
+<a href="api-widget.html">Widget</a>
+<a href="api-window.html">Window</a>
+<h4>Guides</h4>
+<a href="guide.html">Guide</a>
+<a href="style.html">STYLE</a>
+<a href="visual.html">VISUAL</a>
+<a href="mui.html">MocidaUI</a></aside>
+  <article class="content">
+    <div class="eyebrow">module</div>
+    <h1>Tab</h1>
+    <p>Tab controls.</p>
+    <p><code>src/headers/uikit/tab.h</code>
+    · 8 symbols</p>
+    
+<input class="search" type="search" placeholder="Filter symbols…" id="api-filter" autocomplete="off">
+<script>
+(() => {
+  const q = document.getElementById('api-filter');
+  const items = [...document.querySelectorAll('.api-item')];
+  q.addEventListener('input', () => {
+    const v = q.value.trim().toLowerCase();
+    items.forEach(el => {
+      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
+    });
+  });
+})();
+</script>
+
+    <div class="api-list">
+      <div class="api-item" data-name="uitabview a simple tab view: a row of clickable tab headers + a panel below
+that shows the active tab&#x27;s content. each tab owns its own uiwidget
+(the content), which lives in `panels`. __widget_type widget type tag (== ui_widget_tabview). activeindex index of the currently visible tab. tabheight height of the tab-header strip (pixels). tabbg inactive tab background. tabbgactive active tab background. tabtext inactive tab label color. tabtextactive active tab label color. panelbg background fill of the content panel below the headers. radius corner radius shared by tabs / panel. titles heap-owned array of tab titles, length tabcount. panels owned content widgets, one per tab. tabcount number of tabs currently registered. tabcapacity allocated capacity of `titles` / `panels`. fontfamily heap-owned font path for tab labels. fontsize tab label font size in points. ontabchanged fires when activeindex changes. userdata opaque pointer forwarded to ontabchanged. __titletex cached label texture per tab __titleactivecached active flag each texture was built for __titlestrcached title pointer each texture was built for __titlecachen allocated length of the arrays above __titlefontcached fontfamily ptr the textures were built with __titlesizecached fontsize the textures were built with"><div class="sig-row"><span class="kind-chip">struct</span><div class="sig">struct <span class="fn">UITabView</span> { … };</div></div><p class="doc">A simple tab view: a row of clickable tab headers + a panel below that shows the active tab&#x27;s content. Each tab owns its own UIWidget (the content), which lives in <code>panels</code>.</p><div class="members"><div class="doc-label">Members</div><table><thead><tr><th>Name</th><th>Type / signature</th><th>Description</th></tr></thead><tbody><tr><td class="member-name"><code>__widget_type</code></td><td class="member-type"><code>const char* __widget_type</code></td><td class="member-doc-cell">Widget type tag (== UI_WIDGET_TABVIEW).</td></tr><tr><td class="member-name"><code>activeIndex</code></td><td class="member-type"><code>int activeIndex</code></td><td class="member-doc-cell">Index of the currently visible tab.</td></tr><tr><td class="member-name"><code>tabHeight</code></td><td class="member-type"><code>float tabHeight</code></td><td class="member-doc-cell">Height of the tab-header strip (pixels).</td></tr><tr><td class="member-name"><code>tabBg</code></td><td class="member-type"><code>UIColor tabBg</code></td><td class="member-doc-cell">Inactive tab background.</td></tr><tr><td class="member-name"><code>tabBgActive</code></td><td class="member-type"><code>UIColor tabBgActive</code></td><td class="member-doc-cell">Active tab background.</td></tr><tr><td class="member-name"><code>tabText</code></td><td class="member-type"><code>UIColor tabText</code></td><td class="member-doc-cell">Inactive tab label color.</td></tr><tr><td class="member-name"><code>tabTextActive</code></td><td class="member-type"><code>UIColor tabTextActive</code></td><td class="member-doc-cell">Active tab label color.</td></tr><tr><td class="member-name"><code>panelBg</code></td><td class="member-type"><code>UIColor panelBg</code></td><td class="member-doc-cell">Background fill of the content panel below the headers.</td></tr><tr><td class="member-name"><code>radius</code></td><td class="member-type"><code>float radius</code></td><td class="member-doc-cell">Corner radius shared by tabs / panel.</td></tr><tr><td class="member-name"><code>titles</code></td><td class="member-type"><code>char** titles</code></td><td class="member-doc-cell">Heap-owned array of tab titles, length tabCount.</td></tr><tr><td class="member-name"><code>panels</code></td><td class="member-type"><code>UIChildren* panels</code></td><td class="member-doc-cell">Owned content widgets, one per tab.</td></tr><tr><td class="member-name"><code>tabCount</code></td><td class="member-type"><code>int tabCount</code></td><td class="member-doc-cell">Number of tabs currently registered.</td></tr><tr><td class="member-name"><code>tabCapacity</code></td><td class="member-type"><code>int tabCapacity</code></td><td class="member-doc-cell">Allocated capacity of <code>titles</code> / <code>panels</code>.</td></tr><tr><td class="member-name"><code>fontFamily</code></td><td class="member-type"><code>char* fontFamily</code></td><td class="member-doc-cell">Heap-owned font path for tab labels.</td></tr><tr><td class="member-name"><code>fontSize</code></td><td class="member-type"><code>float fontSize</code></td><td class="member-doc-cell">Tab label font size in points.</td></tr><tr><td class="member-name"><code>onTabChanged</code></td><td class="member-type"><code>UITabChangedCallback onTabChanged</code></td><td class="member-doc-cell">Fires when activeIndex changes.</td></tr><tr><td class="member-name"><code>userdata</code></td><td class="member-type"><code>void* userdata</code></td><td class="member-doc-cell">Opaque pointer forwarded to onTabChanged.</td></tr><tr><td class="member-name"><code>__titleTex</code></td><td class="member-type"><code>SDL_Texture** __titleTex</code></td><td class="member-doc-cell">cached label texture per tab</td></tr><tr><td class="member-name"><code>__titleActiveCached</code></td><td class="member-type"><code>int* __titleActiveCached</code></td><td class="member-doc-cell">active flag each texture was built for</td></tr><tr><td class="member-name"><code>__titleStrCached</code></td><td class="member-type"><code>const char** __titleStrCached</code></td><td class="member-doc-cell">title pointer each texture was built for</td></tr><tr><td class="member-name"><code>__titleCacheN</code></td><td class="member-type"><code>int __titleCacheN</code></td><td class="member-doc-cell">allocated length of the arrays above</td></tr><tr><td class="member-name"><code>__titleFontCached</code></td><td class="member-type"><code>void* __titleFontCached</code></td><td class="member-doc-cell">fontFamily ptr the textures were built with</td></tr><tr><td class="member-name"><code>__titleSizeCached</code></td><td class="member-type"><code>float __titleSizeCached</code></td><td class="member-doc-cell">fontSize the textures were built with</td></tr></tbody></table></div></div><div class="api-item" data-name="uitabview_addtab adds a tab with the given title and content widget. returns the
+index of the new tab, or -1 on failure. content widget is owned by
+the tab view and destroyed with it."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">int <span class="fn">UITabView_AddTab</span>(UITabView* tv, const char* title, UIWidget* content);</div></div><p class="doc">Adds a tab with the given title and content widget. Returns the index of the new tab, or -1 on failure. Content widget is owned by the tab view and destroyed with it.</p></div><div class="api-item" data-name="uitabview_create "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITabView* <span class="fn">UITabView_Create</span>(float tabHeight);</div></div></div><div class="api-item" data-name="uitabview_destroy "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UITabView_Destroy</span> (UITabView* tv);</div></div></div><div class="api-item" data-name="uitabview_dispatchmousedown forwarded by app.c on every left-button click."><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">void <span class="fn">UITabView_DispatchMouseDown</span>(UIChildren* children, float x, float y, int button);</div></div><p class="doc">Forwarded by app.c on every left-button click.</p></div><div class="api-item" data-name="uitabview_onchange "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITabView* <span class="fn">UITabView_OnChange</span> (UITabView* tv, UITabChangedCallback cb, void* userdata);</div></div></div><div class="api-item" data-name="uitabview_setactive "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITabView* <span class="fn">UITabView_SetActive</span>(UITabView* tv, int index);</div></div></div><div class="api-item" data-name="uitabview_setfont "><div class="sig-row"><span class="kind-chip">fn</span><div class="sig">UITabView* <span class="fn">UITabView_SetFont</span>(UITabView* tv, char* family, float size);</div></div></div>
+    </div>
+  </article>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="mark">
+      <img src="../assets/logo.jpg" alt="">
+      <span>Mocida · docs generated from headers + guides</span>
+    </div>
+    <span style="color:var(--dim)">azul #5271ff · vermelho #ff3131</span>
+  </div>
+</footer>
+</body>
+</html>

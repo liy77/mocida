@@ -37,8 +37,25 @@ UIStack* UIStack_SetJustify(UIStack* s, UIStackJustify justify) {
 }
 
 UIStack* UIStack_SetBackground(UIStack* s, UIColor color) {
-    if (s) s->bgColor = color;
+    if (!s) return s;
+    s->bgColor = color;
+    s->hasGradient = 0;
     return s;
+}
+
+UIStack* UIStack_SetBackgroundGradient(UIStack* s, UIColor c1, UIColor c2, int mode) {
+    if (!s) return s;
+    s->hasGradient = 1;
+    s->gradColor1  = c1;
+    s->gradColor2  = c2;
+    s->gradMode    = mode;
+    /* Keep a non-zero bg alpha so the render path knows chrome is wanted. */
+    if (s->bgColor.a <= 0.0f) s->bgColor.a = 1.0f;
+    return s;
+}
+
+UIStack* UIStack_SetBackgroundGradientRadial(UIStack* s, UIColor center, UIColor edge) {
+    return UIStack_SetBackgroundGradient(s, center, edge, 4);
 }
 
 UIStack* UIStack_SetRadius(UIStack* s, float radius) {
@@ -55,6 +72,16 @@ UIStack* UIStack_SetBorder(UIStack* s, UIColor color, float width) {
 
 UIStack* UIStack_SetFreeLayout(UIStack* s, int enabled) {
     if (s) s->freeLayout = enabled ? 1 : 0;
+    return s;
+}
+
+UIStack* UIStack_SetWrap(UIStack* s, int wrap) {
+    if (s) s->wrap = wrap ? 1 : 0;
+    return s;
+}
+
+UIStack* UIStack_SetRowGap(UIStack* s, float gap) {
+    if (s) s->rowGap = gap < 0.0f ? 0.0f : gap;
     return s;
 }
 

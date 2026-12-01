@@ -21,6 +21,8 @@ pub struct Shadow {
     pub spread: f32,
     /// Shadow tint. Alpha controls intensity.
     pub color: Color,
+    /// Inner (inset) box-shadow when true.
+    pub inset: bool,
 }
 
 impl Shadow {
@@ -31,6 +33,7 @@ impl Shadow {
         blur: 12.0,
         spread: 0.0,
         color: Color::rgba(0, 0, 0, 0.25),
+        inset: false,
     };
 
     /// Sentinel "no shadow" value (matches `UI_SHADOW_NONE`).
@@ -40,6 +43,7 @@ impl Shadow {
         blur: 0.0,
         spread: 0.0,
         color: Color::TRANSPARENT,
+        inset: false,
     };
 
     /// Convert to the raw `UIShadow` consumed by `mocida-sys`.
@@ -51,6 +55,7 @@ impl Shadow {
             blur: self.blur,
             spread: self.spread,
             color: self.color.into_raw(),
+            inset: if self.inset { 1 } else { 0 },
         }
     }
 }

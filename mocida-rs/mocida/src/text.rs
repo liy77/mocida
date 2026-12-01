@@ -8,6 +8,7 @@ use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::error::{Error, Result};
 use crate::rect::Rectangle;
+use crate::shadow::Shadow;
 use crate::widget::Widget;
 
 /// Font style flags (bitmask). Combine with `|`, e.g.
@@ -172,6 +173,14 @@ impl Text {
     pub fn color(self, color: Color) -> Self {
         unsafe {
             sys::UIText_SetColor(self.ptr, color.into_raw());
+        }
+        self
+    }
+
+    /// Text drop shadow (maps to `UIText_SetShadow`).
+    pub fn shadow(self, shadow: Shadow) -> Self {
+        unsafe {
+            sys::UIText_SetShadow(self.ptr, shadow.into_raw());
         }
         self
     }

@@ -34,6 +34,7 @@
 #include <uikit/gpu.h>
 #include <uikit/shader.h>
 #include <uikit/scene3d.h>
+#include <uikit/gpu_mesh.h>
 #ifdef _WIN32
 #include <uikit/webview_dcomp.h>
 #endif

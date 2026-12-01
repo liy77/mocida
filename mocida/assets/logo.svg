@@ -1,20 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 420" width="420" height="420" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Mocida">
   <title>Mocida</title>
   <defs>
-    <!-- Soft outward glow used on both squares. Kept compact so the
-         visible content fills the canvas tightly for icon use. -->
-    <filter id="m-glow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="10" result="b"/>
+    <filter id="m-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="16" result="b"/>
       <feMerge>
         <feMergeNode in="b"/>
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <linearGradient id="top" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#6e88ff"/>
+      <stop offset="55%" stop-color="#c48cff"/>
+      <stop offset="100%" stop-color="#ff5a5a"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6b85ff"/>
+      <stop offset="100%" stop-color="#3a52d0"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0%" y1="0%" x2="40%" y2="100%">
+      <stop offset="0%" stop-color="#ff5252"/>
+      <stop offset="100%" stop-color="#d01828"/>
+    </linearGradient>
   </defs>
 
-  <!-- Tight 50% overlap (Mocida mark). 240px squares sit with ~30px of
-       glow margin to every canvas edge, so the icon doesn't waste
-       space when shrunk to 16/32/48px favicons or window icons. -->
-  <rect x="30"  y="30"  width="240" height="240" rx="32" fill="#5271ff" filter="url(#m-glow)" opacity="0.95"/>
-  <rect x="150" y="150" width="240" height="240" rx="32" fill="#ff3131" filter="url(#m-glow)" opacity="0.95"/>
+  <!--
+    Isometric cube mark.
+    Brand: left face #5271ff family, right face #ff3131 family, top blended.
+  -->
+  <g filter="url(#m-glow)" transform="translate(210 210)">
+    <!-- LEFT (blue) -->
+    <path fill="url(#left)" d="M-150,-20 L0,66 L0,212 L-150,126 Z"/>
+    <!-- RIGHT (red) -->
+    <path fill="url(#right)" d="M150,-20 L0,66 L0,212 L150,126 Z"/>
+    <!-- TOP (blend) -->
+    <path fill="url(#top)" d="M0,-172 L150,-20 L0,66 L-150,-20 Z"/>
+  </g>
 </svg>

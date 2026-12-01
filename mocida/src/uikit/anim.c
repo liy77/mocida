@@ -348,6 +348,16 @@ void UIAnim_Tick(uint32_t dtMs) {
 
 void UIAnim_ClearAll(void) {
     for (int i = 0; i < MAX_TWEENS; i++) g_tweens[i].active = 0;
+    /* Stop + unregister every timeline. Hosts still own the structs
+       (Destroy frees); leaving them registered after remount UAFs
+       widget floats the tracks still point at. */
+    while (g_timelineCount > 0) {
+        UIAnimTimeline* tl = g_timelines[g_timelineCount - 1];
+        tl->playing = 0;
+        tl->paused = 0;
+        tl->timeMs = 0;
+        UnregisterTimeline(tl);
+    }
 }
 
 /* ---- Timeline API ---- */
@@ -424,6 +434,7 @@ void UIAnimTimeline_Stop(UIAnimTimeline* tl) {
     tl->playing = 0;
     tl->paused = 0;
     tl->timeMs = 0;
+    UnregisterTimeline(tl);
 }
 
 void UIAnimTimeline_Pause(UIAnimTimeline* tl) {

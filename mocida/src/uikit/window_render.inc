@@ -24,29 +24,106 @@ static void EnsureWidgetSize(UIWidget* w, float defaultW, float defaultH) {
 static void RenderSingleWidget(UIWindow* window, UIWidget* el);
 static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el);
 
+static void UIGrid_ComputeColWidths(const UIWidget* el, UIGrid* g, float outW[16]) {
+    const int cols = g->columns > 0 ? g->columns : 1;
+    const int useFr = g->colWeightCount > 0;
+    float inner = 0.0f;
+    if (el->width) inner = *el->width - g->paddingLeft - g->paddingRight;
+    if (inner < 0.0f) inner = 0.0f;
+    if (useFr && inner > 0.0f) {
+        float sum = 0.0f;
+        for (int i = 0; i < cols && i < g->colWeightCount; i++)
+            sum += g->colWeights[i];
+        for (int i = 0; i < cols; i++) {
+            const float w = (i < g->colWeightCount && sum > 0.0f)
+                ? inner * (g->colWeights[i] / sum)
+                : inner / (float)cols;
+            outW[i] = w;
+        }
+    } else {
+        const float cw = g->cellW > 0.0f ? g->cellW
+            : (inner > 0.0f ? (inner - g->gapX * (float)(cols - 1)) / (float)cols : 100.0f);
+        for (int i = 0; i < cols; i++) outW[i] = cw;
+    }
+}
+
 // Lays a UIGrid's items out relative to the grid widget's (x, y) and
-// recursively renders them via RenderSingleWidget. Children are sized
-// to (grid->cellW, grid->cellH) when they have no explicit size.
+// recursively renders them via RenderSingleWidget. Supports fr columns + spans.
 static void RenderGrid(UIWindow* window, UIWidget* el, UIGrid* g) {
     if (!g->items) return;
     UIChildren_SortByZ(g->items);
 
     const int cols = g->columns > 0 ? g->columns : 1;
-    const float stepX = g->cellW + g->gapX;
-    const float stepY = g->cellH + g->gapY;
+    const int maxCells = cols * 64;
+    unsigned char* occ = (unsigned char*)calloc((size_t)maxCells, 1);
+    float colW[16];
+    UIGrid_ComputeColWidths(el, g, colW);
     const float originX = el->x + g->paddingLeft;
     const float originY = el->y + g->paddingTop;
+    float colX[16];
+    colX[0] = originX;
+    for (int c = 1; c < cols && c < 16; c++)
+        colX[c] = colX[c - 1] + colW[c - 1] + g->gapX;
 
+    int maxRow = 0;
     for (int i = 0; i < g->items->count; i++) {
         UIWidget* item = g->items->children[i];
-        if (!item) continue;
-        const int col = i % cols;
-        const int row = i / cols;
-        EnsureWidgetSize(item, g->cellW, g->cellH);
-        item->x = originX + col * stepX;
-        item->y = originY + row * stepY;
-        RenderSingleWidget(window, item);
+        if (!item || !item->visible) continue;
+        const int cspan = item->gridColumnSpan > 0 ? item->gridColumnSpan : 1;
+        const int rspan = item->gridRowSpan > 0 ? item->gridRowSpan : 1;
+        int placed = 0;
+        for (int r = 0; r < 64 && !placed; r++) {
+            for (int c = 0; c <= cols - cspan && !placed; c++) {
+                int ok = 1;
+                for (int dr = 0; dr < rspan && ok; dr++)
+                    for (int dc = 0; dc < cspan; dc++) {
+                        const int idx = (r + dr) * cols + (c + dc);
+                        if (idx >= maxCells || occ[idx]) { ok = 0; break; }
+                    }
+                if (!ok) continue;
+                for (int dr = 0; dr < rspan; dr++)
+                    for (int dc = 0; dc < cspan; dc++)
+                        occ[(r + dr) * cols + (c + dc)] = 1;
+                float cellW = colW[c];
+                for (int dc = 1; dc < cspan && c + dc < cols; dc++)
+                    cellW += g->gapX + colW[c + dc];
+                const float cellH = g->cellH > 0.0f ? g->cellH * (float)rspan + g->gapY * (float)(rspan - 1)
+                    : (item->height ? *item->height : 60.0f);
+                EnsureWidgetSize(item, cellW, cellH);
+                item->x = colX[c];
+                item->y = originY + (float)r * (g->cellH + g->gapY);
+                RenderSingleWidget(window, item);
+                if (r + rspan - 1 > maxRow) maxRow = r + rspan - 1;
+                placed = 1;
+            }
+        }
     }
+    free(occ);
+    (void)maxRow;
+}
+
+/** Sticky-top: clamp absolute y while content scrolls (minimal sticky). */
+static void ApplyStickyDescendants(UIWidget* w, float stickViewportY) {
+    if (!w) return;
+    if (w->positionMode == 3 && w->stickyTop >= 0.0f) {
+        const float minY = stickViewportY + w->stickyTop;
+        if (w->y < minY) w->y = minY;
+    }
+    if (!w->data) return;
+    UIWidgetBase* b = (UIWidgetBase*)w->data;
+    UIChildren* kids = NULL;
+    if (UIWidget_TypeIs(b->__widget_type, UI_WIDGET_STACK)) kids = ((UIStack*)b)->items;
+    else if (UIWidget_TypeIs(b->__widget_type, UI_WIDGET_GRID)) kids = ((UIGrid*)b)->items;
+    else if (UIWidget_TypeIs(b->__widget_type, UI_WIDGET_RECTANGLE))
+        kids = (UIChildren*)((UIRectangle*)b)->children;
+    else if (UIWidget_TypeIs(b->__widget_type, UI_WIDGET_SCROLL)) {
+        UIScroll* sc = (UIScroll*)b;
+        if (sc->content) ApplyStickyDescendants(sc->content, stickViewportY);
+        return;
+    }
+    if (!kids) return;
+    for (int i = 0; i < kids->count; i++)
+        ApplyStickyDescendants(kids->children[i], stickViewportY);
 }
 
 // Renders a UIScroll: optional background, clip rect over the viewport,
@@ -141,6 +218,7 @@ static void RenderScroll(UIWindow* window, UIWidget* el, UIScroll* s) {
             if (s->content->height && *s->content->height > wantH) wantH = *s->content->height;
             EnsureWidgetSize(s->content, wantW, wantH);
         }
+        ApplyStickyDescendants(s->content, viewport.y);
         RenderSingleWidget(window, s->content);
         // A flowing Stack reports the room its *visible* items took; items
         // hidden via `visible` take none, so track that instead of the
@@ -296,6 +374,24 @@ static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
         }
     }
 
+    /* overflowClip on the widget itself — clip this widget's paint to its box. */
+    if (el->overflowClip && el->width && el->height && *el->width > 0.0f && *el->height > 0.0f) {
+        const bool hadClip = SDL_RenderClipEnabled(window->sdlRenderer);
+        SDL_Rect prevClip = {0, 0, 0, 0};
+        if (hadClip) SDL_GetRenderClipRect(window->sdlRenderer, &prevClip);
+        SDL_Rect cr = { (int)el->x, (int)el->y,
+                        (int)ceilf(*el->width), (int)ceilf(*el->height) };
+        if (hadClip) {
+            SDL_Rect isect;
+            if (SDL_GetRectIntersection(&cr, &prevClip, &isect)) cr = isect;
+            else cr = (SDL_Rect){ prevClip.x, prevClip.y, 0, 0 };
+        }
+        SDL_SetRenderClipRect(window->sdlRenderer, &cr);
+        RenderSingleWidget_Inner(window, el);
+        SDL_SetRenderClipRect(window->sdlRenderer, hadClip ? &prevClip : NULL);
+        return;
+    }
+
     if (!clipAnc) {
         RenderSingleWidget_Inner(window, el);
         return;
@@ -367,6 +463,17 @@ static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el) {
     // on the pre-align box would park them and skip the anchor forever.
     if (el->alignment) UIAlignment_Align(el);
 
+    if (el->positionMode == 2) {
+        const float ww = (float)UIApp_GetWidthG();
+        const float wh = (float)UIApp_GetHeightG();
+        if (el->stickyTop >= 0.0f) el->y = el->stickyTop;
+        else if (el->stickyBottom >= 0.0f && el->height)
+            el->y = wh - *el->height - el->stickyBottom;
+        if (el->stickyLeft >= 0.0f) el->x = el->stickyLeft;
+        else if (el->stickyRight >= 0.0f && el->width)
+            el->x = ww - *el->width - el->stickyRight;
+    }
+
     // Skip widgets fully outside the window. Big win for scrolls /
     // lists with off-screen content; cheap when the widget has bounds.
     if (UI_UNLIKELY(WidgetCulled(window, el))) {
@@ -382,121 +489,179 @@ static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el) {
     if (op <= 0.0f) return;
     if (op > 1.0f) op = 1.0f;
 
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GRID)) {
-        RenderGrid(window, el, (UIGrid*)base);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCROLL)) {
-        RenderScroll(window, el, (UIScroll*)base);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_STACK)) {
-        RenderWidget_Stack(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GLASS)) {
-        RenderWidget_Glass(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_DIALOG)) {
-        RenderWidget_Dialog(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TABVIEW)) {
-        RenderWidget_TabView(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RECTANGLE)) {
-        RenderWidget_Rectangle(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXT)) {
-        RenderWidget_Text(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_BUTTON)) {
-        RenderWidget_Button(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_IMAGE)) {
-        RenderWidget_Image(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_VIDEO)) {
-        RenderWidget_Video(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_WEBVIEW)) {
-        RenderWidget_Webview(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_FILE_DROP)) {
-        RenderWidget_FileDrop(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_CHECKBOX)) {
-        RenderWidget_Checkbox(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SLIDER)) {
-        RenderWidget_Slider(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_PROGRESS_BAR)) {
-        RenderWidget_ProgressBar(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXTFIELD)) {
-        RenderWidget_TextField(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXTAREA)) {
-        RenderWidget_TextArea(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SPINNER)) {
-        RenderWidget_Spinner(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RADIO)) {
-        RenderWidget_Radio(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SWITCH)) {
-        RenderWidget_Switch(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TOOLTIP)) {
-        RenderWidget_Tooltip(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_MENU)) {
-        RenderWidget_Menu(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_DROPDOWN)) {
-        RenderWidget_Dropdown(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_CANVAS)) {
-        RenderWidget_Canvas(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCENE3D)) {
-        RenderWidget_Scene3D(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SEGMENTED)) {
-        RenderWidget_Segmented(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TABBAR)) {
-        RenderWidget_TabBar(window, el, base, op);
-        return;
-    }
-    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_NAVBAR)) {
-        RenderWidget_NavBar(window, el, base, op);
-        return;
+    /* Save geometry, apply translate + box-level scale around transform origin. */
+    const float saveX = el->x, saveY = el->y;
+    float saveW = 0.0f, saveH = 0.0f;
+    const int hadW = el->width != NULL, hadH = el->height != NULL;
+    if (hadW) saveW = *el->width;
+    if (hadH) saveH = *el->height;
+
+    el->x += el->translateX;
+    el->y += el->translateY;
+
+    float sx = el->scaleX, sy = el->scaleY;
+    if (el->hovered && el->hoverScale >= 0.0f) sx = sy = el->hoverScale;
+    if (hadW && hadH && (sx != 1.0f || sy != 1.0f)) {
+        const float ox = el->x + saveW * el->originX;
+        const float oy = el->y + saveH * el->originY;
+        const float nw = saveW * sx, nh = saveH * sy;
+        el->x = ox - nw * el->originX;
+        el->y = oy - nh * el->originY;
+        *el->width = nw;
+        *el->height = nh;
     }
 
+    static SDL_BlendMode s_screenBlend = SDL_BLENDMODE_INVALID;
+    SDL_BlendMode prevBlend = SDL_BLENDMODE_BLEND;
+    int blendSaved = 0;
+    if (el->blendMode != 0) {
+        FlushRenderBatch(window->sdlRenderer);
+        SDL_GetRenderDrawBlendMode(window->sdlRenderer, &prevBlend);
+        blendSaved = 1;
+        switch (el->blendMode) {
+            case 1: SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_ADD); break;
+            case 2: SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_MUL); break;
+            case 3:
+                if (s_screenBlend == SDL_BLENDMODE_INVALID) {
+                    s_screenBlend = SDL_ComposeCustomBlendMode(
+                        SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
+                        SDL_BLENDOPERATION_ADD,
+                        SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                        SDL_BLENDOPERATION_ADD);
+                }
+                SDL_SetRenderDrawBlendMode(window->sdlRenderer, s_screenBlend);
+                break;
+            default: break;
+        }
+    }
+
+    if (el->backdropBlur >= 1.0f && hadW && hadH &&
+        *el->width > 0.0f && *el->height > 0.0f) {
+        FlushRenderBatch(window->sdlRenderer);
+        const bool bdHadClip = SDL_RenderClipEnabled(window->sdlRenderer);
+        SDL_Rect bdPrev = {0, 0, 0, 0};
+        if (bdHadClip) SDL_GetRenderClipRect(window->sdlRenderer, &bdPrev);
+        SDL_SetRenderClipRect(window->sdlRenderer, NULL);
+        SDL_FRect box = { el->x, el->y, *el->width, *el->height };
+        DrawGlassBackdropBlur(window->sdlRenderer, box, el->backdropBlur, 0.0f);
+        SDL_SetRenderClipRect(window->sdlRenderer, bdHadClip ? &bdPrev : NULL);
+    }
+
+    if (el->hovered && el->hasHoverBackground && hadW && hadH &&
+        *el->width > 0.0f && *el->height > 0.0f) {
+        SDL_FRect hb = { el->x, el->y, *el->width, *el->height };
+        UIColor hc = el->hoverBackground;
+        hc.a *= op;
+        /* Match the widget's own corner radius so the hover wash doesn't
+         * paint a sharp rectangle over rounded Buttons/Stacks/etc. */
+        float hoverR = el->clipRadius;
+        if (base && base->__widget_type) {
+            if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_BUTTON)) {
+                UIButton* btn = (UIButton*)base;
+                if (btn->background) hoverR = btn->background->radius;
+            } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_STACK)) {
+                hoverR = ((UIStack*)base)->radius;
+            } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RECTANGLE)) {
+                hoverR = ((UIRectangle*)base)->radius;
+            } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GLASS)) {
+                hoverR = ((UIGlass*)base)->radius;
+            }
+        }
+        DrawRoundedRectFill(window->sdlRenderer, hb, hc, hoverR);
+    }
+
+    /* Universal fill gradient under the typed paint (skip when Rectangle
+     * already owns hasGradient — that path draws its own fill). */
+    {
+        int skipFill = 0;
+        if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RECTANGLE)) {
+            UIRectangle* r = (UIRectangle*)base;
+            if (r->hasGradient) skipFill = 1;
+        }
+        if (!skipFill) DrawWidgetFillGradient(window, el, op);
+    }
+
+    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GRID)) {
+        RenderGrid(window, el, (UIGrid*)base);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCROLL)) {
+        RenderScroll(window, el, (UIScroll*)base);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_STACK)) {
+        RenderWidget_Stack(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GLASS)) {
+        RenderWidget_Glass(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_DIALOG)) {
+        RenderWidget_Dialog(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TABVIEW)) {
+        RenderWidget_TabView(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RECTANGLE)) {
+        RenderWidget_Rectangle(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXT)) {
+        RenderWidget_Text(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_BUTTON)) {
+        RenderWidget_Button(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_IMAGE)) {
+        RenderWidget_Image(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_VIDEO)) {
+        RenderWidget_Video(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_WEBVIEW)) {
+        RenderWidget_Webview(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_FILE_DROP)) {
+        RenderWidget_FileDrop(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_CHECKBOX)) {
+        RenderWidget_Checkbox(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SLIDER)) {
+        RenderWidget_Slider(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_PROGRESS_BAR)) {
+        RenderWidget_ProgressBar(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXTFIELD)) {
+        RenderWidget_TextField(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TEXTAREA)) {
+        RenderWidget_TextArea(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SPINNER)) {
+        RenderWidget_Spinner(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_RADIO)) {
+        RenderWidget_Radio(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SWITCH)) {
+        RenderWidget_Switch(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TOOLTIP)) {
+        RenderWidget_Tooltip(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_MENU)) {
+        RenderWidget_Menu(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_DROPDOWN)) {
+        RenderWidget_Dropdown(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_CANVAS)) {
+        RenderWidget_Canvas(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCENE3D)) {
+        RenderWidget_Scene3D(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SEGMENTED)) {
+        RenderWidget_Segmented(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_TABBAR)) {
+        RenderWidget_TabBar(window, el, base, op);
+    } else if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_NAVBAR)) {
+        RenderWidget_NavBar(window, el, base, op);
+    }
+
+    DrawWidgetSheen(window, el, op);
+    DrawWidgetReflection(window, el, op);
+    if (el->filterBlur >= 1.0f && hadW && hadH &&
+        *el->width > 0.0f && *el->height > 0.0f) {
+        FlushRenderBatch(window->sdlRenderer);
+        const bool fbHadClip = SDL_RenderClipEnabled(window->sdlRenderer);
+        SDL_Rect fbPrev = {0, 0, 0, 0};
+        if (fbHadClip) SDL_GetRenderClipRect(window->sdlRenderer, &fbPrev);
+        SDL_SetRenderClipRect(window->sdlRenderer, NULL);
+        SDL_FRect box = { el->x, el->y, *el->width, *el->height };
+        DrawWidgetContentBlur(window->sdlRenderer, box, el->filterBlur * op);
+        SDL_SetRenderClipRect(window->sdlRenderer, fbHadClip ? &fbPrev : NULL);
+    }
+    DrawWidgetFocusRing(window, el, op);
+
+    if (blendSaved)
+        SDL_SetRenderDrawBlendMode(window->sdlRenderer, prevBlend);
+
+    /* Restore pre-transform box for layout / hit-testing on the next pass. */
+  el->x = saveX;
+    el->y = saveY;
+    if (hadW) *el->width = saveW;
+    if (hadH) *el->height = saveH;
 }

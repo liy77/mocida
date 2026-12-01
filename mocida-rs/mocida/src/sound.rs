@@ -27,6 +27,11 @@ impl Sound {
         unsafe { sys::UISound_Play(self.ptr) };
     }
 
+    /// Plays with stereo balance (-1 left, +1 right).
+    pub fn play_panned(&mut self, pan: f32) {
+        unsafe { sys::UISound_PlayPanned(self.ptr, pan) };
+    }
+
     /// Sets the gain (0.0 = silent, 1.0 = original, >1.0 amplifies).
     pub fn set_gain(&mut self, gain: f32) {
         unsafe { sys::UISound_SetGain(self.ptr, gain) };

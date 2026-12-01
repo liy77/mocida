@@ -311,6 +311,22 @@ static CanvasFontCacheEntry* s_fontCache = NULL;
 static int s_fontCacheCount = 0;
 static int s_fontCacheCap = 0;
 
+/* Bound growth between TrimCaches; canvas text sizes are few in practice. */
+#define CANVAS_FONT_CACHE_MAX 32
+
+void UICanvas_ClearFontCache(void) {
+    for (int i = 0; i < s_fontCacheCount; i++) {
+        if (s_fontCache[i].font) TTF_CloseFont(s_fontCache[i].font);
+        free(s_fontCache[i].path);
+        s_fontCache[i].font = NULL;
+        s_fontCache[i].path = NULL;
+    }
+    free(s_fontCache);
+    s_fontCache = NULL;
+    s_fontCacheCount = 0;
+    s_fontCacheCap = 0;
+}
+
 static TTF_Font* CanvasGetFont(const char* family, float size) {
     char* path = UIGetFont(family);
     if (!path) path = (char*)UIGetDefaultFontPath();
@@ -332,8 +348,17 @@ static TTF_Font* CanvasGetFont(const char* family, float size) {
         }
     }
 #endif
+    if (s_fontCacheCount >= CANVAS_FONT_CACHE_MAX) {
+        /* Evict oldest slot (index 0); shift the rest down. */
+        if (s_fontCache[0].font) TTF_CloseFont(s_fontCache[0].font);
+        free(s_fontCache[0].path);
+        memmove(s_fontCache, s_fontCache + 1,
+                (size_t)(s_fontCacheCount - 1) * sizeof(*s_fontCache));
+        s_fontCacheCount--;
+    }
     if (s_fontCacheCount >= s_fontCacheCap) {
         int nc = s_fontCacheCap ? s_fontCacheCap * 2 : 8;
+        if (nc > CANVAS_FONT_CACHE_MAX) nc = CANVAS_FONT_CACHE_MAX;
         CanvasFontCacheEntry* grown =
             (CanvasFontCacheEntry*)realloc(s_fontCache, (size_t)nc * sizeof(*s_fontCache));
         if (!grown) { TTF_CloseFont(font); return NULL; }
