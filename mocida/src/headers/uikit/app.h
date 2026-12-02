@@ -224,6 +224,10 @@ void UIApp_SetAlwaysOnTop(int on);
 void        UIApp_SetTitleG (const char* title);
 void        UIApp_SetSizeG  (int width, int height);
 void        UIApp_SetMaxFpsG(int fps);
+/** Shows the current app window (e.g. from a tray "Abrir" item). */
+void        UIApp_ShowWindowG(void);
+/** Hides the current app window without quitting (tray / close-to-tray). */
+void        UIApp_HideWindowG(void);
 /** Brings the window to the front and gives it keyboard focus (a game window
  *  opened from another app). No effect on a hidden window. */
 void        UIApp_RaiseWindowG(void);
