@@ -59,7 +59,7 @@ struct UIMouseArea {
 
     int draggable;             /**< When != 0, the area can be dragged. */
     int hovered;               /**< Internal: 1 while the mouse is over the area. */
-    int pressed;               /**< Internal: 1 between mouse-down and mouse-up. */
+    int pressed;               /**< Internal: captured mouse button, or 0. */
     int dragging;              /**< Internal: 1 while a drag is in progress. */
     int enabled;               /**< 0 disables hit-testing entirely. */
     UICursor cursor;           /**< Cursor shown while hovering this area. */
@@ -93,6 +93,7 @@ struct UIMouseArea {
     UIMouseAreaCallback onDragStart;   /**< Fires once when a drag is initiated. */
     UIMouseAreaCallback onDrag;        /**< Fires repeatedly while dragging. */
     UIMouseAreaCallback onDragEnd;     /**< Fires once when the drag completes. */
+    UIMouseAreaCallback onWheel;       /**< Wheel deltas over this area. */
 
     /* Internal drag-and-drop. A source carries `dragData` (the payload): while
      * dragging it does NOT move its own widget (unlike plain `draggable`) — it
@@ -115,6 +116,7 @@ struct UIMouseArea {
     void* onDragStartUd;
     void* onDragUd;
     void* onDragEndUd;
+    void* onWheelUd;
 
     /**
      * When != 0, a press inside this area first goes to mouse areas in the
@@ -157,6 +159,7 @@ UIMouseArea* UIMouseArea_OnDoubleClick(UIMouseArea* area, UIMouseAreaCallback cb
 UIMouseArea* UIMouseArea_OnDragStart  (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);
 UIMouseArea* UIMouseArea_OnDrag       (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);
 UIMouseArea* UIMouseArea_OnDragEnd    (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);
+UIMouseArea* UIMouseArea_OnWheel      (UIMouseArea* area, UIMouseAreaCallback cb, void* userdata);
 
 /* Internal drag-and-drop configuration. `SetDragData`/`SetDropData` copy the
  * string (pass NULL to clear). `OnDrop` fires on a target when a source is
@@ -173,6 +176,7 @@ void UIMouseArea_Destroy(UIMouseArea* area);
 void UIMouseArea_DispatchMouseMotion(UIChildren* children, float x, float y);
 void UIMouseArea_DispatchMouseDown  (UIChildren* children, float x, float y, int button);
 void UIMouseArea_DispatchMouseUp    (UIChildren* children, float x, float y, int button);
+int UIMouseArea_DispatchMouseWheel(UIChildren* children, float x, float y, float dx, float dy);
 
 /** True if any enabled MouseArea is pressed and draggable — Scroll content-pan
  *  must yield so orbit / splitter / dragXSignal gestures aren't stolen. */

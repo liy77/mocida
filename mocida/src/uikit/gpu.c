@@ -42,7 +42,8 @@ UIGpu* UIGpu_Create(SDL_Window* window) {
         SDL_GPU_SHADERFORMAT_METALLIB |
         SDL_GPU_SHADERFORMAT_DXBC;
 
-    gpu->device = SDL_CreateGPUDevice(formats, false, NULL);
+    const char* required = SDL_getenv("MOCIDA_REQUIRE_RENDERER");
+    gpu->device = SDL_CreateGPUDevice(formats, false, required && *required ? required : NULL);
     if (!gpu->device) {
         UI_INFO(UI_CAT_RENDER,
                 "UIGpu: no SDL_GPU device (%s) — software / renderer path",

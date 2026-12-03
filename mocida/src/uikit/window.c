@@ -1279,8 +1279,10 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     // blocked, driver missing — walk an explicit list so weak / no-GPU
     // machines still get a window instead of a black abort.
     // Windows: D3D12 first (DXR); transparent also allows D3D11 acrylic fallback.
-    SDL_Renderer* sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
-    if (!sdlRenderer) {
+    const char* requiredRenderer = SDL_getenv("MOCIDA_REQUIRE_RENDERER");
+    const bool requireRenderer = requiredRenderer && *requiredRenderer;
+    SDL_Renderer* sdlRenderer = SDL_CreateRenderer(sdlWindow, requireRenderer ? requiredRenderer : NULL);
+    if (!sdlRenderer && !requireRenderer) {
         static const char* const kFallbackOpaque[] = {
 #if defined(MOCIDA_WEB)
             "opengles2", "software",

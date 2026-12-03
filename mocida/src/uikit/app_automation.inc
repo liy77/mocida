@@ -24,7 +24,7 @@
 //   click SEL | click X Y [right|middle]     dclick / rclick / hover likewise
 //   scroll SEL DY                            wheel over the widget (+ = up)
 //   drag X1 Y1 X2 Y2
-//   mousedown X Y / mouseup X Y              press / release (with move X Y between: a slow drag)
+//   mousedown X Y [middle|right] / mouseup X Y [middle|right]   button press / release
 //   key [ctrl+][shift+][alt+][cmd+]NAME      e.g. key cmd+s, key Escape
 //   keydown NAME / keyup NAME                hold / release a key (UIInput state)
 //   keyevent NAME down|up                    a key event through SDL's queue
@@ -444,10 +444,13 @@ static void Auto_Exec(AutoCtx* ctx, UIApp* app, const char* l) {
             ctx->waitUntil = now + 50;   // let the host tick react
         }
     } else if ((!SDL_strcmp(cmd, "mousedown") || !SDL_strcmp(cmd, "mouseup")) &&
-               SDL_sscanf(rest, "%f %f", &x, &y) == 2) {
+               SDL_sscanf(rest, "%f %f %n", &x, &y, &consumed) == 2) {
         const int down = cmd[5] == 'd';
+        Uint8 button = SDL_BUTTON_LEFT;
+        if (!SDL_strcmp(rest + consumed, "middle")) button = SDL_BUTTON_MIDDLE;
+        if (!SDL_strcmp(rest + consumed, "right")) button = SDL_BUTTON_RIGHT;
         Auto_Mouse(app, SDL_EVENT_MOUSE_MOTION, x, y, 0, 0);
-        Auto_Mouse(app, down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, x, y, SDL_BUTTON_LEFT, 1);
+        Auto_Mouse(app, down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, x, y, button, 1);
         Auto_Out(ctx, "ok");
     } else if (!SDL_strcmp(cmd, "drag") &&
                SDL_sscanf(rest, "%f %f %f %f", &x, &y, &x2, &y2) == 4) {

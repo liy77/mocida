@@ -1145,6 +1145,9 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             // Occlusion: a wheel over an overlay must not scroll the editor
             // (Scroll + TextArea) behind it.
             OcclusionBegin(app->window->children, rx, ry);
+            const float direction = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+            if (UIMouseArea_DispatchMouseWheel(app->window->children, rx, ry,
+                                             event->wheel.x * direction, event->wheel.y * direction)) break;
             DispatchWheelToScrolls(app->window->children, rx, ry,
                                    event->wheel.x, event->wheel.y, shift);
             UITextArea_DispatchMouseWheel(app->window->children, rx, ry,
