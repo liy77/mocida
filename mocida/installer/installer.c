@@ -90,26 +90,24 @@ typedef unsigned long DWORD;
     MOCIDA_SDK_ASSET_NAME
 
 // --------------------------------------------------------------------
-// Color palette. Built around the Mocida brand blue (#5271ff) and red
-// (#ff3131), paired with a calibrated slate scale for chrome.
+// Quiet dark utility palette: one blue action, legible hierarchy, thin borders.
 // --------------------------------------------------------------------
-static const UIColor C_BG          = { 241, 245, 249, 1.0f }; // slate-100 backdrop
-static const UIColor C_CARD        = { 255, 255, 255, 1.0f }; // panel surface
-static const UIColor C_BRAND_BLUE  = {  82, 113, 255, 1.0f }; // Mocida blue
-static const UIColor C_BRAND_RED   = { 255,  49,  49, 1.0f }; // Mocida red
-static const UIColor C_TEXT_DARK   = {  15,  23,  42, 1.0f }; // slate-900 headings
-static const UIColor C_TEXT_MED    = {  51,  65,  85, 1.0f }; // slate-700 body
-static const UIColor C_TEXT_DIM    = { 100, 116, 139, 1.0f }; // slate-500 secondary
-static const UIColor C_TEXT_FAINT  = { 148, 163, 184, 1.0f }; // slate-400 section labels
-static const UIColor C_BORDER      = { 226, 232, 240, 1.0f }; // slate-200 separators
-static const UIColor C_SUBTLE_BG   = { 248, 250, 252, 1.0f }; // slate-50 code panel
-static const UIColor C_OK          = {   5, 150, 105, 1.0f }; // emerald-600
-static const UIColor C_ERR         = { 220,  38,  38, 1.0f };
-static const UIColor C_WARN        = { 217, 119,   6, 1.0f }; // amber-600
-static const UIColor C_PRIMARY     = {  82, 113, 255, 1.0f }; // alias for brand blue
-static const UIColor C_GREEN       = {  16, 185, 129, 1.0f }; // emerald-500 install button
-static const UIColor C_MUTED       = { 241, 245, 249, 1.0f }; // slate-100 idle button
-static const UIColor C_MUTED_BORDER= { 203, 213, 225, 1.0f }; // slate-300 outline
+static const UIColor C_BG          = {  17,  19,  24, 1.0f };
+static const UIColor C_CARD        = {  28,  28,  30, 1.0f };
+static const UIColor C_BRAND_BLUE  = {  10, 132, 255, 1.0f };
+static const UIColor C_BRAND_RED   = { 255,  69,  58, 1.0f };
+static const UIColor C_TEXT_DARK   = { 245, 245, 247, 1.0f };
+static const UIColor C_TEXT_MED    = { 205, 205, 210, 1.0f };
+static const UIColor C_TEXT_DIM    = { 161, 161, 166, 1.0f };
+static const UIColor C_TEXT_FAINT  = { 142, 142, 147, 1.0f };
+static const UIColor C_BORDER      = {  56,  56,  59, 1.0f };
+static const UIColor C_SUBTLE_BG   = {  36,  38,  43, 1.0f };
+static const UIColor C_OK          = {  48, 209,  88, 1.0f };
+static const UIColor C_ERR         = { 255,  69,  58, 1.0f };
+static const UIColor C_WARN        = { 255, 214,  10, 1.0f };
+static const UIColor C_PRIMARY     = {  10, 132, 255, 1.0f };
+static const UIColor C_MUTED       = {  44,  44,  46, 1.0f };
+static const UIColor C_MUTED_BORDER= {  72,  72,  76, 1.0f };
 
 // Default install paths. The user-scope one uses %LOCALAPPDATA% so it
 // resolves to e.g. C:\Users\<you>\AppData\Local\Programs\Mocida without
@@ -954,17 +952,13 @@ static UIWidget* BuildButton(UIChildren* children, const char* text,
     UIButton_SetRadius(b, 8.0f);
     UIButton_SetColors(b, bg, fg);
 
-    // Subtle 1 px border. UIButton_SetColors leaves the per-state
-    // border colours as transparent, so we patch them in directly —
-    // a darker tone on the muted variant (where it actually shows up
-    // against the slate-100 fill) and a slightly tinted brand-blue
-    // for the primary variant so it doesn't read as flat.
+    // One-pixel edge keeps the quiet button visible on the dark card.
     UIButton_SetBorderWidth(b, 1.0f);
     UIColor borderC;
     if (bg.r == C_PRIMARY.r && bg.g == C_PRIMARY.g && bg.b == C_PRIMARY.b) {
-        borderC = (UIColor){ 60, 90, 220, 1.0f };       // slightly darker brand blue
+        borderC = (UIColor){  55, 150, 255, 1.0f };
     } else {
-        borderC = C_MUTED_BORDER;                       // slate-300 hairline
+        borderC = C_MUTED_BORDER;
     }
     for (int s = 0; s < 4; s++) b->styles[s].border = borderC;
 
@@ -1038,7 +1032,7 @@ static void AccentHoldDone(void* ud) {
               UI_EASE_IN_CUBIC, AccentShrinkDone, a);
 }
 
-// 1px slate-200 hairline used as a section divider.
+// 1px hairline used as a section divider.
 static void BuildDivider(UIChildren* children, float x, float y, float w) {
     UIRectangle* r = UIRectangle_Create();
     UIRectangle_SetColor(r, C_BORDER);
@@ -1047,13 +1041,14 @@ static void BuildDivider(UIChildren* children, float x, float y, float w) {
     UIChildren_Add(children, widget);
 }
 
-// Tiny uppercase section label drawn in the slate-400 tone.
+// Small uppercase section label with measured tracking.
 static void BuildSectionLabel(UIChildren* children, const char* text,
                               float x, float y) {
     UIText* t = UIText_Create((char*)text, 11.0f);
     UIText_SetFontFamily(t, UIGetFont("Segoe UI"));
     UIText_SetFontStyle (t, Bold);
     UIText_SetColor     (t, C_TEXT_FAINT);
+    UIText_SetLetterSpacing(t, 1.0f);
     UIWidget* w = widgc(t);
     UIWidget_SetPosition(w, x, y);
     UIChildren_Add(children, w);
@@ -1072,7 +1067,7 @@ int main(void) {
     const float CONTENT_X  = CARD_X + 32.0f;
     const float CONTENT_W  = CARD_W - 64.0f;
 
-    UIApp* app = UIApp_Create("Mocida SDK installer", WIN_W, WIN_H);
+    UIApp* app = UIApp_Create("Install Mocida", WIN_W, WIN_H);
     if (!app) return 1;
 
     UIApp_SetAppId(app, "Mocida.Installer");
@@ -1109,10 +1104,12 @@ int main(void) {
     UIRectangle* panel = UIRectangle_Create();
     UIRectangle_SetColor (panel, C_CARD);
     UIRectangle_SetRadius(panel, 16.0f);
+    UIRectangle_SetBorderWidth(panel, 1.0f);
+    UIRectangle_SetBorderColor(panel, C_BORDER);
     UIRectangle_SetShadow(panel, (UIShadow){
         .offsetX = 0.0f, .offsetY = 12.0f,
         .blur    = 32.0f, .spread = -8.0f,
-        .color   = { 15, 23, 42, 0.15f }
+        .color   = { 0, 0, 0, 0.28f }
     });
     UIWidget* panelW = widgcs(panel, CARD_W, CARD_H);
     UIWidget_SetPosition(panelW, CARD_X, CARD_Y);
@@ -1137,7 +1134,7 @@ int main(void) {
         const UIShadow softShadow = (UIShadow){
             .offsetX = 0.0f, .offsetY = 2.0f,
             .blur    =  6.0f, .spread = -2.0f,
-            .color   = { 15, 23, 42, 0.18f }
+            .color   = { 0, 0, 0, 0.30f }
         };
 
         UIRectangle* blueR = UIRectangle_Create();
@@ -1169,7 +1166,7 @@ int main(void) {
 
     // Title aligned to the right of the logo.
     {
-        UIText* title = UIText_Create((char*)"Mocida SDK installer", 24.0f);
+        UIText* title = UIText_Create((char*)"Mocida SDK", 26.0f);
         UIText_SetFontFamily(title, UIGetFont("Segoe UI"));
         UIText_SetFontStyle (title, Bold);
         UIText_SetColor     (title, C_TEXT_DARK);
@@ -1179,8 +1176,8 @@ int main(void) {
     }
     {
         UIWidget* subW = BuildLabel(children,
-            "Installs the Mocida headers, mocida.dll and mocida.lib, then\n"
-            "publishes MOCIDA_INCLUDE_DIR / MOCIDA_LIB_DIR and updates PATH.",
+            "Native UI toolkit for games and desktop apps.\n"
+            "Install headers, runtime libraries and build integration.",
             12.5f, C_TEXT_DIM,
             CONTENT_X + LOGO_SIZE + 18.0f, HEADER_Y + 30.0f);
         UIText* sub = (UIText*)subW->data;
@@ -1188,6 +1185,8 @@ int main(void) {
         UIText_SetWrapToBounds(sub, 1);
         UIWidget_SetSize(subW, CONTENT_W - LOGO_SIZE - 18.0f, 40.0f);
     }
+    BuildSectionLabel(children, "DEVELOPER TOOLS",
+                      CONTENT_X + CONTENT_W - 143.0f, HEADER_Y + 4.0f);
 
     // Animated brand-blue accent line under the subtitle — matches the
     // <animate> rect under the title in assets/banner.svg.
@@ -1223,10 +1222,10 @@ int main(void) {
     BuildSectionLabel(children, "INSTALL SCOPE", CONTENT_X, SCOPE_Y);
 
     const float SCOPE_BTN_Y = SCOPE_Y + 22.0f;
-    g.userBtn = BuildButton(children, "User (recommended)", 15.5f,
+    g.userBtn = BuildButton(children, "Current user", 15.0f,
                             C_PRIMARY, UI_COLOR_WHITE,
                             CONTENT_X, SCOPE_BTN_Y, 220.0f, 44.0f, OnUserClick);
-    g.sysBtn  = BuildButton(children, "System (needs admin)", 15.5f,
+    g.sysBtn  = BuildButton(children, "All users", 15.0f,
                             C_MUTED, C_TEXT_MED,
                             CONTENT_X + 232.0f, SCOPE_BTN_Y, 220.0f,
                             44.0f, OnSystemClick);
@@ -1236,8 +1235,8 @@ int main(void) {
     {
         UIWidget* hintW = BuildLabel(children,
             g.isAdmin
-              ? "Elevated process.\nSystem scope is writable."
-              : "Process not elevated.\nUser scope only.",
+              ? "Administrator access\navailable"
+              : "Administrator access\nrequired for all users",
             11.5f, g.isAdmin ? C_OK : C_WARN,
             CONTENT_X + 470.0f, SCOPE_BTN_Y + 4.0f);
         UIText* hint = (UIText*)hintW->data;
@@ -1258,11 +1257,14 @@ int main(void) {
     UITextField* pf = UITextField_Create(defaultPath, 13.5f);
     UITextField_SetFontFamily   (pf, UIGetFont("Segoe UI"));
     UITextField_SetPlaceholder  (pf, "C:\\path\\to\\mocida");
-    UITextField_SetRadius       (pf, 8.0f);
+    UITextField_SetRadius       (pf, 10.0f);
+    UITextField_SetBgColor      (pf, C_SUBTLE_BG);
     UITextField_SetBorder       (pf, C_BORDER, C_BRAND_BLUE, 1.0f);
     UITextField_SetPadding      (pf, 12.0f, 10.0f);
     UITextField_SetTextColor    (pf, C_TEXT_DARK);
     UITextField_SetPlaceholderColor(pf, C_TEXT_FAINT);
+    UITextField_SetCaretColor   (pf, C_BRAND_BLUE);
+    UITextField_SetSelectionColor(pf, (UIColor){ 10, 132, 255, 0.35f });
     UITextField_OnChange        (pf, OnPathChange, NULL);
     UIWidget* pfW = widgcs(pf, CONTENT_W - 110.0f, 44.0f);
     UIWidget_SetPosition(pfW, CONTENT_X, PATH_Y + 22.0f);
@@ -1298,6 +1300,10 @@ int main(void) {
     UIWidget_SetPosition(envPW, CONTENT_X + 14.0f, ENV_Y + 32.0f);
     UIChildren_Add(children, envPW);
     g.envPreview = envPW;
+
+    BuildLabel(children,
+        "C headers   /   SDL runtime   /   Environment integration",
+        12.0f, C_TEXT_FAINT, CONTENT_X, ENV_Y + 121.0f);
 
     // ----------------------------------------------------------------
     // Footer divider + progress bar + status + install button
@@ -1339,7 +1345,7 @@ int main(void) {
     UIChildren_Add(children, pctW);
     g.progressPctLabel = pctW;
 
-    UIText* st = UIText_Create((char*)"Ready.", 12.5f);
+    UIText* st = UIText_Create((char*)"Ready to install", 12.5f);
     UIText_SetFontFamily   (st, UIGetFont("Segoe UI"));
     UIText_SetColor        (st, C_TEXT_DIM);
     UIText_SetWrapMode     (st, UI_WRAP_WORD);
@@ -1353,15 +1359,15 @@ int main(void) {
     g.statusLabel = stW;
 
     {
-        UIButton* iBtn = UIButton_Create("Install", 18.0f);
+        UIButton* iBtn = UIButton_Create("Install Mocida", 16.0f);
         UIButton_SetFontFamily(iBtn, UIGetFont("Segoe UI"));
         UIButton_SetFontStyle (iBtn, Bold);
         UIButton_SetRadius    (iBtn, 10.0f);
-        UIButton_SetColors    (iBtn, C_GREEN, UI_COLOR_WHITE);
+        UIButton_SetColors    (iBtn, C_PRIMARY, UI_COLOR_WHITE);
         UIButton_SetShadow    (iBtn, (UIShadow){
             .offsetX = 0.0f, .offsetY = 4.0f,
             .blur    = 14.0f, .spread = -4.0f,
-            .color   = { 0, 0, 0, 0.20f }
+            .color   = { 0, 0, 0, 0.30f }
         });
         UIButton_OnClick(iBtn, OnInstall, NULL);
         UIWidget* iBtnW = widgcs(iBtn, 176.0f, 48.0f);
