@@ -569,7 +569,8 @@ void UIText_DispatchKeyDown(UIChildren* children, SDL_Window* win,
                             SDL_Scancode key, Uint16 mod) {
     (void)win;
     if (!children) return;
-    const int ctrl = (mod & SDL_KMOD_CTRL) != 0;
+    // Ctrl on Windows/Linux; Cmd (GUI) on macOS.
+    const int ctrl = (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
     for (int i = 0; i < children->count; i++) {
         UIText* t = AsSelectableText(children->children[i]);
         if (!t || !t->focused) continue;

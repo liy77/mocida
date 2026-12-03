@@ -1200,12 +1200,12 @@ void UITextArea_DispatchMouseWheel(UIChildren* children, float x, float y, float
 
 void UITextArea_DispatchTextInput(UIChildren* children, const char* text) {
     if (!children || !text || !*text) return;
-    // Ignore text generated while Ctrl is held without Alt. SDL can emit a
+    // Ignore text generated while Ctrl/Cmd is held without Alt. SDL can emit a
     // TEXTINPUT of " " for Ctrl+Space on Windows; without this guard a Ctrl+Space
     // shortcut (e.g. "open autocomplete") also inserts a stray space. Ctrl+Alt
-    // (AltGr) is left alone so it still produces real characters.
+    // (AltGr) is left alone so it still produces real characters. Cmd = macOS.
     SDL_Keymod km = SDL_GetModState();
-    if ((km & SDL_KMOD_CTRL) && !(km & SDL_KMOD_ALT)) return;
+    if ((km & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && !(km & SDL_KMOD_ALT)) return;
     UITextArea* ta = TA_Focused(children);
     if (!ta) return;
     // Bracket auto-close, typed-input only (never in InsertChars — paste / Tab /
@@ -1232,7 +1232,8 @@ void UITextArea_DispatchKeyDown(UIChildren* children, SDL_Window* win,
     UITextArea* ta = TA_Focused(children);
     if (!ta) return;
     {
-        const int ctrl  = (mod & SDL_KMOD_CTRL)  != 0;
+        // Ctrl on Windows/Linux; Cmd (GUI) on macOS — both drive A/C/X/V/Z/Y/S.
+        const int ctrl  = (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
         const int shift = (mod & SDL_KMOD_SHIFT) != 0;
 
         // Completion-popup nav-lock: swallow the nav keys so the caret never

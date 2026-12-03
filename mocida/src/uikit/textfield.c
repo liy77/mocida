@@ -673,11 +673,11 @@ void UITextField_DispatchMouseUp(UIChildren* children, float x, float y, int but
 
 void UITextField_DispatchTextInput(UIChildren* children, const char* text) {
     if (!children || !text || !*text) return;
-    // Skip text produced under Ctrl (without Alt) so Ctrl-combo shortcuts don't
+    // Skip text produced under Ctrl/Cmd (without Alt) so edit shortcuts don't
     // also type a character (e.g. a stray space from Ctrl+Space). AltGr (Ctrl+Alt)
-    // still types normally.
+    // still types normally. Cmd (SDL_KMOD_GUI) is Mac's accelerator.
     SDL_Keymod km = SDL_GetModState();
-    if ((km & SDL_KMOD_CTRL) && !(km & SDL_KMOD_ALT)) return;
+    if ((km & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && !(km & SDL_KMOD_ALT)) return;
     UITextField* tf = TF_FindFocused(children);
     if (tf) InsertChars(tf, text, (int)strlen(text));
 }
@@ -710,7 +710,8 @@ void UITextField_DispatchKeyDown(UIChildren* children, SDL_Window* win,
         }
         if (!tf->focused) continue;
 
-        const int ctrl  = (mod & SDL_KMOD_CTRL)  != 0;
+        // Ctrl on Windows/Linux; Cmd (GUI) on macOS — both drive A/C/X/V.
+        const int ctrl  = (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
         const int shift = (mod & SDL_KMOD_SHIFT) != 0;
 
         // Movement keys: with shift we extend the existing selection
