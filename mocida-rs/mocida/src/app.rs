@@ -633,6 +633,15 @@ pub fn window_close() {
     unsafe { sys::UIApp_CloseG() };
 }
 
+/// Shows + raises the current window (tray "Abrir"). Declared here so tray
+/// callbacks link even before mocida-sys regenerates against a newer app.h.
+pub fn window_show() {
+    extern "C" {
+        fn UIApp_ShowWindowG();
+    }
+    unsafe { UIApp_ShowWindowG() };
+}
+
 /// Open a URL / URI with the platform-correct handler (browser tab on web,
 /// OS default app on desktop/mobile). Internal schemes (`docs:…`,
 /// `mocidad://…`, `#/…`) are rewritten on web into a hash navigation.

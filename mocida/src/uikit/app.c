@@ -1820,9 +1820,23 @@ void UIApp_SetSizeG(int width, int height) {
 void UIApp_SetMaxFpsG(int fps) {
     if (g_currentApp) UIApp_SetTargetFPS(g_currentApp, fps);
 }
+void UIApp_ShowWindowG(void) {
+    if (g_currentApp) {
+        UIApp_ShowWindow(g_currentApp);
+        if (g_currentApp->window && g_currentApp->window->sdlWindow)
+            SDL_RaiseWindow(g_currentApp->window->sdlWindow);
+    }
+}
+
+void UIApp_HideWindowG(void) {
+    if (g_currentApp) UIApp_HideWindow(g_currentApp);
+}
+
 void UIApp_RaiseWindowG(void) {
-    if (g_currentApp && g_currentApp->window && g_currentApp->window->sdlWindow)
+    if (g_currentApp && g_currentApp->window && g_currentApp->window->sdlWindow) {
+        if (!g_currentApp->window->visible) UIApp_ShowWindow(g_currentApp);
         SDL_RaiseWindow(g_currentApp->window->sdlWindow);
+    }
 }
 int UIApp_GetWidthG(void) {
     return g_currentApp ? UIApp_GetWidth(g_currentApp) : 0;
@@ -1935,6 +1949,7 @@ int UIApp_SetTrayIcon(UIApp* app, const char* iconPath, const char* tooltip) {
     return 0;   // no system tray on iOS
 #else
     if (!app) return 0;
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     SDL_Surface* icon = iconPath ? UIAsset_LoadSurface(iconPath) : NULL;
     SDL_Tray* tray = SDL_CreateTray(icon, tooltip);
     if (icon) SDL_DestroySurface(icon);   // SDL_CreateTray takes its own copy
@@ -1945,6 +1960,7 @@ int UIApp_SetTrayIcon(UIApp* app, const char* iconPath, const char* tooltip) {
     if (app->tray) SDL_DestroyTray((SDL_Tray*)app->tray);
     app->tray = tray;
     SDL_CreateTrayMenu(tray);             // empty menu, ready for items
+    app->runInBackground = 1;
     return 1;
 #endif
 }
@@ -2487,6 +2503,10 @@ void UIApp_RunOneFrame(UIApp* app, Uint32 dtMs) {
     {
         UI_SCOPEC("events", UI_PROF_EVENT);
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && app->runInBackground) {
+                UIApp_HideWindow(app);
+                continue;
+            }
             if (e.type == SDL_EVENT_QUIT) {
                 app->window->visible = 0;
                 app->runInBackground = 0;

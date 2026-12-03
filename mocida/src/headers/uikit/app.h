@@ -227,6 +227,10 @@ void        UIApp_SetSizeG  (int width, int height);
 /* 0: free; 1: same aspect; 2: fixed. lock_size also blocks UI size presets. */
 void        UIApp_SetResizePolicyG(int policy, int lock_size);
 void        UIApp_SetMaxFpsG(int fps);
+/** Shows the current app window (e.g. from a tray "Abrir" item). */
+void        UIApp_ShowWindowG(void);
+/** Hides the current app window without quitting (tray / close-to-tray). */
+void        UIApp_HideWindowG(void);
 /** Brings the window to the front and gives it keyboard focus (a game window
  *  opened from another app). No effect on a hidden window. */
 void        UIApp_RaiseWindowG(void);
