@@ -38,6 +38,7 @@
 #endif
 
 #include "SDL_shaders_d3d12.h"
+#include <SDL3/SDL_mocida_depth.h>
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SDL_COMPOSE_ERROR(str) __FUNCTION__ ", " str
@@ -101,13 +102,19 @@ typedef struct
     float tonemap_factor2;
     float sdr_white_point;
 
-    float YCbCr_matrix[16];
+    union {
+        float YCbCr_matrix[16];
+        struct {
+            float cutoff;
+            float enabled;
+        } alpha_mask; /* The RGB texture shader reuses Yoffset.xy. */
+    };
 } D3D12_PixelShaderConstants;
 
 // Per-vertex data
 typedef struct
 {
-    Float2 pos;
+    Float3 pos;
     Float2 tex;
     SDL_FColor color;
 } D3D12_VertexPositionColor;
@@ -149,6 +156,12 @@ typedef struct
     SDL_Rect lockedRect;
 } D3D12_TextureData;
 
+typedef enum {
+    D3D12_DEPTH_DISABLED,
+    D3D12_DEPTH_WRITE,
+    D3D12_DEPTH_TEST_ONLY
+} D3D12_DepthMode;
+
 // Pipeline State Object data
 typedef struct
 {
@@ -157,6 +170,7 @@ typedef struct
     SDL_BlendMode blendMode;
     D3D12_PRIMITIVE_TOPOLOGY_TYPE topology;
     DXGI_FORMAT rtvFormat;
+    D3D12_DepthMode depthMode;
     ID3D12PipelineState *pipelineState;
 } D3D12_PipelineState;
 
@@ -207,6 +221,12 @@ typedef struct
     UINT srvDescriptorSize;
     ID3D12DescriptorHeap *samplerDescriptorHeap;
     UINT samplerDescriptorSize;
+    ID3D12DescriptorHeap *depthHeap;
+    ID3D12Resource *depthTarget;
+    D3D12_CPU_DESCRIPTOR_HANDLE depthView;
+    UINT64 depthWidth;
+    UINT depthHeight;
+    bool depthBound;
 
     // Data needed per backbuffer
     ID3D12CommandAllocator *commandAllocators[SDL_D3D12_NUM_BUFFERS];
@@ -413,6 +433,8 @@ static void D3D12_ReleaseAll(SDL_Renderer *renderer)
         D3D_SAFE_RELEASE(data->textureRTVDescriptorHeap);
         D3D_SAFE_RELEASE(data->srvDescriptorHeap);
         D3D_SAFE_RELEASE(data->samplerDescriptorHeap);
+        D3D_SAFE_RELEASE(data->depthTarget);
+        D3D_SAFE_RELEASE(data->depthHeap);
         D3D_SAFE_RELEASE(data->fence);
 
         for (i = 0; i < SDL_D3D12_NUM_BUFFERS; ++i) {
@@ -545,6 +567,7 @@ static void D3D12_ResetCommandList(D3D12_RenderData *data)
     data->cliprectDirty = true;
     data->viewportDirty = true;
     data->currentRenderTargetView.ptr = 0;
+    data->depthBound = false;
     // FIXME should we also clear currentSampler.ptr and currentRenderTargetView.ptr ? (and use D3D12_InvalidateCachedState() instead)
 
     // Release any upload buffers that were inflight
@@ -657,12 +680,13 @@ static D3D12_PipelineState *D3D12_CreatePipelineState(SDL_Renderer *renderer,
                                                       D3D12_Shader shader,
                                                       SDL_BlendMode blendMode,
                                                       D3D12_PRIMITIVE_TOPOLOGY_TYPE topology,
-                                                      DXGI_FORMAT rtvFormat)
+                                                      DXGI_FORMAT rtvFormat,
+                                                      D3D12_DepthMode depthMode)
 {
-    const D3D12_INPUT_ELEMENT_DESC vertexDesc[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+    D3D12_INPUT_ELEMENT_DESC vertexDesc[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(D3D12_VertexPositionColor, pos), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(D3D12_VertexPositionColor, tex), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(D3D12_VertexPositionColor, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
     };
     D3D12_RenderData *data = (D3D12_RenderData *)renderer->internal;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipelineDesc;
@@ -689,6 +713,14 @@ static D3D12_PipelineState *D3D12_CreatePipelineState(SDL_Renderer *renderer,
 
     pipelineDesc.InputLayout.pInputElementDescs = vertexDesc;
     pipelineDesc.InputLayout.NumElements = 3;
+    if (depthMode != D3D12_DEPTH_DISABLED) {
+        vertexDesc[0].Format = DXGI_FORMAT_R32G32B32_FLOAT;
+        pipelineDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        pipelineDesc.DepthStencilState.DepthEnable = TRUE;
+        pipelineDesc.DepthStencilState.DepthWriteMask = depthMode == D3D12_DEPTH_WRITE
+            ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+        pipelineDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    }
 
     pipelineDesc.PrimitiveTopologyType = topology;
 
@@ -716,6 +748,7 @@ static D3D12_PipelineState *D3D12_CreatePipelineState(SDL_Renderer *renderer,
     pipelineStates[data->pipelineStateCount].blendMode = blendMode;
     pipelineStates[data->pipelineStateCount].topology = topology;
     pipelineStates[data->pipelineStateCount].rtvFormat = rtvFormat;
+    pipelineStates[data->pipelineStateCount].depthMode = depthMode;
     pipelineStates[data->pipelineStateCount].pipelineState = pipelineState;
     data->pipelineStates = pipelineStates;
     ++data->pipelineStateCount;
@@ -1091,7 +1124,7 @@ static HRESULT D3D12_CreateDeviceResources(SDL_Renderer *renderer)
             for (j = 0; j < SDL_arraysize(defaultBlendModes); ++j) {
                 for (k = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; k < D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH; ++k) {
                     for (l = 0; l < SDL_arraysize(defaultRTVFormats); ++l) {
-                        if (!D3D12_CreatePipelineState(renderer, (D3D12_Shader)i, defaultBlendModes[j], (D3D12_PRIMITIVE_TOPOLOGY_TYPE)k, defaultRTVFormats[l])) {
+                        if (!D3D12_CreatePipelineState(renderer, (D3D12_Shader)i, defaultBlendModes[j], (D3D12_PRIMITIVE_TOPOLOGY_TYPE)k, defaultRTVFormats[l], D3D12_DEPTH_DISABLED)) {
                             // D3D12_CreatePipelineState will set the SDL error, if it fails
                             result = E_FAIL;
                             goto done;
@@ -1305,8 +1338,6 @@ static HRESULT D3D12_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
     }
 
-    IDXGIFactory6_MakeWindowAssociation(data->dxgiFactory, hwnd, DXGI_MWA_NO_WINDOW_CHANGES);
-
     result = IDXGISwapChain1_QueryInterface(swapChain, D3D_GUID(SDL_IID_IDXGISwapChain4), (void **)&data->swapChain);
     if (FAILED(result)) {
         WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("IDXGISwapChain1::QueryInterface"), result);
@@ -1324,6 +1355,9 @@ static HRESULT D3D12_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
 
     data->swapEffect = swapChainDesc.SwapEffect;
     data->swapFlags = swapChainDesc.Flags;
+    if (!(data->swapFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
+        data->presentFlags &= ~DXGI_PRESENT_ALLOW_TEARING;
+    }
 
     UINT colorspace_support = 0;
     DXGI_COLOR_SPACE_TYPE colorspace;
@@ -2602,13 +2636,14 @@ static void D3D12_SetupShaderConstants(SDL_Renderer *renderer, const SDL_RenderC
     }
 }
 
-static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, D3D12_Shader shader, const D3D12_PixelShaderConstants *shader_constants,
+static bool D3D12_SetDrawStateInternal(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, D3D12_Shader shader, const D3D12_PixelShaderConstants *shader_constants,
                               D3D12_PRIMITIVE_TOPOLOGY_TYPE topology,
                               const int numShaderResources, D3D12_CPU_DESCRIPTOR_HANDLE *shaderResources,
-                              D3D12_CPU_DESCRIPTOR_HANDLE *sampler, const Float4X4 *matrix)
+                              D3D12_CPU_DESCRIPTOR_HANDLE *sampler, const Float4X4 *matrix, D3D12_DepthMode depthMode)
 
 {
     D3D12_RenderData *rendererData = (D3D12_RenderData *)renderer->internal;
+    const bool depthEnabled = depthMode != D3D12_DEPTH_DISABLED;
     const Float4X4 *newmatrix = matrix ? matrix : &rendererData->identity;
     D3D12_CPU_DESCRIPTOR_HANDLE renderTargetView = D3D12_GetCurrentRenderTargetView(renderer);
     const SDL_BlendMode blendMode = cmd->data.draw.blend;
@@ -2628,7 +2663,8 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
         currentPipelineState->shader != shader ||
         currentPipelineState->blendMode != blendMode ||
         currentPipelineState->topology != topology ||
-        currentPipelineState->rtvFormat != rtvFormat) {
+        currentPipelineState->rtvFormat != rtvFormat ||
+        currentPipelineState->depthMode != depthMode) {
 
         /* Find the matching pipeline.
            NOTE: Although it may seem inefficient to linearly search through ~450 pipelines
@@ -2642,7 +2678,8 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
             if (candidatePiplineState->shader == shader &&
                 candidatePiplineState->blendMode == blendMode &&
                 candidatePiplineState->topology == topology &&
-                candidatePiplineState->rtvFormat == rtvFormat) {
+                candidatePiplineState->rtvFormat == rtvFormat &&
+                candidatePiplineState->depthMode == depthMode) {
                 currentPipelineState = candidatePiplineState;
                 break;
             }
@@ -2650,7 +2687,7 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
 
         // If we didn't find a match, create a new one -- it must mean the blend mode is non-standard
         if (!currentPipelineState) {
-            currentPipelineState = D3D12_CreatePipelineState(renderer, shader, blendMode, topology, rtvFormat);
+            currentPipelineState = D3D12_CreatePipelineState(renderer, shader, blendMode, topology, rtvFormat, depthMode);
         }
 
         if (!currentPipelineState) {
@@ -2668,9 +2705,11 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
         rendererData->currentPipelineState = currentPipelineState;
     }
 
-    if (renderTargetView.ptr != rendererData->currentRenderTargetView.ptr) {
-        ID3D12GraphicsCommandList2_OMSetRenderTargets(rendererData->commandList, 1, &renderTargetView, FALSE, NULL);
+    if (renderTargetView.ptr != rendererData->currentRenderTargetView.ptr || depthEnabled != rendererData->depthBound) {
+        ID3D12GraphicsCommandList2_OMSetRenderTargets(rendererData->commandList, 1, &renderTargetView,
+                                                     FALSE, depthEnabled ? &rendererData->depthView : NULL);
         rendererData->currentRenderTargetView = renderTargetView;
+        rendererData->depthBound = depthEnabled;
     }
 
     if (rendererData->viewportDirty) {
@@ -2752,7 +2791,17 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
     return true;
 }
 
-static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, const Float4X4 *matrix)
+static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, D3D12_Shader shader,
+                              const D3D12_PixelShaderConstants *constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE topology,
+                              int resourceCount, D3D12_CPU_DESCRIPTOR_HANDLE *resources,
+                              D3D12_CPU_DESCRIPTOR_HANDLE *sampler, const Float4X4 *matrix)
+{
+    return D3D12_SetDrawStateInternal(renderer, cmd, shader, constants, topology, resourceCount,
+                                     resources, sampler, matrix, D3D12_DEPTH_DISABLED);
+}
+
+static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd,
+                               const Float4X4 *matrix, D3D12_DepthMode depthMode, float alphaCutoff)
 {
     SDL_Texture *texture = cmd->data.draw.texture;
     D3D12_RenderData *rendererData = (D3D12_RenderData *)renderer->internal;
@@ -2765,6 +2814,10 @@ static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *
     }
 
     D3D12_SetupShaderConstants(renderer, cmd, texture, &constants);
+    if (alphaCutoff >= 0.0f && constants.texture_type == TEXTURETYPE_RGB) {
+        constants.alpha_mask.cutoff = alphaCutoff;
+        constants.alpha_mask.enabled = 1.0f;
+    }
 
     switch (cmd->data.draw.texture_scale_mode) {
     case SDL_SCALEMODE_NEAREST:
@@ -2810,7 +2863,7 @@ static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *
         D3D12_TransitionResource(rendererData, textureData->mainTextureV, textureData->mainResourceStateV, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         textureData->mainResourceStateV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-        return D3D12_SetDrawState(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, SDL_arraysize(shaderResources), shaderResources, textureSampler, matrix);
+        return D3D12_SetDrawStateInternal(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, SDL_arraysize(shaderResources), shaderResources, textureSampler, matrix, depthMode);
     } else if (textureData->nv12) {
         D3D12_CPU_DESCRIPTOR_HANDLE shaderResources[2];
 
@@ -2821,12 +2874,12 @@ static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *
         D3D12_TransitionResource(rendererData, textureData->mainTexture, textureData->mainResourceState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         textureData->mainResourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-        return D3D12_SetDrawState(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, SDL_arraysize(shaderResources), shaderResources, textureSampler, matrix);
+        return D3D12_SetDrawStateInternal(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, SDL_arraysize(shaderResources), shaderResources, textureSampler, matrix, depthMode);
     }
 #endif // SDL_HAVE_YUV
     D3D12_TransitionResource(rendererData, textureData->mainTexture, textureData->mainResourceState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     textureData->mainResourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    return D3D12_SetDrawState(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 1, &textureData->mainTextureResourceView, textureSampler, matrix);
+    return D3D12_SetDrawStateInternal(renderer, cmd, textureData->shader, &constants, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 1, &textureData->mainTextureResourceView, textureSampler, matrix, depthMode);
 }
 
 static void D3D12_DrawPrimitives(SDL_Renderer *renderer, D3D12_PRIMITIVE_TOPOLOGY primitiveTopology, const size_t vertexStart, const size_t vertexCount)
@@ -2835,6 +2888,162 @@ static void D3D12_DrawPrimitives(SDL_Renderer *renderer, D3D12_PRIMITIVE_TOPOLOG
     ID3D12GraphicsCommandList2_IASetPrimitiveTopology(rendererData->commandList, primitiveTopology);
     ID3D12GraphicsCommandList2_DrawInstanced(rendererData->commandList, (UINT)vertexCount, 1, (UINT)vertexStart, 0);
 }
+
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+static bool D3D12_EnsureDepthTarget(D3D12_RenderData *data)
+{
+    ID3D12Resource *target = data->textureRenderTarget ? data->textureRenderTarget->mainTexture
+                                                     : data->renderTargets[data->currentBackBufferIndex];
+    D3D12_RESOURCE_DESC targetDesc;
+    D3D12_RESOURCE_DESC depthDesc;
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_DESCRIPTOR_HEAP_DESC descriptors;
+    D3D12_CLEAR_VALUE clearValue;
+    HRESULT result;
+
+    if (!target) {
+        return SDL_SetError("No Direct3D 12 render target for the depth pass");
+    }
+    D3D_CALL_RET(target, GetDesc, &targetDesc);
+    if (data->depthTarget && data->depthWidth == targetDesc.Width && data->depthHeight == targetDesc.Height) {
+        return true;
+    }
+    if (data->depthTarget) {
+        // A previously recorded pass can still reference the old attachment.
+        if (FAILED(D3D12_IssueBatch(data))) {
+            return false;
+        }
+        D3D_SAFE_RELEASE(data->depthTarget);
+    }
+    if (!data->depthHeap) {
+        SDL_zero(descriptors);
+        descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        descriptors.NumDescriptors = 1;
+        result = ID3D12Device1_CreateDescriptorHeap(data->d3dDevice, &descriptors,
+                      D3D_GUID(SDL_IID_ID3D12DescriptorHeap), (void **)&data->depthHeap);
+        if (FAILED(result)) {
+            return WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("ID3D12Device::CreateDescriptorHeap [depth]"), result);
+        }
+    }
+    SDL_zero(depthDesc);
+    depthDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depthDesc.Width = targetDesc.Width;
+    depthDesc.Height = targetDesc.Height;
+    depthDesc.DepthOrArraySize = 1;
+    depthDesc.MipLevels = 1;
+    depthDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    depthDesc.SampleDesc.Count = 1;
+    depthDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    depthDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    SDL_zero(heap);
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = 1;
+    heap.VisibleNodeMask = 1;
+    SDL_zero(clearValue);
+    clearValue.Format = depthDesc.Format;
+    clearValue.DepthStencil.Depth = 1.0f;
+    result = ID3D12Device1_CreateCommittedResource(data->d3dDevice, &heap, D3D12_HEAP_FLAG_NONE,
+                  &depthDesc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clearValue,
+                  D3D_GUID(SDL_IID_ID3D12Resource), (void **)&data->depthTarget);
+    if (FAILED(result)) {
+        return WIN_SetErrorFromHRESULT(SDL_COMPOSE_ERROR("ID3D12Device::CreateCommittedResource [depth]"), result);
+    }
+    D3D_CALL_RET(data->depthHeap, GetCPUDescriptorHandleForHeapStart, &data->depthView);
+    ID3D12Device1_CreateDepthStencilView(data->d3dDevice, data->depthTarget, NULL, data->depthView);
+    data->depthWidth = targetDesc.Width;
+    data->depthHeight = targetDesc.Height;
+    return true;
+}
+
+static bool D3D12_DrawMocidaRuns(SDL_Renderer *renderer, const SDL_MocidaDepthVertex *vertices,
+                                int count, int opaqueCount, const Float4X4 *matrix, bool draw)
+{
+    SDL_RenderCommand command;
+    SDL_zero(command);
+    command.data.draw.blend = SDL_BLENDMODE_BLEND;
+    command.data.draw.color_scale = 1.0f;
+    SDL_GetRenderColorScale(renderer, &command.data.draw.color_scale);
+    command.data.draw.texture_scale_mode = SDL_SCALEMODE_LINEAR;
+    command.data.draw.texture_address_mode = SDL_TEXTURE_ADDRESS_WRAP;
+    for (int i = 0; i < count;) {
+        const bool opaque = i < opaqueCount;
+        const int limit = opaque ? opaqueCount : count;
+        const D3D12_DepthMode mode = opaque ? D3D12_DEPTH_WRITE : D3D12_DEPTH_TEST_ONLY;
+        SDL_Texture *texture = vertices[i].texture;
+        const float alphaCutoff = vertices[i].alpha_cutoff;
+        int end = i + 3;
+        while (end < limit && vertices[end].texture == texture && vertices[end].alpha_cutoff == alphaCutoff) {
+            end += 3;
+        }
+        command.data.draw.texture = texture;
+        if (texture) {
+            if (!D3D12_SetCopyState(renderer, &command, matrix, mode, alphaCutoff)) {
+                return false;
+            }
+        } else if (!D3D12_SetDrawStateInternal(renderer, &command, SHADER_SOLID, NULL,
+                     D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 0, NULL, NULL, matrix, mode)) {
+            return false;
+        }
+        if (draw) {
+            D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, (size_t)i, (size_t)(end - i));
+        }
+        i = end;
+    }
+    return true;
+}
+
+static bool SDLCALL D3D12_DrawMocidaDepth(SDL_Renderer *renderer, const SDL_MocidaDepthVertex *vertices,
+                                        int count, int opaqueCount, const SDL_MocidaDepthProjection *projection)
+{
+    D3D12_RenderData *data = (D3D12_RenderData *)renderer->internal;
+    D3D12_VertexPositionColor *batch;
+    bool uploaded;
+    Float4X4 model = MatrixIdentity();
+    if (projection) {
+        model.m[2][2] = projection->clip_z_scale;
+        model.m[3][2] = projection->clip_z_bias;
+        model.m[2][3] = 1.0f;
+        model.m[3][3] = 0.0f;
+    }
+
+    if (!vertices || count <= 0 || count % 3 || opaqueCount < 0 || opaqueCount > count ||
+        opaqueCount % 3 || (size_t)count > SDL_MAX_UINT32 / sizeof(*batch)) {
+        return SDL_SetError("Invalid Direct3D 12 depth batch");
+    }
+    if (!data->d3dDevice || !SDL_FlushRenderer(renderer) || !D3D12_EnsureDepthTarget(data)) {
+        return false;
+    }
+    batch = (D3D12_VertexPositionColor *)SDL_malloc((size_t)count * sizeof(*batch));
+    if (!batch) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        const SDL_Vertex *vertex = &vertices[i].vertex;
+        const float w = projection ? vertices[i].depth : 1.0f;
+        batch[i].pos.x = vertex->position.x * renderer->view->current_scale.x * w;
+        batch[i].pos.y = vertex->position.y * renderer->view->current_scale.y * w;
+        batch[i].pos.z = vertices[i].depth;
+        batch[i].tex.x = vertex->tex_coord.x;
+        batch[i].tex.y = vertex->tex_coord.y;
+        batch[i].color = vertex->color;
+        if (SDL_RenderingLinearSpace(renderer)) {
+            SDL_ConvertToLinear(&batch[i].color);
+        }
+    }
+    uploaded = D3D12_UpdateVertexBuffer(renderer, batch, (size_t)count * sizeof(*batch));
+    SDL_free(batch);
+    if (!uploaded) {
+        return false;
+    }
+    // Initialize the required states before submitting any draws.
+    if (!D3D12_DrawMocidaRuns(renderer, vertices, count, opaqueCount, &model, false)) {
+        return false;
+    }
+    ID3D12GraphicsCommandList2_ClearDepthStencilView(data->commandList, data->depthView,
+                                                    D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, NULL);
+    return D3D12_DrawMocidaRuns(renderer, vertices, count, opaqueCount, &model, true);
+}
+#endif
 
 static void D3D12_InvalidateCachedState(SDL_Renderer *renderer)
 {
@@ -2967,7 +3176,7 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             const size_t start = first / sizeof(D3D12_VertexPositionColor);
 
             if (texture) {
-                D3D12_SetCopyState(renderer, cmd, NULL);
+                D3D12_SetCopyState(renderer, cmd, NULL, D3D12_DEPTH_DISABLED, -1.0f);
             } else {
                 D3D12_SetDrawState(renderer, cmd, SHADER_SOLID, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 0, NULL, NULL, NULL);
             }
@@ -3321,6 +3530,10 @@ bool D3D12_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Proper
         return false;
     }
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+    SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MOCIDA_DEPTH_DRAW_POINTER,
+                           (void *)(SDL_MocidaDepthDraw)D3D12_DrawMocidaDepth);
+#endif
     return true;
 }
 

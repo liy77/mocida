@@ -205,9 +205,19 @@ float3 GetOutputColorFromLinear(float3 rgb)
     return output;
 }
 
+void ApplyMocidaAlphaMask(inout float4 rgba)
+{
+    // RGB textures have no YUV offset, so the viewport can store its alpha test there.
+    if (texture_type == TEXTURETYPE_RGB && Yoffset.y != 0.0) {
+        clip(rgba.a - Yoffset.x);
+        rgba.a = 1.0;
+    }
+}
+
 float4 AdvancedPixelShader(PixelShaderInput input)
 {
     float4 rgba = GetInputColor(input);
+    ApplyMocidaAlphaMask(rgba);
     float4 output;
 
     if (input_type == INPUTTYPE_HDR10) {

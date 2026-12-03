@@ -87,6 +87,7 @@ pub mod device_simulator;
 pub mod device_frames;
 pub mod platform;
 mod device_frame_catalog;
+mod glb;
 mod highlight;
 mod layout;
 mod first_person;
@@ -5770,6 +5771,14 @@ fn build_slider(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     // resolves both, so the knob opens at the live value and a rebuild preserves it.
     let val = dim_prop(ctx, el, "value").unwrap_or(min);
     let mut sl = Slider::new(min, max, val)?;
+    if let Some(signal) = int_signal_prop(ctx, el, "value") {
+        let slider = sl.as_ptr();
+        if let Ok(sub) = signal.borrow_mut().subscribe(move |value| {
+            unsafe { mocida::sys::UISlider_SetValue(slider, value.get() as f32) };
+        }) {
+            ctx.reactive._subs.push(sub);
+        }
+    }
 
     // Two-way binding: `onChange: { |v| bg_blur = v }` writes the dragged value
     // into the bound signal (int preferred, else string) so the host can read it.
@@ -6379,6 +6388,9 @@ fn glb_bounds_cache() -> &'static Mutex<HashMap<String, (u64, std::time::SystemT
 /// The cache is invalidated when a file changes and capped to avoid retaining
 /// every model previewed during a long editor session.
 pub fn project_glb_bounds(path: &str) -> Option<GlbBounds> {
+    if let Some(model) = glb::project_model(path) {
+        return Some(model.bounds);
+    }
     let resolved = mesh3d_find_file(path)?;
     if !resolved.to_ascii_lowercase().ends_with(".glb") {
         return None;
@@ -7049,17 +7061,220 @@ fn mesh3d_primitive(shape: &str) -> Option<(Vec<f32>, Vec<u32>)> {
 
 /// Walk Scene3D children, expanding `if` / `for` so scene meshes can be driven
 /// by list signals (e.g. `for mesh in scene3d_meshes { Mesh3D(...) }`).
+type EditorMeshTextures = HashMap<(usize, bool, u32), (Rc<[u8]>, i32)>;
+
+fn mesh3d_rotate(p: [f32; 3], yaw_deg: f32, pitch_deg: f32) -> [f32; 3] {
+    let yr = yaw_deg.to_radians();
+    let pr = pitch_deg.to_radians();
+    let (ys, yc) = (yr.sin(), yr.cos());
+    let (ps, pc) = (pr.sin(), pr.cos());
+    // Yaw around Y, then pitch around X.
+    let x1 = p[0] * yc + p[2] * ys;
+    let z1 = -p[0] * ys + p[2] * yc;
+    let y2 = p[1] * pc - z1 * ps;
+    let z2 = p[1] * ps + z1 * pc;
+    [x1, y2, z2]
+}
+
+/// Named unit primitives → interleaved xyz + triangle indices.
+fn editor_mesh3d_primitive(shape: &str, yaw: f32, pitch: f32) -> Option<(Vec<f32>, Vec<u32>)> {
+    let rot = |p: [f32; 3]| mesh3d_rotate(p, yaw, pitch);
+    let push = |out: &mut Vec<f32>, p: [f32; 3]| {
+        let q = rot(p);
+        out.extend_from_slice(&q);
+    };
+    match shape.to_ascii_lowercase().as_str() {
+        "box" | "cube" => {
+            // Unit cube centered at origin. Faces ordered for painter sort.
+            let c: [[f32; 3]; 8] = [
+                [-0.5, -0.5, -0.5],
+                [0.5, -0.5, -0.5],
+                [0.5, 0.5, -0.5],
+                [-0.5, 0.5, -0.5],
+                [-0.5, -0.5, 0.5],
+                [0.5, -0.5, 0.5],
+                [0.5, 0.5, 0.5],
+                [-0.5, 0.5, 0.5],
+            ];
+            let mut pos = Vec::with_capacity(24);
+            for p in c {
+                push(&mut pos, p);
+            }
+            let idx = vec![
+                0, 1, 2, 0, 2, 3, // -Z
+                5, 4, 7, 5, 7, 6, // +Z
+                4, 0, 3, 4, 3, 7, // -X
+                1, 5, 6, 1, 6, 2, // +X
+                3, 2, 6, 3, 6, 7, // +Y
+                4, 5, 1, 4, 1, 0, // -Y
+            ];
+            Some((pos, idx))
+        }
+        "pyramid" | "cone" => {
+            let tip = [0.0, 0.55, 0.0];
+            let base: [[f32; 3]; 4] = [
+                [-0.5, -0.45, -0.5],
+                [0.5, -0.45, -0.5],
+                [0.5, -0.45, 0.5],
+                [-0.5, -0.45, 0.5],
+            ];
+            let mut pos = Vec::with_capacity(15);
+            push(&mut pos, tip);
+            for p in base {
+                push(&mut pos, p);
+            }
+            let idx = vec![
+                0, 1, 2, // front
+                0, 2, 3, // right
+                0, 3, 4, // back
+                0, 4, 1, // left
+                1, 4, 3, 1, 3, 2, // base
+            ];
+            Some((pos, idx))
+        }
+        "plane" | "quad" | "ground" => {
+            let c: [[f32; 3]; 4] = [
+                [-0.5, 0.0, -0.5],
+                [0.5, 0.0, -0.5],
+                [0.5, 0.0, 0.5],
+                [-0.5, 0.0, 0.5],
+            ];
+            let mut pos = Vec::with_capacity(12);
+            for p in c {
+                push(&mut pos, p);
+            }
+            let idx = vec![0, 1, 2, 0, 2, 3];
+            Some((pos, idx))
+        }
+        // Dual-pyramid octahedron — reads as a solid "gem" in the painter path.
+        "octahedron" | "diamond" | "gem" => {
+            let verts: [[f32; 3]; 6] = [
+                [0.0, 0.6, 0.0],
+                [0.0, -0.6, 0.0],
+                [0.55, 0.0, 0.0],
+                [-0.55, 0.0, 0.0],
+                [0.0, 0.0, 0.55],
+                [0.0, 0.0, -0.55],
+            ];
+            let mut pos = Vec::with_capacity(18);
+            for p in verts {
+                push(&mut pos, p);
+            }
+            let idx = vec![
+                0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, // upper
+                1, 4, 2, 1, 3, 4, 1, 5, 3, 1, 2, 5, // lower
+            ];
+            Some((pos, idx))
+        }
+        _ => None,
+    }
+}
+
+fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
+                   mesh_textures: &mut EditorMeshTextures) -> Result<()> {
+    let shape = child
+        .positional
+        .as_ref()
+        .map(|e| render_text_expr(e, ctx))
+        .filter(|s| !s.is_empty())
+        .or_else(|| prop_string_value(ctx, child, "shape"))
+        .or_else(|| prop_string_value(ctx, child, "primitive"))
+        .or_else(|| style::enum_member(child, "shape"))
+        .unwrap_or_else(|| "box".into());
+    let yaw = dim_prop(ctx, child, "yaw")
+        .or_else(|| dim_prop(ctx, child, "rotation"))
+        .unwrap_or(35.0);
+    let pitch = dim_prop(ctx, child, "pitch").unwrap_or(-22.0);
+    let id = prop_string_value(ctx, child, "pickId")
+        .and_then(|id| std::ffi::CString::new(id).ok());
+    let mut move_target = prop_bool(child, "moveTarget").unwrap_or(false);
+    let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+    let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
+    let z = dim_prop(ctx, child, "z")
+        .or_else(|| dim_prop(ctx, child, "depth"))
+        .unwrap_or(0.0);
+    let scale = dim_prop(ctx, child, "scale").unwrap_or(48.0);
+    let tint = style::color_prop(child, "color")
+        .or_else(|| style::color_prop(child, "tint"))
+        .map(to_color);
+    let visible = prop_bool(child, "visible").unwrap_or(true);
+    let raw_scene = scene.as_ptr();
+    let mut add_mesh = |positions: &[f32], indices: &[u32], color: Color| -> Result<usize> {
+        let idx = scene.add_mesh(positions, Some(indices))?;
+        if let Some(id) = &id {
+            unsafe { mocida::sys::UIScene3D_SetMeshPickId(scene.as_ptr(), idx as i32, id.as_ptr()) };
+        }
+        if move_target {
+            unsafe { mocida::sys::UIScene3D_SetTransformTarget(scene.as_ptr(), idx as i32) };
+            move_target = false;
+        }
+        scene.mesh_position(idx, x, y, z).mesh_scale(idx, scale);
+        scene.mesh_color(idx, color);
+        scene.mesh_visible(idx, visible);
+        Ok(idx)
+    };
+    let model = prop_string_value(ctx, child, "model").filter(|path| !path.is_empty())
+        .or_else(|| shape.to_ascii_lowercase().ends_with(".glb").then(|| shape.clone()));
+    if let Some(model_path) = &model {
+        if let Some(model) = glb::project_model(model_path) {
+            let name = prop_string_value(ctx, child, "part").unwrap_or_default();
+            let tint = tint.unwrap_or(Color::WHITE);
+            for part in model.parts.iter().filter(|part| part.matches(&name)) {
+                let positions: Vec<_> = part.positions.iter().flat_map(|&point| {
+                    mesh3d_rotate(point, yaw, pitch)
+                }).collect();
+                let color = Color::rgba(
+                    part.color.r * tint.r / 255, part.color.g * tint.g / 255,
+                    part.color.b * tint.b / 255, part.color.a * tint.a,
+                );
+                let idx = add_mesh(&positions, &part.indices, color)?;
+                let normals: Option<Vec<_>> = part.normals.as_ref().map(|normals| {
+                    normals.iter().flat_map(|&normal| mesh3d_rotate(normal, yaw, pitch)).collect()
+                });
+                unsafe {
+                    mocida::sys::UIScene3D_SetViewportMeshNormals(
+                        raw_scene, idx as i32,
+                        normals.as_ref().map_or(std::ptr::null(), |normals| normals.as_ptr()),
+                        part.cull_back_faces,
+                    );
+                }
+                if let Some(texture) = &part.texture {
+                    let key = (texture.image.as_ptr() as usize, texture.force_opaque, texture.cutoff.to_bits());
+                    let (_, slot) = mesh_textures.entry(key).or_insert_with(|| {
+                        let slot = unsafe { mocida::sys::UIScene3D_AddTexture(
+                            raw_scene, texture.image.as_ptr().cast(), texture.image.len(),
+                            texture.force_opaque, texture.cutoff,
+                        ) };
+                        (texture.image.clone(), slot)
+                    });
+                    if *slot >= 0 {
+                        unsafe { mocida::sys::UIScene3D_SetMeshTexture(raw_scene, idx as i32, *slot, texture.uv.as_ptr()) };
+                    }
+                }
+            }
+            return Ok(());
+        }
+        eprintln!("[mui] could not load GLB model {model_path}");
+    }
+    if let Some((positions, indices)) = editor_mesh3d_primitive(&shape, yaw, pitch) {
+        add_mesh(&positions, &indices, tint.unwrap_or(Color::rgb(220, 220, 220)))?;
+    }
+
+    Ok(())
+}
+
 fn scene3d_walk_nodes(
     ctx: &mut Ctx,
     nodes: &[Node],
     scene: &mut Scene3D,
     lib: &mut ShaderLibrary,
     mesh_yaw_binds: &mut Vec<(Element, usize, Option<String>, Option<String>)>,
+    mesh_textures: &mut EditorMeshTextures,
 ) -> Result<()> {
     for node in nodes {
         match node {
             Node::Element(child) => {
-                scene3d_add_element(ctx, child, scene, lib, mesh_yaw_binds)?;
+                scene3d_add_element(ctx, child, scene, lib, mesh_yaw_binds, mesh_textures)?;
             }
             Node::If {
                 cond_raw,
@@ -7068,9 +7283,9 @@ fn scene3d_walk_nodes(
                 ..
             } => {
                 if eval_condition(ctx, cond_raw) {
-                    scene3d_walk_nodes(ctx, then, scene, lib, mesh_yaw_binds)?;
+                    scene3d_walk_nodes(ctx, then, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 } else if let Some(els) = els {
-                    scene3d_walk_nodes(ctx, els, scene, lib, mesh_yaw_binds)?;
+                    scene3d_walk_nodes(ctx, els, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 }
             }
             Node::For {
@@ -7103,7 +7318,7 @@ fn scene3d_walk_nodes(
                 let saved = ctx.env.vars.get(pattern).cloned();
                 for item in &items {
                     bind_loop_item(ctx, pattern, &aux, item);
-                    scene3d_walk_nodes(ctx, body, scene, lib, mesh_yaw_binds)?;
+                    scene3d_walk_nodes(ctx, body, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 }
                 match saved {
                     Some(v) => {
@@ -7142,6 +7357,7 @@ fn scene3d_add_element(
     scene: &mut Scene3D,
     lib: &mut ShaderLibrary,
     mesh_yaw_binds: &mut Vec<(Element, usize, Option<String>, Option<String>)>,
+    mesh_textures: &mut EditorMeshTextures,
 ) -> Result<()> {
     match child.name.as_str() {
         "Sprite3D" | "Sprite" => {
@@ -7178,6 +7394,11 @@ fn scene3d_add_element(
             }
         }
         "Mesh3D" | "Mesh" => {
+            if unsafe { mocida::sys::UIScene3D_GetMode(scene.as_ptr()) }
+                == mocida::sys::UIGfxMode(GfxMode::Orthographic as _)
+            {
+                return add_editor_mesh(ctx, child, scene, mesh_textures);
+            }
             let shape = child
                 .positional
                 .as_ref()
@@ -7438,6 +7659,7 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
     {
         "2d" | "mode2d" => GfxMode::Mode2D,
         "3d" | "3daux" | "mode3daux" => GfxMode::Mode3DAux,
+        "orthographic" => GfxMode::Orthographic,
         _ => GfxMode::Mode25D,
     };
     scene = scene.mode(mode);
@@ -7449,7 +7671,8 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
 
     let mut lib = ShaderLibrary::new(None)?;
     let mut mesh_yaw_binds: Vec<(Element, usize, Option<String>, Option<String>)> = Vec::new();
-    scene3d_walk_nodes(ctx, &el.children, &mut scene, &mut lib, &mut mesh_yaw_binds)?;
+    let mut mesh_textures = HashMap::new();
+    scene3d_walk_nodes(ctx, &el.children, &mut scene, &mut lib, &mut mesh_yaw_binds, &mut mesh_textures)?;
 
     let shader_raw = prop_string_value(ctx, el, "shader")
         .or_else(|| style::enum_member(el, "shader").map(|s| s.to_string()))
@@ -7478,6 +7701,11 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         .unwrap_or(0.0);
     scene.camera_look(cam_x, cam_y, cam_z, yaw, pitch, zoom);
     let scene_ptr = scene.as_ptr();
+    let perspective = dim_prop(ctx, el, "perspective").unwrap_or(0.0);
+    unsafe { (*mocida::sys::UIScene3D_Camera(scene_ptr)).perspective = perspective };
+    if let Some(tool) = dim_prop(ctx, el, "gizmoTool") {
+        unsafe { mocida::sys::UIScene3D_SetGizmoTool(scene_ptr, tool as i32) };
+    }
 
     let want_fps = prop_bool(el, "fps").unwrap_or(false)
         || prop_bool(el, "firstPerson").unwrap_or(false)
@@ -8799,6 +9027,45 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
     // yaw/pitch in degrees with sub-pixel deltas — buttery 360° spin, no int
     // signal rounding. `orbitSpeed:` degrees per pixel (default 0.55).
     let want_orbit = !orbit_scenes.is_empty() && prop_bool(el, "orbit").unwrap_or(true);
+    let scene_pick = prop_string_value(ctx, el, "scenePickSignal")
+        .and_then(|name| ctx.string_signal(&name).cloned())
+        .zip(orbit_scenes.first().copied());
+    let scene_move_signal = prop_string_value(ctx, el, "sceneTransformSignal")
+        .and_then(|name| ctx.string_signal(&name).cloned());
+    let move_captured = Rc::new(Cell::new(false));
+    let drag_scene = scene_pick.as_ref().map(|(_, scene)| *scene);
+    let scene_press = Rc::new(Cell::new(None::<(f32, f32)>));
+    let orbit_started = Rc::new(Cell::new(false));
+    let scene_zoom = int_signal_prop(ctx, el, "sceneZoomSignal");
+    let scene_targets = ["sceneTargetXSignal", "sceneTargetYSignal", "sceneTargetZSignal"]
+        .map(|name| str_signal_prop(ctx, el, name));
+    let update_camera_target = match (orbit_scenes.first().copied(), scene_targets) {
+        (Some(scene), [Some(x), Some(y), Some(z)]) => {
+            let targets = [x, y, z];
+            Some(move |x, y, dx, dy, zoom| {
+                let mut target = [0.0; 3];
+                unsafe {
+                    mocida::sys::UIScene3D_CameraTargetForGesture(
+                        scene, x, y, dx, dy, zoom, target.as_mut_ptr(),
+                    );
+                }
+                for (signal, coordinate) in targets.iter().zip(target) {
+                    let _ = signal.borrow_mut().set(coordinate.to_string());
+                }
+            })
+        }
+        _ => None,
+    };
+    if let (Some(zoom), Some(update_target)) = (scene_zoom.clone(), update_camera_target.clone()) {
+        area = area.on(MouseAreaEvent::Wheel, move |ev| {
+            let current = zoom.borrow().get();
+            let next = (current as f32 * (ev.dy * 0.16).exp()).round().clamp(5.0, 360.0) as i32;
+            if next != current {
+                update_target(ev.x, ev.y, 0.0, 0.0, next as f32 / 100.0);
+                let _ = zoom.borrow_mut().set(next);
+            }
+        });
+    }
     if want_orbit {
         area = area.draggable(true);
         if find_prop(el, "cursor").is_none() {
@@ -8865,17 +9132,44 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
         // cancel — this MouseArea. Instead, signal-bound `width`/`height` props are
         // reactive (subscribe_reactive_size), so setting the signal resizes the
         // affected widgets LIVE this frame. Smooth drag, no rebuild.
+        let move_captured = move_captured.clone();
+        let scene_press = scene_press.clone();
+        let orbit_started = orbit_started.clone();
         area = area.on(MouseAreaEvent::Drag, move |ev| {
+            let (mut dx, mut dy) = (ev.dx, ev.dy);
+            if drag_scene.is_some() && ev.button != 1 {
+                if ev.button == 2 {
+                    if let (Some(zoom), Some(update_target)) = (&scene_zoom, &update_camera_target) {
+                        update_target(ev.x, ev.y, dx, dy, zoom.borrow().get() as f32 / 100.0);
+                    }
+                }
+                return;
+            }
+            if move_captured.get() {
+                if let Some(scene) = drag_scene {
+                    unsafe { mocida::sys::UIScene3D_UpdateTransform(scene, ev.x, ev.y) };
+                }
+                return;
+            }
+            if !orbit_started.get() {
+                if let Some((x, y)) = scene_press.get() {
+                    (dx, dy) = (ev.x - x, ev.y - y);
+                    if dx.hypot(dy) <= 4.0 {
+                        return;
+                    }
+                    orbit_started.set(true);
+                }
+            }
             if let Some(s) = &drag_x_sig {
                 let cur = s.borrow().get();
-                let next = cur + (ev.dx * inv_x).round() as i32;
+                let next = cur + (dx * inv_x).round() as i32;
                 if next != cur {
                     let _ = s.borrow_mut().set(next);
                 }
             }
             if let Some(s) = &drag_y_sig {
                 let cur = s.borrow().get();
-                let next = cur + (ev.dy * inv_y).round() as i32;
+                let next = cur + (dy * inv_y).round() as i32;
                 if next != cur {
                     let _ = s.borrow_mut().set(next);
                 }
@@ -9064,6 +9358,44 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
     if pressed_sig.is_some() && !up_taken {
         let release = release.clone();
         area = area.on(MouseAreaEvent::MouseUp, move |_| release());
+    }
+    if let Some((picked, scene)) = scene_pick {
+        let press_at = scene_press.clone();
+        let orbit = orbit_started.clone();
+        let capture = move_captured.clone();
+        let can_move = scene_move_signal.is_some();
+        area = area.on(MouseAreaEvent::MouseDown, move |ev| {
+            press_at.set((ev.button == 1).then_some((ev.x, ev.y)));
+            orbit.set(false);
+            if ev.button == 1 && can_move {
+                capture.set(unsafe { mocida::sys::UIScene3D_BeginTransform(scene, ev.x, ev.y) });
+            }
+        });
+        area = area.on(MouseAreaEvent::MouseUp, move |ev| {
+            let pressed_at = scene_press.take();
+            if move_captured.replace(false) {
+                let mut delta = [0.0f32; 3];
+                let mut tool = 0;
+                let id = unsafe { mocida::sys::UIScene3D_EndTransform(scene, &mut tool, delta.as_mut_ptr()) };
+                if let Some(moved) = &scene_move_signal {
+                    if !id.is_null() && delta.iter().any(|component| component.abs() > 0.001) {
+                        let key = unsafe { std::ffi::CStr::from_ptr(id) }.to_string_lossy();
+                        let [dx, dy, dz] = delta;
+                        let _ = moved.borrow_mut().set(format!("{tool},{dx},{dy},{dz}\n{key}"));
+                    }
+                }
+                return;
+            }
+            let Some((x, y)) = pressed_at else { return };
+            if ev.button != 1 || orbit_started.get() || (ev.x - x).hypot(ev.y - y) > 4.0 {
+                return;
+            }
+            let id = unsafe { mocida::sys::UIScene3D_PickMesh(scene, ev.x, ev.y) };
+            if !id.is_null() {
+                let key = unsafe { std::ffi::CStr::from_ptr(id) }.to_string_lossy();
+                let _ = picked.borrow_mut().set(key.into_owned());
+            }
+        });
     }
     // A drag released outside the area may not deliver MouseUp here; its
     // DragEnd does (unless the slot belongs to drag-and-drop).
@@ -11088,6 +11420,7 @@ fn eval_f32(e: &Expr, ctx: &Ctx) -> Option<f32> {
     match &e.kind {
         ExprKind::Literal(Literal::Int(i)) => Some(*i as f32),
         ExprKind::Literal(Literal::Float(f)) => Some(*f as f32),
+        ExprKind::Unary { op: mikasa_syntax::expr::UnOp::Neg, expr } => Some(-eval_f32(expr, ctx)?),
         ExprKind::Member { base, field, .. } => screen_member(base, field)
             .and_then(|s| s.parse::<f32>().ok())
             .or_else(|| id_member_dim(base, field, ctx)),
@@ -11120,6 +11453,7 @@ fn eval_f32_live(e: &Expr, vals: &HashMap<String, f32>) -> Option<f32> {
     match &e.kind {
         ExprKind::Literal(Literal::Int(i)) => Some(*i as f32),
         ExprKind::Literal(Literal::Float(f)) => Some(*f as f32),
+        ExprKind::Unary { op: mikasa_syntax::expr::UnOp::Neg, expr } => Some(-eval_f32_live(expr, vals)?),
         ExprKind::Member { base, field, .. } => {
             screen_member(base, field).and_then(|s| s.parse::<f32>().ok())
         }
@@ -11294,33 +11628,16 @@ fn subscribe_reactive_scene_camera(
         Some(PropValue::Expr(e)) => Some(e.clone()),
         _ => None,
     };
-    let yaw_expr = expr_of("yaw");
-    let pitch_expr = expr_of("pitch");
-    let zoom_expr = expr_of("zoom");
-    let cam_x_expr = expr_of("camX").or_else(|| expr_of("cameraX"));
-    let cam_y_expr = expr_of("camY").or_else(|| expr_of("cameraY"));
-    let cam_z_expr = expr_of("camZ").or_else(|| expr_of("cameraZ"));
-    if yaw_expr.is_none()
-        && pitch_expr.is_none()
-        && zoom_expr.is_none()
-        && cam_x_expr.is_none()
-        && cam_y_expr.is_none()
-        && cam_z_expr.is_none()
-    {
-        return;
-    }
-    let mut reads: Vec<String> = Vec::new();
-    for e in [
-        &yaw_expr,
-        &pitch_expr,
-        &zoom_expr,
-        &cam_x_expr,
-        &cam_y_expr,
-        &cam_z_expr,
-    ] {
-        if let Some(e) = e {
-            reads.extend(names_read(e));
-        }
+    let expressions = [
+        expr_of("camX").or_else(|| expr_of("cameraX")),
+        expr_of("camY").or_else(|| expr_of("cameraY")),
+        expr_of("camZ").or_else(|| expr_of("cameraZ")),
+        expr_of("yaw"), expr_of("pitch"), expr_of("zoom"), expr_of("perspective"),
+    ];
+    let gizmo_expr = expr_of("gizmoTool");
+    let mut reads: Vec<String> = expressions.iter().flatten().flat_map(names_read).collect();
+    if let Some(e) = &gizmo_expr {
+        reads.extend(names_read(e));
     }
     reads.retain(|n| ctx.signal(n).is_some() || ctx.string_signal(n).is_some());
     reads.sort();
@@ -11360,36 +11677,16 @@ fn subscribe_reactive_scene_camera(
             return;
         }
         unsafe {
-            if let Some(e) = &yaw_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    (*cam).yaw = v;
+            let fields = [&mut (*cam).x, &mut (*cam).y, &mut (*cam).z,
+                          &mut (*cam).yaw, &mut (*cam).pitch, &mut (*cam).zoom,
+                          &mut (*cam).perspective];
+            for (index, (field, expr)) in fields.into_iter().zip(&expressions).enumerate() {
+                if let Some(v) = expr.as_ref().and_then(|e| eval_f32_live(e, &vals)) {
+                    *field = if index == 5 { v.max(0.05) } else { v };
                 }
             }
-            if let Some(e) = &pitch_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    /* Full 360° tumble — no pitch clamp (yaw already free). */
-                    (*cam).pitch = v;
-                }
-            }
-            if let Some(e) = &zoom_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    (*cam).zoom = v.max(0.05);
-                }
-            }
-            if let Some(e) = &cam_x_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    (*cam).x = v;
-                }
-            }
-            if let Some(e) = &cam_y_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    (*cam).y = v;
-                }
-            }
-            if let Some(e) = &cam_z_expr {
-                if let Some(v) = eval_f32_live(e, &vals) {
-                    (*cam).z = v;
-                }
+            if let Some(tool) = gizmo_expr.as_ref().and_then(|e| eval_f32_live(e, &vals)) {
+                mocida::sys::UIScene3D_SetGizmoTool(scene, tool as i32);
             }
         }
     };
