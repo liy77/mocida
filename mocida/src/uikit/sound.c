@@ -121,6 +121,77 @@ int UISound_IsPlaying(UISound* s) {
     return SDL_GetAudioStreamAvailable(s->stream) > 0 ? 1 : 0;
 }
 
+static int BytesPerFrame(const SDL_AudioSpec* spec) {
+    if (!spec || spec->freq <= 0 || spec->channels <= 0) return 0;
+    return (int)SDL_AUDIO_FRAMESIZE(*spec);
+}
+
+int UISound_SampleRate(const UISound* s) {
+    if (!s) return 0;
+    return s->spec.freq;
+}
+
+int UISound_Channels(const UISound* s) {
+    if (!s) return 0;
+    return (int)s->spec.channels;
+}
+
+Uint32 UISound_FrameCount(const UISound* s) {
+    int bpf;
+    if (!s || !s->pcm) return 0;
+    bpf = BytesPerFrame(&s->spec);
+    if (bpf <= 0) return 0;
+    return s->pcmLen / (Uint32)bpf;
+}
+
+double UISound_DurationSeconds(const UISound* s) {
+    Uint32 frames;
+    if (!s || s->spec.freq <= 0) return 0.0;
+    frames = UISound_FrameCount(s);
+    return (double)frames / (double)s->spec.freq;
+}
+
+void UISound_PlayFrom(UISound* s, double offset_seconds) {
+    int bpf;
+    Uint32 frames;
+    Uint32 start_frame;
+    Uint32 byte_off;
+    Uint32 remain;
+    if (!s || !StreamAlive(s->stream, s->epoch) || !s->pcm) return;
+    bpf = BytesPerFrame(&s->spec);
+    if (bpf <= 0 || s->spec.freq <= 0) {
+        UISound_Play(s);
+        return;
+    }
+    frames = UISound_FrameCount(s);
+    if (offset_seconds < 0.0) offset_seconds = 0.0;
+    start_frame = (Uint32)(offset_seconds * (double)s->spec.freq);
+    if (start_frame >= frames) {
+        UISound_Stop(s);
+        return;
+    }
+    byte_off = start_frame * (Uint32)bpf;
+    if (byte_off >= s->pcmLen) {
+        UISound_Stop(s);
+        return;
+    }
+    remain = s->pcmLen - byte_off;
+    SDL_ClearAudioStream(s->stream);
+    SDL_PutAudioStreamData(s->stream, s->pcm + byte_off, (int)remain);
+    SDL_ResumeAudioStreamDevice(s->stream);
+}
+
+double UISound_QueuedSeconds(const UISound* s) {
+    int bpf;
+    int avail;
+    if (!s || !StreamAlive(s->stream, s->epoch) || s->spec.freq <= 0) return 0.0;
+    bpf = BytesPerFrame(&s->spec);
+    if (bpf <= 0) return 0.0;
+    avail = SDL_GetAudioStreamAvailable(s->stream);
+    if (avail <= 0) return 0.0;
+    return ((double)avail / (double)bpf) / (double)s->spec.freq;
+}
+
 void UISound_Destroy(UISound* s) {
     if (!s) return;
     if (StreamAlive(s->stream, s->epoch)) SDL_DestroyAudioStream(s->stream);
