@@ -18,9 +18,7 @@ UIText* UIText_Create(char* text, float fontSize) {
         return NULL; // Memory allocation failed
     }
 
-    if (text == NULL) {
-        text = _strdup(""); // Default text if NULL
-    }
+    if (text == NULL) text = "";
 
     uiText->fontSize = fontSize;
     uiText->letterSpacing = 0.0f;
@@ -33,10 +31,22 @@ UIText* UIText_Create(char* text, float fontSize) {
     uiText->fontStyle = Normal; // Default style
     uiText->color = UI_COLOR_BLACK; // Default color (black)
     UIRectangle* UIRecN = UIRectangle_Create(); // Default rectangle
+    if (!UIRecN || (defFont && !uiText->fontFamily)) {
+        if (UIRecN) UIRectangle_Destroy(UIRecN);
+        free(uiText->fontFamily);
+        free(uiText);
+        return NULL;
+    }
     UIRectangle_SetColor(UIRecN, UI_COLOR_TRANSPARENT); // Set default color (white)
 
     uiText->background = UIRecN; // Default background color (white
     uiText->text = _strdup(text);
+    if (!uiText->text) {
+        UIRectangle_Destroy(uiText->background);
+        free(uiText->fontFamily);
+        free(uiText);
+        return NULL;
+    }
     uiText->textLength = strlen(text);
     uiText->__widget_type = UI_WIDGET_TEXT; // Set the widget type
     uiText->__SDL_textTexture = NULL;
@@ -58,8 +68,12 @@ UIText* UIText_SetFontFamily(UIText* text, char* fontFamily) {
         return NULL;
     }
 
-    free(text->fontFamily); // Free previous font family
-    text->fontFamily = _strdup(fontFamily);
+    if (text->fontFamily && strcmp(text->fontFamily, fontFamily) == 0) return text;
+    char* copy = _strdup(fontFamily);
+    if (!copy) return NULL;
+    free(text->fontFamily);
+    text->fontFamily = copy;
+    UIText_DestroyTexture(text);
     return text;
 }
 
@@ -81,20 +95,23 @@ UIText* UIText_SetColor(UIText* text, UIColor color) {
         return NULL;
     }
 
-    // Glyphs are rasterised with the colour baked into the cached
-    // texture (TTF_RenderText_Blended is called with the foreground
-    // SDL_Color, not a tint mod), so a colour change has to drop the
-    // cached texture — otherwise the renderer keeps blitting the old
-    // colour until something else (text edit, font swap, etc.) forces
-    // a rebuild.
     const int sameColor = text->color.r == color.r &&
                           text->color.g == color.g &&
                           text->color.b == color.b &&
                           text->color.a == color.a;
     text->color = color;
-    if (!sameColor) {
+    // Selectable text uses separate line textures with baked colors. Normal
+    // text uses a white glyph mask and changes color through texture tint.
+    if (!sameColor && text->selectable) {
         UIText_DestroyTexture(text);
     }
+    return text;
+}
+
+UIText* UIText_SetStroke(UIText* text, UIColor color, float width) {
+    if (!text) return NULL;
+    text->strokeColor = color;
+    text->strokeWidth = width < 0.0f ? 0.0f : (width > 4.0f ? 4.0f : width);
     return text;
 }
 
@@ -116,23 +133,11 @@ UIText* UIText_SetGradient(UIText* text, UIColor c1, UIColor c2, int horizontal)
     if (text == NULL) {
         return NULL;
     }
-    horizontal = horizontal ? 1 : 0;
-    const int same = text->hasGradient &&
-                     text->gradHorizontal == horizontal &&
-                     text->gradColor1.r == c1.r && text->gradColor1.g == c1.g &&
-                     text->gradColor1.b == c1.b && text->gradColor1.a == c1.a &&
-                     text->gradColor2.r == c2.r && text->gradColor2.g == c2.g &&
-                     text->gradColor2.b == c2.b && text->gradColor2.a == c2.a;
+    horizontal = horizontal < 0 || horizontal > 3 ? 0 : horizontal;
     text->hasGradient    = 1;
     text->gradColor1     = c1;
     text->gradColor2     = c2;
     text->gradHorizontal = horizontal;
-    // The cached glyph texture is baked in the flat color; gradient mode needs
-    // it re-rasterized WHITE so the per-vertex gradient can modulate it. Drop
-    // the cache so the next render rebuilds it white.
-    if (!same) {
-        UIText_DestroyTexture(text);
-    }
     return text;
 }
 
@@ -142,8 +147,6 @@ UIText* UIText_ClearGradient(UIText* text) {
     }
     if (text->hasGradient) {
         text->hasGradient = 0;
-        // Re-rasterize in the flat color on the next render.
-        UIText_DestroyTexture(text);
     }
     return text;
 }
@@ -153,19 +156,15 @@ UIText* UIText_SetBackground(UIText* text, UIRectangle* backgroundRect) {
         return NULL;
     }
 
-    // Use the proper destructor for the old rect, not raw free().
-    if (text->background) {
-        UIRectangle_Destroy(text->background);
-        text->background = NULL;
-    }
-
+    if (text->background == backgroundRect && backgroundRect) return text;
     if (backgroundRect == NULL) {
         // Allocate a transparent default to preserve the invariant of
         // text->background never being NULL after UIText_Create.
         backgroundRect = UIRectangle_Create();
-        if (backgroundRect) UIRectangle_SetColor(backgroundRect, UI_COLOR_TRANSPARENT);
+        if (!backgroundRect) return NULL;
+        UIRectangle_SetColor(backgroundRect, UI_COLOR_TRANSPARENT);
     }
-
+    if (text->background) UIRectangle_Destroy(text->background);
     text->background = backgroundRect;
     return text;
 }
@@ -201,12 +200,11 @@ UIText* UIText_SetText(UIText* text, char* newText) {
         return NULL; // Invalid arguments
     }
 
-    if (text->text != NULL) {
-        free(text->text); // Free previous text if not NULL
-    }
-    
-    text->text = _strdup(newText);
-    text->textLength = strlen(newText);
+    char* copy = _strdup(newText);
+    if (!copy) return NULL;
+    free(text->text);
+    text->text = copy;
+    text->textLength = strlen(copy);
 
     // Invalidate caches so the next render rebuilds against the new
     // text. Drops both the single-texture path and the per-line cache

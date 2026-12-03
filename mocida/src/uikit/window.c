@@ -32,8 +32,8 @@
 #include <uikit/screen.h>
 #include <math.h>
 #include <SDL3_image/SDL_image.h>
-#if !defined(MOCIDA_IOS) && !defined(MOCIDA_WEB)
-#include <curl/curl.h>   /* vestigial; not linked on iOS or Emscripten */
+#ifdef _WIN32
+#include <windows.h>
 #endif
 
 /**
@@ -69,7 +69,7 @@ static UIWindow* g_activeWindow = NULL;
 // MSAA / quality. g_aaSamplesPerSide is samples-per-side: 1 = no AA,
 // 4 = 4x4 = 16 SPP (default), 8 = 64 SPP (ultra). Public setter below.
 // g_aaHintsApplied prevents re-applying OpenGL hints at the wrong time.
-static int g_aaSamplesPerSide = 1;
+static int g_aaSamplesPerSide = 4;
 static int g_aaHintsApplied   = 0;
 
 // Custom (client-side) window decorations. When set BEFORE UIWindow_Create
@@ -333,9 +333,9 @@ static void ApplyLightRenderProfile(SDL_Renderer* renderer, int force) {
     s_lightProfile = 1;
     // Coverage (1) or none (0) — never SSAA/FXAA/TAA (those multiply fill).
     if (g_aaMode >= 2) g_aaMode = 1;
-    g_textSS = 1;
+    g_textSS = 2;
     UI_INFO(UI_CAT_RENDER,
-            "light render profile on (%s): AA=%d textSS=1 — fallback without GPU accel",
+            "light render profile on (%s): AA=%d textSS=2 — fallback without GPU accel",
             noAccel ? "software" : "forced",
             g_aaMode);
 }
@@ -507,13 +507,7 @@ static void SyncTextSupersample(UIWindow* window, float density) {
     if (s_lightProfile) return;
     int want = (int)SDL_ceilf(density - 0.001f);
     if (want < 2) want = 2;
-#if defined(MOCIDA_WEB)
-    /* Phones often report 3× DPR; rasterizing every glyph at 3× during scroll
-       spikes main-thread time. Cap at 2× — presentation still scales cleanly. */
-    if (want > 2) want = 2;
-#else
     if (want > 4) want = 4;
-#endif
     if (want == g_textSS) return;
     g_textSS = want;
     if (window && window->children) {
@@ -559,7 +553,7 @@ int UIWindow_Render(UIWindow* window) {
         ttfInited = 1;
         
         // Configure global font quality
-        TTF_SetFontHinting(NULL, TTF_HINTING_MONO); // Faster than NORMAL
+        TTF_SetFontHinting(NULL, TTF_HINTING_LIGHT_SUBPIXEL);
     }
 
     // FPS calculation

@@ -1,0 +1,20 @@
+// Text styles: run with `cargo run -p mui-dev -- examples/text_styles.mui`.
+view TextStyles() {
+  App(title: "Text Styles", width: 720, height: 430, background: #10131b) {
+    Stack(orientation: vertical, gap: 18, padding: 28,
+          width: Window.width, height: Window.height) {
+      Text("Crisp typography", size: 34,
+           gradientFrom: #72ddff, gradientTo: #ab78ff,
+           gradientDir: horizontal, animateIn: slideUp, transition: 450)
+      Text("Diagonal gradient + outline", size: 28,
+           gradientFrom: #ffb86c, gradientTo: #ff55a2,
+           gradientDir: diagonal, textStrokeColor: #331029,
+           textStrokeWidth: 2, textShadow: "0 3px 6px rgba(0,0,0,0.5)")
+      Text("Gradient on rotated text", size: 22, rotation: -4,
+           gradientFrom: #a3ffb7, gradientTo: #41b6ff,
+           gradientDir: diagonalAlt)
+      Text("Typewriter reveal", size: 20, color: #f5f5f7,
+           visibleChars: 10)
+    }
+  }
+}

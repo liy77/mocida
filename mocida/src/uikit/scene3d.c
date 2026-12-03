@@ -307,14 +307,14 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
                             const uint32_t* indices, int indexCount) {
     if (!scene || !positions || vertexCount < 3
         || scene->meshCount >= UI_SCENE_MAX_MESHES) return NULL;
-    UIMesh3D* m = &scene->meshes[scene->meshCount++];
+    if ((size_t)vertexCount > SIZE_MAX / (3 * sizeof(float))
+        || (indices && indexCount > 0
+            && (size_t)indexCount > SIZE_MAX / sizeof(uint32_t))) return NULL;
+    UIMesh3D* m = &scene->meshes[scene->meshCount];
     memset(m, 0, sizeof(*m));
     size_t bytes = (size_t)vertexCount * 3 * sizeof(float);
     m->positions = (float*)malloc(bytes);
-    if (!m->positions) {
-        scene->meshCount--;
-        return NULL;
-    }
+    if (!m->positions) return NULL;
     memcpy(m->positions, positions, bytes);
     m->vertexCount = vertexCount;
     if (indices && indexCount > 0) {
@@ -322,6 +322,10 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
         if (m->indices) {
             memcpy(m->indices, indices, (size_t)indexCount * sizeof(uint32_t));
             m->indexCount = indexCount;
+        } else {
+            free(m->positions);
+            memset(m, 0, sizeof(*m));
+            return NULL;
         }
     }
     m->scale = 1.0f;
@@ -329,6 +333,7 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
     m->pitch = 0.0f;
     m->color = (UIColor){ 220, 220, 220, 1.0f };
     m->visible = 1;
+    scene->meshCount++;
     return m;
 }
 
@@ -423,10 +428,13 @@ static void UpdateMeshShade(const UIMesh3D* mesh, UIMeshDetail* detail) {
 
 void UIScene3D_MeshSetUVs(UIMesh3D* mesh, const float* uvs, int vertexCount) {
     if (!mesh || !uvs || vertexCount != mesh->vertexCount || vertexCount <= 0) return;
-    free(mesh->uvs);
+    if ((size_t)vertexCount > SIZE_MAX / (2 * sizeof(float))) return;
     size_t bytes = (size_t)vertexCount * 2 * sizeof(float);
-    mesh->uvs = (float*)malloc(bytes);
-    if (mesh->uvs) memcpy(mesh->uvs, uvs, bytes);
+    float* replacement = (float*)malloc(bytes);
+    if (!replacement) return;
+    memcpy(replacement, uvs, bytes);
+    free(mesh->uvs);
+    mesh->uvs = replacement;
 }
 
 /** Kenney / props often ship without vt — synthesize planar UVs from AABB
@@ -525,10 +533,11 @@ static void MeshBoostUVDensity(UIMesh3D* mesh) {
 
 void UIScene3D_MeshSetAlbedo(UIMesh3D* mesh, const char* path) {
     if (!mesh || !path || !path[0]) return;
+    if (mesh->albedoPath && strcmp(mesh->albedoPath, path) == 0) return;
+    char* replacement = DupStr(path);
+    if (!replacement) return;
     free(mesh->albedoPath);
-    size_t n = strlen(path) + 1;
-    mesh->albedoPath = (char*)malloc(n);
-    if (mesh->albedoPath) memcpy(mesh->albedoPath, path, n);
+    mesh->albedoPath = replacement;
     if (mesh->albedo) {
         SDL_DestroyTexture(mesh->albedo);
         mesh->albedo = NULL;
@@ -541,10 +550,11 @@ void UIScene3D_MeshSetAlbedo(UIMesh3D* mesh, const char* path) {
 
 static void MeshSetMapPath(char** slot, SDL_Surface** surf, const char* path) {
     if (!slot || !path || !path[0]) return;
+    if (*slot && strcmp(*slot, path) == 0) return;
+    char* replacement = DupStr(path);
+    if (!replacement) return;
     free(*slot);
-    size_t n = strlen(path) + 1;
-    *slot = (char*)malloc(n);
-    if (*slot) memcpy(*slot, path, n);
+    *slot = replacement;
     if (surf && *surf) {
         SDL_DestroySurface(*surf);
         *surf = NULL;
@@ -951,19 +961,17 @@ static int CmpMeshTriKey(const void* a, const void* b) {
 }
 
 /* Transform a local mesh vertex into camera view space (x1,y2,z2). */
-static void MeshVertView(const UIMesh3D* m, const UICamera3D* cam,
+static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
+                         const UICamera3D* cam,
                          float cy, float sy, float cp, float sp,
                          uint32_t idx, float* ox, float* oy, float* oz) {
     float* p = &m->positions[idx * 3];
     float lx = p[0] * m->scale;
     float ly = p[1] * m->scale;
     float lz = p[2] * m->scale;
-    const float my = m->yaw * 0.01745329252f;
-    const float mp = m->pitch * 0.01745329252f;
-    const float mcy = cosf(my), msy = sinf(my);
-    const float mcp = cosf(mp), msp = sinf(mp);
-    const float mr = m->roll * 0.01745329252f;
-    const float mcr = cosf(mr), msr = sinf(mr);
+    const float mcy = pose->cy, msy = pose->sy;
+    const float mcp = pose->cp, msp = pose->sp;
+    const float mcr = pose->cr, msr = pose->sr;
     float rx = lx * mcr - ly * msr, ry = lx * msr + ly * mcr;
     float py = ry * mcp - lz * msp, pz = ry * msp + lz * mcp;
     float lx1 = rx * mcy + pz * msy;
@@ -988,8 +996,10 @@ static void EnsureFrameBuffers(UIScene3D* scene, SDL_Renderer* renderer, int w, 
     const char* softAa = SDL_getenv("MOCIDA_SOFT_AA");
     const int wantScratch = softAa && softAa[0] == '1';
     if (scene->depthBuf && scene->colorBuf && scene->colorTex
-        && scene->depthW == w && scene->depthH == h
-        && (!wantScratch || scene->colorScratch)) {
+        && scene->depthW == w && scene->depthH == h) {
+        if (wantScratch && !scene->colorScratch) {
+            scene->colorScratch = (uint32_t*)malloc((size_t)w * (size_t)h * sizeof(uint32_t));
+        }
         if (!wantScratch && scene->colorScratch) {
             free(scene->colorScratch);
             scene->colorScratch = NULL;
@@ -1565,12 +1575,20 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     const int depthMode = (scene->mode == UI_GFX_MODE_3D_AUX) ? 1 : 0;
     /* GPU default when SPIR-V ready; MOCIDA_SOFT_3D=1 forces CPU soft. */
     const char* forceSoft = SDL_getenv("MOCIDA_SOFT_3D");
+    const char* gpuEnv = SDL_getenv("MOCIDA_GPU_MESH");
     UIGpuMeshPass* gpuPassEarly = NULL;
     int wantGpu = 0;
-    if (depthMode && !(forceSoft && forceSoft[0] == '1')) {
+    if (depthMode && !(forceSoft && forceSoft[0] == '1')
+        && !(gpuEnv && gpuEnv[0] == '0')) {
         gpuPassEarly = UIGpuMesh_Ensure();
         wantGpu = UIGpuMesh_IsReady(gpuPassEarly) ? 1 : 0;
     }
+    /* Apply diagnostics before choosing texture ownership and buffer size. */
+    if (gpuEnv && (gpuEnv[0] == '2' || gpuEnv[0] == '3') && depthMode) {
+        if (!gpuPassEarly) gpuPassEarly = UIGpuMesh_Ensure();
+        wantGpu = UIGpuMesh_IsReady(gpuPassEarly) ? 1 : 0;
+    }
+    if (gpuEnv && gpuEnv[0] == '0') wantGpu = 0;
     /* GPU 0.85×; soft fallback 0.58× (readable materials, still under soft hitch). */
     /* Native GPU buffer for per-pixel albedo; AA opt-in (MOCIDA_SOFT_AA=1). */
     const float resScale = depthMode ? (wantGpu ? 1.0f : 0.65f) : 1.0f;
@@ -1587,7 +1605,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     const float screenCY = (depthMode ? (float)scene->depthH : scene->height) * 0.5f;
     const float bufW = depthMode ? (float)scene->depthW : scene->width;
     const float bufH = depthMode ? (float)scene->depthH : scene->height;
-    const int materialPipeline = UIGpuMesh_UsesMaterialPipeline(gpuPassEarly);
+    const int materialPipeline = wantGpu && UIGpuMesh_UsesMaterialPipeline(gpuPassEarly);
     const int stride = materialPipeline ? UI_GPU_MATERIAL_VERTEX_FLOATS : UI_GPU_LEGACY_VERTEX_FLOATS;
     const int history = materialPipeline && scene->previousMaterialFrame &&
         scene->previousW == scene->depthW && scene->previousH == scene->depthH;
@@ -1597,11 +1615,19 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     const float fovDeg = fpsMode && scene->fps.lookFov > 1.0f ? scene->fps.lookFov : (fpsMode ? 78.0f : 66.0f);
     const float focal = (bufH * 0.5f) / tanf((fovDeg * 0.5f) * 0.01745329252f);
 
+    UIMeshPose currentPose[UI_SCENE_MAX_MESHES];
+
     /* Mesh maps author at 2K+; keep at most one atlas tile in RAM (512).
        Full-res decode of every albedo+normal+rough+ao was multi-GB. */
     enum { MESH_MAP_MAX_EDGE = 512 };
     for (int i = 0; i < scene->meshCount; i++) {
         UIMesh3D* m = &scene->meshes[i];
+        const float ry = m->yaw * 0.01745329252f;
+        const float rp = m->pitch * 0.01745329252f;
+        const float rr = m->roll * 0.01745329252f;
+        currentPose[i] = (UIMeshPose){m->visible ? m->positions : NULL,
+            m->x, m->y, m->z, m->scale, cosf(ry), sinf(ry), cosf(rp), sinf(rp),
+            cosf(rr), sinf(rr)};
         if (!m->visible || !m->positions) continue;
         UIMeshDetail* detail = &scene->meshDetail[i];
         const int colorEdge = detail->mapEdge ? detail->mapEdge : MESH_MAP_MAX_EDGE;
@@ -1649,6 +1675,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
 
     // Like the GPU vertex scratch below, this is used only on the render thread.
     static MeshTriKey order[UI_SCENE_MAX_GLOBAL_TRIS];
+    UIGpuMeshPass* gpuPass = gpuPassEarly;
+    const int tryGpuFill = wantGpu;
     int nTri = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &scene->meshes[mi];
@@ -1714,13 +1742,17 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             }
             if ((int)i0 >= m->vertexCount || (int)i1 >= m->vertexCount
                 || (int)i2 >= m->vertexCount) continue;
-            float zmin = 1e9f;
-            uint32_t idxs[3] = { i0, i1, i2 };
-            for (int v = 0; v < 3; v++) {
-                float x1, y2, z2;
-                MeshVertView(m, cam, cy, sy, cp, sp, idxs[v], &x1, &y2, &z2);
-                if (z2 < zmin) zmin = z2; /* view-space: smaller = farther */
-                (void)x1; (void)y2;
+            float zmin = 0.0f;
+            if (!tryGpuFill) {
+                uint32_t idxs[3] = { i0, i1, i2 };
+                zmin = 1e9f;
+                for (int v = 0; v < 3; v++) {
+                    float x1, y2, z2;
+                    MeshVertView(m, &currentPose[mi], cam, cy, sy, cp, sp,
+                                 idxs[v], &x1, &y2, &z2);
+                    if (z2 < zmin) zmin = z2; /* view-space: smaller = farther */
+                    (void)x1; (void)y2;
+                }
             }
             order[nTri].mesh = mi;
             order[nTri].t = t;
@@ -1730,17 +1762,6 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     }
 
     /* Soft needs F2B sort; GPU has D16 depth — skip qsort (CPU hitch). */
-    UIGpuMeshPass* gpuPass = gpuPassEarly;
-    int tryGpuFill = wantGpu;
-    /* Debug overrides: MOCIDA_GPU_MESH=2|3 keep diagnostic modes. */
-    {
-        const char* gpuEnv = SDL_getenv("MOCIDA_GPU_MESH");
-        if (gpuEnv && (gpuEnv[0] == '2' || gpuEnv[0] == '3')) {
-            if (!gpuPass) gpuPass = UIGpuMesh_Ensure();
-            tryGpuFill = UIGpuMesh_IsReady(gpuPass) ? 1 : 0;
-        }
-        if (gpuEnv && gpuEnv[0] == '0') tryGpuFill = 0;
-    }
     if (!tryGpuFill)
         qsort(order, (size_t)nTri, sizeof(MeshTriKey), CmpMeshTriKey);
     {
@@ -1795,12 +1816,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
 
             float fa = faceA;
 
-            const float my = m->yaw * 0.01745329252f;
-            const float mp = m->pitch * 0.01745329252f;
-            const float mcy = cosf(my), msy = sinf(my);
-            const float mcp = cosf(mp), msp = sinf(mp);
-            const float mr = m->roll * 0.01745329252f;
-            const float mcr = cosf(mr), msr = sinf(mr);
+            const UIMeshPose* pose = &currentPose[order[ki].mesh];
+            const float mcy = pose->cy, msy = pose->sy;
+            const float mcp = pose->cp, msp = pose->sp;
+            const float mcr = pose->cr, msr = pose->sr;
             NearClipV rawV[3];
             float wx[3], wy[3], wz[3];
             SDL_FPoint uv[3];
@@ -2489,11 +2508,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             scene->previousW = scene->depthW;
             scene->previousH = scene->depthH;
             for (int i = 0; i < scene->meshCount; ++i) {
-                const UIMesh3D* m = &scene->meshes[i];
-                const float ry = m->yaw * 0.01745329252f, rp = m->pitch * 0.01745329252f;
-                scene->previousPose[i] = (UIMeshPose){m->visible ? m->positions : NULL,
-                    m->x, m->y, m->z, m->scale, cosf(ry), sinf(ry), cosf(rp), sinf(rp),
-                    cosf(m->roll * 0.01745329252f), sinf(m->roll * 0.01745329252f)};
+                scene->previousPose[i] = currentPose[i];
             }
         }
         static int gpuResultLogged = 0;

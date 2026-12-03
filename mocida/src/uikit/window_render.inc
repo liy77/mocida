@@ -25,7 +25,7 @@ static void RenderSingleWidget(UIWindow* window, UIWidget* el);
 static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el);
 
 static void UIGrid_ComputeColWidths(const UIWidget* el, UIGrid* g, float outW[16]) {
-    const int cols = g->columns > 0 ? g->columns : 1;
+    const int cols = g->columns > 0 ? SDL_min(g->columns, 16) : 1;
     const int useFr = g->colWeightCount > 0;
     float inner = 0.0f;
     if (el->width) inner = *el->width - g->paddingLeft - g->paddingRight;
@@ -53,9 +53,10 @@ static void RenderGrid(UIWindow* window, UIWidget* el, UIGrid* g) {
     if (!g->items) return;
     UIChildren_SortByZ(g->items);
 
-    const int cols = g->columns > 0 ? g->columns : 1;
+    const int cols = g->columns > 0 ? SDL_min(g->columns, 16) : 1;
     const int maxCells = cols * 64;
     unsigned char* occ = (unsigned char*)calloc((size_t)maxCells, 1);
+    if (!occ) return;
     float colW[16];
     UIGrid_ComputeColWidths(el, g, colW);
     const float originX = el->x + g->paddingLeft;
@@ -71,8 +72,9 @@ static void RenderGrid(UIWindow* window, UIWidget* el, UIGrid* g) {
         if (!item || !item->visible) continue;
         const int cspan = item->gridColumnSpan > 0 ? item->gridColumnSpan : 1;
         const int rspan = item->gridRowSpan > 0 ? item->gridRowSpan : 1;
+        if (cspan > cols || rspan > 64) continue;
         int placed = 0;
-        for (int r = 0; r < 64 && !placed; r++) {
+        for (int r = 0; r <= 64 - rspan && !placed; r++) {
             for (int c = 0; c <= cols - cspan && !placed; c++) {
                 int ok = 1;
                 for (int dr = 0; dr < rspan && ok; dr++)

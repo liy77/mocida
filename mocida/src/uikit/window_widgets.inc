@@ -1746,15 +1746,9 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
             if (font) {
                 // Hinting set once at font load (GetFont).
                 TTF_SetFontStyle(font, (TTF_FontStyleFlags)twid->fontStyle);
-                // Gradient fill rasterizes the glyphs WHITE so the per-vertex
-                // gradient (applied via SDL_RenderGeometry at draw time) shows
-                // through unmodified; a flat fill bakes its color in here.
-                SDL_Color sc = twid->hasGradient
-                    ? (SDL_Color){255, 255, 255, 255}
-                    : (SDL_Color){(Uint8)twid->color.r,
-                                  (Uint8)twid->color.g,
-                                  (Uint8)twid->color.b,
-                                  (Uint8)SDL_clamp((int)(twid->color.a * 255), 0, 255)};
+                // Cache a white glyph mask. Flat colors and gradients can then
+                // change every frame without re-rasterizing the text.
+                SDL_Color sc = {255, 255, 255, 255};
                 SDL_Surface *surf = NULL;
                 if (effMode == UI_WRAP_WORD && effWrapW > 0) {
                     surf = TTF_RenderText_Blended_Wrapped(font, twid->text,
@@ -2145,7 +2139,37 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
             SDL_SetTextureAlphaMod(twid->__SDL_textTexture, (Uint8)(op * 255.0f + 0.5f));
         }
 
-        if (twid->hasGradient && el->rotation == 0.0f) {
+        if (twid->strokeWidth > 0.0f && twid->strokeColor.a > 0.0f) {
+            SDL_SetTextureColorMod(twid->__SDL_textTexture,
+                (Uint8)twid->strokeColor.r, (Uint8)twid->strokeColor.g,
+                (Uint8)twid->strokeColor.b);
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture,
+                (Uint8)SDL_clamp((int)(twid->strokeColor.a * op * 255.0f), 0, 255));
+            const int rings = (int)ceilf(twid->strokeWidth);
+            for (int ring = 1; ring <= rings; ++ring) {
+                const float radius = fminf((float)ring, twid->strokeWidth);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (!dx && !dy) continue;
+                        SDL_FRect dst = g_tempRect2;
+                        dst.x += dx * radius;
+                        dst.y += dy * radius;
+                        if (el->rotation != 0.0f) {
+                            SDL_FPoint pivot = { dst.w * 0.5f, dst.h * 0.5f };
+                            SDL_RenderTextureRotated(window->sdlRenderer,
+                                twid->__SDL_textTexture, &srcBlit, &dst,
+                                (double)el->rotation, &pivot, SDL_FLIP_NONE);
+                        } else {
+                            SDL_RenderTexture(window->sdlRenderer,
+                                twid->__SDL_textTexture, &srcBlit, &dst);
+                        }
+                    }
+                }
+            }
+            SDL_SetTextureColorMod(twid->__SDL_textTexture, 255, 255, 255);
+        }
+
+        if (twid->hasGradient) {
             // Gradient fill: draw the (white) glyph texture as a textured quad
             // whose vertex colors carry the 2-stop gradient. SDL multiplies the
             // per-vertex color by the sampled texel, so white glyphs take the
@@ -2166,30 +2190,51 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
                                     twid->gradColor2.a * op };
             // Per-corner color: vertical → top=c1, bottom=c2; horizontal →
             // left=c1, right=c2. Corner order: TL, TR, BR, BL.
-            const SDL_FColor cTL = c1;
-            const SDL_FColor cTR = twid->gradHorizontal ? c2 : c1;
+            const int mode = twid->gradHorizontal;
+            const SDL_FColor cTL = mode == 3 ? c2 : c1;
+            const SDL_FColor cTR = mode == 1 ? c2 : c1;
             const SDL_FColor cBR = c2;
-            const SDL_FColor cBL = twid->gradHorizontal ? c1 : c2;
+            const SDL_FColor cBL = mode == 1 || mode == 2 ? c1 : c2;
             SDL_Vertex gv[4];
             gv[0].position = (SDL_FPoint){ gx0, gy0 }; gv[0].tex_coord = (SDL_FPoint){ u0, v0 }; gv[0].color = cTL;
             gv[1].position = (SDL_FPoint){ gx1, gy0 }; gv[1].tex_coord = (SDL_FPoint){ u1, v0 }; gv[1].color = cTR;
             gv[2].position = (SDL_FPoint){ gx1, gy1 }; gv[2].tex_coord = (SDL_FPoint){ u1, v1 }; gv[2].color = cBR;
             gv[3].position = (SDL_FPoint){ gx0, gy1 }; gv[3].tex_coord = (SDL_FPoint){ u0, v1 }; gv[3].color = cBL;
+            if (el->rotation != 0.0f) {
+                const float angle = el->rotation * 0.01745329252f;
+                const float sn = sinf(angle), cs = cosf(angle);
+                const float cx = (gx0 + gx1) * 0.5f, cy = (gy0 + gy1) * 0.5f;
+                for (int i = 0; i < 4; ++i) {
+                    const float dx = gv[i].position.x - cx, dy = gv[i].position.y - cy;
+                    gv[i].position.x = cx + dx * cs - dy * sn;
+                    gv[i].position.y = cy + dx * sn + dy * cs;
+                }
+            }
             const int gi[6] = { 0, 1, 2, 0, 2, 3 };
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture, 255);
             SDL_RenderGeometry(window->sdlRenderer, twid->__SDL_textTexture,
                                gv, 4, gi, 6);
         } else if (el->rotation != 0.0f) {
+            SDL_SetTextureColorMod(twid->__SDL_textTexture, (Uint8)twid->color.r,
+                                   (Uint8)twid->color.g, (Uint8)twid->color.b);
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture,
+                (Uint8)SDL_clamp((int)(twid->color.a * op * 255.0f), 0, 255));
             SDL_FPoint pivot = { g_tempRect2.w * 0.5f, g_tempRect2.h * 0.5f };
             SDL_RenderTextureRotated(window->sdlRenderer, twid->__SDL_textTexture,
                                      &srcBlit, &g_tempRect2,
                                      (double)el->rotation, &pivot, SDL_FLIP_NONE);
         } else {
+            SDL_SetTextureColorMod(twid->__SDL_textTexture, (Uint8)twid->color.r,
+                                   (Uint8)twid->color.g, (Uint8)twid->color.b);
+            SDL_SetTextureAlphaMod(twid->__SDL_textTexture,
+                (Uint8)SDL_clamp((int)(twid->color.a * op * 255.0f), 0, 255));
             SDL_RenderTexture(window->sdlRenderer, twid->__SDL_textTexture,
                               &srcBlit, &g_tempRect2);
         }
         // Reset alpha mod so subsequent users of the same texture aren't
         // affected by our opacity.
         SDL_SetTextureAlphaMod(twid->__SDL_textTexture, 255);
+        SDL_SetTextureColorMod(twid->__SDL_textTexture, 255, 255, 255);
 }
 
 static void RenderWidget_Button(UIWindow* window, UIWidget* el,

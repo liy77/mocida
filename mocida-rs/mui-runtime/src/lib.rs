@@ -3560,6 +3560,38 @@ fn subscribe_reactive_rect_color(ctx: &mut Ctx, el: &Element, ptr: *mut mocida::
     }
 }
 
+/// Update text fill from string signals without rebuilding the glyph texture.
+fn subscribe_reactive_text_color(ctx: &mut Ctx, el: &Element, ptr: *mut mocida::sys::UIText) {
+    if ptr.is_null() { return; }
+    let color_sig = color_prop_signal(ctx, el, &["color"]);
+    let from_sig = color_prop_signal(ctx, el, &["gradientFrom", "gradientTop", "gradientStart"]);
+    let to_sig = color_prop_signal(ctx, el, &["gradientTo", "gradientBottom", "gradientEnd"]);
+    if color_sig.is_none() && from_sig.is_none() && to_sig.is_none() { return; }
+    let fallback = color_eval(ctx, el, "color").unwrap_or(Rgba { r: 15, g: 23, b: 42, a: 255 });
+    let stops = gradient_stops(ctx, el);
+    let mode = if prop_bool(el, "gradientHorizontal").unwrap_or(false) { 1 }
+               else { match gradient_mode_of(el) { 0..=3 => gradient_mode_of(el), _ => 0 } };
+    let color_ptr = color_sig.as_ref().map(|s| s.borrow().as_ptr());
+    let from_ptr = from_sig.as_ref().map(|s| s.borrow().as_ptr());
+    let to_ptr = to_sig.as_ref().map(|s| s.borrow().as_ptr());
+    let updater = move || unsafe {
+        if let Some((from, to, _)) = stops {
+            let a = from_ptr.and_then(|p| rgba_from_hex(&str_from_signal(p))).unwrap_or(from);
+            let b = to_ptr.and_then(|p| rgba_from_hex(&str_from_signal(p))).unwrap_or(to);
+            mocida::sys::UIText_SetGradient(ptr, to_color(a).into_raw(), to_color(b).into_raw(), mode);
+        } else {
+            let c = color_ptr.and_then(|p| rgba_from_hex(&str_from_signal(p))).unwrap_or(fallback);
+            mocida::sys::UIText_SetColor(ptr, to_color(c).into_raw());
+        }
+    };
+    for sig in [color_sig, from_sig, to_sig].into_iter().flatten() {
+        let u = updater.clone();
+        if let Ok(sub) = sig.borrow_mut().subscribe(move |_: &Signal<String>| u()) {
+            ctx.reactive._subs.push(sub);
+        }
+    }
+}
+
 fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let horizontal = matches!(
         style::enum_member(el, "orientation").as_deref(),
@@ -4194,10 +4226,10 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     });
     let mut text = Text::new(&label, size)?.color(color);
     // Glyph gradient: `gradientFrom:`/`gradientTo:` (+ top/bottom aliases).
-    // `gradientDir: horizontal` or legacy `gradientHorizontal: true`.
+    // `gradientDir` supports vertical, horizontal and both diagonals.
     if let Some((c1, c2, mode)) = gradient_stops(ctx, el) {
-        let horizontal = mode == 1 || prop_bool(el, "gradientHorizontal").unwrap_or(false);
-        text = text.gradient(to_color(c1), to_color(c2), horizontal);
+        let mode = if prop_bool(el, "gradientHorizontal").unwrap_or(false) { 1 } else { mode };
+        text = text.gradient_mode(to_color(c1), to_color(c2), if mode <= 3 { mode } else { 0 });
     }
     // Typography: weight / fontStyle / font family.
     text = apply_text_font(text, el)?;
@@ -4205,6 +4237,14 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
         .or_else(|| shadow_spec_from_prop(el, "shadow"))
     {
         text = text.shadow(to_shadow(sh));
+    }
+    if let Some(width) = style::f32_prop(el, "textStrokeWidth")
+        .or_else(|| style::f32_prop(el, "strokeWidth"))
+    {
+        let stroke_color = color_eval(ctx, el, "textStrokeColor")
+            .or_else(|| color_eval(ctx, el, "strokeColor"))
+            .unwrap_or(Rgba { r: 0, g: 0, b: 0, a: 255 });
+        text = text.stroke(to_color(stroke_color), width);
     }
     // Alignment + wrapping within the widget bounds.
     if let Some(a) = style::enum_member(el, "align")
@@ -4244,6 +4284,7 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
         y = py;
     }
     let widget = text.into_widget_sized(w, h)?.position(x, y);
+    subscribe_reactive_text_color(ctx, el, text_ptr);
 
     if !reads.is_empty() {
         // Snapshot what we need to recompute the label inside the subscription:

@@ -185,12 +185,27 @@ impl Text {
         self
     }
 
+    /// Outline the glyphs with a color and a width of up to four pixels.
+    pub fn stroke(self, color: Color, width: f32) -> Self {
+        unsafe { sys::UIText_SetStroke(self.ptr, color.into_raw(), width); }
+        self
+    }
+
     /// Fills the glyphs with a 2-stop linear gradient (`c1` → `c2`) instead of
     /// a flat color. `horizontal = false` → vertical (top → bottom); `true` →
     /// left → right.
     pub fn gradient(self, c1: Color, c2: Color, horizontal: bool) -> Self {
         unsafe {
             sys::UIText_SetGradient(self.ptr, c1.into_raw(), c2.into_raw(), horizontal as i32);
+        }
+        self
+    }
+
+    /// Linear gradient direction: 0 vertical, 1 horizontal,
+    /// 2 top-left to bottom-right, 3 top-right to bottom-left.
+    pub fn gradient_mode(self, c1: Color, c2: Color, mode: i32) -> Self {
+        unsafe {
+            sys::UIText_SetGradient(self.ptr, c1.into_raw(), c2.into_raw(), mode.clamp(0, 3));
         }
         self
     }
@@ -369,8 +384,7 @@ pub mod by_ptr {
     }
 
     /// Replace the glyph color. The next render reflects the new
-    /// color directly — recent mocida releases invalidate the glyph
-    /// texture on color change.
+    /// color directly without rebuilding the cached glyph mask.
     ///
     /// # Safety
     /// Same contract as [`set_text`].

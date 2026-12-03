@@ -114,14 +114,15 @@ typedef struct UIText {
     /**
      * 2-stop linear gradient fill. When `hasGradient` is non-zero the glyphs
      * are filled with a gradient from `gradColor1` to `gradColor2` instead of
-     * the flat `color`. Direction is vertical (top → bottom) unless
-     * `gradHorizontal` is set (then left → right). The glyph texture is
+     * the flat `color`. Direction is selected by `gradHorizontal`. The glyph texture is
      * rasterized white and the gradient is applied per-vertex at draw time.
      */
     int     hasGradient;       /**< 1 = use the gradient fill below. */
     UIColor gradColor1;        /**< Gradient start (top, or left when horizontal). */
     UIColor gradColor2;        /**< Gradient end (bottom, or right when horizontal). */
-    int     gradHorizontal;    /**< 0 = vertical (top→bottom); 1 = horizontal (left→right). */
+    int     gradHorizontal;    /**< 0 vertical, 1 horizontal, 2 TL→BR, 3 TR→BL. */
+    UIColor strokeColor;       /**< Optional outline color. */
+    float   strokeWidth;       /**< Optional outline width in logical pixels. */
     UIRectangle* background;   /**< Owned background rect drawn behind the text. */
     char* text;                /**< Heap-owned UTF-8 text. */
     int textLength;            /**< Byte length of `text`, excluding the terminator. */
@@ -271,14 +272,14 @@ int UIText_MeasureString(const char* fontFamily, float fontSize, int fontStyle,
  * @return Pointer to the updated UIText object.
  */
 UIText* UIText_SetColor(UIText* text, UIColor color);
+UIText* UIText_SetStroke(UIText* text, UIColor color, float width);
 UIText* UIText_SetShadow(UIText* text, UIShadow shadow);
 UIText* UIText_ClearShadow(UIText* text);
 
 /**
  * Fills the glyphs with a 2-stop linear gradient (`c1` → `c2`) instead of a
- * flat color. `horizontal` = 0 → vertical (top → bottom); non-zero → left →
- * right. Invalidates the cached glyph texture (it is re-rasterized white so
- * the gradient can modulate it at draw time).
+ * flat color. Mode 0 = vertical, 1 = horizontal, 2 = diagonal TL→BR,
+ * 3 = diagonal TR→BL. Colors can change without rebuilding the glyph mask.
  * @return Pointer to the updated UIText object.
  */
 UIText* UIText_SetGradient(UIText* text, UIColor c1, UIColor c2, int horizontal);
