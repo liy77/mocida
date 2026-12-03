@@ -272,7 +272,7 @@ set(MOCIDA_MIMALLOC_AVAILABLE OFF)
 
 if(MOCIDA_USE_MIMALLOC AND NOT MOCIDA_IOS AND NOT MOCIDA_WEB AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/mimalloc/CMakeLists.txt)
     # macOS: MI_OVERRIDE installs mimalloc's process-wide malloc-zone interpose,
-    # which also captures the Rust side's (mui-dev / copper_syntax) internal
+    # which also captures the Rust side's (mui-dev / mikasa_syntax) internal
     # allocations. A Vec alloc'd in one zone and freed in the other aborts with
     # "pointer being freed was not allocated" (SIGABRT) before the first render.
     # mocida_alloc.h already routes the C code to mi_malloc at compile time, so

@@ -1,9 +1,9 @@
-// todo.crm — a .crm file is Copper + Mocida ("the TSX of mocida"): the full
-// Copper language (imports, `func`, `struct`, `match`, async) living alongside
+// todo.crm — a .crm file is Mikasa + Mocida ("the TSX of mocida"): the full
+// Mikasa language (imports, `func`, `struct`, `match`, async) living alongside
 // `view` blocks. Same component AST as .mui; the difference is that .crm
-// unlocks the entire Copper language around the views.
+// unlocks the entire Mikasa language around the views.
 //
-// Note the Copper syntax: `func void name(...)` for functions (not `fn`),
+// Note the Mikasa syntax: `func void name(...)` for functions (not `fn`),
 // `mut x =` / `x =` for bindings (no `let`), `|x| ...` closures, `cond ? a : b`
 // ternaries.
 

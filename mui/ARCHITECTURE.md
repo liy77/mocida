@@ -11,16 +11,16 @@ component AST:
               ┌──────────── .mui / .crm source ────────────┐
               │                                             │
               ▼                                             ▼
-        mui-syntax (lexer + parser, reuses copper-syntax/copper-parser)
+        mui-syntax (lexer + parser, reuses mikasa-syntax/mikasa-parser)
               │
               ▼
      ┌───────────────────────────── COMPONENT AST ─────────────────────────────┐
-     │  views, elements, props, bindings, control-flow, embedded Copper exprs   │
+     │  views, elements, props, bindings, control-flow, embedded Mikasa exprs   │
      └───────────────┬───────────────────────────────────────┬─────────────────┘
                      │ DEV (live design)                       │ RELEASE
                      ▼                                         ▼
         mui-runtime  +  Evaluator (mui-jit, Cranelift)    cforge codegen
-        builds/reconciles the mocida tree via mocida-rs   → Copper/Rust calling
+        builds/reconciles the mocida tree via mocida-rs   → Mikasa/Rust calling
         + binds Signals; file watcher reloads on save        the `mocida` crate
                      │                                         ▼
                      ▼                                     cargo build → native
@@ -28,7 +28,7 @@ component AST:
 ```
 
 Key idea: **interpret/JIT in dev, transpile in release.** The release path is
-cheap because Copper already transpiles to Rust and mocida already has Rust
+cheap because Mikasa already transpiles to Rust and mocida already has Rust
 bindings — codegen just emits `mocida-rs` builder calls.
 
 ---
@@ -37,9 +37,9 @@ bindings — codegen just emits `mocida-rs` builder calls.
 
 | Crate | Repo | Responsibility |
 | ----- | ---- | -------------- |
-| `mui-syntax` | copper-lang (next to `copper-syntax`) | Lexer + parser for `.mui` and the `view{}` block; produces the **component AST**. Reuses Copper's tokenizer/expr parser for everything inside `{ }`. |
-| `cforge` (extend) | copper-lang | Recognize `.mui`/`.crm`; **release codegen**: lower the component AST to Copper/Rust that calls the `mocida` crate. |
-| `mui-jit` | copper-lang | Lower the embedded-Copper subset (handlers, prop exprs, `computed`/`effect`) to native code via **Cranelift**. Sits behind `trait Evaluator`. |
+| `mui-syntax` | mikasa (next to `mikasa-syntax`) | Lexer + parser for `.mui` and the `view{}` block; produces the **component AST**. Reuses Mikasa's tokenizer/expr parser for everything inside `{ }`. |
+| `cforge` (extend) | mikasa | Recognize `.mui`/`.crm`; **release codegen**: lower the component AST to Mikasa/Rust that calls the `mocida` crate. |
+| `mui-jit` | mikasa | Lower the embedded-Mikasa subset (handlers, prop exprs, `computed`/`effect`) to native code via **Cranelift**. Sits behind `trait Evaluator`. |
 | `mui-runtime` | mocida-rs workspace | Build + reconcile the mocida widget tree from the component AST via `mocida-rs`; wire `Signal` bindings; own the diff. |
 | `mui-dev` | mocida-rs workspace | The live-design host binary: `mui-runtime` + an `Evaluator` + a file watcher (`notify`). Renders a `.mui`/`.crm` and hot-reloads it. |
 
@@ -56,7 +56,7 @@ lets a tiny tree-walker bring the design loop up *now* and Cranelift replace it
 later **without touching the runtime or the syntax**.
 
 ```rust
-/// Compiles/holds the embedded Copper of one component instance and runs its
+/// Compiles/holds the embedded Mikasa of one component instance and runs its
 /// handlers / computed exprs against the current signal environment.
 pub trait Evaluator {
     /// Prepare a component's embedded code (handlers, computed, effects).
@@ -68,19 +68,19 @@ pub trait Evaluator {
 }
 ```
 
-- **v1 impl — `TreeWalk`** (in `mui-jit` or a sibling): walks the Copper AST
+- **v1 impl — `TreeWalk`** (in `mui-jit` or a sibling): walks the Mikasa AST
   subset directly. Fast to write, good enough for design iteration.
 - **target impl — `CraneliftJit`**: lowers the same subset to IR → machine
   code; caches compiled handlers; near-native on hot paths.
 
 ### JIT prerequisite (be honest about sequencing)
 
-Copper today is *token-rewrite → Rust*. Cranelift needs a **typed AST/IR** for
+Mikasa today is *token-rewrite → Rust*. Cranelift needs a **typed AST/IR** for
 the subset it compiles. So:
 
-1. Grow `copper-parser`/`copper-syntax` into a typed AST for the **expression
+1. Grow `mikasa-parser`/`mikasa-syntax` into a typed AST for the **expression
    + statement subset** MUI needs (arithmetic, comparisons, strings, `if`,
-   `match`, calls to bound fns, signal read/write). Not all of Copper.
+   `match`, calls to bound fns, signal read/write). Not all of Mikasa.
 2. Ship `TreeWalk` over that AST → design loop is live.
 3. Add `CraneliftJit` behind the same trait; widen the subset over time.
 
@@ -113,10 +113,10 @@ On file change:
 
 `cforge build app.crm`:
 1. Parse to the component AST.
-2. Lower each `view` to a Copper/Rust function returning a `mocida-rs` widget
+2. Lower each `view` to a Mikasa/Rust function returning a `mocida-rs` widget
    tree (builders + `Signal` wiring). `${expr}` and handlers become normal
-   Copper closures/trampolines.
-3. Hand off to the existing Copper→Rust pipeline; `cargo build` produces a
+   Mikasa closures/trampolines.
+3. Hand off to the existing Mikasa→Rust pipeline; `cargo build` produces a
    native binary. **No parser/JIT in the shipped artifact.**
 
 ---
@@ -168,7 +168,7 @@ On file change:
   `card.mui` + `dashboard.mui`.
 - **M4 — Cranelift JIT**: swap the tree-walk for a JIT; widen the subset.
 - **M5 — Release codegen** ✅: `cforge -c foo.mui` lowers the component AST to
-  **Rust source** (the `mui-codegen` crate in copper-lang) that builds the
+  **Rust source** (the `mui-codegen` crate in mikasa) that builds the
   mocida tree via `mocida-rs`; `-r`/`--release` also `cargo build`s it into a
   native binary in `dist/mui/`. Now emits the **reactive** subset too (real
   `Signal`s, text subscriptions, button click handlers — same surface as M3).
@@ -182,7 +182,7 @@ On file change:
 
 | Piece | Where | Status |
 | ----- | ----- | ------ |
-| Element args → positional + props + handlers + `key` | `copper-lang/crates/mui-syntax` | ✅ |
+| Element args → positional + props + handlers + `key` | `mikasa/crates/mui-syntax` | ✅ |
 | `#rrggbb`/`#rrggbbaa` colors, `Enum.Member` literals | `mui-syntax` (pre-lex color rewrite) | ✅ |
 | `mui-runtime`: AST → mocida `Children` (`Stack`, `Text`, props, colors) | `mocida-rs/mui-runtime` | ✅ |
 | `mui-dev <file>`: render a `.mui`/`.crm` in a window | `mocida-rs/mui-dev` | ✅ |
@@ -193,7 +193,7 @@ Run it: `cargo run -p mui-dev -- editors/vscode-mui/examples/hello.mui` (set
 
 ## Risks
 
-- **Copper IR maturity** gates the JIT — prioritize the typed-AST subset.
-- **ABI boundary** mocida↔Copper: standardize on the `mocida-rs` C-ABI for
+- **Mikasa IR maturity** gates the JIT — prioritize the typed-AST subset.
+- **ABI boundary** mocida↔Mikasa: standardize on the `mocida-rs` C-ABI for
   both dev (FFI) and release (codegen) so there's one source of truth.
 - **Two-way binding loops** — enforce the equality-guard convention.

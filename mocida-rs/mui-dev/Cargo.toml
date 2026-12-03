@@ -11,4 +11,4 @@ description = "MUI live-design host: render a .mui / .crm file in a mocida windo
 [dependencies]
 mocida = { path = "../mocida" }
 mui-runtime = { path = "../mui-runtime" }
-mui-syntax = { path = "../../../copper-lang/crates/mui-syntax" }
+mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }

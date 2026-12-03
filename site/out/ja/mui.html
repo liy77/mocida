@@ -147,7 +147,7 @@ cargo run -p mui-dev -- ../mui/examples/glass.mui</code></pre>
 }</code></pre>
 <ul>
 <li>- <strong>Components</strong> = <code>view Name(props) { … }</code></li>
-<li>- <strong>State</strong> = <code>mut x = signal(…)</code> (no <code>let</code> — Mikasa/Copper binding style)</li>
+<li>- <strong>State</strong> = <code>mut x = signal(…)</code> (no <code>let</code> — Mikasa/Mikasa binding style)</li>
 <li>- <strong>Props</strong> = camelCase; elements = PascalCase</li>
 <li>- <strong>Styling</strong> = props on the element (see <a href="style.html"><code>STYLE.md</code></a>) — no separate CSS file</li>
 </ul>
@@ -156,7 +156,7 @@ cargo run -p mui-dev -- ../mui/examples/glass.mui</code></pre>
 <tr><th>Ext</th><th>Role</th></tr>
 <tr><td><code>.mui</code></td><td>Markup-first views (+ small handlers / signals)</td></tr>
 <tr><td><code>.mika</code></td><td>Can host a <code>view</code> / <code>App()</code> as a UI document (<code>source_is_mui</code>)</td></tr>
-<tr><td><code>.crm</code></td><td>Legacy Copper+MUI hybrid — still loads</td></tr>
+<tr><td><code>.crm</code></td><td>Legacy Mikasa+MUI hybrid — still loads</td></tr>
 </table>
 <h2 id="status">Status</h2>
 <p><strong>Shipped:</strong> parser (<code>mui-syntax</code>), runtime (<code>mui-runtime</code>), host (<code>mui-dev</code>),</p>

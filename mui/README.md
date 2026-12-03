@@ -44,7 +44,7 @@ view Counter(start: int = 0) {
 ```
 
 - **Components** = `view Name(props) { … }`
-- **State** = `mut x = signal(…)` (no `let` — Mikasa/Copper binding style)
+- **State** = `mut x = signal(…)` (no `let` — Mikasa binding style)
 - **Props** = camelCase; elements = PascalCase
 - **Styling** = props on the element (see [`STYLE.md`](STYLE.md)) — no separate CSS file
 
@@ -54,7 +54,7 @@ view Counter(start: int = 0) {
 | --- | ---- |
 | `.mui` | Markup-first views (+ small handlers / signals) |
 | `.mika` | Can host a `view` / `App()` as a UI document (`source_is_mui`) |
-| `.crm` | Legacy Copper+MUI hybrid — still loads |
+| `.crm` | Legacy Mikasa+MUI hybrid — still loads |
 
 ## Status
 

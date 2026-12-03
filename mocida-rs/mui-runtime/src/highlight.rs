@@ -1,5 +1,5 @@
 //! Tiny syntax highlighter for the code editor. Produces colored byte spans for
-//! the supported languages (`mui`, `crs`/Copper, `rs`/Rust). It's a lexer-level
+//! the supported languages (`mui`, `crs`/Mikasa, `rs`/Rust). It's a lexer-level
 //! tokenizer — comments, strings, numbers, keywords and Type-case identifiers —
 //! not a full parser, which is plenty for an editor theme. Returned as
 //! `(start, end, Color)` spans consumed by `UITextArea`'s highlighter callback.
@@ -200,7 +200,7 @@ pub fn spans(text: &str, lang: &str) -> Vec<(usize, usize, Color)> {
             continue;
         }
 
-        // Line comment // ... (and MUI/Copper use the same).
+        // Line comment // ... (and MUI/Mikasa use the same).
         if c == b'/' && i + 1 < n && b[i + 1] == b'/' {
             let s = i;
             i += 2;
@@ -334,7 +334,7 @@ pub fn spans(text: &str, lang: &str) -> Vec<(usize, usize, Color)> {
             out.push((s, i, NUMBER));
             continue;
         }
-        // Rust attribute / Copper annotation: #[...] or @name
+        // Rust attribute / Mikasa annotation: #[...] or @name
         if c == b'@' {
             let s = i;
             i += 1;

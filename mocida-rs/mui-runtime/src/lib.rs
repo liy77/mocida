@@ -40,7 +40,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::device_profiles::DeviceProfile;
 use crate::device_simulator::DeviceOrientation;
-use copper_syntax::expr::{BinOp, Expr, ExprKind, Literal, StrPart, StrTemplate, UnOp};
+use mikasa_syntax::expr::{BinOp, Expr, ExprKind, Literal, StrPart, StrTemplate, UnOp};
 use mocida::sys as msys;
 use mocida::text::by_ptr;
 use mocida::canvas::Canvas;
@@ -6089,7 +6089,7 @@ fn build_video(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     if let Some(fm) = style::enum_member(el, "fillMode") {
         video = video.fill_mode(fill_mode_from(Some(&fm)));
     }
-    // `loop` is a Copper keyword so it never reaches us as a prop name — accept
+    // `loop` is a Mikasa keyword so it never reaches us as a prop name — accept
     // `repeat:` as the keyword-safe spelling (and still honour `loop:` for the
     // rare context where it does parse).
     if prop_bool(el, "loop")
@@ -10031,7 +10031,7 @@ fn handler_block_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn 
 /// Full-block `if` / `+=` interpreter from an already-resolved [`Handler`]
 /// (call-site `onClick` forwarded onto `GameBtn` → inner `Button`).
 fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> {
-    let (block, _) = copper_syntax::expr::parse_stmts(&handler.raw);
+    let (block, _) = mikasa_syntax::expr::parse_stmts(&handler.raw);
     if block.stmts.is_empty() && block.tail.is_none() {
         return None;
     }
@@ -10222,7 +10222,7 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
     // interpreter does not run — so the first `if` of every key handler
     // (Escape opening settings) never executed.
     let body = strip_handler_params(&handler.raw);
-    let (block, _) = copper_syntax::expr::parse_stmts(body);
+    let (block, _) = mikasa_syntax::expr::parse_stmts(body);
     let ints: HashMap<String, Rc<RefCell<Signal<i32>>>> = ctx
         .reactive
         .signals
@@ -10268,7 +10268,7 @@ fn strip_handler_params(raw: &str) -> &str {
     t
 }
 
-fn run_key_block(b: &copper_syntax::expr::Block, kc: &KeyEvalCtx) {
+fn run_key_block(b: &mikasa_syntax::expr::Block, kc: &KeyEvalCtx) {
     for st in &b.stmts {
         run_key_stmt(st, kc);
     }
@@ -10277,8 +10277,8 @@ fn run_key_block(b: &copper_syntax::expr::Block, kc: &KeyEvalCtx) {
     }
 }
 
-fn run_key_stmt(s: &copper_syntax::expr::Stmt, kc: &KeyEvalCtx) {
-    use copper_syntax::expr::Stmt;
+fn run_key_stmt(s: &mikasa_syntax::expr::Stmt, kc: &KeyEvalCtx) {
+    use mikasa_syntax::expr::Stmt;
     match s {
         Stmt::If {
             cond,
@@ -10294,7 +10294,7 @@ fn run_key_stmt(s: &copper_syntax::expr::Stmt, kc: &KeyEvalCtx) {
             }
         }
         Stmt::BlockStmt(b) => run_key_block(b, kc),
-        // `score = 0` — Copper has no `let`, so a bare `name = expr` parses as a
+        // `score = 0` — Mikasa has no `let`, so a bare `name = expr` parses as a
         // binding (`Stmt::Let`), NOT an assignment. In a key handler there are no
         // locals to bind, so treat it as a plain reassignment of the existing
         // signal (this is why `=` did nothing while `+=`/`-=` — which parse as
@@ -10391,7 +10391,7 @@ fn run_key_call(callee: &Expr, args: &[Expr], kc: &KeyEvalCtx) {
 }
 
 /// Render a print-macro's arguments Rust-style: `args[0]` is the format string
-/// (its literal text plus any Copper `${expr}` parts), and `{}` / `{:?}`
+/// (its literal text plus any Mikasa `${expr}` parts), and `{}` / `{:?}`
 /// placeholders are filled left-to-right from the remaining args. `{{`/`}}`
 /// escape to a literal brace; `{name}` resolves a named signal/param.
 fn key_format_args(args: &[Expr], kc: &KeyEvalCtx) -> String {
@@ -10478,8 +10478,8 @@ fn key_eval_int(value: &Expr, kc: &KeyEvalCtx) -> i32 {
         .unwrap_or_default() as i32
 }
 
-fn run_key_assign(target: &Expr, op: copper_syntax::expr::AssignOp, value: &Expr, kc: &KeyEvalCtx) {
-    use copper_syntax::expr::AssignOp;
+fn run_key_assign(target: &Expr, op: mikasa_syntax::expr::AssignOp, value: &Expr, kc: &KeyEvalCtx) {
+    use mikasa_syntax::expr::AssignOp;
     let ExprKind::Ident(name) = &target.kind else {
         return;
     };
@@ -10504,7 +10504,7 @@ fn run_key_assign(target: &Expr, op: copper_syntax::expr::AssignOp, value: &Expr
 
 /// Plain `name = value`: overwrite the signal of that name (int or string).
 /// Shared by the `Assign{Plain}` expr path and the bare-`name = expr` binding
-/// path (which Copper parses as a `Stmt::Let` since it has no `let` keyword).
+/// path (which Mikasa parses as a `Stmt::Let` since it has no `let` keyword).
 fn key_set_signal(name: &str, value: &Expr, kc: &KeyEvalCtx) {
     if let Some(sig) = kc.ints.get(name) {
         let rhs = key_eval_int(value, kc);
@@ -10515,7 +10515,7 @@ fn key_set_signal(name: &str, value: &Expr, kc: &KeyEvalCtx) {
 }
 
 fn key_eval_cond(e: &Expr, kc: &KeyEvalCtx) -> bool {
-    use copper_syntax::expr::UnOp;
+    use mikasa_syntax::expr::UnOp;
     match &e.kind {
         ExprKind::Binary { op, lhs, rhs } => match op {
             BinOp::And => key_eval_cond(lhs, kc) && key_eval_cond(rhs, kc),
@@ -11844,18 +11844,18 @@ fn id_member_dim(base: &Expr, field: &str, ctx: &Ctx) -> Option<f32> {
 
 /// Run the `App.*` / `Window.*` / `Screen.*` side effects in a handler/effect
 /// body (`App.setTitle("x")`, `App.setMaxFps(60)`, `App.alwaysOnTop = true`,
-/// `App.setSize(w, h)`, …). Parsed with the real Copper statement parser so
+/// `App.setSize(w, h)`, …). Parsed with the real Mikasa statement parser so
 /// string args survive intact. Callable from anywhere a body runs.
 fn apply_screen_actions(raw: &str) {
-    let (block, _) = copper_syntax::expr::parse_stmts(raw);
+    let (block, _) = mikasa_syntax::expr::parse_stmts(raw);
     apply_host_block(&block);
 }
 
-fn apply_host_block(b: &copper_syntax::expr::Block) {
+fn apply_host_block(b: &mikasa_syntax::expr::Block) {
     for s in &b.stmts {
         match s {
-            copper_syntax::expr::Stmt::Expr(e) => apply_host_expr(e),
-            copper_syntax::expr::Stmt::BlockStmt(inner) => apply_host_block(inner),
+            mikasa_syntax::expr::Stmt::Expr(e) => apply_host_expr(e),
+            mikasa_syntax::expr::Stmt::BlockStmt(inner) => apply_host_block(inner),
             _ => {}
         }
     }
@@ -12010,7 +12010,7 @@ fn eval_helper_call(name: &str, args: &[Expr], env: &Env) -> String {
 }
 
 /// Names an expression reads (idents), so the runtime knows which signals a
-/// text/label depends on. Walks the `format(tmpl, args...)` shape Copper lowers
+/// text/label depends on. Walks the `format(tmpl, args...)` shape Mikasa lowers
 /// interpolation to, plus bare idents.
 fn names_read(e: &Expr) -> Vec<String> {
     let mut out = Vec::new();
@@ -12658,7 +12658,7 @@ mod tests {
         let raw = "if event.key == \"Up\" { score += 1 } \
                    else if event.key == \"R\" { score = 0 }\n\
                    println!(\"Key pressed: {}\", event.key)";
-        let (block, _) = copper_syntax::expr::parse_stmts(raw);
+        let (block, _) = mikasa_syntax::expr::parse_stmts(raw);
 
         // The if-chain is a statement; the println is the (dropped-by-old-code)
         // tail.
@@ -12688,7 +12688,7 @@ mod tests {
         // Named + escaped placeholders, plus a different key.
         let kc2 = KeyEvalCtx { key: "Space", ..kc };
         let raw2 = "println!(\"a {{}} {} b\", event.key)";
-        let (b2, _) = copper_syntax::expr::parse_stmts(raw2);
+        let (b2, _) = mikasa_syntax::expr::parse_stmts(raw2);
         let ExprKind::Call { args: a2, .. } = &b2.tail.as_ref().unwrap().kind else {
             panic!("call");
         };
@@ -12709,21 +12709,21 @@ mod tests {
             strs: &strs,
             locals: &locals,
         };
-        let (block, _) = copper_syntax::expr::parse_stmts("selected_file = row");
+        let (block, _) = mikasa_syntax::expr::parse_stmts("selected_file = row");
         run_key_block(&block, &kc);
         assert_eq!(selected.borrow().get(), "scripts/main.mika");
     }
 
-    /// `score = 0` in a handler parses as a `Stmt::Let` (Copper has no `let`
+    /// `score = 0` in a handler parses as a `Stmt::Let` (Mikasa has no `let`
     /// keyword, so a bare `name = expr` is a binding), while `score += 1` parses
     /// as an `Assign` expression. run_key_stmt now handles BOTH — this guards the
     /// parse shapes the fix relies on (the `=`-does-nothing regression).
     #[test]
     fn plain_assign_parses_as_let_compound_as_assign() {
-        use copper_syntax::expr::{AssignOp, Stmt};
+        use mikasa_syntax::expr::{AssignOp, Stmt};
 
         // `score = 0`: a bare binding (Stmt::Let), kept in `stmts`.
-        let (set, _) = copper_syntax::expr::parse_stmts("score = 0");
+        let (set, _) = mikasa_syntax::expr::parse_stmts("score = 0");
         match set.stmts.first() {
             Some(Stmt::Let { name, value, .. }) => {
                 assert_eq!(name, "score");
@@ -12733,7 +12733,7 @@ mod tests {
         }
 
         // `score += 1`: an Assign(Add) expression (a trailing value → tail).
-        let (add, _) = copper_syntax::expr::parse_stmts("score += 1");
+        let (add, _) = mikasa_syntax::expr::parse_stmts("score += 1");
         let e = add
             .tail
             .as_deref()

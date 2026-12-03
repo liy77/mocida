@@ -6,13 +6,13 @@
 
 MUI is the declarative UI layer for the [mocida](../mocida/README.md) toolkit.
 A document describes a tree of mocida widgets; logic and reactivity use
-Mikasa/Copper-style bindings (`mut`, `signal`, closures). File types:
+Mikasa-style bindings (`mut`, `signal`, closures). File types:
 
 | Ext | Analogy | Contents |
 | --- | ------- | -------- |
 | `.mui`  | `.jsx` | **Markup-first.** One or more `view` functions; bindings and small handlers inline. |
 | `.mika` | — | Can declare a `view` / `App()` and be treated as a UI document. |
-| `.crm`  | `.tsx` | Legacy Copper + Mocida hybrid — still loads. |
+| `.crm`  | `.tsx` | Legacy Mikasa + Mocida hybrid — still loads. |
 
 Views share the **same component AST**.
 
@@ -29,7 +29,7 @@ view Greeting(name: string = "world", big: bool = false) {
 }
 ```
 
-- **Props** are the function parameters. Types use Copper types (`int`,
+- **Props** are the function parameters. Types use Mikasa types (`int`,
   `string`, `bool`, structs, `fn(...)`, …).
 - **Calling** a view renders it: `Greeting(name: "Ada", big: true)`.
 - **Body** is one or more elements. Multiple top-level elements form an
@@ -39,9 +39,9 @@ view Greeting(name: string = "world", big: bool = false) {
 
 ### State, effects, computed
 
-State uses **Copper's own binding syntax** — `mut name = value` for a mutable
+State uses **Mikasa's own binding syntax** — `mut name = value` for a mutable
 binding, bare `name = value` for an immutable one. **There is no `let` in
-Copper** (and none in MUI).
+Mikasa** (and none in MUI).
 
 ```crm
 mut count   = signal(0)              // reactive cell (mocida Signal)
@@ -71,7 +71,7 @@ Widget                                               // no args, no children
 
 ### Event handlers
 
-Handlers are Copper closures supplied as props:
+Handlers are Mikasa closures supplied as props:
 
 ```crm
 Button("Save", onClick: { save() })
@@ -84,7 +84,7 @@ At codegen they become the C-ABI trampolines `mocida-rs` already uses.
 ### Bindings
 
 - **Interpolation** `"...${expr}..."` — reactive one-way text.
-- **Expression prop** `prop: expr` — `expr` is Copper. If it reads a signal,
+- **Expression prop** `prop: expr` — `expr` is Mikasa. If it reads a signal,
   that prop is reactively bound (re-applied on change).
 - **Two-way** — input widgets (`Slider`, `TextField`, `Checkbox`, `Switch`,
   `TextArea`, `RadioButton`) treat `value:`/`checked:` bound to a **signal**
@@ -120,16 +120,16 @@ match expr {
 }
 ```
 
-These are the Copper control-flow forms, valid wherever children are. They are
+These are the Mikasa control-flow forms, valid wherever children are. They are
 re-evaluated reactively if their condition/collection reads a signal.
 
 ---
 
 ## 4. Grammar (EBNF, markup layer)
 
-Expressions, types, patterns, and statements are **Copper**; MUI only adds the
+Expressions, types, patterns, and statements are **Mikasa**; MUI only adds the
 element/children/control-flow productions. `EXPR`, `TYPE`, `PATTERN`, `BLOCK`,
-and `IDENT` are Copper nonterminals.
+and `IDENT` are Mikasa nonterminals.
 
 ```ebnf
 document   = { view_decl } ;                 (* .mui: only views + import *)
@@ -153,12 +153,12 @@ if_node    = "if" EXPR element_block { "else" "if" EXPR element_block }
 for_node   = "for" PATTERN "in" EXPR element_block ;   (* children need key: *)
 match_node = "match" EXPR "{" { PATTERN "=>" (element | element_block) "," } "}" ;
 
-(* Copper binding syntax — `mut` for mutable, bare for immutable. NO `let`. *)
+(* Mikasa binding syntax — `mut` for mutable, bare for immutable. NO `let`. *)
 bind_stmt   = [ "mut" ] IDENT "=" EXPR ;       (* signal/computed/value *)
 effect_stmt = "effect" BLOCK ;
 ```
 
-A `.crm` is the host Copper grammar with `view_decl` added as a top-level item
+A `.crm` is the host Mikasa grammar with `view_decl` added as a top-level item
 and `element`/`control` allowed inside `view` bodies.
 
 ---

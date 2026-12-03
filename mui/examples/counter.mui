@@ -1,8 +1,8 @@
 // counter.mui — state, bindings, events, and control flow in pure markup.
 //
-// State uses Copper's own declaration syntax: `mut name = value` for a
+// State uses Mikasa's own declaration syntax: `mut name = value` for a
 // mutable binding, bare `name = value` for an immutable one. There is no
-// `let` in Copper. `signal(...)` wraps the value in a mocida Signal (the
+// `let` in Mikasa. `signal(...)` wraps the value in a mocida Signal (the
 // reactive primitive); any expression that READS a signal (here `${count}`
 // and `value: count`) subscribes that spot, so only the affected widget
 // updates when the value changes — no full-tree rebuild.

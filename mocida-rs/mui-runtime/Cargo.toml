@@ -10,7 +10,6 @@ description = "MUI dev runtime: builds + reconciles a mocida widget tree from th
 
 [dependencies]
 mocida = { path = "../mocida" }
-# The MUI parser + component AST live in the copper-lang repo, next to
-# copper-syntax. Referenced by relative path (the two repos sit side by side).
-mui-syntax = { path = "../../../copper-lang/crates/mui-syntax" }
-copper-syntax = { path = "../../../copper-lang/crates/copper-syntax" }
+# The MUI parser + component AST live in the sibling mikasa repository.
+mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
+mikasa-syntax = { path = "../../../mikasa/crates/mikasa-syntax" }
