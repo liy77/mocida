@@ -2800,7 +2800,7 @@ static bool D3D12_SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *
     }
 
     D3D12_SetupShaderConstants(renderer, cmd, texture, &constants);
-    if (alphaCutoff >= 0.0f && textureData->shader == SHADER_RGB) {
+    if (alphaCutoff >= 0.0f && constants.texture_type == TEXTURETYPE_RGB) {
         constants.alpha_mask.cutoff = alphaCutoff;
         constants.alpha_mask.enabled = 1.0f;
     }
