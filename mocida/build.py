@@ -681,9 +681,12 @@ def main(argv=None):
             os.environ["CC"] = cc
             os.environ["CXX"] = cxx
 
-            # vcpkg toolchain (libcurl) — lives under mocida/
+            # Linux uses the system libcurl supplied by its package manager.
+            # Keep vcpkg for Windows (also WebView2) and macOS.
             vcpkg_tc = ROOT / "vcpkg" / "scripts" / "buildsystems" / "vcpkg.cmake"
-            if vcpkg_tc.exists():
+            if _SYS == "Linux":
+                pass
+            elif vcpkg_tc.exists():
                 configure_args.append(f"-DCMAKE_TOOLCHAIN_FILE={vcpkg_tc}")
             else:
                 warn(f"vcpkg toolchain not found at {vcpkg_tc} - find_package(CURL) may fail.")

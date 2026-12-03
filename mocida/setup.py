@@ -6,7 +6,7 @@ Steps:
   1. Ensure required tools exist (git, cmake, clang, ninja, make). On
      Windows, missing tools are installed via winget; on Linux/macOS they
      must be installed by the user's package manager (we only verify).
-  2. Bootstrap a local vcpkg under mocida/ and install libcurl.
+  2. Use system libcurl on Linux; bootstrap vcpkg for Windows/macOS.
   3. Verify vendored SDL source tree is present.
   4. Clone SDL_image / SDL_ttf at the pinned commits.
   5. Init the nested submodules of SDL_image / SDL_ttf.
@@ -222,6 +222,15 @@ def cmd_tools(skip_install):
 
 
 def cmd_vcpkg():
+    if _SYS == "Linux":
+        if not have("pkg-config"):
+            raise SetupError("pkg-config is required (Ubuntu: sudo apt install pkg-config)")
+        result = subprocess.run(["pkg-config", "--exists", "libcurl"])
+        if result.returncode != 0:
+            raise SetupError("libcurl development files are required (Ubuntu: sudo apt install libcurl4-openssl-dev)")
+        step("2/5  System libcurl")
+        ok("libcurl development files available")
+        return
     step("2/5  Bootstrap vcpkg + libcurl")
     clone("vcpkg", "https://github.com/microsoft/vcpkg.git", "", force=False)
     vcpkg_dir = ROOT / "vcpkg"
