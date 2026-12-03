@@ -146,14 +146,24 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", sdl3_direct.display());
                 println!("cargo:rerun-if-changed={}", sdl3_nested.display());
             }
-            if sdl3_nested.exists() {
+            if sdl3_nested.exists()
+                || sdl_subdir.join("libSDL3.so").exists()
+                || sdl_subdir.join("libSDL3.dylib").exists()
+            {
                 println!("cargo:rustc-link-search=native={}", sdl_subdir.display());
             }
-            // Only add the SDL3 link when an import lib is actually reachable, so a
-            // pure-static mocida (SDL baked in, no separate SDL3.lib) isn't forced
-            // to find one.
-            let has_sdl3_import = sdl3_direct.exists() || sdl3_nested.exists();
-            if !link_static && has_sdl3_import {
+            // A shared Mocida does not re-export SDL's timer functions. The
+            // Rust wrapper calls them directly, so link the matching shared
+            // SDL3 library on Linux/macOS as well as the Windows import lib.
+            let has_shared_sdl3 = if target.contains("linux") {
+                lib_dir.join("libSDL3.so").exists() || sdl_subdir.join("libSDL3.so").exists()
+            } else if target.contains("darwin") {
+                lib_dir.join("libSDL3.dylib").exists()
+                    || sdl_subdir.join("libSDL3.dylib").exists()
+            } else {
+                sdl3_direct.exists() || sdl3_nested.exists()
+            };
+            if !link_static && has_shared_sdl3 {
                 println!("cargo:rustc-link-lib=SDL3");
             }
         }
