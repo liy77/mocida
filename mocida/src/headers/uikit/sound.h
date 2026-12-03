@@ -47,6 +47,30 @@ void UISound_Stop(UISound* s);
  */
 int  UISound_IsPlaying(UISound* s);
 
+/** Sample rate in Hz of the loaded clip (0 if unloaded). */
+int UISound_SampleRate(const UISound* s);
+
+/** Channel count of the loaded clip (0 if unloaded). */
+int UISound_Channels(const UISound* s);
+
+/** Number of PCM frames (samples per channel) in the clip. */
+Uint32 UISound_FrameCount(const UISound* s);
+
+/** Clip length in seconds (0 if unloaded / unknown). */
+double UISound_DurationSeconds(const UISound* s);
+
+/**
+ * Plays from `offset_seconds` (clamped to [0, duration]). Restarts the stream
+ * with a PCM slice — suitable for music seek / chart scrubbing.
+ */
+void UISound_PlayFrom(UISound* s, double offset_seconds);
+
+/**
+ * Seconds of PCM still queued on the stream (approximate). Prefer a wall-clock
+ * music clock for chart sync; this is a secondary check.
+ */
+double UISound_QueuedSeconds(const UISound* s);
+
 void UISound_Destroy(UISound* s);
 
 #endif // UIKIT_SOUND_H
