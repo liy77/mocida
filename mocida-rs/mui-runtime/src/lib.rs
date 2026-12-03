@@ -969,6 +969,7 @@ impl Reactive {
     pub fn invalidate_preview_assets() {
         if let Ok(mut cache) = gltf_door_cache().lock() { cache.clear(); }
         if let Ok(mut order) = gltf_door_order().lock() { order.clear(); }
+        if let Ok(mut cache) = glb_bounds_cache().lock() { cache.clear(); }
         clear_canvas_painters();
         unsafe { mocida::sys::UIGpuMesh_Shutdown() };
     }
@@ -6364,6 +6365,55 @@ fn mesh3d_load_glb(path: &str) -> Option<(Vec<f32>, Vec<u32>)> {
         return None;
     }
     Some((positions, indices))
+}
+
+/// Axis-aligned minimum and maximum of a GLB mesh in renderer coordinates.
+pub type GlbBounds = ([f32; 3], [f32; 3]);
+
+fn glb_bounds_cache() -> &'static Mutex<HashMap<String, (u64, std::time::SystemTime, GlbBounds)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u64, std::time::SystemTime, GlbBounds)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Bounds of a GLB in renderer coordinates, for project model validation and framing.
+/// The cache is invalidated when a file changes and capped to avoid retaining
+/// every model previewed during a long editor session.
+pub fn project_glb_bounds(path: &str) -> Option<GlbBounds> {
+    let resolved = mesh3d_find_file(path)?;
+    if !resolved.to_ascii_lowercase().ends_with(".glb") {
+        return None;
+    }
+    let metadata = std::fs::metadata(&resolved).ok()?;
+    let modified = metadata.modified().ok()?;
+    if let Ok(cache) = glb_bounds_cache().lock() {
+        if let Some((len, mtime, bounds)) = cache.get(&resolved) {
+            if *len == metadata.len() && *mtime == modified {
+                return Some(*bounds);
+            }
+        }
+    }
+    let (positions, _) = mesh3d_load_glb(&resolved)?;
+    let mut low = [f32::INFINITY; 3];
+    let mut high = [f32::NEG_INFINITY; 3];
+    for vertex in positions.chunks_exact(3) {
+        if vertex.iter().all(|value| value.is_finite()) {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(vertex[axis]);
+                high[axis] = high[axis].max(vertex[axis]);
+            }
+        }
+    }
+    if !low[0].is_finite() {
+        return None;
+    }
+    let bounds = (low, high);
+    if let Ok(mut cache) = glb_bounds_cache().lock() {
+        if cache.len() >= 32 && !cache.contains_key(&resolved) {
+            cache.clear();
+        }
+        cache.insert(resolved, (metadata.len(), modified, bounds));
+    }
+    Some(bounds)
 }
 
 struct MeshGeom {

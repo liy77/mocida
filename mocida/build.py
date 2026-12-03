@@ -413,7 +413,11 @@ def build_ios(args):
         shutil.rmtree(build_dir, ignore_errors=True)
     build_dir.mkdir(parents=True, exist_ok=True)
 
-    needs_configure = not (build_dir / "CMakeCache.txt").exists()
+    # A failed configure leaves CMakeCache.txt behind without a usable build
+    # graph. Retry configuration on the next installer run in that case.
+    needs_configure = not (build_dir / "CMakeCache.txt").exists() or not any(
+        (build_dir / name).exists() for name in ("build.ninja", "Makefile")
+    )
     if needs_configure:
         cfg = [
             "cmake", "-G", "Xcode", "-S", str(proj_dir), "-B", str(build_dir),

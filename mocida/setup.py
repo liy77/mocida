@@ -83,17 +83,22 @@ def run(cmd, cwd=None, check=True):
 
 
 def vcpkg_triplet():
+    arm64 = platform.machine().lower() in ("arm64", "aarch64")
     if _SYS == "Windows":
         return "x64-windows"
     if _SYS == "Darwin":
-        return "arm64-osx" if platform.machine().lower() in ("arm64", "aarch64") else "x64-osx"
-    return "x64-linux"
+        return "arm64-osx" if arm64 else "x64-osx"
+    return "arm64-linux" if arm64 else "x64-linux"
 
 
 # --- clone helper -------------------------------------------------------
 # Entries we consider "not real content" when deciding whether a leftover
 # directory is just an empty placeholder we can safely remove.
 _INSIGNIFICANT = {".git", ".DS_Store", "Thumbs.db"}
+
+
+def _source_marker(target):
+    return target / ("scripts/buildsystems/vcpkg.cmake" if target.name == "vcpkg" else "CMakeLists.txt")
 
 
 def _is_empty_placeholder(target):
@@ -107,7 +112,7 @@ def _is_empty_placeholder(target):
     A bare gitlink file (`.git` is a *file*, not a dir) with nothing else is
     also just a placeholder.
     """
-    if (target / ".git").is_dir():
+    if (target / ".git").exists() and _source_marker(target).is_file():
         return False  # a real checkout — never touch it
     try:
         entries = list(target.iterdir())
@@ -119,7 +124,9 @@ def _is_empty_placeholder(target):
 def clone(dirname, url, sha, force):
     target = ROOT / dirname
     pinned = bool(sha)
-    if (target / ".git").is_dir():
+    # Git submodules use a .git *file* pointing into the parent repository;
+    # standalone clones use a .git directory. Both are valid checkouts.
+    if (target / ".git").exists() and _source_marker(target).is_file():
         if pinned and force:
             info(f"{dirname}: --force, re-checking out {sha}")
             run(["git", "fetch", "--quiet", "origin"], cwd=target)
@@ -132,8 +139,24 @@ def clone(dirname, url, sha, force):
         # (gitlink with nothing checked out) is removed so the clone below
         # can recreate it, instead of erroring out.
         if _is_empty_placeholder(target):
+            if target.resolve().parent != ROOT.resolve() or target.name != dirname:
+                raise SetupError(f"refusing to remove unexpected placeholder: {target}")
             warn(f"{dirname} present but empty (stale clone placeholder) — removing")
             shutil.rmtree(target, ignore_errors=True)
+        elif pinned and _source_marker(target).is_file():
+            # Some source archives contain SDL_image / SDL_ttf but omit their
+            # .git metadata and nested dependency checkouts. Attach the pinned
+            # commit without replacing any files in the working tree; the
+            # submodule step below can then fetch missing external libraries.
+            warn(f"{dirname}: restoring Git metadata for existing source tree")
+            run(["git", "init", str(target)])
+            has_origin = subprocess.run(["git", "remote", "get-url", "origin"],
+                                        cwd=target, capture_output=True).returncode == 0
+            run(["git", "remote", "set-url" if has_origin else "add", "origin", url], cwd=target)
+            run(["git", "fetch", "origin", sha], cwd=target)
+            run(["git", "reset", "--mixed", sha], cwd=target)
+            ok(f"{dirname} source tree attached to {sha}")
+            return
         else:
             raise SetupError(f"{dirname} exists with content but is not a git "
                              f"checkout. Remove it and retry.")
@@ -149,11 +172,27 @@ def clone(dirname, url, sha, force):
 
 
 # =======================================================================
+def _augment_windows_path():
+    # winget can install tools without updating the environment inherited by
+    # this installer process. Add standard locations before checking again.
+    for directory in (Path(r"C:\Program Files\LLVM\bin"),
+                      Path(r"C:\Program Files (x86)\GnuWin32\bin"),
+                      Path(r"C:\Program Files\Git\cmd"),
+                      Path(r"C:\Program Files\CMake\bin"),
+                      Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links"):
+        if directory.is_dir() and str(directory).lower() not in os.environ.get("PATH", "").lower():
+            os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+
+
 def cmd_tools(skip_install):
     step("1/5  Checking / installing tools")
-    missing = [c for c in WINGET_IDS if not have(c)]
+    if _SYS == "Windows":
+        _augment_windows_path()
+    missing = [c for c in ("git", "cmake", "clang") if not have(c)]
+    if not have("ninja") and not have("make"):
+        missing.append("ninja")
     if not missing:
-        ok("all tools present (git, cmake, clang, ninja, make)")
+        ok("all tools present (git, cmake, clang, ninja or make)")
         return
     if _SYS != "Windows":
         fail(f"missing tools: {', '.join(missing)}")
@@ -175,6 +214,7 @@ def cmd_tools(skip_install):
         if code not in (0, -1978335189, -1978335207):  # 0 / NoUpgrade / no-applicable
             subprocess.run([winget, "install", "--id", WINGET_IDS[c], "--silent",
                             "--accept-package-agreements", "--accept-source-agreements"])
+        _augment_windows_path()
         if have(c):
             ok(f"{c} available")
         else:
@@ -196,9 +236,12 @@ def cmd_vcpkg():
         raise SetupError("vcpkg bootstrap did not produce the vcpkg executable")
     ok("vcpkg ready")
     triplet = vcpkg_triplet()
-    info(f"vcpkg install curl:{triplet}  (first time can take a few minutes)")
-    run([str(exe), "install", f"curl:{triplet}"])
-    ok(f"libcurl installed ({triplet})")
+    packages = [f"curl:{triplet}"]
+    if _SYS == "Windows":
+        packages.append(f"webview2:{triplet}")
+    info(f"vcpkg install {', '.join(packages)}  (first time can take a few minutes)")
+    run([str(exe), "install", *packages])
+    ok(f"native packages installed ({triplet})")
     os.environ["CMAKE_TOOLCHAIN_FILE"] = str(
         vcpkg_dir / "scripts" / "buildsystems" / "vcpkg.cmake")
 
@@ -230,11 +273,19 @@ def cmd_sdl(force):
 
 def cmd_submodules():
     step("5/5  Nested submodules in SDL_image / SDL_ttf")
-    for d in ("SDL_image", "SDL_ttf"):
+    # Mocida disables AVIF and SDL_image defaults JXL off. Fetching every
+    # recursive submodule also downloads JXL test data and unused codecs.
+    required = {
+        "SDL_image": ("external/jpeg", "external/libpng", "external/libwebp",
+                      "external/libtiff", "external/zlib"),
+        "SDL_ttf": ("external/freetype", "external/harfbuzz",
+                    "external/plutosvg", "external/plutovg"),
+    }
+    for d, paths in required.items():
         target = ROOT / d
         if (target / ".gitmodules").exists():
-            info(f"{d}: git submodule update --init --recursive")
-            run(["git", "submodule", "update", "--init", "--recursive"], cwd=target)
+            info(f"{d}: initializing required codec and font dependencies")
+            run(["git", "submodule", "update", "--init", *paths], cwd=target)
             ok(f"{d} submodules ready")
         else:
             info(f"{d}: no .gitmodules, skipping")
