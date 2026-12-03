@@ -4,5 +4,11 @@
 [RootSignature(TextureRS)]
 float4 main(PixelShaderInput input) : SV_TARGET
 {
-    return GetOutputColor(texture0.Sample(sampler0, input.tex)) * input.color;
+    float4 texel = texture0.Sample(sampler0, input.tex);
+    // The RGB shader reuses the YUV offset for the viewport's alpha test.
+    if (Yoffset.y != 0.0) {
+        clip(texel.a - Yoffset.x);
+        texel.a = 1.0;
+    }
+    return GetOutputColor(texel) * input.color;
 }

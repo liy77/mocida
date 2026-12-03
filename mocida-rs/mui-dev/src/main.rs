@@ -549,6 +549,18 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut app = App::new(&cfg.title, cfg.width, cfg.height)?;
+    if let Ok(requested) = std::env::var("MOCIDA_TARGET_FPS") {
+        let light = unsafe { mocida::sys::UIWindow_IsLightProfile() != 0 };
+        if requested == "monitor" {
+            if !light && std::env::var("MOCIDA_VSYNC").as_deref() != Ok("0") {
+                app.set_target_fps(0);
+            }
+        } else if let Ok(fps) = requested.parse::<i32>() {
+            if fps > 0 {
+                app.set_target_fps(if light { fps.min(30) } else { fps });
+            }
+        }
+    }
     let (br, bg_, bb, _ba) = cfg.background;
     app.set_background_color(Color::rgb(br as i32, bg_ as i32, bb as i32));
     if let Some(name) = &cfg.name {

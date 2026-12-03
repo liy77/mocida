@@ -2,6 +2,7 @@
 #define UIKIT_SCENE3D_H
 
 #include <SDL3/SDL.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <uikit/widget.h>
 #include <uikit/color.h>
@@ -27,7 +28,8 @@ extern "C" {
 typedef enum {
     UI_GFX_MODE_2D = 0,
     UI_GFX_MODE_25D,
-    UI_GFX_MODE_3D_AUX
+    UI_GFX_MODE_3D_AUX,
+    UI_GFX_MODE_ORTHOGRAPHIC
 } UIGfxMode;
 
 typedef enum {
@@ -40,6 +42,7 @@ typedef struct {
     float x, y, z;
     float yaw, pitch;   /**< degrees */
     float zoom;         /**< ortho scale; 1 = identity */
+    float perspective;  /**< nonzero enables perspective on the centered viewport */
 } UICamera3D;
 
 typedef struct UISprite3D {
@@ -66,6 +69,7 @@ typedef struct UIPointLight {
 
 typedef struct UIMesh3D {
     float* positions;   /**< xyz xyz …, length = vertexCount * 3 */
+    float* normals;     /**< unit xyz normals or NULL for flat shading */
     float* uvs;         /**< uv uv … or NULL */
     uint32_t* indices;  /**< optional; NULL → triangle list */
     int vertexCount;
@@ -74,6 +78,10 @@ typedef struct UIMesh3D {
     float scale;
     UIColor color;
     int visible;
+    char* pickId;       /**< owned by the scene */
+    float previewYaw;   /**< temporary editor rotation, radians */
+    int textureSlot;    /**< 0 when untextured, otherwise texture index + 1 */
+    bool cullBackFaces; /**< hide clockwise faces as seen by the camera */
 } UIMesh3D;
 
 typedef struct UIScene3D UIScene3D;
@@ -100,6 +108,9 @@ UIScene3D* UIScene3D_OwnShaderLibrary(UIScene3D* scene, UIShaderLibrary* lib);
 UIScene3D* UIScene3D_UseShader(UIScene3D* scene, const char* name);
 
 UICamera3D* UIScene3D_Camera(UIScene3D* scene);
+/** Computes the target after a pixel pan and a zoom anchored at renderer coordinates x/y. */
+void UIScene3D_CameraTargetForGesture(const UIScene3D* scene, float x, float y,
+                                     float dx, float dy, float zoom, float target[3]);
 
 UISprite3D* UIScene3D_AddSprite(UIScene3D* scene, const char* source,
                                 float x, float y, float z,
@@ -120,6 +131,21 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
                             const uint32_t* indices, int indexCount);
 UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index);
 int       UIScene3D_MeshCount(const UIScene3D* scene);
+void      UIScene3D_SetMeshPickId(UIScene3D* scene, int index, const char* id);
+/** Decode an embedded image, returning a scene-owned texture index or -1. */
+int UIScene3D_AddTexture(UIScene3D* scene, const void* bytes, size_t len,
+                         bool forceOpaque, float cutoff);
+/** Assign a texture and copy one UV pair per existing mesh vertex. */
+bool UIScene3D_SetMeshTexture(UIScene3D* scene, int index, int texture, const float* uv);
+/** Copy one optional xyz normal per mesh vertex and configure face culling. */
+bool UIScene3D_SetMeshSurface(UIScene3D* scene, int index, const float* normals, bool cullBackFaces);
+/** Returns a borrowed ID for the frontmost pickable mesh at a renderer position. */
+const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y);
+void        UIScene3D_SetTransformTarget(UIScene3D* scene, int index);
+void        UIScene3D_SetGizmoTool(UIScene3D* scene, int tool);
+bool        UIScene3D_BeginTransform(UIScene3D* scene, float x, float y);
+void        UIScene3D_UpdateTransform(UIScene3D* scene, float x, float y);
+const char* UIScene3D_EndTransform(UIScene3D* scene, int* tool, float delta[3]);
 
 /**
  * Depth-sorts and paints into `renderer` at the widget origin. Called

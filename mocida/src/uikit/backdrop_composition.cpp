@@ -1,14 +1,9 @@
 // backdrop_composition.cpp — composite the SDL composition swap chain (and, when
 // possible, a real acrylic backdrop) on the main window.
 //
-// Two paths:
-//   (A) Windows.UI.Composition with a HOST-BACKDROP brush behind the SDL content
-//       → real blurred-desktop acrylic. Requires bridging SDL's swap chain into a
-//       WUC surface (CreateCompositionSurfaceForSwapChain), which currently fails
-//       with DXGI_ERROR_UNSUPPORTED on this stack (device-share). Kept; tried first.
-//   (B) Fallback: DirectComposition hosting the swap chain via SetContent (the
-//       battle-tested path). No host-backdrop, so the transparent holes show the
-//       desktop sharp — but the window shows content instead of black.
+// Windows.UI.Composition draws the host backdrop in the bottom composition
+// layer. When its compositor cannot import SDL's swap chain, DirectComposition
+// presents the swap chain in the window's top composition layer.
 //
 // Windows only.
 
@@ -18,6 +13,8 @@
 #include <dispatcherqueue.h>
 #include <dcomp.h>
 #include <d3d11.h>
+#include <d3d11on12.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <stdio.h>
 
@@ -43,11 +40,11 @@ struct UICompBackdrop {
     wuc::SpriteVisual               backdrop{ nullptr };
     wuc::SpriteVisual               tint{ nullptr };
     wuc::SpriteVisual               content{ nullptr };
+    winrt::com_ptr<ABI::Windows::UI::Composition::ICompositionGraphicsDevice> graphicsDevice;
     // DComp fallback path (B) — raw COM.
     IDCompositionDevice* dcompDevice = nullptr;
     IDCompositionTarget* dcompTarget = nullptr;
     IDCompositionVisual* dcompVisual = nullptr;
-    bool usedWuc = false;
 };
 
 extern "C" void UIBackdropComposition_Destroy(void* handle); // fwd decl
@@ -64,7 +61,7 @@ static wux::Color make_color(unsigned int tintRGB, float tintOpacity) {
 
 // Path (A): full WUC tree with host-backdrop acrylic. Throws on failure.
 static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
-                       unsigned int tintRGB, float tintOpacity) {
+                       IUnknown* commandQueue, unsigned int tintRGB, float tintOpacity) {
     DispatcherQueueOptions dqOpts{ sizeof(DispatcherQueueOptions),
                                    DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE };
     typedef HRESULT(WINAPI* PFN_CDQC)(
@@ -78,6 +75,9 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
             winrt::put_abi(bd->dqc))));
 
     bd->compositor = wuc::Compositor();
+    constexpr DWORD useHostBackdropBrush = 17; // DWMWA_USE_HOSTBACKDROPBRUSH
+    BOOL enableHostBackdrop = TRUE;
+    DwmSetWindowAttribute(hwnd, useHostBackdropBrush, &enableHostBackdrop, sizeof(enableHostBackdrop));
 
     auto interop = bd->compositor.as<
         ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
@@ -95,22 +95,25 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
     bd->tint = bd->compositor.CreateSpriteVisual();
     bd->tint.RelativeSizeAdjustment({ 1.0f, 1.0f });
     bd->tint.Brush(bd->compositor.CreateColorBrush(make_color(tintRGB, tintOpacity)));
+    bd->root.Children().InsertAtBottom(bd->backdrop);
+    bd->root.Children().InsertAtTop(bd->tint);
+    bd->target.Root(bd->root);
 
     auto compInterop = bd->compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
     // Associate SDL's D3D device with the compositor so it can share the swap
     // chain (cross-device sharing is what fails with DXGI_ERROR_UNSUPPORTED).
-    {
-        IDXGISwapChain1* sc = (IDXGISwapChain1*)swapchain;
-        ID3D11Device* d3d = nullptr;
-        if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d)) && d3d) {
-            ABI::Windows::UI::Composition::ICompositionGraphicsDevice* gdev = nullptr;
-            HRESULT ghr = compInterop->CreateGraphicsDevice((IUnknown*)d3d, &gdev);
-            if (gdev) gdev->Release();
-            d3d->Release();
-            fprintf(stderr, "[backdrop/comp] CreateGraphicsDevice hr=0x%08X\n", (unsigned)ghr);
-            fflush(stderr);
-        }
+    winrt::com_ptr<ID3D11Device> d3d;
+    if (commandQueue) {
+        winrt::com_ptr<ID3D12Device> device;
+        winrt::check_hresult(static_cast<IDXGISwapChain1*>(swapchain)
+            ->GetDevice(__uuidof(ID3D12Device), device.put_void()));
+        winrt::check_hresult(D3D11On12CreateDevice(device.get(), D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, &commandQueue, 1, 0, d3d.put(), nullptr, nullptr));
+    } else {
+        winrt::check_hresult(static_cast<IDXGISwapChain1*>(swapchain)
+            ->GetDevice(__uuidof(ID3D11Device), d3d.put_void()));
     }
+    winrt::check_hresult(compInterop->CreateGraphicsDevice(d3d.get(), bd->graphicsDevice.put()));
     wuc::ICompositionSurface surface{ nullptr };
     winrt::check_hresult(compInterop->CreateCompositionSurfaceForSwapChain(
         static_cast<IUnknown*>(swapchain),
@@ -120,25 +123,17 @@ static void attach_wuc(UICompBackdrop* bd, HWND hwnd, void* swapchain,
     bd->content.RelativeSizeAdjustment({ 1.0f, 1.0f });
     bd->content.Brush(bd->compositor.CreateSurfaceBrush(surface));
 
-    bd->root.Children().InsertAtBottom(bd->backdrop);
-    bd->root.Children().InsertAtTop(bd->tint);
     bd->root.Children().InsertAtTop(bd->content);
-    bd->target.Root(bd->root);
 }
 
-// Path (B): DirectComposition hosting of the swap chain (no host-backdrop).
+// Path (B): DirectComposition hosting of the swap chain in the top layer.
 // Returns false on failure.
 static bool attach_dcomp(UICompBackdrop* bd, HWND hwnd, void* swapchain) {
     IDXGISwapChain1* sc = (IDXGISwapChain1*)swapchain;
-    ID3D11Device* d3d = nullptr;
-    if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&d3d)) || !d3d) return false;
-    IDXGIDevice* dxgi = nullptr;
-    HRESULT hr = d3d->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
-    d3d->Release();
-    if (FAILED(hr) || !dxgi) return false;
-
-    hr = DCompositionCreateDevice(dxgi, __uuidof(IDCompositionDevice), (void**)&bd->dcompDevice);
-    dxgi->Release();
+    // The visual only hosts an existing swap chain. A DXGI drawing device
+    // would unnecessarily require the swap chain to come from Direct3D 11.
+    HRESULT hr = DCompositionCreateDevice(nullptr, __uuidof(IDCompositionDevice),
+                                          reinterpret_cast<void**>(&bd->dcompDevice));
     if (FAILED(hr) || !bd->dcompDevice) return false;
 
     hr = bd->dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &bd->dcompTarget);
@@ -162,6 +157,7 @@ static bool attach_dcomp(UICompBackdrop* bd, HWND hwnd, void* swapchain) {
 }
 
 extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain,
+                                                      void* commandQueue,
                                                       unsigned int tintRGB,
                                                       float tintOpacity) {
     if (!hwnd || !swapchain) return nullptr;
@@ -172,8 +168,7 @@ extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain
 
     // (A) Try the real acrylic (WUC host-backdrop).
     try {
-        attach_wuc(bd, hwnd, swapchain, tintRGB, tintOpacity);
-        bd->usedWuc = true;
+        attach_wuc(bd, hwnd, swapchain, static_cast<IUnknown*>(commandQueue), tintRGB, tintOpacity);
         fprintf(stderr, "[backdrop/comp] WUC host-backdrop acrylic attached\n"); fflush(stderr);
         return bd;
     } catch (winrt::hresult_error const& e) {
@@ -185,9 +180,10 @@ extern "C" void* UIBackdropComposition_AttachToWindow(HWND hwnd, void* swapchain
         fflush(stderr);
     }
 
-    // (B) Fallback: at least show content (transparent holes, no blur).
+    // Keep the WUC backdrop in its bottom layer when swap chain import fails.
     if (attach_dcomp(bd, hwnd, swapchain)) {
-        fprintf(stderr, "[backdrop/comp] DComp fallback attached (content only, no blur)\n");
+        fprintf(stderr, "[backdrop/comp] DComp content attached with %s\n",
+                bd->backdrop ? "WUC host backdrop" : "no native backdrop");
         fflush(stderr);
         return bd;
     }

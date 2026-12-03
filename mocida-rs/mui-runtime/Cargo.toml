@@ -9,6 +9,7 @@ repository.workspace = true
 description = "MUI dev runtime: builds + reconciles a mocida widget tree from the MUI component AST (see mocida/mui/ARCHITECTURE.md)."
 
 [dependencies]
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 mocida = { path = "../mocida" }
 # The MUI parser + component AST live in the copper-lang repo, next to
 # copper-syntax. Referenced by relative path (the two repos sit side by side).

@@ -42,7 +42,6 @@ typedef struct FontCacheEntry {
     char *path;
     float size;
     TTF_Font *font;
-    TTF_Font *fallback;
     struct FontCacheEntry *next;
 } FontCacheEntry;
 
@@ -1280,8 +1279,16 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     // Prefer the hint chain (NULL). If that fails — broken GPU, WebGL
     // blocked, driver missing — walk an explicit list so weak / no-GPU
     // machines still get a window instead of a black abort.
-    SDL_Renderer* sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
-    if (!sdlRenderer) {
+    const char* requiredRenderer = SDL_getenv("MOCIDA_REQUIRE_RENDERER");
+    const bool requireRenderer = requiredRenderer && *requiredRenderer;
+    const char* requestedRenderer = requireRenderer ? requiredRenderer : SDL_getenv("SDL_RENDER_DRIVER");
+    SDL_Renderer* sdlRenderer = SDL_CreateRenderer(
+        sdlWindow, requestedRenderer && *requestedRenderer ? requestedRenderer : NULL);
+    if (!sdlRenderer && requestedRenderer && *requestedRenderer) {
+        UI_WARN(UI_CAT_RENDER, "requested renderer '%s' unavailable: %s",
+                requestedRenderer, SDL_GetError());
+    }
+    if (!sdlRenderer && !requireRenderer) {
         static const char* const kFallback[] = {
 #if defined(MOCIDA_WEB)
             "opengles2", "software",
@@ -1442,11 +1449,7 @@ void UIWindow_Destroy(UIWindow* window) {
     // Free font cache
     FontCacheEntry *e = g_fontCache;
     while (e) {
-        if (e->font) {
-            if (e->fallback) TTF_RemoveFallbackFont(e->font, e->fallback);
-            TTF_CloseFont(e->font);
-        }
-        if (e->fallback) TTF_CloseFont(e->fallback);
+        if (e->font) TTF_CloseFont(e->font);
         free(e->path);
         FontCacheEntry *n = e->next;
         free(e);

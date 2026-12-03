@@ -62,6 +62,8 @@ pub enum MouseAreaEvent {
     Drag,
     /// A drag completed.
     DragEnd,
+    /// Mouse wheel turned over the area. Deltas are in wheel steps.
+    Wheel,
 }
 
 /// Invisible interaction surface that captures mouse events inside
@@ -71,7 +73,7 @@ pub struct MouseArea {
     moved: bool,
     /// One slot per [`MouseAreaEvent`]; ten boxes alive for the life
     /// of the wrapper. Boxed for stable addresses.
-    callbacks: [Option<Box<TrampolineState>>; 9],
+    callbacks: [Option<Box<TrampolineState>>; 10],
     /// Internal drag-and-drop drop handler state (separate signature).
     drop_cb: Option<Box<DropState>>,
 }
@@ -212,6 +214,9 @@ impl MouseArea {
                 }
                 MouseAreaEvent::DragEnd => {
                     sys::UIMouseArea_OnDragEnd(self.ptr, Some(trampoline), userdata)
+                }
+                MouseAreaEvent::Wheel => {
+                    sys::UIMouseArea_OnWheel(self.ptr, Some(trampoline), userdata)
                 }
             };
         }

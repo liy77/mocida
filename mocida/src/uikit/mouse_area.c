@@ -225,6 +225,7 @@ MOCIDA_DEFINE_CB_SETTER(OnDoubleClick, onDoubleClick)
 MOCIDA_DEFINE_CB_SETTER(OnDragStart,  onDragStart)
 MOCIDA_DEFINE_CB_SETTER(OnDrag,       onDrag)
 MOCIDA_DEFINE_CB_SETTER(OnDragEnd,    onDragEnd)
+MOCIDA_DEFINE_CB_SETTER(OnWheel,      onWheel)
 
 #undef MOCIDA_DEFINE_CB_SETTER
 
@@ -297,7 +298,7 @@ void UIMouseArea_DispatchMouseMotion(UIChildren* children, float x, float y) {
             if (!area->dragging && (dx != 0.0f || dy != 0.0f)) {
                 area->dragging = 1;
                 FireCallback(area, area->onDragStart, area->onDragStartUd,
-                             MakeEvent(x, y, 0, 0, x, y, 0));
+                             MakeEvent(x, y, 0, 0, x, y, area->pressed));
             }
 
             if (area->dragging) {
@@ -328,7 +329,7 @@ void UIMouseArea_DispatchMouseMotion(UIChildren* children, float x, float y) {
                     }
                 }
                 FireCallback(area, area->onDrag, area->onDragUd,
-                             MakeEvent(x, y, dx, dy, 0, 0, 0));
+                             MakeEvent(x, y, dx, dy, 0, 0, area->pressed));
             }
         }
 
@@ -380,6 +381,7 @@ static int DispatchDown(UIChildren* children, float x, float y, int button, int 
         if (!area->enabled) continue;
 
         if (InsideWidget(w, x, y) && (covered || UIWidget_EventOcclusionAllows(w))) {
+            if (area->pressed) return 1;
             // A nested area in the content this one covers takes the press.
             if (area->nestedFirst) {
                 for (int j = i - 1; j >= 0; j--) {
@@ -387,7 +389,7 @@ static int DispatchDown(UIChildren* children, float x, float y, int button, int 
                     if (kids && DispatchDown(kids, x, y, button, 1)) return 1;
                 }
             }
-            area->pressed = 1;
+            area->pressed = button;
             area->lastMouseX = x;
             area->lastMouseY = y;
             FireCallback(area, area->onMouseDown, area->onMouseDownUd,
@@ -420,6 +422,24 @@ static int DispatchDown(UIChildren* children, float x, float y, int button, int 
 
 void UIMouseArea_DispatchMouseDown(UIChildren* children, float x, float y, int button) {
     DispatchDown(children, x, y, button, 0);
+}
+
+int UIMouseArea_DispatchMouseWheel(UIChildren* children, float x, float y, float dx, float dy) {
+    if (!children) return 0;
+    for (int i = children->count - 1; i >= 0; i--) {
+        UIWidget* widget = children->children[i];
+        UIMouseArea* area = AsArea(widget);
+        if (area) {
+            if (area->enabled && area->onWheel && InsideWidget(widget, x, y) &&
+                UIWidget_EventOcclusionAllows(widget)) {
+                FireCallback(area, area->onWheel, area->onWheelUd, MakeEvent(x, y, dx, dy, 0, 0, 0));
+                return 1;
+            }
+        } else if (UIMouseArea_DispatchMouseWheel(PressChildren(widget, x, y), x, y, dx, dy)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int UIMouseArea_AnyPressedDraggable(UIChildren* children) {
@@ -467,7 +487,7 @@ void UIMouseArea_DispatchMouseUp(UIChildren* children, float x, float y, int but
             if (kids) UIMouseArea_DispatchMouseUp(kids, x, y, button);
             continue;
         }
-        if (!area->enabled || !area->pressed) continue;
+        if (!area->enabled || area->pressed != button) continue;
 
         if (area->dragging) {
             FireCallback(area, area->onDragEnd, area->onDragEndUd,

@@ -10,7 +10,10 @@
 
 static char* ChromeDup(const char* s) {
     if (!s) return NULL;
-    return SDL_strdup(s);
+    const size_t size = strlen(s) + 1;
+    char* copy = (char*)malloc(size);
+    if (copy) memcpy(copy, s, size);
+    return copy;
 }
 
 static void ChromeItemClear(UIChromeItem* it) {

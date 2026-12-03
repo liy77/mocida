@@ -23,6 +23,8 @@ pub enum GfxMode {
     Mode25D = 1,
     /// 3D props inside a 2D game.
     Mode3DAux = 2,
+    /// Centered orthographic viewport with a camera that orbits world coordinates.
+    Orthographic = 3,
 }
 
 /// Billboard facing mode for sprites.
