@@ -611,6 +611,17 @@ pub fn find_widget_bounds(selector: &str) -> Option<(f32, f32, f32, f32)> {
     (found != 0).then_some((x, y, w, h))
 }
 
+/// Live widget pointer for an automation selector (`id:play-scene-3d`), or `None`.
+pub fn find_widget(selector: &str) -> Option<*mut sys::UIWidget> {
+    let c = std::ffi::CString::new(selector).ok()?;
+    let p = unsafe { sys::UIApp_FindWidgetG(c.as_ptr()) };
+    if p.is_null() {
+        None
+    } else {
+        Some(p)
+    }
+}
+
 /// Minimizes the current app's window to the taskbar.
 pub fn window_minimize() {
     unsafe { sys::UIApp_MinimizeG() };

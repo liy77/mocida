@@ -657,6 +657,11 @@ int UIApp_TextHasFocusG(void);
  * Used for guided tours that point at live UI.
  */
 int UIApp_FindWidgetBoundsG(const char* selector, float* x, float* y, float* w, float* h);
+/**
+ * Same lookup as FindWidgetBoundsG, but returns the live widget pointer
+ * (NULL if missing). Hosts use this for Scene3D / Canvas imperative sync.
+ */
+UIWidget* UIApp_FindWidgetG(const char* selector);
 
 #ifdef MOCIDA_WEB
 void UIApp_RunOneFrame(UIApp* app, Uint32 dtMs);

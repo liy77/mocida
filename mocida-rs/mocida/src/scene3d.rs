@@ -151,6 +151,138 @@ impl Scene3D {
         Ok(unsafe { sys::UIScene3D_LightCount(self.ptr) as usize - 1 })
     }
 
+    /// Add a spot light aimed along `(dx, dy, dz)`.
+    pub fn add_spot_light(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        radius: f32,
+        intensity: f32,
+        angle_deg: f32,
+        color: Color,
+    ) -> Result<usize> {
+        let L = unsafe {
+            sys::UIScene3D_AddSpotLight(
+                self.ptr,
+                x,
+                y,
+                z,
+                dx,
+                dy,
+                dz,
+                radius,
+                intensity,
+                angle_deg,
+                color.into_raw(),
+            )
+        };
+        if L.is_null() {
+            return Err(Error::Null("UIScene3D_AddSpotLight"));
+        }
+        Ok(unsafe { sys::UIScene3D_LightCount(self.ptr) as usize - 1 })
+    }
+
+    /// Add a directional light (direction only).
+    pub fn add_directional_light(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        intensity: f32,
+        color: Color,
+    ) -> Result<usize> {
+        let L = unsafe {
+            sys::UIScene3D_AddDirectionalLight(self.ptr, dx, dy, dz, intensity, color.into_raw())
+        };
+        if L.is_null() {
+            return Err(Error::Null("UIScene3D_AddDirectionalLight"));
+        }
+        Ok(unsafe { sys::UIScene3D_LightCount(self.ptr) as usize - 1 })
+    }
+
+    /// Drop every light (keeps meshes / sprites).
+    pub fn clear_lights(&mut self) {
+        unsafe { sys::UIScene3D_ClearLights(self.ptr) };
+    }
+
+    /// Set PBR metalness/roughness and shadow-cast flag on a mesh.
+    pub fn mesh_material(
+        &mut self,
+        index: usize,
+        metallic: f32,
+        roughness: f32,
+        casts_shadow: bool,
+    ) -> &mut Self {
+        unsafe {
+            sys::UIScene3D_SetMeshMaterial(
+                self.ptr,
+                index as i32,
+                metallic,
+                roughness,
+                if casts_shadow { 1 } else { 0 },
+            );
+        }
+        self
+    }
+
+    /// Bind optional metallic-roughness / normal / occlusion maps (`None` clears).
+    pub fn mesh_maps(
+        &mut self,
+        index: usize,
+        metallic_roughness: Option<i32>,
+        normal: Option<i32>,
+        occlusion: Option<i32>,
+    ) -> &mut Self {
+        unsafe {
+            sys::UIScene3D_SetMeshMaps(
+                self.ptr,
+                index as i32,
+                metallic_roughness.unwrap_or(-1),
+                normal.unwrap_or(-1),
+                occlusion.unwrap_or(-1),
+            );
+        }
+        self
+    }
+
+    /// Copy xyzw tangents (w = bitangent sign) onto a mesh.
+    pub fn mesh_tangents(&mut self, index: usize, tangents: &[f32]) -> &mut Self {
+        if tangents.len() >= 4 {
+            unsafe {
+                sys::UIScene3D_SetMeshTangents(self.ptr, index as i32, tangents.as_ptr());
+            }
+        }
+        self
+    }
+
+    /// Copy one xyz normal per vertex and configure back-face culling.
+    pub fn mesh_surface(&mut self, index: usize, normals: &[f32], cull_back_faces: bool) -> &mut Self {
+        if normals.len() >= 3 {
+            unsafe {
+                sys::UIScene3D_SetMeshSurface(
+                    self.ptr,
+                    index as i32,
+                    normals.as_ptr(),
+                    cull_back_faces,
+                );
+            }
+        }
+        self
+    }
+
+    /// Toggle shadow casting on a light by index.
+    pub fn light_shadows(&mut self, index: usize, enabled: bool) -> &mut Self {
+        let L = unsafe { sys::UIScene3D_LightAt(self.ptr, index as i32) };
+        if !L.is_null() {
+            unsafe { (*L).shadows = enabled as i32 };
+        }
+        self
+    }
+
     /// Add a triangle mesh from interleaved `xyz` positions.
     ///
     /// `positions.len()` must be `vertex_count * 3`. When `indices` is
@@ -218,6 +350,33 @@ impl Scene3D {
         unsafe { sys::UIScene3D_MeshCount(self.ptr) as usize }
     }
 
+    /// Drop every mesh (Play reloads props; keeps lights / sprites / textures).
+    pub fn clear_meshes(&mut self) {
+        unsafe { sys::UIScene3D_ClearMeshes(self.ptr) };
+    }
+
+    /// Temporary yaw in radians applied at draw (editor gizmo / Play rotation).
+    pub fn mesh_preview_yaw(&mut self, index: usize, yaw_rad: f32) -> &mut Self {
+        let m = unsafe { sys::UIScene3D_MeshAt(self.ptr, index as i32) };
+        if !m.is_null() {
+            unsafe { (*m).previewYaw = yaw_rad };
+        }
+        self
+    }
+
+    /// Borrow from a live MUI widget (null-safe).
+    pub fn from_widget(widget: *mut sys::UIWidget) -> Option<*mut sys::UIScene3D> {
+        if widget.is_null() {
+            return None;
+        }
+        let p = unsafe { sys::UIScene3D_FromWidget(widget) };
+        if p.is_null() {
+            None
+        } else {
+            Some(p)
+        }
+    }
+
     /// Camera yaw / pitch / zoom / position.
     pub fn camera_look(&mut self, x: f32, y: f32, z: f32, yaw: f32, pitch: f32, zoom: f32) {
         let cam = unsafe { sys::UIScene3D_Camera(self.ptr) };
@@ -249,6 +408,14 @@ impl Scene3D {
     /// Raw pointer.
     pub fn as_ptr(&self) -> *mut sys::UIScene3D {
         self.ptr
+    }
+
+    /// Wrap an existing scene pointer without taking ownership (`Drop` is a no-op).
+    ///
+    /// # Safety
+    /// `ptr` must stay alive for the returned handle's lifetime (e.g. a widget still owns it).
+    pub unsafe fn from_raw_borrowed(ptr: *mut sys::UIScene3D) -> Self {
+        Self { ptr, moved: true }
     }
 }
 

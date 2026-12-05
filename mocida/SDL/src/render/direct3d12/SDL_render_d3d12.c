@@ -119,6 +119,16 @@ typedef struct
     SDL_FColor color;
 } D3D12_VertexPositionColor;
 
+typedef struct
+{
+    Float3 pos;
+    Float2 tex;
+    SDL_FColor color;
+    Float3 normal;
+    Float4 tangent;
+    Float4 material; /* metal, rough, ao, shadow */
+} D3D12_PbrVertex;
+
 // Per-texture data
 typedef struct
 {
@@ -688,6 +698,14 @@ static D3D12_PipelineState *D3D12_CreatePipelineState(SDL_Renderer *renderer,
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(D3D12_VertexPositionColor, tex), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(D3D12_VertexPositionColor, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
     };
+    D3D12_INPUT_ELEMENT_DESC pbrVertexDesc[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(D3D12_PbrVertex, pos), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(D3D12_PbrVertex, tex), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(D3D12_PbrVertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(D3D12_PbrVertex, normal), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TANGENT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(D3D12_PbrVertex, tangent), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(D3D12_PbrVertex, material), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+    };
     D3D12_RenderData *data = (D3D12_RenderData *)renderer->internal;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipelineDesc;
     ID3D12PipelineState *pipelineState = NULL;
@@ -711,10 +729,17 @@ static D3D12_PipelineState *D3D12_CreatePipelineState(SDL_Renderer *renderer,
     pipelineDesc.RasterizerState.MultisampleEnable = FALSE;
     pipelineDesc.RasterizerState.SlopeScaledDepthBias = 0.0f;
 
-    pipelineDesc.InputLayout.pInputElementDescs = vertexDesc;
-    pipelineDesc.InputLayout.NumElements = 3;
+    if (shader == SHADER_PBR) {
+        pipelineDesc.InputLayout.pInputElementDescs = pbrVertexDesc;
+        pipelineDesc.InputLayout.NumElements = SDL_arraysize(pbrVertexDesc);
+    } else {
+        pipelineDesc.InputLayout.pInputElementDescs = vertexDesc;
+        pipelineDesc.InputLayout.NumElements = 3;
+    }
     if (depthMode != D3D12_DEPTH_DISABLED) {
-        vertexDesc[0].Format = DXGI_FORMAT_R32G32B32_FLOAT;
+        if (shader != SHADER_PBR) {
+            vertexDesc[0].Format = DXGI_FORMAT_R32G32B32_FLOAT;
+        }
         pipelineDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         pipelineDesc.DepthStencilState.DepthEnable = TRUE;
         pipelineDesc.DepthStencilState.DepthWriteMask = depthMode == D3D12_DEPTH_WRITE
@@ -1120,7 +1145,11 @@ static HRESULT D3D12_CreateDeviceResources(SDL_Renderer *renderer)
         int j, k, l;
 
         // Create a few default pipeline state objects, to verify that this renderer will work
+        // SHADER_PBR uses an extended vertex layout and is built on demand.
         for (i = 0; i < NUM_SHADERS; ++i) {
+            if ((D3D12_Shader)i == SHADER_PBR) {
+                continue;
+            }
             for (j = 0; j < SDL_arraysize(defaultBlendModes); ++j) {
                 for (k = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; k < D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH; ++k) {
                     for (l = 0; l < SDL_arraysize(defaultRTVFormats); ++l) {
@@ -2738,6 +2767,7 @@ static bool D3D12_SetDrawStateInternal(SDL_Renderer *renderer, const SDL_RenderC
             tableIndex = 3;
             break;
         case SHADER_ADVANCED:
+        case SHADER_PBR:
             tableIndex = 5;
             break;
         default:
@@ -3028,6 +3058,195 @@ static bool SDLCALL D3D12_DrawMocidaDepth(SDL_Renderer *renderer, const SDL_Moci
     ID3D12GraphicsCommandList2_ClearDepthStencilView(data->commandList, data->depthView,
                                                     D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, NULL);
     return D3D12_DrawMocidaRuns(renderer, vertices, count, opaqueCount, &model, true);
+}
+
+static bool D3D12_DrawMocidaPbrRuns(SDL_Renderer *renderer, const SDL_MocidaPbrVertex *vertices,
+                                   int count, int opaqueCount, const Float4X4 *matrix,
+                                   const SDL_MocidaPbrLight *light, bool draw)
+{
+    SDL_RenderCommand command;
+    D3D12_PixelShaderConstants constants;
+    SDL_zero(command);
+    SDL_zero(constants);
+    command.data.draw.blend = SDL_BLENDMODE_BLEND;
+    command.data.draw.color_scale = 1.0f;
+    SDL_GetRenderColorScale(renderer, &command.data.draw.color_scale);
+    command.data.draw.texture_scale_mode = SDL_SCALEMODE_LINEAR;
+    command.data.draw.texture_address_mode = SDL_TEXTURE_ADDRESS_WRAP;
+
+    constants.color_scale = command.data.draw.color_scale;
+    /* Pack L / lightRGB / V into the 16-float YCbCr slot (matches PBR HLSL). */
+    constants.YCbCr_matrix[0] = light ? light->lx : 0.35f;
+    constants.YCbCr_matrix[1] = light ? light->ly : 0.85f;
+    constants.YCbCr_matrix[2] = light ? light->lz : 0.25f;
+    constants.YCbCr_matrix[3] = 0.0f;
+    constants.YCbCr_matrix[4] = light ? light->lr : 1.0f;
+    constants.YCbCr_matrix[5] = light ? light->lg : 1.0f;
+    constants.YCbCr_matrix[6] = light ? light->lb : 1.0f;
+    constants.YCbCr_matrix[7] = 1.0f;
+    constants.YCbCr_matrix[8] = light ? light->vx : 0.0f;
+    constants.YCbCr_matrix[9] = light ? light->vy : 0.0f;
+    constants.YCbCr_matrix[10] = light ? light->vz : 1.0f;
+    constants.YCbCr_matrix[11] = 0.0f;
+
+    for (int i = 0; i < count;) {
+        const bool opaque = i < opaqueCount;
+        const int limit = opaque ? opaqueCount : count;
+        const D3D12_DepthMode mode = opaque ? D3D12_DEPTH_WRITE : D3D12_DEPTH_TEST_ONLY;
+        SDL_Texture *albedo = vertices[i].albedo;
+        SDL_Texture *mr = vertices[i].mr;
+        SDL_Texture *nrm = vertices[i].normal_map;
+        const float alphaCutoff = vertices[i].alpha_cutoff;
+        int end = i + 3;
+        while (end < limit &&
+               vertices[end].albedo == albedo &&
+               vertices[end].mr == mr &&
+               vertices[end].normal_map == nrm &&
+               vertices[end].alpha_cutoff == alphaCutoff) {
+            end += 3;
+        }
+
+        constants.texture_type = albedo ? 1.0f : 0.0f;
+        constants.input_type = (mr ? 1.0f : 0.0f) + (nrm ? 1.0f : 0.0f); /* 0,1,2 */
+        if (nrm) {
+            constants.input_type = 2.0f;
+        } else if (mr) {
+            constants.input_type = 1.0f;
+        } else {
+            constants.input_type = 0.0f;
+        }
+        if (alphaCutoff >= 0.0f) {
+            constants.alpha_mask.cutoff = alphaCutoff;
+            constants.alpha_mask.enabled = 1.0f;
+        }
+
+        D3D12_CPU_DESCRIPTOR_HANDLE resources[3];
+        int resourceCount = 0;
+        D3D12_CPU_DESCRIPTOR_HANDLE *sampler = NULL;
+        D3D12_RenderData *rendererData = (D3D12_RenderData *)renderer->internal;
+        sampler = &rendererData->samplers[D3D12_SAMPLER_LINEAR_WRAP];
+
+        if (albedo) {
+            D3D12_TextureData *td = (D3D12_TextureData *)albedo->internal;
+            if (!td) {
+                return SDL_SetError("PBR albedo texture unavailable");
+            }
+            D3D12_TransitionResource(rendererData, td->mainTexture, td->mainResourceState,
+                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            td->mainResourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            resources[resourceCount++] = td->mainTextureResourceView;
+        }
+        if (mr) {
+            D3D12_TextureData *td = (D3D12_TextureData *)mr->internal;
+            if (!td) {
+                return SDL_SetError("PBR MR texture unavailable");
+            }
+            D3D12_TransitionResource(rendererData, td->mainTexture, td->mainResourceState,
+                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            td->mainResourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            resources[resourceCount++] = td->mainTextureResourceView;
+        } else if (albedo) {
+            /* AdvancedRS always expects t0..t2 tables when sampler is bound — pad with albedo. */
+            resources[resourceCount++] = resources[0];
+        }
+        if (nrm) {
+            D3D12_TextureData *td = (D3D12_TextureData *)nrm->internal;
+            if (!td) {
+                return SDL_SetError("PBR normal texture unavailable");
+            }
+            D3D12_TransitionResource(rendererData, td->mainTexture, td->mainResourceState,
+                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            td->mainResourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            resources[resourceCount++] = td->mainTextureResourceView;
+        } else if (albedo) {
+            resources[resourceCount++] = resources[0];
+        }
+
+        if (!D3D12_SetDrawStateInternal(renderer, &command, SHADER_PBR, &constants,
+                                       D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, resourceCount,
+                                       resourceCount > 0 ? resources : NULL,
+                                       resourceCount > 0 ? sampler : NULL, matrix, mode)) {
+            return false;
+        }
+        if (draw) {
+            D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, (size_t)i, (size_t)(end - i));
+        }
+        i = end;
+    }
+    return true;
+}
+
+static bool SDLCALL D3D12_DrawMocidaPbr(SDL_Renderer *renderer, const SDL_MocidaPbrVertex *vertices,
+                                       int count, int opaqueCount, const SDL_MocidaPbrLight *light)
+{
+    D3D12_RenderData *data = (D3D12_RenderData *)renderer->internal;
+    D3D12_PbrVertex *batch;
+    bool uploaded;
+    Float4X4 model = MatrixIdentity();
+    const bool perspective = light && light->clip_z_scale != 0.0f;
+    if (perspective) {
+        model.m[2][2] = light->clip_z_scale;
+        model.m[3][2] = light->clip_z_bias;
+        model.m[2][3] = 1.0f;
+        model.m[3][3] = 0.0f;
+    }
+
+    if (!vertices || count <= 0 || count % 3 || opaqueCount < 0 || opaqueCount > count ||
+        opaqueCount % 3 || (size_t)count > SDL_MAX_UINT32 / sizeof(*batch)) {
+        return SDL_SetError("Invalid Direct3D 12 PBR batch");
+    }
+    if (!data->d3dDevice || !SDL_FlushRenderer(renderer) || !D3D12_EnsureDepthTarget(data)) {
+        return false;
+    }
+    batch = (D3D12_PbrVertex *)SDL_malloc((size_t)count * sizeof(*batch));
+    if (!batch) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        const SDL_MocidaPbrVertex *src = &vertices[i];
+        const float w = perspective ? src->depth : 1.0f;
+        batch[i].pos.x = src->vertex.position.x * renderer->view->current_scale.x * w;
+        batch[i].pos.y = src->vertex.position.y * renderer->view->current_scale.y * w;
+        batch[i].pos.z = src->depth;
+        batch[i].tex.x = src->vertex.tex_coord.x;
+        batch[i].tex.y = src->vertex.tex_coord.y;
+        batch[i].color = src->vertex.color;
+        batch[i].normal.x = src->nx;
+        batch[i].normal.y = src->ny;
+        batch[i].normal.z = src->nz;
+        batch[i].tangent.x = src->tx;
+        batch[i].tangent.y = src->ty;
+        batch[i].tangent.z = src->tz;
+        batch[i].tangent.w = src->tw;
+        batch[i].material.x = src->metallic;
+        batch[i].material.y = src->roughness;
+        batch[i].material.z = src->ao;
+        batch[i].material.w = src->shadow;
+        if (SDL_RenderingLinearSpace(renderer)) {
+            SDL_ConvertToLinear(&batch[i].color);
+        }
+    }
+    uploaded = D3D12_UpdateVertexBuffer(renderer, batch, (size_t)count * sizeof(*batch));
+    SDL_free(batch);
+    if (!uploaded) {
+        return false;
+    }
+    {
+        const int vbidx = (data->currentVertexBuffer + SDL_D3D12_NUM_VERTEX_BUFFERS - 1) % SDL_D3D12_NUM_VERTEX_BUFFERS;
+        data->vertexBuffers[vbidx].view.StrideInBytes = sizeof(D3D12_PbrVertex);
+        ID3D12GraphicsCommandList2_IASetVertexBuffers(data->commandList, 0, 1, &data->vertexBuffers[vbidx].view);
+    }
+    if (!D3D12_DrawMocidaPbrRuns(renderer, vertices, count, opaqueCount, &model, light, false)) {
+        return false;
+    }
+    ID3D12GraphicsCommandList2_ClearDepthStencilView(data->commandList, data->depthView,
+                                                    D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, NULL);
+    bool ok = D3D12_DrawMocidaPbrRuns(renderer, vertices, count, opaqueCount, &model, light, true);
+    {
+        const int vbidx = (data->currentVertexBuffer + SDL_D3D12_NUM_VERTEX_BUFFERS - 1) % SDL_D3D12_NUM_VERTEX_BUFFERS;
+        data->vertexBuffers[vbidx].view.StrideInBytes = sizeof(D3D12_VertexPositionColor);
+    }
+    return ok;
 }
 #endif
 
@@ -3514,6 +3733,8 @@ bool D3D12_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Proper
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MOCIDA_DEPTH_DRAW_POINTER,
                            (void *)(SDL_MocidaDepthDraw)D3D12_DrawMocidaDepth);
+    SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MOCIDA_PBR_DRAW_POINTER,
+                           (void *)(SDL_MocidaPbrDraw)D3D12_DrawMocidaPbr);
 #endif
     return true;
 }

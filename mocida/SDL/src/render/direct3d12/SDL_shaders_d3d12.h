@@ -32,6 +32,7 @@ typedef enum
     SHADER_SOLID,
     SHADER_RGB,
     SHADER_ADVANCED,
+    SHADER_PBR,
     NUM_SHADERS
 } D3D12_Shader;
 

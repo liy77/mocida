@@ -85,6 +85,7 @@ pub mod device_profiles;
 pub mod device_simulator;
 pub mod device_frames;
 pub mod platform;
+pub mod play3d;
 mod device_frame_catalog;
 mod glb;
 mod highlight;
@@ -1063,6 +1064,7 @@ pub fn build_view_seeded(
         d.set(depth + 1);
         depth == 0
     });
+    let previous_editor = outer.then(|| EDITOR_TA.with(|p| p.replace(0)));
     if outer {
         let built = SCROLLS_BUILT.with(|v| std::mem::take(&mut *v.borrow_mut()));
         SCROLLS_PREV.with(|m| *m.borrow_mut() = built.into_iter().collect());
@@ -1071,6 +1073,11 @@ pub fn build_view_seeded(
     BUILD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     if outer {
         SCROLLS_PREV.with(|m| m.borrow_mut().clear());
+    }
+    if let Some(ptr) = previous_editor {
+        if result.is_err() {
+            EDITOR_TA.with(|p| p.set(ptr));
+        }
     }
     result
 }
@@ -2109,6 +2116,9 @@ fn is_builtin(name: &str) -> bool {
             | "Mesh3D"
             | "Mesh"
             | "PointLight"
+            | "SpotLight"
+            | "DirectionalLight"
+            | "DirLight"
             | "ShaderPass"
             | "WebView"
             | "Webview"
@@ -3637,9 +3647,8 @@ thread_local! {
     /// Raw pointer to the most-recently-built `UITextArea`. A host that needs
     /// caret access (e.g. Mocidad's autocomplete) reads it via
     /// [`editor_textarea_ptr`]. It stays valid until the next structural rebuild
-    /// recreates the widget and is refreshed by every rebuild that includes a
-    /// TextArea — Mocidad has exactly one (the code editor), so "last built"
-    /// is unambiguous.
+    /// replaces the widget. A successful build without a TextArea clears it.
+    /// Mocidad has one TextArea, the code editor.
     static EDITOR_TA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 
     /// Raw pointer to the most-recently-built `Rectangle` carrying `id: "game-host"`.
@@ -4966,6 +4975,8 @@ fn mesh3d_primitive(shape: &str, yaw: f32, pitch: f32) -> Option<(Vec<f32>, Vec<
 ///   `Sprite3D(source, x:, y:, z:, width:, height:, billboard:, castsShadow:)`
 ///   `Mesh3D(shape: "box"|"cube"|"pyramid"|"plane"|"octahedron", x:, y:, z:, scale:, color:, yaw:, pitch:)`
 ///   `PointLight(x:, y:, z:, radius:, intensity:, color:)`
+///   `SpotLight(x:, y:, z:, dx:, dy:, dz:, radius:, intensity:, angle:, color:)`
+///   `DirectionalLight(dx:, dy:, dz:, intensity:, color:)`
 ///   `ShaderPass(name, vertex:, fragment:, compute:)` — custom GPU pass
 ///
 /// Props: `width`/`height`, `shader:` (`hd2d` / `lit_sprite` / `unlit` / custom),
@@ -4991,6 +5002,7 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
 
     let mut lib = ShaderLibrary::new(None)?;
     let mut mesh_textures = HashMap::new();
+    let mut obj_textures = HashMap::new();
     for node in &el.children {
         let Node::Element(child) = node else {
             continue;
@@ -5072,22 +5084,44 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                     Ok(idx)
                 };
                 let model = prop_string_value(ctx, child, "model").filter(|path| !path.is_empty())
-                    .or_else(|| shape.to_ascii_lowercase().ends_with(".glb").then(|| shape.clone()));
+                    .or_else(|| std::path::Path::new(&shape).extension().filter(|ext| {
+                        ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("obj")
+                    }).map(|_| shape.clone()));
+                let anim_clip = prop_string_value(ctx, child, "clip")
+                    .or_else(|| prop_string_value(ctx, child, "anim_clip"))
+                    .unwrap_or_default();
+                let anim_time = dim_prop(ctx, child, "time")
+                    .or_else(|| dim_prop(ctx, child, "anim_time"))
+                    .unwrap_or(0.0);
                 if let Some(model_path) = &model {
-                    if let Some(model) = glb::project_model(model_path) {
+                    if let Some(model) = glb::project_model_clip(model_path, &anim_clip, anim_time) {
                         let name = prop_string_value(ctx, child, "part").unwrap_or_default();
                         let tint = tint.unwrap_or(Color::WHITE);
+                        let albedo = prop_string_value(ctx, child, "albedo").filter(|path| !path.is_empty());
+                        let flip_y = prop_bool(child, "flipModelY").unwrap_or(false);
+                        let orient = |mut point: [f32; 3]| {
+                            if flip_y {
+                                point[1] = -point[1];
+                            }
+                            mesh3d_rotate(point, yaw, pitch)
+                        };
                         for part in model.parts.iter().filter(|part| part.matches(&name)) {
-                            let positions: Vec<_> = part.positions.iter().flat_map(|&point| {
-                                mesh3d_rotate(point, yaw, pitch)
-                            }).collect();
+                            let positions: Vec<_> = part.positions.iter().copied().flat_map(orient).collect();
                             let color = Color::rgba(
                                 part.color.r * tint.r / 255, part.color.g * tint.g / 255,
                                 part.color.b * tint.b / 255, part.color.a * tint.a,
                             );
-                            let idx = add_mesh(&positions, &part.indices, color)?;
+                            let flipped_indices;
+                            let indices = if flip_y {
+                                flipped_indices = part.indices.chunks_exact(3)
+                                    .flat_map(|face| [face[0], face[2], face[1]]).collect::<Vec<_>>();
+                                &flipped_indices
+                            } else {
+                                &part.indices
+                            };
+                            let idx = add_mesh(&positions, indices, color)?;
                             let normals: Option<Vec<_>> = part.normals.as_ref().map(|normals| {
-                                normals.iter().flat_map(|&normal| mesh3d_rotate(normal, yaw, pitch)).collect()
+                                normals.iter().copied().flat_map(orient).collect()
                             });
                             unsafe {
                                 mocida::sys::UIScene3D_SetMeshSurface(
@@ -5096,7 +5130,21 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                                     part.cull_back_faces,
                                 );
                             }
-                            if let Some(texture) = &part.texture {
+                            let metallic = dim_prop(ctx, child, "metallic").unwrap_or(part.metallic);
+                            let roughness = dim_prop(ctx, child, "roughness").unwrap_or(part.roughness);
+                            let casts = prop_bool(child, "castsShadow")
+                                .or_else(|| prop_bool(child, "casts_shadow"))
+                                .unwrap_or(true);
+                            unsafe {
+                                mocida::sys::UIScene3D_SetMeshMaterial(
+                                    raw_scene,
+                                    idx as i32,
+                                    metallic,
+                                    roughness,
+                                    if casts { 1 } else { 0 },
+                                );
+                            }
+                            let mut add_tex = |texture: &glb::PartTexture| -> i32 {
                                 let key = (texture.image.as_ptr() as usize, texture.force_opaque, texture.cutoff.to_bits());
                                 let (_, slot) = mesh_textures.entry(key).or_insert_with(|| {
                                     let slot = unsafe { mocida::sys::UIScene3D_AddTexture(
@@ -5105,17 +5153,84 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                                     ) };
                                     (texture.image.clone(), slot)
                                 });
-                                if *slot >= 0 {
-                                    unsafe { mocida::sys::UIScene3D_SetMeshTexture(raw_scene, idx as i32, *slot, texture.uv.as_ptr()) };
+                                *slot
+                            };
+                            if let Some(texture) = &part.texture {
+                                let slot = add_tex(texture);
+                                if slot >= 0 {
+                                    unsafe { mocida::sys::UIScene3D_SetMeshTexture(raw_scene, idx as i32, slot, texture.uv.as_ptr()) };
+                                }
+                            } else if !part.obj_uv.is_empty() {
+                                if let Some(albedo) = &albedo {
+                                    let slot = *obj_textures.entry(albedo.clone()).or_insert_with(|| {
+                                        glb::project_asset(albedo).and_then(|path| std::fs::read(path).ok())
+                                            .map_or(-1, |bytes| unsafe {
+                                                mocida::sys::UIScene3D_AddTexture(
+                                                    raw_scene, bytes.as_ptr().cast(), bytes.len(), false, 0.5,
+                                                )
+                                            })
+                                    });
+                                    if slot >= 0 {
+                                        unsafe { mocida::sys::UIScene3D_SetMeshTexture(raw_scene, idx as i32, slot, part.obj_uv.as_ptr()) };
+                                    }
+                                }
+                            }
+                            let mr = part.metallic_roughness.as_ref().map(|t| add_tex(t)).filter(|&s| s >= 0);
+                            let nrm = part.normal_map.as_ref().map(|t| add_tex(t)).filter(|&s| s >= 0);
+                            let ao = part.occlusion.as_ref().map(|t| add_tex(t)).filter(|&s| s >= 0);
+                            if part.texture.is_none() {
+                                let uv_src = part
+                                    .metallic_roughness
+                                    .as_ref()
+                                    .or(part.normal_map.as_ref())
+                                    .or(part.occlusion.as_ref());
+                                if let Some(tex) = uv_src {
+                                    unsafe {
+                                        mocida::sys::UIScene3D_SetMeshTexture(
+                                            raw_scene,
+                                            idx as i32,
+                                            -1,
+                                            tex.uv.as_ptr(),
+                                        );
+                                    }
+                                }
+                            }
+                            if mr.is_some() || nrm.is_some() || ao.is_some() {
+                                unsafe {
+                                    mocida::sys::UIScene3D_SetMeshMaps(
+                                        raw_scene,
+                                        idx as i32,
+                                        mr.unwrap_or(-1),
+                                        nrm.unwrap_or(-1),
+                                        ao.unwrap_or(-1),
+                                    );
+                                }
+                            }
+                            if let Some(tangents) = &part.tangents {
+                                let flat: Vec<f32> = tangents.iter().flat_map(|t| t.iter().copied()).collect();
+                                if !flat.is_empty() {
+                                    unsafe {
+                                        mocida::sys::UIScene3D_SetMeshTangents(
+                                            raw_scene,
+                                            idx as i32,
+                                            flat.as_ptr(),
+                                        );
+                                    }
                                 }
                             }
                         }
                         continue;
                     }
-                    eprintln!("[mui] could not load GLB model {model_path}");
+                    eprintln!("[mui] could not load 3D model {model_path}");
                 }
                 if let Some((positions, indices)) = mesh3d_primitive(&shape, yaw, pitch) {
-                    add_mesh(&positions, &indices, tint.unwrap_or(Color::rgb(220, 220, 220)))?;
+                    let idx = add_mesh(&positions, &indices, tint.unwrap_or(Color::rgb(220, 220, 220)))?;
+                    let metallic = dim_prop(ctx, child, "metallic").unwrap_or(0.0) as f32;
+                    let roughness = dim_prop(ctx, child, "roughness").unwrap_or(0.5) as f32;
+                    let casts = prop_bool(child, "castsShadow")
+                        .or_else(|| prop_bool(child, "casts_shadow"))
+                        .unwrap_or(true);
+                    scene.mesh_material(idx, metallic, roughness, casts);
                 }
             }
             "PointLight" | "Light" => {
@@ -5128,6 +5243,33 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
                     .map(to_color)
                     .unwrap_or(Color::WHITE);
                 let _ = scene.add_point_light(x, y, z, radius, intensity, color)?;
+            }
+            "SpotLight" => {
+                let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+                let y = dim_prop(ctx, child, "y").unwrap_or(120.0);
+                let z = dim_prop(ctx, child, "z").unwrap_or(0.0);
+                let dx = dim_prop(ctx, child, "dx").unwrap_or(0.0);
+                let dy = dim_prop(ctx, child, "dy").unwrap_or(-1.0);
+                let dz = dim_prop(ctx, child, "dz").unwrap_or(0.0);
+                let radius = dim_prop(ctx, child, "radius").unwrap_or(400.0);
+                let intensity = dim_prop(ctx, child, "intensity").unwrap_or(1.2);
+                let angle = dim_prop(ctx, child, "angle")
+                    .or_else(|| dim_prop(ctx, child, "spot_angle"))
+                    .unwrap_or(35.0);
+                let color = style::color_prop(child, "color")
+                    .map(to_color)
+                    .unwrap_or(Color::WHITE);
+                let _ = scene.add_spot_light(x, y, z, dx, dy, dz, radius, intensity, angle, color)?;
+            }
+            "DirectionalLight" | "DirLight" => {
+                let dx = dim_prop(ctx, child, "dx").unwrap_or(0.35);
+                let dy = dim_prop(ctx, child, "dy").unwrap_or(-1.0);
+                let dz = dim_prop(ctx, child, "dz").unwrap_or(0.25);
+                let intensity = dim_prop(ctx, child, "intensity").unwrap_or(0.85);
+                let color = style::color_prop(child, "color")
+                    .map(to_color)
+                    .unwrap_or(Color::WHITE);
+                let _ = scene.add_directional_light(dx, dy, dz, intensity, color)?;
             }
             "ShaderPass" => {
                 let name = child
@@ -5194,6 +5336,11 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
     let (x, y) = place(el, layout, w, h);
     let widget = scene.into_widget_sized(w, h)?.position(x, y);
     Ok(apply_anchor(widget, style::anchor(el)))
+}
+
+/// Bounds of an OBJ or embedded-buffer GLB relative to the active project.
+pub fn project_mesh_bounds(model: &str) -> Option<([f32; 3], [f32; 3])> {
+    glb::project_model(model).map(|model| model.bounds)
 }
 
 /// Model-space bounds of an embedded-buffer GLB relative to the active project.

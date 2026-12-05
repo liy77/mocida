@@ -43,3 +43,39 @@ VertexShaderOutput mainAdvanced(VertexShaderInput input)
 {
     return mainColor(input);
 }
+
+struct PbrVertexShaderInput
+{
+    float3 pos : POSITION;
+    float2 tex : TEXCOORD0;
+    float4 color : COLOR0;
+    float3 normal : NORMAL0;
+    float4 tangent : TANGENT0;
+    float4 material : COLOR1;
+};
+
+struct PbrVertexShaderOutput
+{
+    float4 pos : SV_POSITION;
+    float2 tex : TEXCOORD0;
+    float4 color : COLOR0;
+    float3 normal : NORMAL0;
+    float4 tangent : TANGENT0;
+    float4 material : COLOR1;
+};
+
+[RootSignature(AdvancedRS)]
+PbrVertexShaderOutput mainPBR(PbrVertexShaderInput input)
+{
+    PbrVertexShaderOutput output;
+    float4 pos = float4(input.pos, 1.0f);
+    pos = mul(pos, model);
+    pos = mul(pos, projectionAndView);
+    output.pos = pos;
+    output.tex = input.tex;
+    output.color = input.color;
+    output.normal = input.normal;
+    output.tangent = input.tangent;
+    output.material = input.material;
+    return output;
+}
