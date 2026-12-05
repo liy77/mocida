@@ -795,3 +795,11 @@ int UIApp_FindWidgetBoundsG(const char* selector, float* x, float* y, float* w, 
     if (h) *h = bh;
     return 1;
 }
+
+UIWidget* UIApp_FindWidgetG(const char* selector) {
+    if (!g_currentApp || !g_currentApp->window || !selector) return NULL;
+    AutoSelector sel;
+    if (!Auto_ParseSelector(selector, &sel, NULL)) return NULL;
+    AutoNode* n = Auto_Find(g_currentApp, &sel, NULL);
+    return n ? n->w : NULL;
+}

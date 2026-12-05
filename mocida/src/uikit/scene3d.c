@@ -197,6 +197,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
         UIMesh3D* mesh = scene->viewportOverflow[i - UI_SCENE_MAX_MESHES];
         free(mesh->positions);
         free(mesh->normals);
+        free(mesh->tangents);
         free(mesh->uvs);
         free(mesh->indices);
         free(mesh->pickId);
@@ -205,6 +206,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
     free(scene->viewportOverflow);
     for (int i = 0; i < scene->meshCount && i < UI_SCENE_MAX_MESHES; i++) {
         free(scene->meshes[i].normals);
+        free(scene->meshes[i].tangents);
         free(scene->meshes[i].pickId);
         free(scene->meshes[i].positions);
         free(scene->meshes[i].previousVertices);
@@ -353,6 +355,38 @@ UIPointLight* UIScene3D_AddPointLight(UIScene3D* scene,
     L->intensity = intensity > 0 ? intensity : 1.0f;
     L->color = color;
     L->enabled = 1;
+    L->shadows = 1;
+    L->kind = UI_LIGHT_POINT;
+    L->dx = 0.0f; L->dy = -1.0f; L->dz = 0.0f;
+    L->spot_angle = 35.0f;
+    return L;
+}
+
+UIPointLight* UIScene3D_AddSpotLight(UIScene3D* scene,
+                                     float x, float y, float z,
+                                     float dx, float dy, float dz,
+                                     float radius, float intensity,
+                                     float angle_deg, UIColor color) {
+    UIPointLight* L = UIScene3D_AddPointLight(scene, x, y, z, radius, intensity, color);
+    if (!L) return NULL;
+    L->kind = UI_LIGHT_SPOT;
+    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-5f) { dx = 0.0f; dy = -1.0f; dz = 0.0f; len = 1.0f; }
+    L->dx = dx / len; L->dy = dy / len; L->dz = dz / len;
+    L->spot_angle = angle_deg > 1.0f ? angle_deg : 35.0f;
+    return L;
+}
+
+UIPointLight* UIScene3D_AddDirectionalLight(UIScene3D* scene,
+                                            float dx, float dy, float dz,
+                                            float intensity, UIColor color) {
+    UIPointLight* L = UIScene3D_AddPointLight(scene, 0.0f, 0.0f, 0.0f, 1e9f, intensity, color);
+    if (!L) return NULL;
+    L->kind = UI_LIGHT_DIRECTIONAL;
+    L->shadows = 1;
+    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-5f) { dx = 0.35f; dy = -1.0f; dz = 0.25f; len = sqrtf(dx*dx+dy*dy+dz*dz); }
+    L->dx = dx / len; L->dy = dy / len; L->dz = dz / len;
     return L;
 }
 
@@ -363,6 +397,11 @@ UIPointLight* UIScene3D_LightAt(UIScene3D* scene, int index) {
 
 int UIScene3D_LightCount(const UIScene3D* scene) {
     return scene ? scene->lightCount : 0;
+}
+
+void UIScene3D_ClearLights(UIScene3D* scene) {
+    if (!scene) return;
+    scene->lightCount = 0;
 }
 
 UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
@@ -417,6 +456,10 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
     m->pitch = 0.0f;
     m->color = (UIColor){ 220, 220, 220, 1.0f };
     m->visible = 1;
+    m->castsShadow = 1;
+    m->roughness = 0.5f;
+    m->ao = 1.0f;
+    m->normalScale = 1.0f;
     scene->meshCount++;
     return m;
 }
@@ -1514,12 +1557,29 @@ static void AccumLight(const UIScene3D* scene, float x, float y, float z,
     for (int i = 0; i < scene->lightCount; i++) {
         const UIPointLight* L = &scene->lights[i];
         if (!L->enabled) continue;
-        float dx = x - L->x, dy = y - L->y, dz = z - L->z;
-        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (dist >= L->radius) continue;
-        float t = 1.0f - dist / L->radius;
-        t = t * t;
-        float inten = t * L->intensity;
+        float inten = 0.0f;
+        if (L->kind == UI_LIGHT_DIRECTIONAL) {
+            float ndot = (-L->dy);
+            if (ndot < 0.15f) ndot = 0.15f;
+            if (ndot > 1.0f) ndot = 1.0f;
+            inten = L->intensity * ndot;
+        } else {
+            float dx = x - L->x, dy = y - L->y, dz = z - L->z;
+            float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (dist >= L->radius || dist < 1e-5f) continue;
+            float t = 1.0f - dist / L->radius;
+            t = t * t;
+            inten = t * L->intensity;
+            if (L->kind == UI_LIGHT_SPOT) {
+                float inv = 1.0f / dist;
+                float vx = dx * inv, vy = dy * inv, vz = dz * inv;
+                float cos_a = vx * L->dx + vy * L->dy + vz * L->dz;
+                float cos_cut = cosf(L->spot_angle * (3.14159265f / 180.0f));
+                if (cos_a < cos_cut) continue;
+                float rim = (cos_a - cos_cut) / fmaxf(1e-4f, 1.0f - cos_cut);
+                inten *= rim * rim;
+            }
+        }
         r += (L->color.r / 255.0f) * inten;
         g += (L->color.g / 255.0f) * inten;
         b += (L->color.b / 255.0f) * inten;
@@ -1643,6 +1703,87 @@ bool UIScene3D_SetViewportMeshNormals(UIScene3D* scene, int index, const float* 
     mesh->normals = copy;
     mesh->cullBackFaces = cullBackFaces;
     return true;
+}
+
+bool UIScene3D_SetMeshMaterial(UIScene3D* scene, int index,
+                               float metallic, float roughness, int castsShadow) {
+    UIMesh3D* mesh = UIScene3D_MeshAt(scene, index);
+    if (!mesh) return false;
+    mesh->metallic = metallic < 0.0f ? 0.0f : (metallic > 1.0f ? 1.0f : metallic);
+    mesh->roughness = roughness < 0.0f ? 0.0f : (roughness > 1.0f ? 1.0f : roughness);
+    mesh->castsShadow = castsShadow ? 1 : 0;
+    return true;
+}
+
+bool UIScene3D_SetMeshMaps(UIScene3D* scene, int index,
+                           int metallicRoughness, int normal, int occlusion) {
+    UIMesh3D* mesh = UIScene3D_MeshAt(scene, index);
+    if (!mesh) return false;
+    if (metallicRoughness >= (int)scene->textureCount) return false;
+    if (normal >= (int)scene->textureCount) return false;
+    if (occlusion >= (int)scene->textureCount) return false;
+    mesh->mrSlot = metallicRoughness >= 0 ? metallicRoughness + 1 : 0;
+    mesh->normalSlot = normal >= 0 ? normal + 1 : 0;
+    mesh->aoSlot = occlusion >= 0 ? occlusion + 1 : 0;
+    return true;
+}
+
+bool UIScene3D_SetMeshTangents(UIScene3D* scene, int index, const float* tangents) {
+    UIMesh3D* mesh = UIScene3D_MeshAt(scene, index);
+    if (!mesh) return false;
+    float* copy = NULL;
+    if (tangents) {
+        const size_t bytes = (size_t)mesh->vertexCount * 4 * sizeof(float);
+        copy = malloc(bytes);
+        if (!copy) return false;
+        memcpy(copy, tangents, bytes);
+    }
+    free(mesh->tangents);
+    mesh->tangents = copy;
+    return true;
+}
+
+void UIScene3D_ClearMeshes(UIScene3D* scene) {
+    if (!scene) return;
+    for (int i = UI_SCENE_MAX_MESHES; i < scene->meshCount; ++i) {
+        UIMesh3D* mesh = scene->viewportOverflow[i - UI_SCENE_MAX_MESHES];
+        if (!mesh) continue;
+        free(mesh->positions);
+        free(mesh->normals);
+        free(mesh->tangents);
+        free(mesh->uvs);
+        free(mesh->indices);
+        free(mesh->pickId);
+        free(mesh);
+    }
+    free(scene->viewportOverflow);
+    scene->viewportOverflow = NULL;
+    scene->viewportOverflowCapacity = 0;
+    for (int i = 0; i < scene->meshCount && i < UI_SCENE_MAX_MESHES; i++) {
+        free(scene->meshes[i].normals);
+        free(scene->meshes[i].tangents);
+        free(scene->meshes[i].pickId);
+        free(scene->meshes[i].positions);
+        free(scene->meshes[i].previousVertices);
+        free(scene->meshDetail[i].weld);
+        free(scene->meshDetail[i].normals);
+        free(scene->meshDetail[i].shade);
+        free(scene->meshes[i].uvs);
+        free(scene->meshes[i].indices);
+        free(scene->meshes[i].albedoPath);
+        free(scene->meshes[i].normalPath);
+        free(scene->meshes[i].roughPath);
+        free(scene->meshes[i].aoPath);
+        if (scene->meshes[i].albedo) SDL_DestroyTexture(scene->meshes[i].albedo);
+        if (scene->meshes[i].albedoSurf) SDL_DestroySurface(scene->meshes[i].albedoSurf);
+        if (scene->meshes[i].normalSurf) SDL_DestroySurface(scene->meshes[i].normalSurf);
+        if (scene->meshes[i].roughSurf) SDL_DestroySurface(scene->meshes[i].roughSurf);
+        if (scene->meshes[i].aoSurf) SDL_DestroySurface(scene->meshes[i].aoSurf);
+        memset(&scene->meshes[i], 0, sizeof(scene->meshes[i]));
+        memset(&scene->meshDetail[i], 0, sizeof(scene->meshDetail[i]));
+    }
+    scene->meshCount = 0;
+    scene->moveTarget = -1;
 }
 
 typedef struct {

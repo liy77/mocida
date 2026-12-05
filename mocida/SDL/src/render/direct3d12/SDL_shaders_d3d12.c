@@ -43,6 +43,10 @@
 #include "D3D12_PixelShader_Advanced.h"
 #undef g_main
 
+#define g_main D3D12_PixelShader_PBR
+#include "D3D12_PixelShader_PBR.h"
+#undef g_main
+
 
 #define g_mainColor D3D12_VertexShader_Colors
 #include "D3D12_VertexShader_Color.h"
@@ -55,6 +59,10 @@
 #define g_mainAdvanced D3D12_VertexShader_Advanced
 #include "D3D12_VertexShader_Advanced.h"
 #undef g_mainAdvanced
+
+#define g_mainPBR D3D12_VertexShader_PBR
+#include "D3D12_VertexShader_PBR.h"
+#undef g_mainPBR
 
 
 #define g_ColorRS D3D12_RootSig_Color
@@ -86,6 +94,9 @@ static struct
       ROOTSIG_TEXTURE },
     { D3D12_PixelShader_Advanced, sizeof(D3D12_PixelShader_Advanced),
       D3D12_VertexShader_Advanced, sizeof(D3D12_VertexShader_Advanced),
+      ROOTSIG_ADVANCED },
+    { D3D12_PixelShader_PBR, sizeof(D3D12_PixelShader_PBR),
+      D3D12_VertexShader_PBR, sizeof(D3D12_VertexShader_PBR),
       ROOTSIG_ADVANCED },
 };
 

@@ -63,6 +63,12 @@ typedef struct UISprite3D {
     int visible;
 } UISprite3D;
 
+typedef enum {
+    UI_LIGHT_POINT = 0,
+    UI_LIGHT_SPOT = 1,
+    UI_LIGHT_DIRECTIONAL = 2
+} UILightKind;
+
 typedef struct UIPointLight {
     float x, y, z;
     float radius;
@@ -70,6 +76,9 @@ typedef struct UIPointLight {
     UIColor color;
     int shadows;
     int enabled;
+    UILightKind kind;   /**< point (default), spot cone, or directional */
+    float dx, dy, dz;   /**< direction (spot aim / light travel); unit preferred */
+    float spot_angle;   /**< spot half-angle in degrees (default 35) */
 } UIPointLight;
 
 typedef struct UIMesh3D {
@@ -101,8 +110,16 @@ typedef struct UIMesh3D {
     char* pickId;       /**< owned by the scene */
     float previewYaw;   /**< temporary editor rotation, radians */
     int textureSlot;    /**< 0 when untextured, otherwise texture index + 1 */
+    int mrSlot;         /**< metallicRoughness map (G=rough, B=metal) + 1 */
+    int normalSlot;     /**< tangent-space normal map + 1 */
+    int aoSlot;         /**< occlusion map (R channel) + 1 */
     bool cullBackFaces; /**< hide clockwise faces as seen by the camera */
     float* normals; /**< authored per-vertex normals for the editor viewport */
+    float* tangents;    /**< xyzw tangents (w = bitangent sign) or NULL */
+    int castsShadow;    /**< receives / casts light-space shadow maps */
+    float roughness;    /**< 0..1 PBR roughness factor */
+    float ao;           /**< 0..1 occlusion strength (default 1) */
+    float normalScale;  /**< normal-map strength (default 1) */
 } UIMesh3D;
 
 typedef struct UIScene3D UIScene3D;
@@ -148,12 +165,25 @@ UIPointLight* UIScene3D_AddPointLight(UIScene3D* scene,
                                       float x, float y, float z,
                                       float radius, float intensity,
                                       UIColor color);
+/** Spot light aimed along (dx,dy,dz); angle_deg is the cone half-angle. */
+UIPointLight* UIScene3D_AddSpotLight(UIScene3D* scene,
+                                     float x, float y, float z,
+                                     float dx, float dy, float dz,
+                                     float radius, float intensity,
+                                     float angle_deg, UIColor color);
+/** Directional light; position is ignored for shading (direction only). */
+UIPointLight* UIScene3D_AddDirectionalLight(UIScene3D* scene,
+                                            float dx, float dy, float dz,
+                                            float intensity, UIColor color);
 UIPointLight* UIScene3D_LightAt(UIScene3D* scene, int index);
 int           UIScene3D_LightCount(const UIScene3D* scene);
+void          UIScene3D_ClearLights(UIScene3D* scene);
 
 UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
                             const float* positions, int vertexCount,
                             const uint32_t* indices, int indexCount);
+/** Free every mesh (keeps lights / sprites / textures). */
+void      UIScene3D_ClearMeshes(UIScene3D* scene);
 void      UIScene3D_SetMeshPickId(UIScene3D* scene, int index, const char* id);
 /** Decode an embedded image, returning a scene-owned texture index or -1. */
 int UIScene3D_AddTexture(UIScene3D* scene, const void* bytes, size_t len,
@@ -162,6 +192,17 @@ int UIScene3D_AddTexture(UIScene3D* scene, const void* bytes, size_t len,
 bool UIScene3D_SetMeshTexture(UIScene3D* scene, int index, int texture, const float* uv);
 /** Copy one optional xyz normal per mesh vertex and configure face culling. */
 bool UIScene3D_SetViewportMeshNormals(UIScene3D* scene, int index, const float* normals, bool cullBackFaces);
+/** Set PBR metalness/roughness (clamped 0..1) and shadow-cast flag. */
+bool UIScene3D_SetMeshMaterial(UIScene3D* scene, int index,
+                               float metallic, float roughness, int castsShadow);
+/**
+ * Bind optional PBR maps (indices from AddTexture, or -1 to clear).
+ * Metallic-roughness uses glTF channels (G=roughness, B=metalness).
+ */
+bool UIScene3D_SetMeshMaps(UIScene3D* scene, int index,
+                           int metallicRoughness, int normal, int occlusion);
+/** Copy one optional xyzw tangent per mesh vertex (w = handedness). */
+bool UIScene3D_SetMeshTangents(UIScene3D* scene, int index, const float* tangents);
 /** Returns a borrowed ID for the frontmost pickable mesh at a renderer position. */
 const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y);
 void        UIScene3D_SetTransformTarget(UIScene3D* scene, int index);

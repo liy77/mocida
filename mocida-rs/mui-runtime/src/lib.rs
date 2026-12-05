@@ -86,6 +86,7 @@ pub mod device_profiles;
 pub mod device_simulator;
 pub mod device_frames;
 pub mod platform;
+pub mod play3d;
 mod device_frame_catalog;
 mod glb;
 mod highlight;
@@ -1636,6 +1637,7 @@ pub fn build_view_seeded(
         d.set(depth + 1);
         depth == 0
     });
+    let previous_editor = outer.then(|| EDITOR_TA.with(|p| p.replace(0)));
     if outer {
         let built = SCROLLS_BUILT.with(|v| std::mem::take(&mut *v.borrow_mut()));
         SCROLLS_PREV.with(|m| *m.borrow_mut() = built.into_iter().collect());
@@ -1644,6 +1646,11 @@ pub fn build_view_seeded(
     BUILD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     if outer {
         SCROLLS_PREV.with(|m| m.borrow_mut().clear());
+    }
+    if let Some(ptr) = previous_editor {
+        if result.is_err() {
+            EDITOR_TA.with(|p| p.set(ptr));
+        }
     }
     result
 }
@@ -3095,6 +3102,9 @@ fn is_builtin(name: &str) -> bool {
             | "Mesh3D"
             | "Mesh"
             | "PointLight"
+            | "SpotLight"
+            | "DirectionalLight"
+            | "DirLight"
             | "ShaderPass"
             | "WebView"
             | "Webview"
@@ -4908,9 +4918,8 @@ thread_local! {
     /// Raw pointer to the most-recently-built `UITextArea`. A host that needs
     /// caret access (e.g. Mocidad's autocomplete) reads it via
     /// [`editor_textarea_ptr`]. It stays valid until the next structural rebuild
-    /// recreates the widget and is refreshed by every rebuild that includes a
-    /// TextArea — Mocidad has exactly one (the code editor), so "last built"
-    /// is unambiguous.
+    /// replaces the widget. A successful build without a TextArea clears it.
+    /// Mocidad has one TextArea, the code editor.
     static EDITOR_TA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 
     /// Raw pointer to the most-recently-built `Rectangle` carrying `id: "game-host"`.
@@ -7251,6 +7260,52 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
                         unsafe { mocida::sys::UIScene3D_SetMeshTexture(raw_scene, idx as i32, *slot, texture.uv.as_ptr()) };
                     }
                 }
+                let metallic = dim_prop(ctx, child, "metallic").unwrap_or(part.metallic);
+                let roughness = dim_prop(ctx, child, "roughness").unwrap_or(part.roughness);
+                let casts = prop_bool(child, "castsShadow")
+                    .or_else(|| prop_bool(child, "casts_shadow"))
+                    .unwrap_or(true);
+                scene.mesh_material(idx, metallic, roughness, casts);
+                let mut add_tex = |texture: &glb::PartTexture| -> i32 {
+                    let key = (texture.image.as_ptr() as usize, texture.force_opaque, texture.cutoff.to_bits());
+                    let (_, slot) = mesh_textures.entry(key).or_insert_with(|| {
+                        let slot = unsafe { mocida::sys::UIScene3D_AddTexture(
+                            raw_scene, texture.image.as_ptr().cast(), texture.image.len(),
+                            texture.force_opaque, texture.cutoff,
+                        ) };
+                        (texture.image.clone(), slot)
+                    });
+                    *slot
+                };
+                let mr = part.metallic_roughness.as_ref().map(|tex| add_tex(tex)).filter(|&s| s >= 0);
+                let nrm = part.normal_map.as_ref().map(|tex| add_tex(tex)).filter(|&s| s >= 0);
+                let ao = part.occlusion.as_ref().map(|tex| add_tex(tex)).filter(|&s| s >= 0);
+                if part.texture.is_none() {
+                    let uv_src = part
+                        .metallic_roughness
+                        .as_ref()
+                        .or(part.normal_map.as_ref())
+                        .or(part.occlusion.as_ref());
+                    if let Some(tex) = uv_src {
+                        unsafe {
+                            mocida::sys::UIScene3D_SetMeshTexture(
+                                raw_scene,
+                                idx as i32,
+                                -1,
+                                tex.uv.as_ptr(),
+                            );
+                        }
+                    }
+                }
+                if mr.is_some() || nrm.is_some() || ao.is_some() {
+                    scene.mesh_maps(idx, mr, nrm, ao);
+                }
+                if let Some(tangents) = &part.tangents {
+                    let flat: Vec<f32> = tangents.iter().flat_map(|t| t.iter().copied()).collect();
+                    if !flat.is_empty() {
+                        scene.mesh_tangents(idx, &flat);
+                    }
+                }
             }
             return Ok(());
         }
@@ -7569,6 +7624,51 @@ fn scene3d_add_element(
                 }
             }
         }
+        "SpotLight" => {
+            let x = dim_prop(ctx, child, "x").unwrap_or(0.0);
+            let y = dim_prop(ctx, child, "y").unwrap_or(0.0);
+            let z = dim_prop(ctx, child, "z").unwrap_or(0.0);
+            let dx = dim_prop(ctx, child, "dx").unwrap_or(0.0);
+            let dy = dim_prop(ctx, child, "dy").unwrap_or(-1.0);
+            let dz = dim_prop(ctx, child, "dz").unwrap_or(0.0);
+            let radius = dim_prop(ctx, child, "radius").unwrap_or(220.0);
+            let intensity = dim_prop(ctx, child, "intensity").unwrap_or(1.0);
+            let angle = dim_prop(ctx, child, "angle")
+                .or_else(|| dim_prop(ctx, child, "angle_deg"))
+                .unwrap_or(35.0);
+            let color = scene3d_mesh_color(ctx, child)
+                .map(to_color)
+                .unwrap_or(Color::WHITE);
+            let index = scene.add_spot_light(x, y, z, dx, dy, dz, radius, intensity, angle, color)?;
+            if prop_bool(child, "castsShadow").unwrap_or(true)
+                || prop_bool(child, "casts_shadow").unwrap_or(true)
+            {
+                scene.light_shadows(index, true);
+            }
+            let light = unsafe { mocida::sys::UIScene3D_LightAt(scene.as_ptr(), index as i32) };
+            if let Some(light) = unsafe { light.as_mut() } {
+                light.enabled = i32::from(prop_bool(child, "enabled").unwrap_or(true));
+            }
+        }
+        "DirectionalLight" | "DirLight" => {
+            let dx = dim_prop(ctx, child, "dx").unwrap_or(0.35);
+            let dy = dim_prop(ctx, child, "dy").unwrap_or(-1.0);
+            let dz = dim_prop(ctx, child, "dz").unwrap_or(0.25);
+            let intensity = dim_prop(ctx, child, "intensity").unwrap_or(1.0);
+            let color = scene3d_mesh_color(ctx, child)
+                .map(to_color)
+                .unwrap_or(Color::WHITE);
+            let index = scene.add_directional_light(dx, dy, dz, intensity, color)?;
+            if prop_bool(child, "castsShadow").unwrap_or(true)
+                || prop_bool(child, "casts_shadow").unwrap_or(true)
+            {
+                scene.light_shadows(index, true);
+            }
+            let light = unsafe { mocida::sys::UIScene3D_LightAt(scene.as_ptr(), index as i32) };
+            if let Some(light) = unsafe { light.as_mut() } {
+                light.enabled = i32::from(prop_bool(child, "enabled").unwrap_or(true));
+            }
+        }
         "Collider3D" | "Collider" | "BoxCollider" => {
             let min_x = dim_prop(ctx, child, "minX")
                 .or_else(|| dim_prop(ctx, child, "x"))
@@ -7633,6 +7733,8 @@ fn scene3d_add_element(
 ///   `Mesh3D(shape: "box"|"cube"|"pyramid"|"plane"|"octahedron"|"door", x:, y:, z:, scale:, color:, yaw:, pitch:)`
 ///   `PointLight(x:, y:, z:, radius:, intensity:, color:)`
 ///   `Collider3D(minX:, minY:, minZ:, maxX:, maxY:, maxZ:)` — FPS solid AABB
+///   `SpotLight(x:, y:, z:, dx:, dy:, dz:, radius:, intensity:, angle:, color:)`
+///   `DirectionalLight(dx:, dy:, dz:, intensity:, color:)`
 ///   `ShaderPass(name, vertex:, fragment:, compute:)` — custom GPU pass
 ///
 /// Props: `width`/`height`, `shader:` (`hd2d` / `lit_sprite` / `unlit` / custom),
