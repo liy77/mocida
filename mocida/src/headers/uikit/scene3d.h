@@ -120,6 +120,10 @@ typedef struct UIMesh3D {
     float roughness;    /**< 0..1 PBR roughness factor */
     float ao;           /**< 0..1 occlusion strength (default 1) */
     float normalScale;  /**< normal-map strength (default 1) */
+    /** Local-space AABB. Filled once; editor viewport culling reads it every frame. */
+    float localMin[3];
+    float localMax[3];
+    int localBoundsReady;
 } UIMesh3D;
 
 typedef struct UIScene3D UIScene3D;

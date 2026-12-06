@@ -834,6 +834,7 @@ void UIScene3D_MeshSetVertexFrame(UIMesh3D* mesh, const float* xyz, int vertexCo
     if (!mesh->previousVertices) mesh->previousVertices = malloc(bytes);
     if (mesh->previousVertices) memcpy(mesh->previousVertices, mesh->positions, bytes);
     memcpy(mesh->positions, xyz, bytes);
+    mesh->localBoundsReady = 0;
 }
 
 UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index) {
@@ -1875,11 +1876,9 @@ static float EdgeAt(SDL_FPoint a, SDL_FPoint b, SDL_FPoint cursor) {
 
 static int ProjectViewportTriangle(const OrthoView* view, const UICamera3D* cam,
                                   const UIMesh3D* mesh, const uint32_t indices[3],
-                                  const float* lightDirection, OrthoPoint projected[4],
-                                  bool* backFacing) {
+                                  const float* lightDirection, float sinYaw, float cosYaw,
+                                  OrthoPoint projected[4], bool* backFacing) {
     ViewPoint input[3];
-    const float sinYaw = sinf(mesh->previewYaw);
-    const float cosYaw = cosf(mesh->previewYaw);
     for (int i = 0; i < 3; ++i) {
         const float* pos = &mesh->positions[(size_t)indices[i] * 3];
         input[i] = ToViewPoint(view, cam, mesh->x + (pos[0] * cosYaw + pos[2] * sinYaw) * mesh->scale,
@@ -2144,6 +2143,109 @@ static bool MaskCovers(const SceneTexture* texture, float u, float v) {
     return a * (1.0f - fy) + b * fy >= texture->cutoff * 255.0f;
 }
 
+static void MeshEnsureLocalBounds(UIMesh3D* mesh) {
+    if (!mesh || mesh->localBoundsReady || !mesh->positions || mesh->vertexCount < 1) return;
+    const float* p = mesh->positions;
+    float minX = p[0], minY = p[1], minZ = p[2];
+    float maxX = minX, maxY = minY, maxZ = minZ;
+    for (int i = 1; i < mesh->vertexCount; ++i) {
+        const float x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+        if (x < minX) minX = x; else if (x > maxX) maxX = x;
+        if (y < minY) minY = y; else if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; else if (z > maxZ) maxZ = z;
+    }
+    mesh->localMin[0] = minX; mesh->localMin[1] = minY; mesh->localMin[2] = minZ;
+    mesh->localMax[0] = maxX; mesh->localMax[1] = maxY; mesh->localMax[2] = maxZ;
+    mesh->localBoundsReady = 1;
+}
+
+static void MeshCornerWorld(const UIMesh3D* mesh, float sinYaw, float cosYaw, int corner,
+                            float* x, float* y, float* z) {
+    const float lx = ((corner & 1) ? mesh->localMax[0] : mesh->localMin[0]) * mesh->scale;
+    const float ly = ((corner & 2) ? mesh->localMax[1] : mesh->localMin[1]) * mesh->scale;
+    const float lz = ((corner & 4) ? mesh->localMax[2] : mesh->localMin[2]) * mesh->scale;
+    *x = mesh->x + lx * cosYaw + lz * sinYaw;
+    *y = mesh->y + ly;
+    *z = mesh->z - lx * sinYaw + lz * cosYaw;
+}
+
+/** Wrapped key light. Up-facing faces catch a little sky so floors separate from walls. */
+static float ShadeNormal(float nx, float ny, float nz) {
+    const float length = sqrtf(nx * nx + ny * ny + nz * nz);
+    if (length <= 0.0001f) return 0.55f;
+    nx /= length; ny /= length; nz /= length;
+    const float ndot = nx * 0.42f + ny * 0.86f + nz * 0.30f;
+    float wrap = ndot * 0.62f + 0.38f;
+    if (wrap < 0.0f) wrap = 0.0f;
+    else if (wrap > 1.0f) wrap = 1.0f;
+    const float sky = ny > 0.0f ? ny * 0.12f : 0.0f;
+    float shade = 0.34f + 0.66f * wrap + sky;
+    if (shade > 1.0f) shade = 1.0f;
+    return shade;
+}
+
+/* 0 = fully outside the viewport, 1 = draw the mesh, 2 = a box is enough.
+   Screen extent (longest side, px) is written to *extent when non-NULL. */
+static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh3D* mesh,
+                           float sinYaw, float cosYaw, float* extent) {
+    MeshEnsureLocalBounds(mesh);
+    if (!mesh->localBoundsReady) return 1;
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    int inFront = 0;
+    const int perspective = view->distance > 0.0f;
+    const float nearPlane = perspective ? view->distance * 0.92f : 0.0f;
+    for (int c = 0; c < 8; ++c) {
+        float x, y, z;
+        MeshCornerWorld(mesh, sinYaw, cosYaw, c, &x, &y, &z);
+        const ViewPoint point = ToViewPoint(view, &scene->camera, x, y, z);
+        if (perspective && point.z > nearPlane) continue;
+        inFront++;
+        const OrthoPoint projected = ProjectViewPoint(view, point);
+        if (projected.screen.x < minX) minX = projected.screen.x;
+        if (projected.screen.y < minY) minY = projected.screen.y;
+        if (projected.screen.x > maxX) maxX = projected.screen.x;
+        if (projected.screen.y > maxY) maxY = projected.screen.y;
+    }
+    if (!inFront) return 0;
+    /* A box crossing the near plane can project outside its in-front corners. */
+    if (perspective && inFront < 8) {
+        if (extent) *extent = 1.0e9f;
+        return 1;
+    }
+    const float left = scene->originX - 48.0f;
+    const float top = scene->originY - 48.0f;
+    const float right = scene->originX + scene->width + 48.0f;
+    const float bottom = scene->originY + scene->height + 48.0f;
+    if (maxX < left || minX > right || maxY < top || minY > bottom) return 0;
+    const float w = maxX - minX, h = maxY - minY;
+    const float span = w > h ? w : h;
+    if (extent) *extent = span;
+    const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+    /* Overview of a large map: a dense prop only a few dozen pixels tall is a
+       shaded box. Zoom in and the real mesh comes back. */
+    if (tris > 64 && span < 22.0f) return 2;
+    if (tris > 400 && span < 40.0f) return 2;
+    if (tris > 6000 && span < 96.0f) return 2;
+    return 1;
+}
+
+/** 1 = draw, 0 = off the viewport, -1 = smaller than a pixel. */
+static int ProjectedPolyVisible(const OrthoPoint* p, int count,
+                                float left, float top, float right, float bottom) {
+    float minX = p[0].screen.x, maxX = minX, minY = p[0].screen.y, maxY = minY;
+    for (int i = 1; i < count; ++i) {
+        if (!isfinite(p[i].screen.x) || !isfinite(p[i].screen.y) || !isfinite(p[i].depth)) return 0;
+        if (p[i].screen.x < minX) minX = p[i].screen.x;
+        if (p[i].screen.x > maxX) maxX = p[i].screen.x;
+        if (p[i].screen.y < minY) minY = p[i].screen.y;
+        if (p[i].screen.y > maxY) maxY = p[i].screen.y;
+    }
+    if (!isfinite(p[0].screen.x) || !isfinite(p[0].depth)) return 0;
+    if (maxX < left || minX > right || maxY < top || minY > bottom) return 0;
+    if ((maxX - minX) < 0.85f && (maxY - minY) < 0.85f) return -1;
+    return 1;
+}
+
 const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y) {
     if (!scene || scene->mode != UI_GFX_MODE_ORTHOGRAPHIC ||
         x < scene->originX || y < scene->originY ||
@@ -2153,15 +2255,18 @@ const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y) {
     const char* id = NULL;
     float closest = -INFINITY;
     for (int i = 0; i < scene->meshCount; ++i) {
-        const UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
+        UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
         if (!mesh->visible || !mesh->positions || mesh->color.a <= 0.0f) continue;
+        const float sinYaw = sinf(mesh->previewYaw), cosYaw = cosf(mesh->previewYaw);
+        if (!ViewportMeshLod(scene, &view, mesh, sinYaw, cosYaw, NULL)) continue;
         const SceneTexture* texture = mesh->textureSlot ? &scene->textures[mesh->textureSlot - 1] : NULL;
         const int triangles = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
         for (int t = 0; t < triangles; ++t) {
             uint32_t idx[3];
             if (!MeshTriangle(mesh, t, idx)) continue;
             OrthoPoint projected[4];
-            const int count = ProjectViewportTriangle(&view, &scene->camera, mesh, idx, NULL, projected, NULL);
+            const int count = ProjectViewportTriangle(&view, &scene->camera, mesh, idx, NULL,
+                                                     sinYaw, cosYaw, projected, NULL);
             if (count < 3) continue;
             const OrthoPoint a = projected[0];
             for (int p = 1; p + 1 < count; ++p) {
@@ -2197,7 +2302,7 @@ const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y) {
 static void RenderOrthoGrid(const UIScene3D* scene, SDL_Renderer* renderer,
                             const OrthoView* view, float opacity) {
     const UICamera3D* cam = &scene->camera;
-    float ground = 0.0f;
+    float ground = INFINITY;
     const float span = fmaxf(scene->width, scene->height) / view->zoom;
     const float cell = exp2f(floorf(log2f(fmaxf(8.0f, span / 19.0f))));
     const int lines = (int)fminf(48.0f, ceilf(span / cell));
@@ -2205,30 +2310,40 @@ static void RenderOrthoGrid(const UIScene3D* scene, SDL_Renderer* renderer,
     const float baseX = floorf(cam->x / cell) * cell;
     const float baseZ = floorf(cam->z / cell) * cell;
     for (int i = 0; i < scene->meshCount; ++i) {
-        const UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
-        if (mesh->visible) ground = fminf(ground, mesh->y - mesh->scale * 0.5f);
+        UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
+        if (!mesh->visible || !mesh->positions) continue;
+        MeshEnsureLocalBounds(mesh);
+        const float y = mesh->localBoundsReady
+            ? mesh->y + mesh->localMin[1] * mesh->scale
+            : mesh->y - mesh->scale * 0.5f;
+        ground = fminf(ground, y);
     }
+    if (!isfinite(ground)) ground = 0.0f;
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     for (int i = -lines; i <= lines; ++i) {
         const float offset = i * cell;
         if (fabsf(offset) > reach) continue;
+        const float fade = 1.0f - (fabsf(offset) / fmaxf(reach, 1.0f));
+        const float fadeSq = fade * fade;
+        if (fadeSq < 0.05f) continue;
         const float row = baseZ + offset;
         const float column = baseX + offset;
         const OrthoPoint xa = ProjectOrtho(view, cam, baseX - reach, ground, row);
         const OrthoPoint xb = ProjectOrtho(view, cam, baseX + reach, ground, row);
         const OrthoPoint za = ProjectOrtho(view, cam, column, ground, baseZ - reach);
         const OrthoPoint zb = ProjectOrtho(view, cam, column, ground, baseZ + reach);
-        const Uint8 alpha = (Uint8)((i % 4 == 0 ? 58 : 28) * opacity);
+        const Uint8 alpha = (Uint8)((i % 4 == 0 ? 58 : 28) * opacity * fadeSq);
         SDL_SetRenderDrawColor(renderer, row ? 115 : 205, row ? 132 : 106, row ? 153 : 104,
-                               row ? alpha : (Uint8)(120 * opacity));
+                               row ? alpha : (Uint8)(120 * opacity * fadeSq));
         SDL_RenderLine(renderer, xa.screen.x, xa.screen.y, xb.screen.x, xb.screen.y);
         SDL_SetRenderDrawColor(renderer, column ? 115 : 96, column ? 132 : 147, column ? 153 : 220,
-                               column ? alpha : (Uint8)(120 * opacity));
+                               column ? alpha : (Uint8)(120 * opacity * fadeSq));
         SDL_RenderLine(renderer, za.screen.x, za.screen.y, zb.screen.x, zb.screen.y);
     }
 }
 
-static float ViewportTriangleShade(const UIMesh3D* mesh, const uint32_t vertices[3]) {
+static float ViewportTriangleShade(const UIMesh3D* mesh, const uint32_t vertices[3],
+                                   float sinYaw, float cosYaw) {
     const float* a = &mesh->positions[(size_t)vertices[0] * 3];
     const float* b = &mesh->positions[(size_t)vertices[1] * 3];
     const float* c = &mesh->positions[(size_t)vertices[2] * 3];
@@ -2237,10 +2352,9 @@ static float ViewportTriangleShade(const UIMesh3D* mesh, const uint32_t vertices
     const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const float length = sqrtf(nx * nx + ny * ny + nz * nz);
     if (length <= 0.0001f) return 0.53f;
-    const float cosYaw = cosf(mesh->previewYaw), sinYaw = sinf(mesh->previewYaw);
     const float wx = nx * cosYaw + nz * sinYaw;
     const float wz = -nx * sinYaw + nz * cosYaw;
-    return 0.53f + 0.47f * fabsf((wx * 0.32f + ny * 0.85f + wz * 0.41f) / length);
+    return ShadeNormal(wx, ny, wz);
 }
 
 static bool ReserveViewportVertices(UIScene3D* scene, size_t needed) {
@@ -2262,6 +2376,49 @@ static int CompareViewportDepth(const void* a, const void* b) {
     const float dl = left[0].depth + left[1].depth + left[2].depth;
     const float dr = right[0].depth + right[1].depth + right[2].depth;
     return (dl < dr) - (dl > dr);
+}
+
+static int EmitViewportBox(UIScene3D* scene, const OrthoView* view, const UIMesh3D* mesh,
+                           float sinYaw, float cosYaw, SDL_FColor base,
+                           size_t* vertexCount, float* farDepth, float* nearDepth) {
+    static const int faces[6][4] = {
+        { 2, 3, 7, 6 }, { 0, 4, 5, 1 },
+        { 1, 5, 7, 3 }, { 0, 2, 6, 4 },
+        { 4, 6, 7, 5 }, { 0, 1, 3, 2 },
+    };
+    static const float faceNormal[6][3] = {
+        { 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f },
+        { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f },
+    };
+    if (!ReserveViewportVertices(scene, *vertexCount + 36)) return 0;
+    for (int f = 0; f < 6; ++f) {
+        const float wx = faceNormal[f][0] * cosYaw + faceNormal[f][2] * sinYaw;
+        const float wy = faceNormal[f][1];
+        const float wz = -faceNormal[f][0] * sinYaw + faceNormal[f][2] * cosYaw;
+        const float shade = ShadeNormal(wx, wy, wz);
+        const SDL_FColor color = { base.r * shade, base.g * shade, base.b * shade, base.a };
+        OrthoPoint corner[4];
+        int usable = 1;
+        for (int k = 0; k < 4; ++k) {
+            float x, y, z;
+            MeshCornerWorld(mesh, sinYaw, cosYaw, faces[f][k], &x, &y, &z);
+            corner[k] = ProjectOrtho(view, &scene->camera, x, y, z);
+            if (!isfinite(corner[k].screen.x) || !isfinite(corner[k].screen.y) || !isfinite(corner[k].depth))
+                usable = 0;
+        }
+        if (!usable) continue;
+        const int order[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int k = 0; k < 6; ++k) {
+            const OrthoPoint point = corner[order[k]];
+            *farDepth = fminf(*farDepth, point.depth);
+            *nearDepth = fmaxf(*nearDepth, point.depth);
+            scene->viewportVertices[(*vertexCount)++] = (SDL_MocidaDepthVertex){
+                { point.screen, color, { 0.0f, 0.0f } }, NULL, point.depth, -1.0f, color.a >= 1.0f
+            };
+        }
+    }
+    return 1;
 }
 
 static void RenderViewportFallback(SDL_Renderer* renderer, SDL_MocidaDepthVertex* vertices, size_t count) {
@@ -2287,9 +2444,16 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
     float nearDepth = -INFINITY;
     SDL_MocidaDepthDraw depthDraw = (SDL_MocidaDepthDraw)SDL_GetPointerProperty(
         SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MOCIDA_DEPTH_DRAW_POINTER, NULL);
+    const float clipL = scene->originX;
+    const float clipT = scene->originY;
+    const float clipR = scene->originX + scene->width;
+    const float clipB = scene->originY + scene->height;
     for (int i = 0; i < scene->meshCount; ++i) {
-        const UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
+        UIMesh3D* mesh = UIScene3D_MeshAt(scene, i);
         if (!mesh->visible || !mesh->positions || mesh->color.a <= 0.0f) continue;
+        const float sinYaw = sinf(mesh->previewYaw), cosYaw = cosf(mesh->previewYaw);
+        const int lod = ViewportMeshLod(scene, view, mesh, sinYaw, cosYaw, NULL);
+        if (!lod) continue;
         SDL_Texture* texture = NULL;
         bool blends = false;
         float alphaCutoff = -1.0f;
@@ -2321,35 +2485,58 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
         }
         float r, g, b;
         AccumLight(scene, mesh->x, mesh->y, mesh->z, &r, &g, &b);
+        /* The editor ships one point light. Past its radius a large map goes
+           black, which reads as a stuck viewport. Keep a sun on everything. */
+        if (r < 0.78f) r = 0.78f;
+        if (g < 0.76f) g = 0.76f;
+        if (b < 0.74f) b = 0.74f;
         const SDL_FColor base = {
             fminf(1.0f, mesh->color.r / 255.0f * r),
             fminf(1.0f, mesh->color.g / 255.0f * g),
             fminf(1.0f, mesh->color.b / 255.0f * b),
             mesh->color.a * opacity
         };
-        const float cy = cosf(mesh->previewYaw), sy = sinf(mesh->previewYaw);
-        const float lightDirection[3] = { 0.32f * cy - 0.41f * sy, 0.85f, 0.32f * sy + 0.41f * cy };
+        if (lod == 2) {
+            EmitViewportBox(scene, view, mesh, sinYaw, cosYaw, base, &vertexCount, &farDepth, &nearDepth);
+            continue;
+        }
+        const float lightDirection[3] = { 0.32f * cosYaw - 0.41f * sinYaw, 0.85f, 0.32f * sinYaw + 0.41f * cosYaw };
         const int triangles = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+        const size_t meshStart = vertexCount;
+        int tiny = 0;
         for (int t = 0; t < triangles; ++t) {
             uint32_t indices[3];
             if (!MeshTriangle(mesh, t, indices)) continue;
             OrthoPoint projected[4];
             bool backFacing = false;
             const int count = ProjectViewportTriangle(view, &scene->camera, mesh, indices,
-                mesh->normals ? lightDirection : NULL, projected, mesh->normals ? &backFacing : NULL);
+                mesh->normals ? lightDirection : NULL, sinYaw, cosYaw, projected, mesh->normals ? &backFacing : NULL);
             if (count < 3) continue;
+            const int visible = ProjectedPolyVisible(projected, count, clipL, clipT, clipR, clipB);
+            if (visible == 0) continue;
+            if (visible < 0 && triangles > 24) { tiny++; continue; }
             if (!ReserveViewportVertices(scene, vertexCount + (size_t)(count - 2) * 3)) {
                 UI_WARN(UI_CAT_RENDER, "Scene3D: could not allocate viewport geometry");
                 return;
             }
-            const float flatShade = mesh->normals ? 1.0f : ViewportTriangleShade(mesh, indices);
+            const float flatShade = mesh->normals ? 1.0f : ViewportTriangleShade(mesh, indices, sinYaw, cosYaw);
             const float lightSign = backFacing ? -1.0f : 1.0f;
             for (int face = 1; face + 1 < count; ++face) {
                 const int corners[3] = { 0, face, face + 1 };
+                int finite = 1;
                 for (int v = 0; v < 3; ++v) {
                     const OrthoPoint point = projected[corners[v]];
-                    const float shade = mesh->normals
-                        ? 0.62f + 0.38f * point.lightDot * lightSign : flatShade;
+                    if (!isfinite(point.depth) || !isfinite(point.screen.x) || !isfinite(point.screen.y))
+                        finite = 0;
+                }
+                if (!finite) continue;
+                for (int v = 0; v < 3; ++v) {
+                    const OrthoPoint point = projected[corners[v]];
+                    float ndot = point.lightDot * lightSign;
+                    float wrap = ndot * 0.55f + 0.45f;
+                    if (wrap < 0.0f) wrap = 0.0f;
+                    else if (wrap > 1.0f) wrap = 1.0f;
+                    const float shade = mesh->normals ? 0.42f + 0.58f * wrap : flatShade;
                     const SDL_FColor color = { base.r * shade, base.g * shade, base.b * shade, base.a };
                     farDepth = fminf(farDepth, point.depth);
                     nearDepth = fmaxf(nearDepth, point.depth);
@@ -2359,8 +2546,13 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                 }
             }
         }
+        /* Every face of a dense mesh was smaller than a pixel: keep a box so
+           the prop doesn't vanish when the camera pulls back. */
+        if (vertexCount == meshStart && tiny > 0) {
+            EmitViewportBox(scene, view, mesh, sinYaw, cosYaw, base, &vertexCount, &farDepth, &nearDepth);
+        }
     }
-    if (!vertexCount) return;
+    if (!vertexCount || !isfinite(farDepth) || !isfinite(nearDepth)) return;
 
     const bool perspective = view->distance > 0.0f;
     const float range = nearDepth - farDepth;
@@ -2631,34 +2823,17 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &scene->meshes[mi];
         if (!m->visible || !m->positions) continue;
-        /* Frustum cull using mesh AABB radius (Godot-like) — origin-only cull
-           made the living floor vanish when the pivot sat behind the camera.
-           Stride-sample all verts (dense GLBs / floor grids) so extent is real. */
+        /* Frustum cull using a cached local AABB. Scanning vertices every
+           frame made large maps hitch, and a stride sample could cull a
+           floor whose pivot sat behind the camera. */
         {
-            float minV[3] = { 1e9f, 1e9f, 1e9f };
-            float maxV[3] = { -1e9f, -1e9f, -1e9f };
-            int vc = m->vertexCount;
-            int stride = 1;
-            if (vc > 256) stride = (vc + 255) / 256;
-            for (int vi = 0; vi < vc; vi += stride) {
-                float* p = &m->positions[vi * 3];
-                for (int a = 0; a < 3; a++) {
-                    if (p[a] < minV[a]) minV[a] = p[a];
-                    if (p[a] > maxV[a]) maxV[a] = p[a];
-                }
-            }
-            /* Always include last vert so thin extents aren't truncated. */
-            if (vc > 0) {
-                float* p = &m->positions[(vc - 1) * 3];
-                for (int a = 0; a < 3; a++) {
-                    if (p[a] < minV[a]) minV[a] = p[a];
-                    if (p[a] > maxV[a]) maxV[a] = p[a];
-                }
-            }
+            MeshEnsureLocalBounds(m);
             float ext = 0.0f;
-            for (int a = 0; a < 3; a++) {
-                float e = (maxV[a] - minV[a]) * m->scale;
-                if (e > ext) ext = e;
+            if (m->localBoundsReady) {
+                for (int a = 0; a < 3; a++) {
+                    float e = (m->localMax[a] - m->localMin[a]) * m->scale;
+                    if (e > ext) ext = e;
+                }
             }
             float pad = ext * 0.65f + m->scale * 2.5f + 220.0f;
             float dx = m->x - cam->x;

@@ -3043,10 +3043,19 @@ static bool SDLCALL D3D12_DrawMocidaDepth(SDL_Renderer *renderer, const SDL_Moci
     if (!data->d3dDevice || !SDL_FlushRenderer(renderer) || !D3D12_EnsureDepthTarget(data)) {
         return false;
     }
-    batch = (D3D12_VertexPositionColor *)SDL_malloc((size_t)count * sizeof(*batch));
-    if (!batch) {
-        return false;
+    /* Reuse the upload buffer. A large map allocated and freed this every frame. */
+    static D3D12_VertexPositionColor *depthBatch = NULL;
+    static int depthBatchCount = 0;
+    if (depthBatchCount < count) {
+        D3D12_VertexPositionColor *grown = (D3D12_VertexPositionColor *)SDL_realloc(
+            depthBatch, (size_t)count * sizeof(*grown));
+        if (!grown) {
+            return false;
+        }
+        depthBatch = grown;
+        depthBatchCount = count;
     }
+    batch = depthBatch;
     for (int i = 0; i < count; ++i) {
         const SDL_Vertex *vertex = &vertices[i].vertex;
         const float w = projection ? vertices[i].depth : 1.0f;
@@ -3061,7 +3070,6 @@ static bool SDLCALL D3D12_DrawMocidaDepth(SDL_Renderer *renderer, const SDL_Moci
         }
     }
     uploaded = D3D12_UpdateVertexBuffer(renderer, batch, (size_t)count * sizeof(*batch));
-    SDL_free(batch);
     if (!uploaded) {
         return false;
     }
