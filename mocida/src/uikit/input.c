@@ -8,6 +8,9 @@ static char g_padKind[32] = "";
 static float g_mouseDx = 0.0f;
 static float g_mouseDy = 0.0f;
 static int g_relativeMouse = 0;
+/* DualSense adaptive-trigger cache (DS5EffectsState_t trigger arrays). */
+static Uint8 g_leftTriggerFx[11];
+static Uint8 g_rightTriggerFx[11];
 
 static float Clamp01(float v) {
     if (v < 0.0f) return 0.0f;
@@ -246,4 +249,95 @@ void UIInput_StopRumble(void) {
     SDL_RumbleGamepad(g_pad, 0, 0, 0);
     SDL_RumbleGamepadTriggers(g_pad, 0, 0, 0);
     SDL_UpdateJoysticks();
+}
+
+/* Packed DualSense effect state sent through SDL_SendGamepadEffect.
+ * Layout matches HIDAPI DS5EffectsState_t (47 bytes). */
+enum { kDS5EffectsSize = 47 };
+
+static int Pos09(float v) {
+    int n = (int)(Clamp01(v) * 9.0f + 0.5f);
+    return n > 9 ? 9 : n;
+}
+
+static int Force08(float v) {
+    int n = (int)(Clamp01(v) * 8.0f + 0.5f);
+    return n > 8 ? 8 : n;
+}
+
+static int Freq255(float v) {
+    int n = (int)(Clamp01(v) * 255.0f + 0.5f);
+    if (n < 1) return 1;
+    return n > 255 ? 255 : n;
+}
+
+static void PackTriggerEffect(Uint8 out[11], int mode,
+    float start, float end, float force, float frequency, float amplitude)
+{
+    SDL_memset(out, 0, 11);
+    const int startPos = Pos09(start);
+    int endPos = Pos09(end);
+    const int forceVal = Force08(force);
+    const int ampVal = Force08(amplitude);
+    const int freqVal = Freq255(frequency);
+    switch (mode) {
+    case 1: /* Feedback — continuous resistance from start */
+        out[0] = 0x01;
+        out[1] = (Uint8)startPos;
+        out[2] = (Uint8)forceVal;
+        break;
+    case 2: /* Weapon — resistance between start and end */
+        if (endPos <= startPos) endPos = startPos < 9 ? startPos + 1 : startPos;
+        out[0] = 0x02;
+        out[1] = (Uint8)startPos;
+        out[2] = (Uint8)endPos;
+        out[3] = (Uint8)forceVal;
+        break;
+    case 3: /* Vibration */
+        out[0] = 0x06;
+        out[1] = (Uint8)freqVal;
+        out[2] = (Uint8)ampVal;
+        break;
+    default: /* Off */
+        break;
+    }
+}
+
+static int SendAdaptiveTriggers(void) {
+    if (!UIInput_PollGamepad() || !g_pad) return 0;
+    if (SDL_GetGamepadType(g_pad) != SDL_GAMEPAD_TYPE_PS5) return 0;
+
+    Uint8 effects[kDS5EffectsSize];
+    SDL_memset(effects, 0, sizeof(effects));
+    /* ucEnableBits1: 0x04 = right trigger effect, 0x08 = left trigger effect */
+    effects[0] = 0x04 | 0x08;
+    SDL_memcpy(&effects[10], g_rightTriggerFx, 11);
+    SDL_memcpy(&effects[21], g_leftTriggerFx, 11);
+
+    const int ok = SDL_SendGamepadEffect(g_pad, effects, kDS5EffectsSize) ? 1 : 0;
+    SDL_UpdateJoysticks();
+    return ok;
+}
+
+int UIInput_HasAdaptiveTriggers(void) {
+    if (!UIInput_PollGamepad() || !g_pad) return 0;
+    return SDL_GetGamepadType(g_pad) == SDL_GAMEPAD_TYPE_PS5 ? 1 : 0;
+}
+
+int UIInput_SetAdaptiveTrigger(int side, int mode,
+    float start, float end, float force,
+    float frequency, float amplitude)
+{
+    if (side != 0 && side != 1) return 0;
+    if (mode < 0 || mode > 3) mode = 0;
+    Uint8* dest = side == 0 ? g_leftTriggerFx : g_rightTriggerFx;
+    PackTriggerEffect(dest, mode, start, end, force, frequency, amplitude);
+    return SendAdaptiveTriggers();
+}
+
+void UIInput_ClearAdaptiveTriggers(void) {
+    SDL_memset(g_leftTriggerFx, 0, sizeof(g_leftTriggerFx));
+    SDL_memset(g_rightTriggerFx, 0, sizeof(g_rightTriggerFx));
+    if (!g_pad) return;
+    (void)SendAdaptiveTriggers();
 }

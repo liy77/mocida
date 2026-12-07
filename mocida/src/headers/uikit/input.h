@@ -64,6 +64,29 @@ int UIInput_Rumble(float low, float high, float left_trigger, float right_trigge
 /** Stops every motor. */
 void UIInput_StopRumble(void);
 
+/**
+ * DualSense adaptive triggers (resistance / weapon click / trigger vibration).
+ *
+ * `side`: 0 = left (L2), 1 = right (R2).
+ * `mode`: 0 = Off, 1 = Feedback (continuous resistance from `start`),
+ *         2 = Weapon (resistance between `start` and `end`),
+ *         3 = Vibration.
+ * `start` / `end` / `force` / `frequency` / `amplitude` are 0..1 (clamped).
+ * Unused parameters for a given mode are ignored.
+ *
+ * Uses `SDL_SendGamepadEffect` on PS5 DualSense pads. Returns 1 when a
+ * compatible pad accepted the effect, 0 otherwise.
+ */
+int UIInput_SetAdaptiveTrigger(int side, int mode,
+    float start, float end, float force,
+    float frequency, float amplitude);
+
+/** Turns both adaptive triggers off. */
+void UIInput_ClearAdaptiveTriggers(void);
+
+/** 1 when the connected pad supports adaptive triggers (DualSense / PS5). */
+int UIInput_HasAdaptiveTriggers(void);
+
 /** Marks `name` held or released as if its key event had arrived. */
 void UIInput_SetKey(const char* name, int down);
 

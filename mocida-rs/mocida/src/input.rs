@@ -97,6 +97,83 @@ pub fn stop_rumble() {
     unsafe { sys::UIInput_StopRumble() };
 }
 
+/// Adaptive trigger side: left (L2) or right (R2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdaptiveTriggerSide {
+    Left = 0,
+    Right = 1,
+}
+
+/// DualSense adaptive trigger modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdaptiveTriggerMode {
+    /// No resistance.
+    Off = 0,
+    /// Continuous resistance from `start`.
+    Feedback = 1,
+    /// Resistance between `start` and `end` (weapon-click feel).
+    Weapon = 2,
+    /// Vibrates the trigger at `frequency` / `amplitude`.
+    Vibration = 3,
+}
+
+impl AdaptiveTriggerSide {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "right" | "r2" | "rt" | "1" => Self::Right,
+            _ => Self::Left,
+        }
+    }
+}
+
+impl AdaptiveTriggerMode {
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "feedback" | "rigid" | "1" => Self::Feedback,
+            "weapon" | "pulse" | "2" => Self::Weapon,
+            "vibration" | "vibrate" | "3" => Self::Vibration,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// True when the connected pad supports DualSense adaptive triggers.
+pub fn has_adaptive_triggers() -> bool {
+    unsafe { sys::UIInput_HasAdaptiveTriggers() != 0 }
+}
+
+/// Configures one DualSense adaptive trigger.
+///
+/// `start` / `end` / `force` / `frequency` / `amplitude` are 0..1.
+/// Unused parameters for a mode are ignored. Returns whether a DualSense
+/// accepted the effect.
+pub fn set_adaptive_trigger(
+    side: AdaptiveTriggerSide,
+    mode: AdaptiveTriggerMode,
+    start: f32,
+    end: f32,
+    force: f32,
+    frequency: f32,
+    amplitude: f32,
+) -> bool {
+    unsafe {
+        sys::UIInput_SetAdaptiveTrigger(
+            side as i32,
+            mode as i32,
+            start,
+            end,
+            force,
+            frequency,
+            amplitude,
+        ) != 0
+    }
+}
+
+/// Turns both adaptive triggers off.
+pub fn clear_adaptive_triggers() {
+    unsafe { sys::UIInput_ClearAdaptiveTriggers() };
+}
+
 /// Holds or releases `name` as if its key event had arrived.
 pub fn set_key(name: &str, down: bool) {
     if let Ok(c) = CString::new(name) {
