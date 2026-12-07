@@ -619,8 +619,12 @@ int UIGpuMesh_CurrentScope(void) {
 void UIGpuMesh_SelectScope(int scope) {
     if (scope < 0) scope = 0;
     if (scope == g_meshScope) return;
+    /* Only record the active scope id. Clearing the live atlas here blanked
+       ContinuousWorld whenever scenes/overlays flipped scopes each frame.
+       Opt-in wipe: MOCIDA_ATLAS_CLEAR=1 via AtlasBegin; full teardown still
+       happens in UIGpuMesh_Shutdown. Game builds that park per-scope passes
+       (mocida-qhd) free older parks separately. */
     g_meshScope = scope;
-    if (g_meshPass) UIGpuMesh_AtlasReset(g_meshPass);
 }
 
 int UIGpuMesh_AtlasFind(UIGpuMeshPass* pass, const char* assetPath) {
