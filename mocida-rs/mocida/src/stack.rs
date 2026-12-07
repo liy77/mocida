@@ -143,6 +143,7 @@ impl Stack {
         let raw = item.into_raw();
         let rc = unsafe { sys::UIStack_AddItem(self.ptr, raw) };
         if rc != 1 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIStack_AddItem"));
         }
         Ok(())

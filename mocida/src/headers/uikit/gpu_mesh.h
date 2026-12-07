@@ -55,8 +55,17 @@ const char* UIGpuMesh_Status(const UIGpuMeshPass* pass);
 void UIGpuMesh_SetPostFx(const UIGpuPostFx* fx);
 int UIGpuMesh_PostFxReady(void);
 
-/** Reset per-frame albedo atlas slot table (call before collecting verts). */
+/** Reset albedo atlas slot table when MOCIDA_ATLAS_CLEAR=1 (else persistent). */
 void UIGpuMesh_AtlasBegin(UIGpuMeshPass* pass);
+
+/** Active texture-atlas scope (house vs ContinuousWorld districts). */
+int UIGpuMesh_CurrentScope(void);
+
+/**
+ * Switch atlas scope. Clears the CPU/GPU atlas tile table so district/house
+ * remounts do not keep a 4096² residency forever across worlds.
+ */
+void UIGpuMesh_SelectScope(int scope);
 
 /**
  * Reserve an atlas tile for this surface (or white if NULL).

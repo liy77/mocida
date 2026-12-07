@@ -41,6 +41,8 @@ impl Children {
         let raw = widget.into_raw();
         let rc = unsafe { sys::UIChildren_Add(self.ptr, raw) };
         if rc != 1 {
+            // into_raw skipped Drop — reclaim on Add failure.
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIChildren_Add"));
         }
         Ok(())

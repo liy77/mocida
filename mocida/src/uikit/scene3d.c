@@ -13,7 +13,8 @@
 
 #define UI_SCENE_MAX_SPRITES   512
 #define UI_SCENE_MAX_LIGHTS    32
-#define UI_SCENE_MAX_MESHES    384
+/* Area-9 ContinuousWorld can mount ~456 Mesh3D; keep headroom above that. */
+#define UI_SCENE_MAX_MESHES    512
 #define UI_SCENE_MAX_COLLIDERS 192
 
 #ifndef M_PI
@@ -24,6 +25,9 @@
    while the owning renderer is still alive. */
 static SDL_Texture*  g_softWhite  = NULL;
 static SDL_Renderer* g_softWhiteR = NULL;
+/* GPU material vertex scratch — heap, not BSS; freed with process caches. */
+static float*  g_gpuVerts = NULL;
+static size_t  g_gpuVertsCap = 0;
 
 void UIScene3D_ClearProcessCaches(void) {
     if (g_softWhite) {
@@ -31,6 +35,9 @@ void UIScene3D_ClearProcessCaches(void) {
         g_softWhite = NULL;
     }
     g_softWhiteR = NULL;
+    free(g_gpuVerts);
+    g_gpuVerts = NULL;
+    g_gpuVertsCap = 0;
 }
 
 typedef struct {
@@ -3092,7 +3099,18 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         gpuFillLogged = 1;
     }
     enum { GPU_VERT_MAX = UI_SCENE_MAX_GLOBAL_TRIS * 3 };
-    static float gpuVerts[GPU_VERT_MAX * UI_GPU_MATERIAL_VERTEX_FLOATS];
+    /* Heap scratch — avoids a permanent ~44 MiB BSS reservation; freed on shutdown. */
+    const size_t gpuVertsNeed = (size_t)GPU_VERT_MAX * (size_t)UI_GPU_MATERIAL_VERTEX_FLOATS;
+    if (tryGpuFill && g_gpuVertsCap < gpuVertsNeed) {
+        float* grown = (float*)realloc(g_gpuVerts, gpuVertsNeed * sizeof(float));
+        if (!grown) {
+            tryGpuFill = 0;
+        } else {
+            g_gpuVerts = grown;
+            g_gpuVertsCap = gpuVertsNeed;
+        }
+    }
+    float* gpuVerts = g_gpuVerts;
     int gpuVertCount = 0;
     int textureSlots[UI_SCENE_MAX_MESHES];
     int normalSlots[UI_SCENE_MAX_MESHES];
