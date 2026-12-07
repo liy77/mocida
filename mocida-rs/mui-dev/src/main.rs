@@ -570,7 +570,13 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(id) = &cfg.id {
         let _ = app.set_app_id(id);
     }
-    mui_runtime::set_default_window_icon(&mut app);
+    let has_project_icon = ["mocida://icon", "mocida://mocidad-icon.png"]
+        .iter()
+        .filter_map(|uri| mocida::bundle::resolve(uri))
+        .any(|path| matches!(app.set_window_icon(&path), Ok(true)));
+    if !has_project_icon {
+        mui_runtime::set_default_window_icon(&mut app);
+    }
     if cfg.min_width > 0 || cfg.min_height > 0 {
         app.set_min_size(cfg.min_width, cfg.min_height);
     }

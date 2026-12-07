@@ -183,6 +183,13 @@ void UISound_SetGain(UISound* s, float gain) {
     SDL_SetAudioStreamGain(s->stream, gain);
 }
 
+void UISound_SetPitch(UISound* s, float pitch) {
+    if (!s || !StreamAlive(s->stream, s->epoch)) return;
+    if (pitch < 0.25f) pitch = 0.25f;
+    if (pitch > 4.0f) pitch = 4.0f;
+    SDL_SetAudioStreamFrequencyRatio(s->stream, pitch);
+}
+
 void UISound_Stop(UISound* s) {
     if (!s || !StreamAlive(s->stream, s->epoch)) return;
     SDL_ClearAudioStream(s->stream);

@@ -61,10 +61,12 @@ static const char* FamilyAlias(const char* family) {
         {"Tahoma", "SF Pro"},         {"Verdana", "SF Pro"},
 #else
         {"Menlo", "Consolas"},        {"SF Mono", "Consolas"},
+        /* Cascadia ships with Windows Terminal, not the base OS — map to Consolas. */
+        {"Cascadia Code", "Consolas"}, {"Cascadia Mono", "Consolas"},
         {"Helvetica Neue", "Segoe UI"}, {"Helvetica", "Arial"},
         {"San Francisco", "Segoe UI"},  {"SF Pro", "Segoe UI"},
         {"SF Pro Text", "Segoe UI"},    {"SF Pro Display", "Segoe UI"},
-        {"system-ui", "Segoe UI"},
+        {"system-ui", "Segoe UI"},      {"-apple-system", "Segoe UI"},
 #endif
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {

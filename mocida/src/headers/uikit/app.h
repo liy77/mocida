@@ -29,6 +29,7 @@
 #include <uikit/video.h>
 #include <uikit/file_drop.h>
 #include <uikit/file_dialog.h>
+#include <uikit/message_box.h>
 #include <uikit/anim.h>
 #include <uikit/gpu.h>
 #include <uikit/shader.h>

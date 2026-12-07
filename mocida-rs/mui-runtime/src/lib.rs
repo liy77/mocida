@@ -1199,6 +1199,25 @@ impl Reactive {
             }
         }
     }
+
+    /// Replace a list without requesting a structural rebuild. Use when the host
+    /// applies the new rows through a live API (editor Scene3D pose sync).
+    pub fn set_list_quiet(&self, name: &str, values: Vec<String>) {
+        if let Some(list) = self.lists.get(name) {
+            let mut l = list.borrow_mut();
+            if *l != values {
+                *l = values;
+            }
+        }
+    }
+
+    /// Current rows of a list signal (cloned), or empty when missing.
+    pub fn list_values(&self, name: &str) -> Vec<String> {
+        self.lists
+            .get(name)
+            .map(|list| list.borrow().clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Resolved window + bundle settings for a runnable MUI document, merged from
@@ -7194,6 +7213,14 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
         .or_else(|| dim_prop(ctx, child, "rotation"))
         .unwrap_or(35.0);
     let pitch = dim_prop(ctx, child, "pitch").unwrap_or(-22.0);
+    /* Orthographic editor projects with previewYaw. Bake pitch only so orbit /
+       gizmo can update yaw live without rematerializing GLB parts. */
+    let orthographic = unsafe {
+        mocida::sys::UIScene3D_GetMode(scene.as_ptr())
+            == mocida::sys::UIGfxMode(GfxMode::Orthographic as _)
+    };
+    let bake_yaw = if orthographic { 0.0 } else { yaw };
+    let bake_pitch = if orthographic { 0.0 } else { pitch };
     let id = prop_string_value(ctx, child, "pickId")
         .and_then(|id| std::ffi::CString::new(id).ok());
     let mut move_target = prop_bool(child, "moveTarget").unwrap_or(false);
@@ -7208,20 +7235,33 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
         .map(to_color);
     let visible = prop_bool(child, "visible").unwrap_or(true);
     let raw_scene = scene.as_ptr();
-    let mut add_mesh = |positions: &[f32], indices: &[u32], color: Color| -> Result<usize> {
+    // Local helper (not a long-lived closure) so later `scene.mesh_*` calls compile.
+    fn add_mesh(
+        scene: &mut Scene3D,
+        id: &Option<std::ffi::CString>,
+        move_target: &mut bool,
+        x: f32,
+        y: f32,
+        z: f32,
+        scale: f32,
+        visible: bool,
+        positions: &[f32],
+        indices: &[u32],
+        color: Color,
+    ) -> Result<usize> {
         let idx = scene.add_mesh(positions, Some(indices))?;
-        if let Some(id) = &id {
+        if let Some(id) = id {
             unsafe { mocida::sys::UIScene3D_SetMeshPickId(scene.as_ptr(), idx as i32, id.as_ptr()) };
         }
-        if move_target {
+        if *move_target {
             unsafe { mocida::sys::UIScene3D_SetTransformTarget(scene.as_ptr(), idx as i32) };
-            move_target = false;
+            *move_target = false;
         }
         scene.mesh_position(idx, x, y, z).mesh_scale(idx, scale);
         scene.mesh_color(idx, color);
         scene.mesh_visible(idx, visible);
         Ok(idx)
-    };
+    }
     let model = prop_string_value(ctx, child, "model").filter(|path| !path.is_empty())
         .or_else(|| shape.to_ascii_lowercase().ends_with(".glb").then(|| shape.clone()));
     if let Some(model_path) = &model {
@@ -7230,15 +7270,24 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
             let tint = tint.unwrap_or(Color::WHITE);
             for part in model.parts.iter().filter(|part| part.matches(&name)) {
                 let positions: Vec<_> = part.positions.iter().flat_map(|&point| {
-                    mesh3d_rotate(point, yaw, pitch)
+                    mesh3d_rotate(point, bake_yaw, bake_pitch)
                 }).collect();
                 let color = Color::rgba(
                     part.color.r * tint.r / 255, part.color.g * tint.g / 255,
                     part.color.b * tint.b / 255, part.color.a * tint.a,
                 );
-                let idx = add_mesh(&positions, &part.indices, color)?;
+                let idx = add_mesh(
+                    scene, &id, &mut move_target, x, y, z, scale, visible,
+                    &positions, &part.indices, color,
+                )?;
+                if orthographic {
+                    let mesh = unsafe { mocida::sys::UIScene3D_MeshAt(raw_scene, idx as i32) };
+                    if !mesh.is_null() {
+                        unsafe { (*mesh).previewYaw = yaw.to_radians() };
+                    }
+                }
                 let normals: Option<Vec<_>> = part.normals.as_ref().map(|normals| {
-                    normals.iter().flat_map(|&normal| mesh3d_rotate(normal, yaw, pitch)).collect()
+                    normals.iter().flat_map(|&normal| mesh3d_rotate(normal, bake_yaw, bake_pitch)).collect()
                 });
                 unsafe {
                     mocida::sys::UIScene3D_SetViewportMeshNormals(
@@ -7311,8 +7360,17 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
         }
         eprintln!("[mui] could not load GLB model {model_path}");
     }
-    if let Some((positions, indices)) = editor_mesh3d_primitive(&shape, yaw, pitch) {
-        add_mesh(&positions, &indices, tint.unwrap_or(Color::rgb(220, 220, 220)))?;
+    if let Some((positions, indices)) = editor_mesh3d_primitive(&shape, bake_yaw, bake_pitch) {
+        let idx = add_mesh(
+            scene, &id, &mut move_target, x, y, z, scale, visible,
+            &positions, &indices, tint.unwrap_or(Color::rgb(220, 220, 220)),
+        )?;
+        if orthographic {
+            let mesh = unsafe { mocida::sys::UIScene3D_MeshAt(raw_scene, idx as i32) };
+            if !mesh.is_null() {
+                unsafe { (*mesh).previewYaw = yaw.to_radians() };
+            }
+        }
     }
 
     Ok(())
@@ -9865,11 +9923,19 @@ fn build_scroll(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
         scroll = scroll.scrollbar_style(thumb, track, bar_width.unwrap_or(8.0));
     }
 
-    // `scrollX:` may bind an int signal — the host drives the horizontal scroll
-    // offset (e.g. to reveal the active tab in a VSCode-style strip). Whenever the
-    // signal changes we push it onto the live UIScroll (no rebuild, re-entrancy
-    // safe: read the C int, set the C scroll; mirrors build_progressbar).
+    // `scrollX:` / `scrollY:` may bind int signals — the host drives the scroll
+    // offset (e.g. tab strip reveal, or pinning a log view to the bottom).
+    // Whenever the signal changes we push it onto the live UIScroll (no rebuild,
+    // re-entrancy safe: read the C int, set the C scroll; mirrors build_progressbar).
     let scrollx_signal: Option<String> = find_prop(el, "scrollX")
+        .and_then(|p| match &p.value {
+            PropValue::Expr(e) => Some(names_read(e)),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .find(|n| ctx.signal(n).is_some());
+    let scrolly_signal: Option<String> = find_prop(el, "scrollY")
         .and_then(|p| match &p.value {
             PropValue::Expr(e) => Some(names_read(e)),
             _ => None,
@@ -9914,25 +9980,54 @@ fn build_scroll(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     // rebuild (the tab `for` re-runs whenever open_tabs changes) restores the
     // scroll position — otherwise the fresh Scroll starts at 0 and the signal,
     // already holding the target value, never fires its subscriber again.
+    //
+    // When `scrollY:` is bound (e.g. installer log pinned to the bottom), prefer
+    // the signal over the previous-tree offset so auto-scroll wins after rebuilds.
     let scroll_ptr = scroll.as_ptr();
     let key = format!("{:?}", el.span);
+    let sig_x = scrollx_signal
+        .as_ref()
+        .and_then(|n| ctx.reactive.signals.get(n))
+        .map(|s| s.borrow().get() as f32);
+    let sig_y = scrolly_signal
+        .as_ref()
+        .and_then(|n| ctx.reactive.signals.get(n))
+        .map(|s| s.borrow().get() as f32);
     if let Some((ox, oy)) = previous_scroll_offset(&key) {
-        let ox = if scrollx_signal.is_some() { 0.0 } else { ox };
+        let ox = sig_x.unwrap_or(ox);
+        let oy = sig_y.unwrap_or(oy);
         if ox != 0.0 || oy != 0.0 {
             unsafe { mocida::sys::UIScroll_SetScroll(scroll_ptr, ox, oy) };
         }
+    } else if sig_x.unwrap_or(0.0) != 0.0 || sig_y.unwrap_or(0.0) != 0.0 {
+        unsafe {
+            mocida::sys::UIScroll_SetScroll(
+                scroll_ptr,
+                sig_x.unwrap_or(0.0),
+                sig_y.unwrap_or(0.0),
+            )
+        };
     }
     SCROLLS_BUILT.with(|v| v.borrow_mut().push((key, scroll_ptr as usize)));
     if let Some(name) = &scrollx_signal {
         if let Some(sig) = ctx.reactive.signals.get(name) {
-            let cur = sig.borrow().get() as f32;
-            if cur != 0.0 {
-                unsafe { mocida::sys::UIScroll_SetScroll(scroll_ptr, cur, 0.0) };
-            }
             let sig_ptr = sig.borrow().as_ptr();
             if let Ok(sub) = sig.borrow_mut().subscribe(move |_: &Signal<i32>| {
                 let v = unsafe { mocida::sys::UISignal_GetInt(sig_ptr) } as f32;
-                unsafe { mocida::sys::UIScroll_SetScroll(scroll_ptr, v, 0.0) };
+                let oy = unsafe { (*scroll_ptr).scrollY };
+                unsafe { mocida::sys::UIScroll_SetScroll(scroll_ptr, v, oy) };
+            }) {
+                ctx.reactive._subs.push(sub);
+            }
+        }
+    }
+    if let Some(name) = &scrolly_signal {
+        if let Some(sig) = ctx.reactive.signals.get(name) {
+            let sig_ptr = sig.borrow().as_ptr();
+            if let Ok(sub) = sig.borrow_mut().subscribe(move |_: &Signal<i32>| {
+                let v = unsafe { mocida::sys::UISignal_GetInt(sig_ptr) } as f32;
+                let ox = unsafe { (*scroll_ptr).scrollX };
+                unsafe { mocida::sys::UIScroll_SetScroll(scroll_ptr, ox, v) };
             }) {
                 ctx.reactive._subs.push(sub);
             }

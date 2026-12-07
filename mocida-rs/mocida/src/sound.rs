@@ -45,6 +45,11 @@ impl Sound {
         unsafe { sys::UISound_SetGain(self.ptr, gain) };
     }
 
+    /// Playback pitch / speed ratio (`1.0` = original). Uses SDL frequency ratio.
+    pub fn set_pitch(&mut self, pitch: f32) {
+        unsafe { sys::UISound_SetPitch(self.ptr, pitch) };
+    }
+
     /// Stops playback and clears the queue.
     pub fn stop(&mut self) {
         unsafe { sys::UISound_Stop(self.ptr) };

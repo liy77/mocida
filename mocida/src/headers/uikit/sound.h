@@ -34,6 +34,13 @@ void UISound_Play(UISound* s);
  * Internally maps to SDL_SetAudioStreamGain.
  */
 void UISound_SetGain(UISound* s, float gain);
+
+/**
+ * Playback pitch / speed ratio (1.0 = original). Clamped to a safe SDL range.
+ * Maps to SDL_SetAudioStreamFrequencyRatio (Doppler / scrub).
+ */
+void UISound_SetPitch(UISound* s, float pitch);
+
 /** Plays with stereo balance in [-1, 1]. */
 void UISound_PlayPanned(UISound* s, float pan);
 

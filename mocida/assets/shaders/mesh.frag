@@ -3,6 +3,7 @@ layout(set=2, binding=0) uniform sampler2D albedoAtlas;
 layout(location=0) in vec3 vColor;
 layout(location=1) in vec2 vUV;
 layout(location=0) out vec4 outColor;
+layout(location=1) out float outDepth;
 void main() {
   vec3 tex = texture(albedoAtlas, vUV).rgb;
   float texLuma = dot(tex, vec3(0.299, 0.587, 0.114));
@@ -22,4 +23,5 @@ void main() {
   }
   c = clamp(c, 0.0, 1.0);
   outColor = vec4(c, 1.0);
+  outDepth = gl_FragCoord.z;
 }

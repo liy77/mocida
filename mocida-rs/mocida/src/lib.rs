@@ -65,6 +65,7 @@ pub mod error;
 pub mod event;
 pub mod extra;
 pub mod file_dialog;
+pub mod message_box;
 pub mod file_drop;
 pub mod gesture;
 pub mod glass;
@@ -120,6 +121,10 @@ pub use controls::{Checkbox, ProgressBar, RadioButton, Slider, Spinner, Switch};
 pub use cursor::Cursor;
 pub use debug::{LogLevel, LogSink};
 pub use dialog::Dialog;
+pub use message_box::{
+    retry_or_cancel, show as show_message_box, Buttons as MessageButtons, Level as MessageLevel,
+    ResultButton as MessageResult,
+};
 pub use error::{Error, Result};
 pub use event::Event;
 pub use file_drop::FileDrop;

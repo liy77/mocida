@@ -15,6 +15,8 @@ pub struct MeshPose {
     pub z: f32,
     pub scale: f32,
     pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub roll_deg: f32,
     pub r: u8,
     pub g: u8,
     pub b: u8,
@@ -103,6 +105,9 @@ pub fn apply_mesh_poses(scene: *mut sys::UIScene3D, poses: &[MeshPose]) {
                     (*m).z = pose.z;
                     (*m).scale = pose.scale.max(0.01);
                     (*m).previewYaw = yaw;
+                    (*m).yaw = pose.yaw_deg;
+                    (*m).pitch = pose.pitch_deg;
+                    (*m).roll = pose.roll_deg;
                     (*m).color = color.into_raw();
                     (*m).visible = 1;
                 }

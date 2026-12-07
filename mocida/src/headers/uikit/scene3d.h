@@ -7,6 +7,7 @@
 #include <uikit/widget.h>
 #include <uikit/color.h>
 #include <uikit/shader.h>
+#include <uikit/gpu_mesh.h>
 
 /**
  * Native 2.5D / 3D-aux scene widget.
@@ -84,6 +85,7 @@ typedef struct UIPointLight {
 typedef struct UIMesh3D {
     float* positions;   /**< xyz xyz …, length = vertexCount * 3 */
     float* uvs;         /**< uv uv … or NULL */
+    float* lightmapUvs; /**< UV2 from offline unwrap+pack (vertexCount*2), or NULL */
     uint32_t* indices;  /**< optional; NULL → triangle list */
     int vertexCount;
     int indexCount;
@@ -229,6 +231,41 @@ void UIScene3D_MeshSetAO(UIMesh3D* mesh, const char* path);
 void UIScene3D_MeshSetMetallic(UIMesh3D* mesh, float metallic);
 /** Opt-in texture resolution and smooth vertex lighting for a detailed mesh. */
 void UIScene3D_SetDaylightHour(UIScene3D* scene, float hour);
+
+/** Forward Mode3DAux post/GI/probe/fog/decal params into the GPU mesh post stack. */
+void UIScene3D_SetPostFx(UIScene3D* scene, const UIGpuPostFx* fx);
+
+/**
+ * Copy the latest Scene3D GPU/soft color buffer into a named UIGpuRT
+ * (SubViewport3D real render target). Returns 1 on success.
+ */
+int UIScene3D_FillSubViewport(UIScene3D* scene, const char* id, int w, int h);
+
+/**
+ * Raster the scene from a secondary camera into a named UIGpuRT
+ * (own projection + GPU mesh pass — not a blit of the main framebuffer).
+ */
+int UIScene3D_FillSubViewportCamera(UIScene3D* scene, const char* id, int w, int h,
+                                    float camX, float camY, float camZ,
+                                    float yawDeg, float pitchDeg, float zoom);
+
+/**
+ * Capture ReflectionProbe cubemap from real scene geometry (6 views → GPU cube).
+ * Returns 1 if at least one face rasterized.
+ */
+int UIScene3D_CaptureReflectionProbe(UIScene3D* scene,
+                                     float px, float py, float pz,
+                                     float radius, float intensity,
+                                     float tintR, float tintG, float tintB);
+
+/**
+ * Offline-quality lightmap bake: clear, pack UV2 charts, stamp all mesh tris,
+ * denoise, save to path (NULL → "mocida_lightmap.mclm"), upload.
+ */
+int UIScene3D_BakeLightmap(UIScene3D* scene, const char* path);
+
+/** Rebuild directional shadow map from casting meshes + upload. */
+int UIScene3D_BakeShadows(UIScene3D* scene);
 typedef enum {
     UI_MESH_SURFACE_DEFAULT,
     UI_MESH_SURFACE_TURF,

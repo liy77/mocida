@@ -3,8 +3,10 @@
 #include <uikit/debug.h>
 #include <uikit/input.h>
 #include <uikit/gpu_mesh.h>
+#include <uikit/gpu_gi.h>
 #include <SDL3/SDL_mocida_depth.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -36,6 +38,9 @@ typedef struct {
     float x, y, z, scale;
     float cy, sy, cp, sp, cr, sr;
 } UIMeshPose;
+
+static void MeshPointWorld(const UIMesh3D* mesh, float lx, float ly, float lz,
+                           float* x, float* y, float* z);
 
 typedef struct {
     int mapEdge;
@@ -199,6 +204,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
         free(mesh->normals);
         free(mesh->tangents);
         free(mesh->uvs);
+        free(mesh->lightmapUvs);
         free(mesh->indices);
         free(mesh->pickId);
         free(mesh);
@@ -214,6 +220,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
         free(scene->meshDetail[i].normals);
         free(scene->meshDetail[i].shade);
         free(scene->meshes[i].uvs);
+        free(scene->meshes[i].lightmapUvs);
         free(scene->meshes[i].indices);
         free(scene->meshes[i].albedoPath);
         free(scene->meshes[i].normalPath);
@@ -476,6 +483,34 @@ static int CompareWeldKey(const void* a, const void* b) {
 
 void UIScene3D_SetDaylightHour(UIScene3D* scene, float hour) {
     if (scene) scene->daylightHour = hour + 1.0f;
+}
+
+void UIScene3D_SetPostFx(UIScene3D* scene, const UIGpuPostFx* fx) {
+    (void)scene;
+    UIGpuMesh_SetPostFx(fx);
+}
+
+int UIScene3D_FillSubViewport(UIScene3D* scene, const char* id, int w, int h) {
+    if (!scene || !id || !id[0] || w < 2 || h < 2 || !scene->colorBuf
+        || scene->depthW < 2 || scene->depthH < 2) {
+        return 0;
+    }
+    UIGpuRT* rt = UIGpuRT_Acquire(id, w, h);
+    if (!rt || !UIGpuRT_Pixels(rt)) return 0;
+    const uint32_t* src = scene->colorBuf;
+    uint32_t* dst = (uint32_t*)(uintptr_t)UIGpuRT_Pixels(rt);
+    const int sw = scene->depthW;
+    const int sh = scene->depthH;
+    for (int y = 0; y < h; ++y) {
+        int sy = y * sh / h;
+        if (sy >= sh) sy = sh - 1;
+        for (int x = 0; x < w; ++x) {
+            int sx = x * sw / w;
+            if (sx >= sw) sx = sw - 1;
+            dst[y * w + x] = src[sy * sw + sx];
+        }
+    }
+    return 1;
 }
 
 void UIScene3D_SetMeshSurface(UIScene3D* scene, int index, UIMeshSurface surface) {
@@ -1753,6 +1788,7 @@ void UIScene3D_ClearMeshes(UIScene3D* scene) {
         free(mesh->normals);
         free(mesh->tangents);
         free(mesh->uvs);
+        free(mesh->lightmapUvs);
         free(mesh->indices);
         free(mesh->pickId);
         free(mesh);
@@ -1770,6 +1806,7 @@ void UIScene3D_ClearMeshes(UIScene3D* scene) {
         free(scene->meshDetail[i].normals);
         free(scene->meshDetail[i].shade);
         free(scene->meshes[i].uvs);
+        free(scene->meshes[i].lightmapUvs);
         free(scene->meshes[i].indices);
         free(scene->meshes[i].albedoPath);
         free(scene->meshes[i].normalPath);
@@ -1878,12 +1915,15 @@ static int ProjectViewportTriangle(const OrthoView* view, const UICamera3D* cam,
                                   const UIMesh3D* mesh, const uint32_t indices[3],
                                   const float* lightDirection, float sinYaw, float cosYaw,
                                   OrthoPoint projected[4], bool* backFacing) {
+    (void)sinYaw;
+    (void)cosYaw;
     ViewPoint input[3];
     for (int i = 0; i < 3; ++i) {
         const float* pos = &mesh->positions[(size_t)indices[i] * 3];
-        input[i] = ToViewPoint(view, cam, mesh->x + (pos[0] * cosYaw + pos[2] * sinYaw) * mesh->scale,
-                               mesh->y + pos[1] * mesh->scale,
-                               mesh->z + (-pos[0] * sinYaw + pos[2] * cosYaw) * mesh->scale);
+        float wx, wy, wz;
+        MeshPointWorld(mesh, pos[0] * mesh->scale, pos[1] * mesh->scale, pos[2] * mesh->scale,
+                       &wx, &wy, &wz);
+        input[i] = ToViewPoint(view, cam, wx, wy, wz);
         if (mesh->uvs) {
             const float* uv = &mesh->uvs[(size_t)indices[i] * 2];
             input[i].uv = (SDL_FPoint){ uv[0], uv[1] };
@@ -2159,14 +2199,34 @@ static void MeshEnsureLocalBounds(UIMesh3D* mesh) {
     mesh->localBoundsReady = 1;
 }
 
+/** Local → world using live yaw (`previewYaw` rad) + pitch/roll (deg), same order as MeshVertView. */
+static void MeshPointWorld(const UIMesh3D* mesh, float lx, float ly, float lz,
+                           float* x, float* y, float* z) {
+    const float ry = mesh->previewYaw;
+    const float rp = mesh->pitch * 0.01745329252f;
+    const float rr = mesh->roll * 0.01745329252f;
+    const float mcy = cosf(ry), msy = sinf(ry);
+    const float mcp = cosf(rp), msp = sinf(rp);
+    const float mcr = cosf(rr), msr = sinf(rr);
+    const float rx = lx * mcr - ly * msr;
+    const float ryy = lx * msr + ly * mcr;
+    const float py = ryy * mcp - lz * msp;
+    const float pz = ryy * msp + lz * mcp;
+    const float wx = rx * mcy + pz * msy;
+    const float wz = -rx * msy + pz * mcy;
+    *x = mesh->x + wx;
+    *y = mesh->y + py;
+    *z = mesh->z + wz;
+}
+
 static void MeshCornerWorld(const UIMesh3D* mesh, float sinYaw, float cosYaw, int corner,
                             float* x, float* y, float* z) {
+    (void)sinYaw;
+    (void)cosYaw;
     const float lx = ((corner & 1) ? mesh->localMax[0] : mesh->localMin[0]) * mesh->scale;
     const float ly = ((corner & 2) ? mesh->localMax[1] : mesh->localMin[1]) * mesh->scale;
     const float lz = ((corner & 4) ? mesh->localMax[2] : mesh->localMin[2]) * mesh->scale;
-    *x = mesh->x + lx * cosYaw + lz * sinYaw;
-    *y = mesh->y + ly;
-    *z = mesh->z - lx * sinYaw + lz * cosYaw;
+    MeshPointWorld(mesh, lx, ly, lz, x, y, z);
 }
 
 /** Wrapped key light. Up-facing faces catch a little sky so floors separate from walls. */
@@ -2184,7 +2244,7 @@ static float ShadeNormal(float nx, float ny, float nz) {
     return shade;
 }
 
-/* 0 = fully outside the viewport, 1 = draw the mesh, 2 = a box is enough.
+/* 0 = culled, 1 = full mesh, 2 = shaded AABB proxy.
    Screen extent (longest side, px) is written to *extent when non-NULL. */
 static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh3D* mesh,
                            float sinYaw, float cosYaw, float* extent) {
@@ -2207,10 +2267,12 @@ static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh
         if (projected.screen.y > maxY) maxY = projected.screen.y;
     }
     if (!inFront) return 0;
-    /* A box crossing the near plane can project outside its in-front corners. */
+    const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+    /* Near-plane clip used to force full mesh detail and freeze large maps.
+       Keep a proxy for dense props; only spend triangles on simple shells. */
     if (perspective && inFront < 8) {
-        if (extent) *extent = 1.0e9f;
-        return 1;
+        if (extent) *extent = scene->width;
+        return tris > 48 ? 2 : 1;
     }
     const float left = scene->originX - 48.0f;
     const float top = scene->originY - 48.0f;
@@ -2220,13 +2282,30 @@ static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh
     const float w = maxX - minX, h = maxY - minY;
     const float span = w > h ? w : h;
     if (extent) *extent = span;
-    const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
-    /* Overview of a large map: a dense prop only a few dozen pixels tall is a
-       shaded box. Zoom in and the real mesh comes back. */
-    if (tris > 64 && span < 22.0f) return 2;
-    if (tris > 400 && span < 40.0f) return 2;
-    if (tris > 6000 && span < 96.0f) return 2;
+    /* Overview of a large map: dense props become boxes until you zoom in. */
+    if (tris > 24 && span < 28.0f) return 2;
+    if (tris > 120 && span < 48.0f) return 2;
+    if (tris > 800 && span < 72.0f) return 2;
+    if (tris > 2500 && span < 110.0f) return 2;
+    if (tris > 8000 && span < 160.0f) return 2;
     return 1;
+}
+
+typedef struct {
+    int index;
+    int lod;
+    float extent;
+    int tris;
+    float sinYaw, cosYaw;
+} ViewportDrawItem;
+
+static int CompareViewportDrawItem(const void* a, const void* b) {
+    const ViewportDrawItem* left = a;
+    const ViewportDrawItem* right = b;
+    /* Largest on-screen first so the triangle budget keeps hero geometry. */
+    if (left->extent < right->extent) return 1;
+    if (left->extent > right->extent) return -1;
+    return left->index - right->index;
 }
 
 /** 1 = draw, 0 = off the viewport, -1 = smaller than a pixel. */
@@ -2258,9 +2337,33 @@ const char* UIScene3D_PickMesh(const UIScene3D* scene, float x, float y) {
         UIMesh3D* mesh = UIScene3D_MeshAt((UIScene3D*)scene, i);
         if (!mesh->visible || !mesh->positions || mesh->color.a <= 0.0f) continue;
         const float sinYaw = sinf(mesh->previewYaw), cosYaw = cosf(mesh->previewYaw);
-        if (!ViewportMeshLod(scene, &view, mesh, sinYaw, cosYaw, NULL)) continue;
+        float extent = 0.0f;
+        if (!ViewportMeshLod(scene, &view, mesh, sinYaw, cosYaw, &extent)) continue;
         const SceneTexture* texture = mesh->textureSlot ? &scene->textures[mesh->textureSlot - 1] : NULL;
         const int triangles = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+        /* Overview pick: the AABB is enough for props that render as boxes. */
+        if (triangles > 64 && extent < 48.0f) {
+            float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f, depth = -INFINITY;
+            int hits = 0;
+            for (int c = 0; c < 8; ++c) {
+                float wx, wy, wz;
+                MeshCornerWorld(mesh, sinYaw, cosYaw, c, &wx, &wy, &wz);
+                const OrthoPoint p = ProjectOrtho(&view, &scene->camera, wx, wy, wz);
+                if (!isfinite(p.screen.x) || !isfinite(p.depth)) continue;
+                hits++;
+                if (p.screen.x < minX) minX = p.screen.x;
+                if (p.screen.y < minY) minY = p.screen.y;
+                if (p.screen.x > maxX) maxX = p.screen.x;
+                if (p.screen.y > maxY) maxY = p.screen.y;
+                if (p.depth > depth) depth = p.depth;
+            }
+            if (hits && cursor.x >= minX && cursor.x <= maxX && cursor.y >= minY && cursor.y <= maxY
+                && depth > closest) {
+                closest = depth;
+                id = mesh->pickId;
+            }
+            continue;
+        }
         for (int t = 0; t < triangles; ++t) {
             uint32_t idx[3];
             if (!MeshTriangle(mesh, t, idx)) continue;
@@ -2344,17 +2447,31 @@ static void RenderOrthoGrid(const UIScene3D* scene, SDL_Renderer* renderer,
 
 static float ViewportTriangleShade(const UIMesh3D* mesh, const uint32_t vertices[3],
                                    float sinYaw, float cosYaw) {
+    (void)sinYaw;
+    (void)cosYaw;
     const float* a = &mesh->positions[(size_t)vertices[0] * 3];
     const float* b = &mesh->positions[(size_t)vertices[1] * 3];
     const float* c = &mesh->positions[(size_t)vertices[2] * 3];
     const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const float length = sqrtf(nx * nx + ny * ny + nz * nz);
     if (length <= 0.0001f) return 0.53f;
-    const float wx = nx * cosYaw + nz * sinYaw;
-    const float wz = -nx * sinYaw + nz * cosYaw;
-    return ShadeNormal(wx, ny, wz);
+    nx /= length; ny /= length; nz /= length;
+    /* Rotate normal with the same Euler as MeshPointWorld (roll → pitch → yaw). */
+    const float ry = mesh->previewYaw;
+    const float rp = mesh->pitch * 0.01745329252f;
+    const float rr = mesh->roll * 0.01745329252f;
+    const float mcy = cosf(ry), msy = sinf(ry);
+    const float mcp = cosf(rp), msp = sinf(rp);
+    const float mcr = cosf(rr), msr = sinf(rr);
+    const float rx = nx * mcr - ny * msr;
+    const float ryy = nx * msr + ny * mcr;
+    const float py = ryy * mcp - nz * msp;
+    const float pz = ryy * msp + nz * mcp;
+    const float wx = rx * mcy + pz * msy;
+    const float wz = -rx * msy + pz * mcy;
+    return ShadeNormal(wx, py, wz);
 }
 
 static bool ReserveViewportVertices(UIScene3D* scene, size_t needed) {
@@ -2437,6 +2554,53 @@ static void RenderViewportFallback(SDL_Renderer* renderer, SDL_MocidaDepthVertex
     free(buffer);
 }
 
+static void EnsureMeshTexture(UIScene3D* scene, UIMesh3D* mesh, SDL_MocidaDepthDraw depthDraw,
+                              SDL_Renderer* renderer, SDL_Texture** texture,
+                              float* alphaCutoff, bool* blends) {
+    *texture = NULL;
+    *alphaCutoff = -1.0f;
+    *blends = false;
+    if (mesh->textureSlot <= 0) return;
+    SceneTexture* image = &scene->textures[mesh->textureSlot - 1];
+    if (image->surface) {
+        if (!depthDraw && image->mask && SDL_LockSurface(image->surface)) {
+            for (int y = 0; y < image->height; ++y) {
+                Uint8* line = (Uint8*)image->surface->pixels + (size_t)y * image->surface->pitch;
+                for (int x = 0; x < image->width; ++x) {
+                    line[(size_t)x * 4 + 3] = image->mask[(size_t)y * image->width + x] >=
+                        image->cutoff * 255.0f ? 255 : 0;
+                }
+            }
+            SDL_UnlockSurface(image->surface);
+        }
+        image->texture = SDL_CreateTextureFromSurface(renderer, image->surface);
+        SDL_DestroySurface(image->surface);
+        image->surface = NULL;
+        if (image->texture) {
+            SDL_SetTextureScaleMode(image->texture, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(image->texture, SDL_BLENDMODE_BLEND);
+        }
+    }
+    *texture = image->texture;
+    if (*texture && depthDraw && image->mask) *alphaCutoff = image->cutoff;
+    *blends = *texture && image->blends && *alphaCutoff < 0.0f;
+}
+
+static SDL_FColor ViewportMeshBaseColor(const UIScene3D* scene, const UIMesh3D* mesh, float opacity) {
+    float r, g, b;
+    AccumLight(scene, mesh->x, mesh->y, mesh->z, &r, &g, &b);
+    /* Editor point lights fall off across large maps — keep a key fill. */
+    if (r < 0.78f) r = 0.78f;
+    if (g < 0.76f) g = 0.76f;
+    if (b < 0.74f) b = 0.74f;
+    return (SDL_FColor){
+        fminf(1.0f, mesh->color.r / 255.0f * r),
+        fminf(1.0f, mesh->color.g / 255.0f * g),
+        fminf(1.0f, mesh->color.b / 255.0f * b),
+        mesh->color.a * opacity
+    };
+}
+
 static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                                  const OrthoView* view, float opacity) {
     size_t vertexCount = 0;
@@ -2448,69 +2612,73 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
     const float clipT = scene->originY;
     const float clipR = scene->originX + scene->width;
     const float clipB = scene->originY + scene->height;
-    for (int i = 0; i < scene->meshCount; ++i) {
+
+    /* Soft CPU projection of every GLB triangle freezes large plazas. Collect
+       visible meshes, spend a triangle budget on the biggest first, and box
+       the rest. */
+    static ViewportDrawItem drawList[8192];
+    int drawCount = 0;
+    int totalTris = 0;
+    for (int i = 0; i < scene->meshCount && drawCount < 8192; ++i) {
         UIMesh3D* mesh = UIScene3D_MeshAt(scene, i);
         if (!mesh->visible || !mesh->positions || mesh->color.a <= 0.0f) continue;
         const float sinYaw = sinf(mesh->previewYaw), cosYaw = cosf(mesh->previewYaw);
-        const int lod = ViewportMeshLod(scene, view, mesh, sinYaw, cosYaw, NULL);
+        float extent = 0.0f;
+        const int lod = ViewportMeshLod(scene, view, mesh, sinYaw, cosYaw, &extent);
         if (!lod) continue;
+        const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+        drawList[drawCount++] = (ViewportDrawItem){ i, lod, extent, tris, sinYaw, cosYaw };
+        if (lod == 1) totalTris += tris;
+    }
+    qsort(drawList, (size_t)drawCount, sizeof(drawList[0]), CompareViewportDrawItem);
+
+    /* ~12k projected tris keeps orbit interactive on large city maps. */
+    int triBudget = 12000;
+    if (scene->meshCount > 250) triBudget = 9000;
+    if (scene->meshCount > 600) triBudget = 7000;
+    if (totalTris < triBudget) triBudget = totalTris;
+    int trisSpent = 0;
+
+    for (int d = 0; d < drawCount; ++d) {
+        ViewportDrawItem item = drawList[d];
+        UIMesh3D* mesh = UIScene3D_MeshAt(scene, item.index);
+        if (!mesh) continue;
+        int lod = item.lod;
+        if (lod == 1 && trisSpent >= triBudget && item.tris > 36) lod = 2;
+
         SDL_Texture* texture = NULL;
         bool blends = false;
         float alphaCutoff = -1.0f;
-        if (mesh->textureSlot > 0) {
-            SceneTexture* image = &scene->textures[mesh->textureSlot - 1];
-            if (image->surface) {
-                // Keep the mask sharp on renderers without a fragment alpha test.
-                if (!depthDraw && image->mask && SDL_LockSurface(image->surface)) {
-                    for (int y = 0; y < image->height; ++y) {
-                        Uint8* line = (Uint8*)image->surface->pixels + (size_t)y * image->surface->pitch;
-                        for (int x = 0; x < image->width; ++x) {
-                            line[(size_t)x * 4 + 3] = image->mask[(size_t)y * image->width + x] >=
-                                image->cutoff * 255.0f ? 255 : 0;
-                        }
-                    }
-                    SDL_UnlockSurface(image->surface);
-                }
-                image->texture = SDL_CreateTextureFromSurface(renderer, image->surface);
-                SDL_DestroySurface(image->surface);
-                image->surface = NULL;
-                if (image->texture) {
-                    SDL_SetTextureScaleMode(image->texture, SDL_SCALEMODE_LINEAR);
-                    SDL_SetTextureBlendMode(image->texture, SDL_BLENDMODE_BLEND);
-                }
-            }
-            texture = image->texture;
-            if (texture && depthDraw && image->mask) alphaCutoff = image->cutoff;
-            blends = texture && image->blends && alphaCutoff < 0.0f;
-        }
-        float r, g, b;
-        AccumLight(scene, mesh->x, mesh->y, mesh->z, &r, &g, &b);
-        /* The editor ships one point light. Past its radius a large map goes
-           black, which reads as a stuck viewport. Keep a sun on everything. */
-        if (r < 0.78f) r = 0.78f;
-        if (g < 0.76f) g = 0.76f;
-        if (b < 0.74f) b = 0.74f;
-        const SDL_FColor base = {
-            fminf(1.0f, mesh->color.r / 255.0f * r),
-            fminf(1.0f, mesh->color.g / 255.0f * g),
-            fminf(1.0f, mesh->color.b / 255.0f * b),
-            mesh->color.a * opacity
-        };
+        if (lod == 1) EnsureMeshTexture(scene, mesh, depthDraw, renderer, &texture, &alphaCutoff, &blends);
+        const SDL_FColor base = ViewportMeshBaseColor(scene, mesh, opacity);
         if (lod == 2) {
-            EmitViewportBox(scene, view, mesh, sinYaw, cosYaw, base, &vertexCount, &farDepth, &nearDepth);
+            EmitViewportBox(scene, view, mesh, item.sinYaw, item.cosYaw, base,
+                            &vertexCount, &farDepth, &nearDepth);
             continue;
         }
-        const float lightDirection[3] = { 0.32f * cosYaw - 0.41f * sinYaw, 0.85f, 0.32f * sinYaw + 0.41f * cosYaw };
-        const int triangles = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
+
+        const float lightDirection[3] = {
+            0.32f * item.cosYaw - 0.41f * item.sinYaw, 0.85f,
+            0.32f * item.sinYaw + 0.41f * item.cosYaw
+        };
+        const int triangles = item.tris;
+        /* Medium on-screen props: keep silhouette with every Nth triangle. */
+        int step = 1;
+        if (triangles > 1500 && item.extent < 220.0f) step = 2;
+        if (triangles > 4000 && item.extent < 280.0f) step = 3;
+        if (triangles > 9000 && item.extent < 360.0f) step = 4;
         const size_t meshStart = vertexCount;
         int tiny = 0;
-        for (int t = 0; t < triangles; ++t) {
+        int emitted = 0;
+        for (int t = 0; t < triangles; t += step) {
+            if (trisSpent + emitted >= triBudget && emitted > 12 && triangles > 64) break;
             uint32_t indices[3];
             if (!MeshTriangle(mesh, t, indices)) continue;
             OrthoPoint projected[4];
             bool backFacing = false;
             const int count = ProjectViewportTriangle(view, &scene->camera, mesh, indices,
-                mesh->normals ? lightDirection : NULL, sinYaw, cosYaw, projected, mesh->normals ? &backFacing : NULL);
+                mesh->normals ? lightDirection : NULL, item.sinYaw, item.cosYaw, projected,
+                mesh->normals ? &backFacing : NULL);
             if (count < 3) continue;
             const int visible = ProjectedPolyVisible(projected, count, clipL, clipT, clipR, clipB);
             if (visible == 0) continue;
@@ -2519,7 +2687,8 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                 UI_WARN(UI_CAT_RENDER, "Scene3D: could not allocate viewport geometry");
                 return;
             }
-            const float flatShade = mesh->normals ? 1.0f : ViewportTriangleShade(mesh, indices, sinYaw, cosYaw);
+            const float flatShade = mesh->normals
+                ? 1.0f : ViewportTriangleShade(mesh, indices, item.sinYaw, item.cosYaw);
             const float lightSign = backFacing ? -1.0f : 1.0f;
             for (int face = 1; face + 1 < count; ++face) {
                 const int corners[3] = { 0, face, face + 1 };
@@ -2541,15 +2710,17 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                     farDepth = fminf(farDepth, point.depth);
                     nearDepth = fmaxf(nearDepth, point.depth);
                     scene->viewportVertices[vertexCount++] = (SDL_MocidaDepthVertex){
-                        { point.screen, color, point.uv }, texture, point.depth, alphaCutoff, !blends && color.a >= 1.0f
+                        { point.screen, color, point.uv }, texture, point.depth, alphaCutoff,
+                        !blends && color.a >= 1.0f
                     };
                 }
+                emitted++;
             }
         }
-        /* Every face of a dense mesh was smaller than a pixel: keep a box so
-           the prop doesn't vanish when the camera pulls back. */
-        if (vertexCount == meshStart && tiny > 0) {
-            EmitViewportBox(scene, view, mesh, sinYaw, cosYaw, base, &vertexCount, &farDepth, &nearDepth);
+        trisSpent += emitted > 0 ? emitted : (triangles / step);
+        if (vertexCount == meshStart && (tiny > 0 || triangles > 36)) {
+            EmitViewportBox(scene, view, mesh, item.sinYaw, item.cosYaw, base,
+                            &vertexCount, &farDepth, &nearDepth);
         }
     }
     if (!vertexCount || !isfinite(farDepth) || !isfinite(nearDepth)) return;
@@ -2561,25 +2732,40 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
     const SDL_MocidaDepthProjection projection = { depthBias + nearDepth * depthScale, -depthScale };
     for (size_t i = 0; i < vertexCount; ++i) {
         const float depth = scene->viewportVertices[i].depth;
-        scene->viewportVertices[i].depth = perspective ? 1.0f / depth : depthBias + (nearDepth - depth) * depthScale;
+        scene->viewportVertices[i].depth = perspective
+            ? 1.0f / depth
+            : depthBias + (nearDepth - depth) * depthScale;
     }
     if (depthDraw) {
         SDL_MocidaDepthVertex* vertices = scene->viewportVertices;
-        size_t opaqueCount = 0;
-        for (size_t i = 0; i < vertexCount; i += 3) {
-            if (!vertices[i].opaque) continue;
-            if (opaqueCount != i) {
-                SDL_MocidaDepthVertex triangle[3];
-                memcpy(triangle, vertices + opaqueCount, sizeof(triangle));
-                memcpy(vertices + opaqueCount, vertices + i, sizeof(triangle));
-                memcpy(vertices + i, triangle, sizeof(triangle));
+        /* Partition opaque/alpha without per-triangle memcpy swaps. */
+        static SDL_MocidaDepthVertex* partition = NULL;
+        static size_t partitionCap = 0;
+        if (partitionCap < vertexCount) {
+            SDL_MocidaDepthVertex* grown = realloc(partition, vertexCount * sizeof(*grown));
+            if (!grown) {
+                RenderViewportFallback(renderer, scene->viewportVertices, vertexCount);
+                return;
             }
-            opaqueCount += 3;
+            partition = grown;
+            partitionCap = vertexCount;
         }
-        if (vertexCount > opaqueCount) {
-            qsort(vertices + opaqueCount, (vertexCount - opaqueCount) / 3,
-                  3 * sizeof(*vertices), CompareViewportDepth);
+        size_t opaqueCount = 0, alphaCount = 0;
+        for (size_t i = 0; i < vertexCount; i += 3) {
+            if (vertices[i].opaque) {
+                memcpy(partition + opaqueCount, vertices + i, 3 * sizeof(*vertices));
+                opaqueCount += 3;
+            } else {
+                memcpy(partition + vertexCount - 3 - alphaCount, vertices + i, 3 * sizeof(*vertices));
+                alphaCount += 3;
+            }
         }
+        if (alphaCount) {
+            memmove(partition + opaqueCount, partition + vertexCount - alphaCount,
+                    alphaCount * sizeof(*vertices));
+            qsort(partition + opaqueCount, alphaCount / 3, 3 * sizeof(*vertices), CompareViewportDepth);
+        }
+        memcpy(vertices, partition, vertexCount * sizeof(*vertices));
         if (depthDraw(renderer, vertices, (int)vertexCount, (int)opaqueCount, perspective ? &projection : NULL)) {
             static bool loggedDepth = false;
             if (!loggedDepth) {
@@ -2707,7 +2893,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     }
 
     /* ---- meshes: Godot-like opaque depth + alpha (3d_aux) / painter fallback ----
-     * GPU mesh is opt-in (MOCIDA_GPU_MESH); soft present is the hitch-safe default. */
+     * GPU material path is default when SPIR-V is ready; MOCIDA_SOFT_3D=1 forces CPU soft. */
     const float yawR = cam->yaw * 0.01745329252f;
     const float pitchR = cam->pitch * 0.01745329252f;
     const float cy = cosf(yawR), sy = sinf(yawR);
@@ -2915,6 +3101,14 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         normalSlots[i] = -1;
     }
     if (tryGpuFill) UIGpuMesh_AtlasBegin(gpuPass);
+    if (tryGpuFill && materialPipeline) {
+        UIGpuGI_LightmapPackBegin();
+        /* GPU light-space depth pass — throttle (full casting tris). */
+        static int shadowFrames;
+        if ((++shadowFrames % 2) == 0) {
+            UIScene3D_BakeShadows(scene);
+        }
+    }
 
     for (int kk = 0; kk < nTri; kk++) {
             /* Soft Z F2B near→far. GPU has a real depth buffer — keep mesh
@@ -3446,7 +3640,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                         vzDepth[v] = z;
                         float persp = (focal * zoom) / z;
                         pts[v].x = originX + fv[v].x * persp + screenCX;
-                        pts[v].y = originY + fv[v].y * persp + screenCY;
+                        /* Screen Y grows down; view Y grows up — match OrthoView
+                           (`cyScreen - point.y * scale`) or the whole 3D_AUX /
+                           SubViewport path draws upside-down. */
+                        pts[v].y = originY + screenCY - fv[v].y * persp;
                     } else {
                         vzDepth[v] = 1e6f;
                         pts[v].x = originX + fv[v].x * zoom + screenCX;
@@ -3554,11 +3751,76 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                 memcpy(d + 16, fv[v].world, sizeof(fv[v].world));
                                 memcpy(d + 19, fv[v].prevClip, sizeof(fv[v].prevClip));
                                 memcpy(d + 22, fv[v].smoothNormal, sizeof(fv[v].smoothNormal));
+                                /* UV2: prefer offline unwrap; else packed chart. */
+                                {
+                                    int useLm = 0;
+                                    if (m->lightmapUvs && m->vertexCount > 0) {
+                                        int best = 0;
+                                        float bestW = fv[v].shadeWeights[0];
+                                        for (int wi = 1; wi < 3; ++wi) {
+                                            if (fv[v].shadeWeights[wi] > bestW) {
+                                                bestW = fv[v].shadeWeights[wi];
+                                                best = wi;
+                                            }
+                                        }
+                                        uint32_t srcIdx = (best == 0) ? i0 : (best == 1) ? i1 : i2;
+                                        if (srcIdx < (uint32_t)m->vertexCount) {
+                                            d[25] = m->lightmapUvs[srcIdx * 2];
+                                            d[26] = m->lightmapUvs[srcIdx * 2 + 1];
+                                            useLm = 1;
+                                        }
+                                    }
+                                    if (!useLm) {
+                                        float u0, v0, u1, v1;
+                                        UIGpuGI_LightmapAllocChart(order[ki].mesh, &u0, &v0, &u1, &v1);
+                                        const float uLoc = fv[v].u - floorf(fv[v].u);
+                                        const float vLoc = fv[v].v - floorf(fv[v].v);
+                                        d[25] = u0 + (u1 - u0) * uLoc;
+                                        d[26] = v0 + (v1 - v0) * vLoc;
+                                    }
+                                    d[27] = m->metallic;
+                                    d[28] = m->roughness > 0.01f ? m->roughness : rough;
+                                }
                             } else {
                                 UIGpuMesh_AtlasMapUV(gpuPass, *atlasSlot, fv[v].u, fv[v].v, &d[6], &d[7]);
                             }
                         }
                         gpuVertCount += 3;
+                        if (materialPipeline) {
+                            float u2[3], v2[3];
+                            uint32_t corners[3] = { i0, i1, i2 };
+                            int haveLm = m->lightmapUvs != NULL;
+                            if (haveLm) {
+                                for (int v = 0; v < 3; ++v) {
+                                    uint32_t si = corners[v];
+                                    if (si >= (uint32_t)m->vertexCount) { haveLm = 0; break; }
+                                    u2[v] = m->lightmapUvs[si * 2];
+                                    v2[v] = m->lightmapUvs[si * 2 + 1];
+                                }
+                            }
+                            if (!haveLm) {
+                                float u0, v0, u1, v1;
+                                UIGpuGI_LightmapAllocChart(order[ki].mesh, &u0, &v0, &u1, &v1);
+                                for (int v = 0; v < 3; ++v) {
+                                    float uLoc = fv[v].u - floorf(fv[v].u);
+                                    float vLoc = fv[v].v - floorf(fv[v].v);
+                                    u2[v] = u0 + (u1 - u0) * uLoc;
+                                    v2[v] = v0 + (v1 - v0) * vLoc;
+                                }
+                            }
+                            UIGpuGI_LightmapStampTri(
+                                u2[0], v2[0], u2[1], v2[1], u2[2], v2[2],
+                                fminf(1.f, tr * shadeR), fminf(1.f, tg * shadeG), fminf(1.f, tb * shadeB));
+                            float cxw = (fv[0].world[0] + fv[1].world[0] + fv[2].world[0]) * (1.f / 3.f);
+                            float cyw = (fv[0].world[1] + fv[1].world[1] + fv[2].world[1]) * (1.f / 3.f);
+                            float czw = (fv[0].world[2] + fv[1].world[2] + fv[2].world[2]) * (1.f / 3.f);
+                            UIGpuGI_VoxelStamp(cxw, cyw, czw,
+                                fminf(1.f, tr * shadeR * 0.5f),
+                                fminf(1.f, tg * shadeG * 0.5f),
+                                fminf(1.f, tb * shadeB * 0.5f), 12.f);
+                            /* Shadows: GPU depth pass via BakeShadows — no CPU stamp. */
+                            (void)cxw; (void)cyw; (void)czw;
+                        }
                     } else {
                         /* Soft keeps albedo (GPU path already vertex-samples). */
                         SDL_Surface* softAlb = m->albedoSurf;
@@ -3613,6 +3875,21 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     int gpuFilled = 0;
     scene->previousMaterialFrame = 0;
     if (tryGpuFill && gpuVertCount >= 3 && scene->colorBuf) {
+        if (materialPipeline) {
+            UIGpuGI* giState = UIGpuGI_State();
+            if (giState && giState->lightmapDirty) {
+                static int lmSaveCooldown;
+                UIGpuGI_LightmapDenoise();
+                if (++lmSaveCooldown >= 120) {
+                    UIGpuGI_LightmapSave("mocida_lightmap.mclm");
+                    lmSaveCooldown = 0;
+                }
+            }
+            UIGpuGI_LightmapUpload(gpuPass);
+            UIGpuGI_VoxelUpload(gpuPass);
+            UIGpuGI_ProbeUpload(gpuPass);
+            UIGpuGI_ShadowUpload(gpuPass);
+        }
         const char* motionDebug = SDL_getenv("MOCIDA_MOTION_DEBUG");
         const float frame[12] = {cam->x, cam->y, cam->z,
             scene->lightCount > 0 ? scene->lights[0].intensity : 0.0f,
@@ -3686,4 +3963,363 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             softFrames = 0; softMsAcc = 0.0; softMsMax = 0.0;
         }
     }
+}
+
+/**
+ * Full-scene mesh triangle batch from the active Scene3D camera into `verts`.
+ * Same projection as Play — not AABB quads. Returns vertex count.
+ */
+static int UIScene3D_CollectFullMeshVerts(UIScene3D* scene, float* verts, int maxVerts,
+                                          int stride, int materialPipeline) {
+    if (!scene || !verts || maxVerts < 3 || stride < UI_GPU_LEGACY_VERTEX_FLOATS) return 0;
+    const OrthoView view = BuildOrthoView(scene);
+    const UICamera3D* cam = &scene->camera;
+    int vertCount = 0;
+    const float yawR = cam->yaw * 0.01745329252f;
+    const float cy = cosf(yawR), sy = sinf(yawR);
+    const float lightDirection[3] = {
+        0.32f * cy - 0.41f * sy, 0.85f, 0.32f * sy + 0.41f * cy
+    };
+    for (int mi = 0; mi < scene->meshCount; ++mi) {
+        UIMesh3D* m = &scene->meshes[mi];
+        if (!m->positions || m->vertexCount < 3) continue;
+        const int triCount = m->indices ? (m->indexCount / 3) : (m->vertexCount / 3);
+        if (triCount < 1) continue;
+        /* Godot-level: every triangle — no LOD/step on dense meshes. */
+        float cr = m->color.r / 255.f, cg = m->color.g / 255.f, cb = m->color.b / 255.f;
+        float chartU0, chartV0, chartU1, chartV1;
+        UIGpuGI_LightmapAllocChart(mi, &chartU0, &chartV0, &chartU1, &chartV1);
+        const float chartScaleU = chartU1 - chartU0;
+        const float chartScaleV = chartV1 - chartV0;
+        for (int t = 0; t < triCount; ++t) {
+            if (vertCount + 3 > maxVerts) goto done;
+            uint32_t idx[3];
+            if (!MeshTriangle(m, t, idx)) continue;
+            float wx[3], wy[3], wz[3], uu[3], vv[3], nx[3], ny[3], nz[3];
+            OrthoPoint proj[3];
+            int culled = 0;
+            for (int v = 0; v < 3; ++v) {
+                const float* p = &m->positions[(size_t)idx[v] * 3];
+                MeshPointWorld(m, p[0] * m->scale, p[1] * m->scale, p[2] * m->scale,
+                               &wx[v], &wy[v], &wz[v]);
+                proj[v] = ProjectOrtho(&view, cam, wx[v], wy[v], wz[v]);
+                if (proj[v].depth <= 0.01f) culled = 1;
+                if (m->uvs) {
+                    uu[v] = m->uvs[(size_t)idx[v] * 2];
+                    vv[v] = m->uvs[(size_t)idx[v] * 2 + 1];
+                } else {
+                    uu[v] = (v == 1) ? 1.f : 0.f;
+                    vv[v] = (v == 2) ? 1.f : 0.f;
+                }
+                if (m->normals) {
+                    const float* n = &m->normals[(size_t)idx[v] * 3];
+                    nx[v] = n[0]; ny[v] = n[1]; nz[v] = n[2];
+                } else {
+                    nx[v] = 0.f; ny[v] = 1.f; nz[v] = 0.f;
+                }
+            }
+            if (culled) continue;
+            /* Backface vs camera forward (cheap). */
+            float e1x = wx[1] - wx[0], e1y = wy[1] - wy[0], e1z = wz[1] - wz[0];
+            float e2x = wx[2] - wx[0], e2y = wy[2] - wy[0], e2z = wz[2] - wz[0];
+            float fnx = e1y * e2z - e1z * e2y;
+            float fny = e1z * e2x - e1x * e2z;
+            float fnz = e1x * e2y - e1y * e2x;
+            float toCamX = cam->x - wx[0], toCamY = cam->y - wy[0], toCamZ = cam->z - wz[0];
+            if (fnx * toCamX + fny * toCamY + fnz * toCamZ < 0.f) continue;
+            float ndot = fnx * lightDirection[0] + fny * lightDirection[1] + fnz * lightDirection[2];
+            float shade = 0.45f + 0.55f * fmaxf(0.f, ndot / (sqrtf(fnx * fnx + fny * fny + fnz * fnz) + 1e-4f));
+            for (int v = 0; v < 3; ++v) {
+                float* d = verts + (vertCount + v) * stride;
+                memset(d, 0, (size_t)stride * sizeof(float));
+                /* Pixel coords — RasterScreenTris converts to NDC. */
+                d[0] = proj[v].screen.x;
+                d[1] = proj[v].screen.y;
+                d[2] = proj[v].depth;
+                d[3] = fminf(1.f, cr * shade); d[4] = fminf(1.f, cg * shade); d[5] = fminf(1.f, cb * shade);
+                d[6] = uu[v]; d[7] = vv[v];
+                if (materialPipeline && stride >= UI_GPU_MATERIAL_VERTEX_FLOATS) {
+                    d[8] = 0.f; d[9] = 0.f; d[10] = 1.f; d[11] = 1.f; /* full-atlas albedo tile */
+                    d[16] = wx[v]; d[17] = wy[v]; d[18] = wz[v];
+                    d[19] = d[0]; d[20] = d[1]; d[21] = 1.f; /* prev ≈ current (static probe) */
+                    d[22] = nx[v]; d[23] = ny[v]; d[24] = nz[v];
+                    if (m->lightmapUvs && idx[v] < (uint32_t)m->vertexCount) {
+                        d[25] = m->lightmapUvs[idx[v] * 2];
+                        d[26] = m->lightmapUvs[idx[v] * 2 + 1];
+                    } else {
+                        float uLoc = uu[v] - floorf(uu[v]);
+                        float vLoc = vv[v] - floorf(vv[v]);
+                        d[25] = chartU0 + uLoc * chartScaleU;
+                        d[26] = chartV0 + vLoc * chartScaleV;
+                    }
+                    d[27] = m->metallic;
+                    d[28] = m->roughness > 0.01f ? m->roughness : 0.55f;
+                }
+            }
+            vertCount += 3;
+        }
+    }
+done:
+    return vertCount;
+}
+
+int UIScene3D_FillSubViewportCamera(UIScene3D* scene, const char* id, int w, int h,
+                                    float camX, float camY, float camZ,
+                                    float yawDeg, float pitchDeg, float zoom) {
+    if (!scene || !id || !id[0] || w < 2 || h < 2) return 0;
+    UIGpuMeshPass* pass = UIGpuMesh_Ensure();
+    if (!UIGpuMesh_IsReady(pass)) return 0;
+    UIGpuRT* rt = UIGpuRT_Acquire(id, w, h);
+    if (!rt || !UIGpuRT_Pixels(rt)) return 0;
+
+    UICamera3D savedCam = scene->camera;
+    float savedW = scene->width, savedH = scene->height;
+    float savedOX = scene->originX, savedOY = scene->originY;
+    scene->camera.x = camX;
+    scene->camera.y = camY;
+    scene->camera.z = camZ;
+    scene->camera.yaw = yawDeg;
+    scene->camera.pitch = pitchDeg;
+    if (zoom > 0.01f) scene->camera.zoom = zoom;
+    scene->width = (float)w;
+    scene->height = (float)h;
+    scene->originX = 0.f;
+    scene->originY = 0.f;
+
+    enum { SUB_MAX_VERTS = 1500000 }; /* full meshes, no LOD step */
+    static float* verts = NULL;
+    static int vertsCap = 0;
+    const int materialPipeline = UIGpuMesh_UsesMaterialPipeline(pass);
+    const int stride = materialPipeline ? UI_GPU_MATERIAL_VERTEX_FLOATS : UI_GPU_LEGACY_VERTEX_FLOATS;
+    if (!verts || vertsCap < SUB_MAX_VERTS * stride) {
+        free(verts);
+        vertsCap = SUB_MAX_VERTS * stride;
+        verts = (float*)malloc((size_t)vertsCap * sizeof(float));
+        if (!verts) { vertsCap = 0; scene->camera = savedCam; return 0; }
+    }
+    int vertCount = UIScene3D_CollectFullMeshVerts(scene, verts, SUB_MAX_VERTS, stride, materialPipeline);
+    scene->camera = savedCam;
+    scene->width = savedW; scene->height = savedH;
+    scene->originX = savedOX; scene->originY = savedOY;
+    if (vertCount < 3) return 0;
+    float frame[12] = {camX, camY, camZ, 1.f, 0, 0, 12.f, 0, 0, 0, 0, 0};
+    int ok = UIGpuMesh_RasterToRT(pass, rt, verts, vertCount, 2000.f, frame);
+    if (ok) {
+        static int logged;
+        if (!logged) {
+            UI_INFO(UI_CAT_RENDER, "SubViewport FULL mesh raster id=%s %dx%d verts=%d",
+                    id, w, h, vertCount);
+            logged = 1;
+        }
+    }
+    return ok;
+}
+
+int UIScene3D_CaptureReflectionProbe(UIScene3D* scene,
+                                     float px, float py, float pz,
+                                     float radius, float intensity,
+                                     float tintR, float tintG, float tintB) {
+    if (!scene || intensity < 0.001f || radius < 0.5f) return 0;
+    UIGpuMeshPass* pass = UIGpuMesh_Ensure();
+    if (!UIGpuMesh_IsReady(pass)) return 0;
+    /* Throttle: re-capture when probe moves or every ~2s of calls. */
+    static float lastPx, lastPy, lastPz, lastR;
+    static int framesSince;
+    framesSince++;
+    float moved = fabsf(px - lastPx) + fabsf(py - lastPy) + fabsf(pz - lastPz) + fabsf(radius - lastR);
+    if (framesSince < 90 && moved < 8.f && lastR > 0.5f) return 1;
+    framesSince = 0;
+    lastPx = px; lastPy = py; lastPz = pz; lastR = radius;
+    /* ±X ±Y ±Z face orientations (yaw, pitch) for Scene3D camera. */
+    static const float faces[6][2] = {
+        { -90.f, 0.f }, { 90.f, 0.f },
+        { 0.f, 89.f }, { 0.f, -89.f },
+        { 0.f, 0.f }, { 180.f, 0.f }
+    };
+    const int faceW = UI_GPU_PROBE_SIZE;
+    const int faceH = UI_GPU_PROBE_SIZE;
+    int captured = 0;
+    UIGpuGI_ProbeBegin(px, py, pz, radius, intensity, tintR, tintG, tintB);
+    for (int f = 0; f < 6; ++f) {
+        char id[48];
+        snprintf(id, sizeof(id), "probe-face-%d", f);
+        if (!UIScene3D_FillSubViewportCamera(scene, id, faceW, faceH,
+                px, py, pz, faces[f][0], faces[f][1], 1.0f)) {
+            continue;
+        }
+        UIGpuRT* rt = UIGpuRT_Acquire(id, faceW, faceH);
+        const uint32_t* pxels = UIGpuRT_Pixels(rt);
+        if (!pxels) continue;
+        UIGpuGI_ProbeCaptureFacePixels(f, pxels, faceW, faceH);
+        captured++;
+    }
+    if (captured > 0) {
+        UIGpuGI_ProbeUpload(pass);
+        static int logged;
+        if (!logged) {
+            UI_INFO(UI_CAT_RENDER, "ReflectionProbe FULL-mesh cubemap %d/6 faces @%dx%d",
+                    captured, faceW, faceH);
+            logged = 1;
+        }
+    }
+    return captured > 0 ? 1 : 0;
+}
+
+int UIScene3D_BakeLightmap(UIScene3D* scene, const char* path) {
+    if (!scene) return 0;
+    UIGpuMeshPass* pass = UIGpuMesh_Ensure();
+    if (!UIGpuMesh_IsReady(pass) || !UIGpuMesh_UsesMaterialPipeline(pass)) return 0;
+    UIGpuGI_LightmapClear(0.42f, 0.43f, 0.46f);
+    UIGpuGI_LightmapPackBegin();
+    const float yawR = scene->camera.yaw * 0.01745329252f;
+    const float cy = cosf(yawR), sy = sinf(yawR);
+    const float Ldir[3] = { 0.32f * cy - 0.41f * sy, 0.85f, 0.32f * sy + 0.41f * cy };
+    int stamped = 0;
+    for (int mi = 0; mi < scene->meshCount; ++mi) {
+        UIMesh3D* m = &scene->meshes[mi];
+        if (!m->positions || m->vertexCount < 3) continue;
+        float* uv2 = (float*)calloc((size_t)m->vertexCount * 2u, sizeof(float));
+        if (!uv2) continue;
+        /* Build world-space positions for unwrap. */
+        float* wpos = (float*)malloc((size_t)m->vertexCount * 3u * sizeof(float));
+        if (!wpos) { free(uv2); continue; }
+        for (int vi = 0; vi < m->vertexCount; ++vi) {
+            const float* p = &m->positions[(size_t)vi * 3];
+            MeshPointWorld(m, p[0] * m->scale, p[1] * m->scale, p[2] * m->scale,
+                           &wpos[vi * 3], &wpos[vi * 3 + 1], &wpos[vi * 3 + 2]);
+        }
+        UIGpuGI_LightmapUnwrapPackMesh(mi, wpos, m->normals, m->uvs, m->vertexCount,
+                                       m->indices, m->indexCount, uv2);
+        /* Persist UV2 on the mesh so runtime sampling matches the bake atlas. */
+        free(m->lightmapUvs);
+        m->lightmapUvs = uv2;
+        uv2 = NULL;
+        const int triCount = m->indices ? (m->indexCount / 3) : (m->vertexCount / 3);
+        float cr = m->color.r / 255.f, cg = m->color.g / 255.f, cb = m->color.b / 255.f;
+        for (int t = 0; t < triCount; ++t) {
+            uint32_t idx[3];
+            if (!MeshTriangle(m, t, idx)) continue;
+            float wx[3], wy[3], wz[3];
+            for (int v = 0; v < 3; ++v) {
+                wx[v] = wpos[idx[v] * 3];
+                wy[v] = wpos[idx[v] * 3 + 1];
+                wz[v] = wpos[idx[v] * 3 + 2];
+            }
+            float e1x = wx[1] - wx[0], e1y = wy[1] - wy[0], e1z = wz[1] - wz[0];
+            float e2x = wx[2] - wx[0], e2y = wy[2] - wy[0], e2z = wz[2] - wz[0];
+            float nx = e1y * e2z - e1z * e2y;
+            float ny = e1z * e2x - e1x * e2z;
+            float nz = e1x * e2y - e1y * e2x;
+            float nlen = sqrtf(nx * nx + ny * ny + nz * nz) + 1e-5f;
+            float ndot = (nx * Ldir[0] + ny * Ldir[1] + nz * Ldir[2]) / nlen;
+            float shade = 0.35f + 0.65f * fmaxf(0.f, ndot);
+            const float* lm = m->lightmapUvs;
+            UIGpuGI_LightmapStampTri(
+                lm[idx[0] * 2], lm[idx[0] * 2 + 1],
+                lm[idx[1] * 2], lm[idx[1] * 2 + 1],
+                lm[idx[2] * 2], lm[idx[2] * 2 + 1],
+                fminf(1.f, cr * shade), fminf(1.f, cg * shade), fminf(1.f, cb * shade));
+            stamped++;
+        }
+        free(wpos);
+        free(uv2);
+    }
+    UIGpuGI_LightmapDenoise();
+    const char* out = (path && path[0]) ? path : "mocida_lightmap.mclm";
+    UIGpuGI_LightmapSave(out);
+    UIGpuGI_LightmapUpload(pass);
+    UI_INFO(UI_CAT_RENDER, "Lightmap bake (unwrap+pack): %d tris → %s", stamped, out);
+    return stamped > 0 ? 1 : 0;
+}
+
+/** Collect casting meshes in light NDC pixel space for GPU shadow depth pass. */
+static int UIScene3D_CollectLightSpaceShadowVerts(UIScene3D* scene, float* verts, int maxVerts) {
+    if (!scene || !verts || maxVerts < 3) return 0;
+    UIGpuGI* gi = UIGpuGI_State();
+    float dx = gi->shadowLightDir[0], dy = gi->shadowLightDir[1], dz = gi->shadowLightDir[2];
+    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-4f) { dx = 0.32f; dy = -0.85f; dz = 0.41f; len = 1.f; }
+    dx /= len; dy /= len; dz /= len;
+    float upx = 0.f, upy = 1.f, upz = 0.f;
+    if (fabsf(dy) > 0.9f) { upx = 1.f; upy = 0.f; }
+    float rx = upy * dz - upz * dy, ry = upz * dx - upx * dz, rz = upx * dy - upy * dx;
+    float rl = sqrtf(rx * rx + ry * ry + rz * rz) + 1e-5f;
+    rx /= rl; ry /= rl; rz /= rl;
+    float ux = dy * rz - dz * ry, uy = dz * rx - dx * rz, uz = dx * ry - dy * rx;
+    float ox = gi->shadowOrigin[0], oy = gi->shadowOrigin[1], oz = gi->shadowOrigin[2];
+    float ext = gi->shadowExtent > 1.f ? gi->shadowExtent : 480.f;
+    const int size = UI_GPU_SHADOW_SIZE;
+    const int stride = UI_GPU_LEGACY_VERTEX_FLOATS;
+    int vertCount = 0;
+    for (int mi = 0; mi < scene->meshCount; ++mi) {
+        UIMesh3D* m = &scene->meshes[mi];
+        if (!m->positions || !m->castsShadow || m->vertexCount < 3) continue;
+        const int triCount = m->indices ? (m->indexCount / 3) : (m->vertexCount / 3);
+        for (int t = 0; t < triCount; ++t) {
+            if (vertCount + 3 > maxVerts) return vertCount;
+            uint32_t idx[3];
+            if (!MeshTriangle(m, t, idx)) continue;
+            for (int v = 0; v < 3; ++v) {
+                const float* p = &m->positions[(size_t)idx[v] * 3];
+                float wx, wy, wz;
+                MeshPointWorld(m, p[0] * m->scale, p[1] * m->scale, p[2] * m->scale, &wx, &wy, &wz);
+                float relx = wx - ox, rely = wy - oy, relz = wz - oz;
+                float su = (relx * rx + rely * ry + relz * rz) / ext * 0.5f + 0.5f;
+                float sv = (relx * ux + rely * uy + relz * uz) / ext * 0.5f + 0.5f;
+                float sd = (relx * (-dx) + rely * (-dy) + relz * (-dz)) / (ext * 2.f) * 0.5f + 0.5f;
+                float* d = verts + (vertCount + v) * stride;
+                memset(d, 0, (size_t)stride * sizeof(float));
+                d[0] = su * (float)size;
+                d[1] = sv * (float)size;
+                d[2] = fminf(fmaxf(sd, 0.001f), 0.999f);
+                /* Encode depth as grayscale so GPU raster → shadow R channel. */
+                d[3] = d[2]; d[4] = d[2]; d[5] = d[2];
+                d[6] = 0.f; d[7] = 0.f;
+            }
+            vertCount += 3;
+        }
+    }
+    return vertCount;
+}
+
+int UIScene3D_BakeShadows(UIScene3D* scene) {
+    if (!scene) return 0;
+    UIGpuMeshPass* pass = UIGpuMesh_Ensure();
+    if (!UIGpuMesh_IsReady(pass)) return 0;
+    UIGpuGI_ShadowBegin(0.32f, -0.85f, 0.41f,
+                        scene->camera.x, scene->camera.y + 40.f, scene->camera.z, 480.f, 1.f);
+    enum { SH_MAX = 1500000 };
+    static float* shVerts = NULL;
+    static int shCap = 0;
+    const int stride = UI_GPU_LEGACY_VERTEX_FLOATS;
+    if (!shVerts || shCap < SH_MAX * stride) {
+        free(shVerts);
+        shCap = SH_MAX * stride;
+        shVerts = (float*)malloc((size_t)shCap * sizeof(float));
+        if (!shVerts) { shCap = 0; return 0; }
+    }
+    int n = UIScene3D_CollectLightSpaceShadowVerts(scene, shVerts, SH_MAX);
+    if (n < 3) return 0;
+    /* Temporarily use legacy-sized verts: RasterShadowDepth goes through RasterScreenTris
+       which uses material stride if material pipeline is on — pad to material stride. */
+    if (UIGpuMesh_UsesMaterialPipeline(pass)) {
+        static float* padded = NULL;
+        static int padCap = 0;
+        const int mstride = UI_GPU_MATERIAL_VERTEX_FLOATS;
+        if (!padded || padCap < n * mstride) {
+            free(padded);
+            padCap = n * mstride;
+            padded = (float*)calloc((size_t)padCap, sizeof(float));
+            if (!padded) return 0;
+        }
+        for (int i = 0; i < n; ++i) {
+            memcpy(padded + i * mstride, shVerts + i * stride, sizeof(float) * stride);
+        }
+        int ok = UIGpuMesh_RasterShadowDepth(pass, UI_GPU_SHADOW_SIZE, padded, n, 1.f);
+        UI_INFO(UI_CAT_RENDER, "GPU shadow depth bake: %d verts ok=%d", n, ok);
+        return ok;
+    }
+    int ok = UIGpuMesh_RasterShadowDepth(pass, UI_GPU_SHADOW_SIZE, shVerts, n, 1.f);
+    UI_INFO(UI_CAT_RENDER, "GPU shadow depth bake: %d verts ok=%d", n, ok);
+    return ok;
 }
