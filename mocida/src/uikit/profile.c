@@ -99,6 +99,11 @@ void UIProfile_TraceStop(void) {
     ensure_init();
     SDL_LockMutex(P.mu);
     P.tracing = 0;
+    free(P.events);
+    P.events = NULL;
+    P.cap = 0;
+    P.count = 0;
+    P.overflowed = 0;
     SDL_UnlockMutex(P.mu);
 }
 

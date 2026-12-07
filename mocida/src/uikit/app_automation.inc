@@ -606,7 +606,19 @@ static struct {
     AutoCtx ctx;
 } g_script;
 
+static void Script_Free(void) {
+    if (g_script.lines) {
+        for (int i = 0; i < g_script.count; ++i) SDL_free(g_script.lines[i]);
+        free(g_script.lines);
+    }
+    g_script.lines = NULL;
+    g_script.count = 0;
+    g_script.pc = 0;
+    g_script.loaded = 0;
+}
+
 static void Script_Load(void) {
+    Script_Free();
     g_script.loaded = 1;
     g_script.ctx.name = "script";
     g_script.ctx.fd = -1;
@@ -752,6 +764,14 @@ static void Control_Step(UIApp* app) { (void)app; }
 static void Automation_Step(UIApp* app) {
     Script_Step(app);
     Control_Step(app);
+}
+
+static void Automation_Shutdown(void) {
+    Script_Free();
+    free(g_autoNodes);
+    g_autoNodes = NULL;
+    g_autoCount = 0;
+    g_autoCap = 0;
 }
 
 // ---- text focus (used by hosts to route Edit ▸ Undo) ---------------------

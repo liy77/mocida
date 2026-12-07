@@ -207,6 +207,16 @@ void UIScene3D_Destroy(UIScene3D* scene) {
         free(mesh->lightmapUvs);
         free(mesh->indices);
         free(mesh->pickId);
+        free(mesh->previousVertices);
+        free(mesh->albedoPath);
+        free(mesh->normalPath);
+        free(mesh->roughPath);
+        free(mesh->aoPath);
+        if (mesh->albedo) SDL_DestroyTexture(mesh->albedo);
+        if (mesh->albedoSurf) SDL_DestroySurface(mesh->albedoSurf);
+        if (mesh->normalSurf) SDL_DestroySurface(mesh->normalSurf);
+        if (mesh->roughSurf) SDL_DestroySurface(mesh->roughSurf);
+        if (mesh->aoSurf) SDL_DestroySurface(mesh->aoSurf);
         free(mesh);
     }
     free(scene->viewportOverflow);
@@ -1791,6 +1801,16 @@ void UIScene3D_ClearMeshes(UIScene3D* scene) {
         free(mesh->lightmapUvs);
         free(mesh->indices);
         free(mesh->pickId);
+        free(mesh->previousVertices);
+        free(mesh->albedoPath);
+        free(mesh->normalPath);
+        free(mesh->roughPath);
+        free(mesh->aoPath);
+        if (mesh->albedo) SDL_DestroyTexture(mesh->albedo);
+        if (mesh->albedoSurf) SDL_DestroySurface(mesh->albedoSurf);
+        if (mesh->normalSurf) SDL_DestroySurface(mesh->normalSurf);
+        if (mesh->roughSurf) SDL_DestroySurface(mesh->roughSurf);
+        if (mesh->aoSurf) SDL_DestroySurface(mesh->aoSurf);
         free(mesh);
     }
     free(scene->viewportOverflow);
