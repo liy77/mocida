@@ -62,6 +62,7 @@ impl Grid {
         let raw = item.into_raw();
         let rc = unsafe { sys::UIGrid_AddItem(self.ptr, raw) };
         if rc != 1 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIGrid_AddItem"));
         }
         Ok(())
@@ -221,6 +222,7 @@ impl ListView {
         let raw = item.into_raw();
         let rc = unsafe { sys::UIListView_AddItem(self.inner.ptr, raw) };
         if rc != 1 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIListView_AddItem"));
         }
         Ok(())
@@ -264,6 +266,7 @@ impl GridView {
         let raw = item.into_raw();
         let rc = unsafe { sys::UIGridView_AddItem(self.inner.ptr, raw) };
         if rc != 1 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIGridView_AddItem"));
         }
         Ok(())

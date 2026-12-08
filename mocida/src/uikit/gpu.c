@@ -588,9 +588,43 @@ SDL_GPUTexture* UIGpuMesh_MotionTexture(const UIGpuMeshPass* pass) {
     return pass && pass->motionReady ? pass->motionTex : NULL;
 }
 
+static int g_meshScope = 0;
+
+static void UIGpuMesh_AtlasReset(UIGpuMeshPass* pass) {
+    if (!pass || !pass->atlasCpu) return;
+    for (int i = 1; i < pass->atlasCount; i++) SDL_free(pass->atlasAssetNames[i]);
+    memset(pass->atlasAssetNames, 0, sizeof(pass->atlasAssetNames));
+    memset(pass->atlasSlots, 0, sizeof(pass->atlasSlots));
+    memset(pass->atlasCells, 0, sizeof(pass->atlasCells));
+    memset(pass->atlasRegions, 0, sizeof(pass->atlasRegions));
+    memset(pass->atlasCpu, 255, (size_t)GPU_ATLAS_SIZE * GPU_ATLAS_SIZE * 4u);
+    /* Slot 0 stays the reserved white tile in the last cell. */
+    pass->atlasCells[(GPU_ATLAS_COLS - 1) * GPU_ATLAS_COLS] = true;
+    pass->atlasCount = 1;
+    pass->atlasLargeCount = 0;
+    pass->atlasDirty = 1;
+}
+
 void UIGpuMesh_AtlasBegin(UIGpuMeshPass* pass) {
-    /* Persistent tile cache — only blit on first sight of a surface. */
-    (void)pass;
+    /* Default: keep tiles across frames. MOCIDA_ATLAS_CLEAR=1 resets each draw.
+       District/house remounts should call UIGpuMesh_SelectScope instead. */
+    const char* clear = SDL_getenv("MOCIDA_ATLAS_CLEAR");
+    if (clear && clear[0] == '1') UIGpuMesh_AtlasReset(pass);
+}
+
+int UIGpuMesh_CurrentScope(void) {
+    return g_meshScope;
+}
+
+void UIGpuMesh_SelectScope(int scope) {
+    if (scope < 0) scope = 0;
+    if (scope == g_meshScope) return;
+    /* Only record the active scope id. Clearing the live atlas here blanked
+       ContinuousWorld whenever scenes/overlays flipped scopes each frame.
+       Opt-in wipe: MOCIDA_ATLAS_CLEAR=1 via AtlasBegin; full teardown still
+       happens in UIGpuMesh_Shutdown. Game builds that park per-scope passes
+       (mocida-qhd) free older parks separately. */
+    g_meshScope = scope;
 }
 
 int UIGpuMesh_AtlasFind(UIGpuMeshPass* pass, const char* assetPath) {
@@ -1499,6 +1533,7 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
 }
 
 void UIGpuMesh_Shutdown(void) {
+    g_meshScope = 0;
     if (!g_meshPass) return;
     UIGpuMeshPass* p = g_meshPass;
     g_meshPass = NULL;

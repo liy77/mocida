@@ -251,6 +251,7 @@ impl Glass {
         let raw = item.into_raw();
         let rc = unsafe { sys::UIGlass_AddItem(self.ptr, raw) };
         if rc != 1 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UIGlass_AddItem"));
         }
         Ok(())

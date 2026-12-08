@@ -18,6 +18,7 @@ void UIAudio__Invalidate(void);
 
 #include <uikit/app.h>
 #include <uikit/gpu_mesh.h>
+#include <uikit/scene3d.h>
 #include <uikit/color.h>
 #include <uikit/rect.h>
 #include <uikit/stack.h>
@@ -2344,6 +2345,7 @@ void UIApp_Destroy(UIApp* app) {
     UICursor_Shutdown();
     Automation_Shutdown();
     UIGpuMesh_Shutdown();
+    UIScene3D_ClearProcessCaches();
     UIGpu_ShutdownDefault();
     UIAudio__Invalidate();
     SDL_Quit();

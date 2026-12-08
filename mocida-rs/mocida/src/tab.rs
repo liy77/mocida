@@ -46,6 +46,7 @@ impl TabView {
         let raw = content.into_raw();
         let idx = unsafe { sys::UITabView_AddTab(self.ptr, c.as_ptr(), raw) };
         if idx < 0 {
+            unsafe { sys::UIWidget_Destroy(raw) };
             return Err(Error::Null("UITabView_AddTab"));
         }
         Ok(idx)

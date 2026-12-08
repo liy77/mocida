@@ -13,7 +13,8 @@
 
 #define UI_SCENE_MAX_SPRITES   512
 #define UI_SCENE_MAX_LIGHTS    32
-#define UI_SCENE_MAX_MESHES    384
+/* Area-9 ContinuousWorld can mount ~456 Mesh3D; keep headroom above that. */
+#define UI_SCENE_MAX_MESHES    512
 #define UI_SCENE_MAX_COLLIDERS 192
 
 #ifndef M_PI
@@ -24,6 +25,9 @@
    while the owning renderer is still alive. */
 static SDL_Texture*  g_softWhite  = NULL;
 static SDL_Renderer* g_softWhiteR = NULL;
+/* GPU material vertex scratch — heap, not BSS; freed with process caches. */
+static float*  g_gpuVerts = NULL;
+static size_t  g_gpuVertsCap = 0;
 
 void UIScene3D_ClearProcessCaches(void) {
     if (g_softWhite) {
@@ -31,6 +35,9 @@ void UIScene3D_ClearProcessCaches(void) {
         g_softWhite = NULL;
     }
     g_softWhiteR = NULL;
+    free(g_gpuVerts);
+    g_gpuVerts = NULL;
+    g_gpuVertsCap = 0;
 }
 
 typedef struct {
@@ -3024,7 +3031,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     // Like the GPU vertex scratch below, this is used only on the render thread.
     static MeshTriKey order[UI_SCENE_MAX_GLOBAL_TRIS];
     UIGpuMeshPass* gpuPass = gpuPassEarly;
-    const int tryGpuFill = wantGpu;
+    /* Non-const: realloc failure below falls back to the soft path. */
+    int tryGpuFill = wantGpu;
     int nTri = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &scene->meshes[mi];
@@ -3051,9 +3059,14 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             float z2 = dy * sp + z1 * cp;
             if (z2 > pad) continue; /* whole AABB behind camera */
             float ahead = -z2;
-            const float drawDistance = scene->daylightHour > 0.0f ? 8500.0f : 900.0f;
+            /* Previously daylightHour==0 (before SetDaylightHour, or indoor
+               scopes) clamped draw distance to 900. ContinuousWorld terrain,
+               sky and far props then popped in/out or never appeared while
+               nearby house meshes still drew. Keep a long horizon always;
+               frustum pad + behind-camera tests still cull. */
+            const float drawDistance = 8500.0f;
             if (ahead > drawDistance + pad) continue;
-            if (ahead > 1.0f && fabsf(x1) > ahead * 2.4f + pad) continue;
+            if (ahead > 1.0f && fabsf(x1) > ahead * 2.8f + pad) continue;
             (void)y2;
         }
         int triCount = m->indexCount > 0 ? m->indexCount / 3
@@ -3112,7 +3125,18 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         gpuFillLogged = 1;
     }
     enum { GPU_VERT_MAX = UI_SCENE_MAX_GLOBAL_TRIS * 3 };
-    static float gpuVerts[GPU_VERT_MAX * UI_GPU_MATERIAL_VERTEX_FLOATS];
+    /* Heap scratch — avoids a permanent ~44 MiB BSS reservation; freed on shutdown. */
+    const size_t gpuVertsNeed = (size_t)GPU_VERT_MAX * (size_t)UI_GPU_MATERIAL_VERTEX_FLOATS;
+    if (tryGpuFill && g_gpuVertsCap < gpuVertsNeed) {
+        float* grown = (float*)realloc(g_gpuVerts, gpuVertsNeed * sizeof(float));
+        if (!grown) {
+            tryGpuFill = 0;
+        } else {
+            g_gpuVerts = grown;
+            g_gpuVertsCap = gpuVertsNeed;
+        }
+    }
+    float* gpuVerts = g_gpuVerts;
     int gpuVertCount = 0;
     int textureSlots[UI_SCENE_MAX_MESHES];
     int normalSlots[UI_SCENE_MAX_MESHES];
