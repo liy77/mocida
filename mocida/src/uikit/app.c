@@ -2303,6 +2303,9 @@ void* UIApp_GetProperty(UIApp* app, const char* property) {
     return UIWindow_GetProperty(app->window, property);
 }
 
+/* Defined later via app_automation.inc (same TU). */
+static void Automation_Shutdown(void);
+
 void UIApp_Destroy(UIApp* app) {
     if (!app) return;
 
@@ -2339,6 +2342,7 @@ void UIApp_Destroy(UIApp* app) {
     UIApp_BundleShutdown();
 
     UICursor_Shutdown();
+    Automation_Shutdown();
     UIGpuMesh_Shutdown();
     UIGpu_ShutdownDefault();
     UIAudio__Invalidate();
