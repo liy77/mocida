@@ -917,7 +917,7 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
             // for window-wide OS materials on native — compositor owns those.
             if (effBlur >= 1.0f && !UIBackdropMaterial_IsWindowWide(mat)) {
                 const float refr = (glassOn && isLiquid) ? recipeRefr : 0.0f;
-                DrawGlassBackdropBlur(window->sdlRenderer, g_tempRect1, effBlur, refr);
+                DrawGlassBackdropBlur(window->sdlRenderer, g_tempRect1, effBlur, refr, g->radius);
             }
 
             // thin/regular/thick nudge the painted opacity a little (glass only).
@@ -3957,7 +3957,7 @@ static void RenderWidget_TextArea(UIWindow* window, UIWidget* el,
                 SDL_SetTextureAlphaModFloat(__btex, op);
                 SDL_RenderTexture(window->sdlRenderer, __btex, &__src, &bounds);
                 if (ta->bgImageBlur > 0.0f)
-                    DrawGlassBackdropBlur(window->sdlRenderer, bounds, ta->bgImageBlur, 0.0f);
+                    DrawGlassBackdropBlur(window->sdlRenderer, bounds, ta->bgImageBlur, 0.0f, 0.0f);
                 if (ta->bgImageDim > 0.0f) {
                     SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
                     SDL_SetRenderDrawColor(window->sdlRenderer, 30, 31, 34,

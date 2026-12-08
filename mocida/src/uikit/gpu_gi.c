@@ -78,47 +78,122 @@ void UIGpuGI_LightmapStampTri(float u0, float v0, float u1, float v1, float u2, 
     g_gi.lightmapDirty = 1;
 }
 
-static int upload_rgba2d(SDL_GPUDevice* dev, SDL_GPUTexture** texPtr, int w, int h,
-                         const uint8_t* rgba, SDL_GPUTextureType type, int layers) {
-    if (!dev || !texPtr || !rgba || w < 1 || h < 1) return 0;
-    if (*texPtr) {
-        SDL_ReleaseGPUTexture(dev, *texPtr);
-        *texPtr = NULL;
-    }
-    SDL_GPUTextureCreateInfo info;
-    SDL_zero(info);
-    info.type = type;
-    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    if (type == SDL_GPU_TEXTURETYPE_2D) {
-        info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    }
-    info.width = (Uint32)w;
-    info.height = (Uint32)h;
-    info.layer_count_or_depth = type == SDL_GPU_TEXTURETYPE_3D ? (Uint32)layers
-        : type == SDL_GPU_TEXTURETYPE_CUBE ? 6u : 1u;
-    if (type == SDL_GPU_TEXTURETYPE_CUBE) layers = 6;
-    info.num_levels = 1;
-    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    *texPtr = SDL_CreateGPUTexture(dev, &info);
-    if (!*texPtr) return 0;
+/* Reuse GI GPU textures + one staging transfer across dirty uploads.
+ * The old path Release+Create'd a texture (and a transfer buffer) on every
+ * Lightmap/Voxel/Shadow upload. Play stamps those every frame, and under
+ * D3D12 deferred destroys that piled up to ~16GB in seconds. */
+typedef struct {
+    SDL_GPUTexture* tex;
+    int w, h, layers;
+    SDL_GPUTextureType type;
+} GiTexSlot;
 
-    const Uint32 bytes = (Uint32)w * (Uint32)h * (Uint32)layers * 4u;
+static GiTexSlot g_texSlots[8];
+static SDL_GPUTransferBuffer* g_giUpload;
+static SDL_GPUDevice* g_giUploadDev;
+static Uint32 g_giUploadBytes;
+
+static GiTexSlot* gi_slot_for(SDL_GPUTexture* tex) {
+    if (!tex) return NULL;
+    for (int i = 0; i < 8; i++) {
+        if (g_texSlots[i].tex == tex) return &g_texSlots[i];
+    }
+    return NULL;
+}
+
+static GiTexSlot* gi_slot_claim(SDL_GPUTexture* tex) {
+    GiTexSlot* s = gi_slot_for(tex);
+    if (s) return s;
+    for (int i = 0; i < 8; i++) {
+        if (!g_texSlots[i].tex) {
+            g_texSlots[i].tex = tex;
+            return &g_texSlots[i];
+        }
+    }
+    g_texSlots[0].tex = tex;
+    return &g_texSlots[0];
+}
+
+static void gi_slot_clear(SDL_GPUTexture* tex) {
+    GiTexSlot* s = gi_slot_for(tex);
+    if (s) SDL_zero(*s);
+}
+
+static SDL_GPUTransferBuffer* gi_staging(SDL_GPUDevice* dev, Uint32 bytes) {
+    if (!dev || bytes < 1) return NULL;
+    if (g_giUpload && g_giUploadDev == dev && g_giUploadBytes >= bytes)
+        return g_giUpload;
+    if (g_giUpload && g_giUploadDev) {
+        SDL_ReleaseGPUTransferBuffer(g_giUploadDev, g_giUpload);
+        g_giUpload = NULL;
+        g_giUploadBytes = 0;
+        g_giUploadDev = NULL;
+    }
     SDL_GPUTransferBufferCreateInfo tbi;
     SDL_zero(tbi);
     tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
     tbi.size = bytes;
-    SDL_GPUTransferBuffer* up = SDL_CreateGPUTransferBuffer(dev, &tbi);
+    g_giUpload = SDL_CreateGPUTransferBuffer(dev, &tbi);
+    if (!g_giUpload) return NULL;
+    g_giUploadDev = dev;
+    g_giUploadBytes = bytes;
+    return g_giUpload;
+}
+
+static int upload_rgba2d(SDL_GPUDevice* dev, SDL_GPUTexture** texPtr, int w, int h,
+                         const uint8_t* rgba, SDL_GPUTextureType type, int layers) {
+    if (!dev || !texPtr || !rgba || w < 1 || h < 1) return 0;
+    if (type == SDL_GPU_TEXTURETYPE_CUBE) layers = 6;
+    const int depthOrLayers = type == SDL_GPU_TEXTURETYPE_3D ? layers
+        : type == SDL_GPU_TEXTURETYPE_CUBE ? 6 : 1;
+
+    if (*texPtr) {
+        GiTexSlot* s = gi_slot_for(*texPtr);
+        const int same = s
+            && s->w == w && s->h == h
+            && s->layers == depthOrLayers
+            && s->type == type;
+        if (!same) {
+            gi_slot_clear(*texPtr);
+            SDL_ReleaseGPUTexture(dev, *texPtr);
+            *texPtr = NULL;
+        }
+    }
+    if (!*texPtr) {
+        SDL_GPUTextureCreateInfo info;
+        SDL_zero(info);
+        info.type = type;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        if (type == SDL_GPU_TEXTURETYPE_2D) {
+            info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        }
+        info.width = (Uint32)w;
+        info.height = (Uint32)h;
+        info.layer_count_or_depth = (Uint32)depthOrLayers;
+        info.num_levels = 1;
+        info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        *texPtr = SDL_CreateGPUTexture(dev, &info);
+        if (!*texPtr) return 0;
+        GiTexSlot* s = gi_slot_claim(*texPtr);
+        s->w = w;
+        s->h = h;
+        s->layers = depthOrLayers;
+        s->type = type;
+    }
+
+    const Uint32 bytes = (Uint32)w * (Uint32)h * (Uint32)depthOrLayers * 4u;
+    SDL_GPUTransferBuffer* up = gi_staging(dev, bytes);
     if (!up) return 0;
     void* map = SDL_MapGPUTransferBuffer(dev, up, false);
-    if (!map) { SDL_ReleaseGPUTransferBuffer(dev, up); return 0; }
+    if (!map) return 0;
     memcpy(map, rgba, bytes);
     SDL_UnmapGPUTransferBuffer(dev, up);
 
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
-    if (!cmd) { SDL_ReleaseGPUTransferBuffer(dev, up); return 0; }
+    if (!cmd) return 0;
     SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
-    if (!cp) { SDL_CancelGPUCommandBuffer(cmd); SDL_ReleaseGPUTransferBuffer(dev, up); return 0; }
+    if (!cp) { SDL_CancelGPUCommandBuffer(cmd); return 0; }
     if (type == SDL_GPU_TEXTURETYPE_3D) {
         SDL_GPUTextureTransferInfo xfer; SDL_zero(xfer);
         xfer.transfer_buffer = up;
@@ -126,7 +201,7 @@ static int upload_rgba2d(SDL_GPUDevice* dev, SDL_GPUTexture** texPtr, int w, int
         xfer.rows_per_layer = (Uint32)h;
         SDL_GPUTextureRegion reg; SDL_zero(reg);
         reg.texture = *texPtr;
-        reg.w = (Uint32)w; reg.h = (Uint32)h; reg.d = (Uint32)layers;
+        reg.w = (Uint32)w; reg.h = (Uint32)h; reg.d = (Uint32)depthOrLayers;
         SDL_UploadToGPUTexture(cp, &xfer, &reg, false);
     } else if (type == SDL_GPU_TEXTURETYPE_CUBE) {
         for (int face = 0; face < 6; ++face) {
@@ -153,7 +228,6 @@ static int upload_rgba2d(SDL_GPUDevice* dev, SDL_GPUTexture** texPtr, int w, int
     }
     SDL_EndGPUCopyPass(cp);
     SDL_SubmitGPUCommandBuffer(cmd);
-    SDL_ReleaseGPUTransferBuffer(dev, up);
     return 1;
 }
 

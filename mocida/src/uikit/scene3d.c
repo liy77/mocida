@@ -3101,11 +3101,27 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         normalSlots[i] = -1;
     }
     if (tryGpuFill) UIGpuMesh_AtlasBegin(gpuPass);
-    if (tryGpuFill && materialPipeline) {
+    /* Progressive GI stamps + shadow bake are opt-in for a short window.
+       Stamping every triangle every frame kept lightmap/voxel/shadow dirty
+       forever; paired with recreate-on-upload that leaked under D3D12. */
+    static int giStampFrames;
+    static int giPackReady;
+    static int lastGiMeshCount = -1;
+    const int wantGiStamp = tryGpuFill && materialPipeline;
+    if (wantGiStamp && scene->meshCount != lastGiMeshCount) {
+        lastGiMeshCount = scene->meshCount;
+        giStampFrames = 0;
+        giPackReady = 0;
+    }
+    if (wantGiStamp && !giPackReady) {
         UIGpuGI_LightmapPackBegin();
-        /* GPU light-space depth pass — throttle (full casting tris). */
-        static int shadowFrames;
-        if ((++shadowFrames % 2) == 0) {
+        giPackReady = 1;
+    }
+    const int doGiStamp = wantGiStamp && giStampFrames < 45;
+    if (doGiStamp) {
+        giStampFrames++;
+        /* GPU light-space depth — every 8th frame during the bake window. */
+        if ((giStampFrames % 8) == 0) {
             UIScene3D_BakeShadows(scene);
         }
     }
@@ -3808,18 +3824,20 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                     v2[v] = v0 + (v1 - v0) * vLoc;
                                 }
                             }
-                            UIGpuGI_LightmapStampTri(
-                                u2[0], v2[0], u2[1], v2[1], u2[2], v2[2],
-                                fminf(1.f, tr * shadeR), fminf(1.f, tg * shadeG), fminf(1.f, tb * shadeB));
-                            float cxw = (fv[0].world[0] + fv[1].world[0] + fv[2].world[0]) * (1.f / 3.f);
-                            float cyw = (fv[0].world[1] + fv[1].world[1] + fv[2].world[1]) * (1.f / 3.f);
-                            float czw = (fv[0].world[2] + fv[1].world[2] + fv[2].world[2]) * (1.f / 3.f);
-                            UIGpuGI_VoxelStamp(cxw, cyw, czw,
-                                fminf(1.f, tr * shadeR * 0.5f),
-                                fminf(1.f, tg * shadeG * 0.5f),
-                                fminf(1.f, tb * shadeB * 0.5f), 12.f);
+                            if (doGiStamp) {
+                                UIGpuGI_LightmapStampTri(
+                                    u2[0], v2[0], u2[1], v2[1], u2[2], v2[2],
+                                    fminf(1.f, tr * shadeR), fminf(1.f, tg * shadeG), fminf(1.f, tb * shadeB));
+                                float cxw = (fv[0].world[0] + fv[1].world[0] + fv[2].world[0]) * (1.f / 3.f);
+                                float cyw = (fv[0].world[1] + fv[1].world[1] + fv[2].world[1]) * (1.f / 3.f);
+                                float czw = (fv[0].world[2] + fv[1].world[2] + fv[2].world[2]) * (1.f / 3.f);
+                                UIGpuGI_VoxelStamp(cxw, cyw, czw,
+                                    fminf(1.f, tr * shadeR * 0.5f),
+                                    fminf(1.f, tg * shadeG * 0.5f),
+                                    fminf(1.f, tb * shadeB * 0.5f), 12.f);
+                                (void)cxw; (void)cyw; (void)czw;
+                            }
                             /* Shadows: GPU depth pass via BakeShadows — no CPU stamp. */
-                            (void)cxw; (void)cyw; (void)czw;
                         }
                     } else {
                         /* Soft keeps albedo (GPU path already vertex-samples). */

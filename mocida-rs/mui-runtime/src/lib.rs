@@ -2895,7 +2895,18 @@ fn apply_visual_fx(ctx: &Ctx<'_>, el: &Element, mut widget: Widget) -> Widget {
             widget = widget.backdrop_blur(blur);
         }
     }
-    if let Some(blur) = style::f32_prop(el, "filterBlur").or_else(|| style::f32_prop(el, "blur")) {
+    // CSS-style content blur. Do NOT treat bare `blur:` as filterBlur on Glass —
+    // Glass already owns `blur:` as its backdrop-frost strength. Mapping both
+    // made every Glass run DrawWidgetContentBlur (ReadPixels + CreateTexture)
+    // every frame on top of the glass path → giant mui-dev memory growth.
+    let filter_blur = style::f32_prop(el, "filterBlur").or_else(|| {
+        if el.name == "Glass" {
+            None
+        } else {
+            style::f32_prop(el, "blur")
+        }
+    });
+    if let Some(blur) = filter_blur {
         if blur >= 1.0 {
             widget = widget.filter_blur(blur);
         }

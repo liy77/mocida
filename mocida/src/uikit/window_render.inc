@@ -545,7 +545,8 @@ static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el) {
         if (bdHadClip) SDL_GetRenderClipRect(window->sdlRenderer, &bdPrev);
         SDL_SetRenderClipRect(window->sdlRenderer, NULL);
         SDL_FRect box = { el->x, el->y, *el->width, *el->height };
-        DrawGlassBackdropBlur(window->sdlRenderer, box, el->backdropBlur, 0.0f);
+        DrawGlassBackdropBlur(window->sdlRenderer, box, el->backdropBlur, 0.0f,
+                              el->clipRadius > 0.5f ? el->clipRadius : 0.0f);
         SDL_SetRenderClipRect(window->sdlRenderer, bdHadClip ? &bdPrev : NULL);
     }
 

@@ -1530,6 +1530,11 @@ static int g_glassBlurCapW = 0, g_glassBlurCapH = 0;
 static SDL_Texture* g_glassBlurLevels[GLASS_BLUR_LEVELS];
 static int g_glassBlurLevelW[GLASS_BLUR_LEVELS];
 static int g_glassBlurLevelH[GLASS_BLUR_LEVELS];
+/* Rounded-rect mask + composite target so glass blur respects corner radius. */
+static SDL_Texture* g_glassRoundMask = NULL;
+static int g_glassRoundMaskW = 0, g_glassRoundMaskH = 0;
+static SDL_Texture* g_glassRoundOut = NULL;
+static int g_glassRoundOutW = 0, g_glassRoundOutH = 0;
 
 static void CleanupGlassCaches(void) {
     if (g_glassNoise) {
@@ -1541,6 +1546,16 @@ static void CleanupGlassCaches(void) {
         SDL_DestroyTexture(g_glassBlurCap);
         g_glassBlurCap = NULL;
         g_glassBlurCapW = g_glassBlurCapH = 0;
+    }
+    if (g_glassRoundMask) {
+        SDL_DestroyTexture(g_glassRoundMask);
+        g_glassRoundMask = NULL;
+        g_glassRoundMaskW = g_glassRoundMaskH = 0;
+    }
+    if (g_glassRoundOut) {
+        SDL_DestroyTexture(g_glassRoundOut);
+        g_glassRoundOut = NULL;
+        g_glassRoundOutW = g_glassRoundOutH = 0;
     }
     for (int i = 0; i < GLASS_BLUR_LEVELS; i++) {
         if (g_glassBlurLevels[i]) {
@@ -1730,8 +1745,9 @@ static void SurfaceSeparableGaussian(SDL_Surface* surf, float blurPx) {
     free(tmp);
 }
 
-// CSS filter:blur — true separable Gaussian for UI-sized rects; mip dual-filter
-// fallback for huge regions / Web where ReadPixels is costly or unavailable.
+// CSS filter:blur — GPU mip dual-filter on a pooled TARGET texture.
+// Never CreateTextureFromSurface / ReadPixels every frame (that path leaked
+// heavily under D3D12 deferred destroys when Glass wrongly set filterBlur).
 void DrawWidgetContentBlur(SDL_Renderer* r, SDL_FRect rect, float blurPx) {
     if (!r || rect.w < 2.0f || rect.h < 2.0f || blurPx < 1.0f) return;
     g_glassBlurSeen = 1;
@@ -1754,60 +1770,6 @@ void DrawWidgetContentBlur(SDL_Renderer* r, SDL_FRect rect, float blurPx) {
     SDL_Texture* target = SDL_GetRenderTarget(r);
 #if defined(MOCIDA_WEB)
     if (!target) return;
-#endif
-
-    /* Prefer true Gaussian when the region is modest (typical UI chrome). */
-    const int pixels = sw * sh;
-    const int useGauss = (pixels > 0 && pixels <= 512 * 512);
-#if !defined(MOCIDA_WEB)
-    if (useGauss) {
-        SDL_Rect rr = { (int)(rect.x * sx), (int)(rect.y * sy), sw, sh };
-        SDL_Surface* snap = NULL;
-        if (target) {
-            /* Copy via temporary TARGET then ReadPixels from that — avoids
-             * reading the backbuffer when an offscreen target is active. */
-            SDL_Texture* cap = GlassAcquireTarget(r, &g_glassBlurCap,
-                                                  &g_glassBlurCapW, &g_glassBlurCapH, sw, sh);
-            if (cap && GlassCaptureRegion(r, rect, sw, sh, cap, target, sx, sy)) {
-                SDL_SetRenderTarget(r, cap);
-                snap = SDL_RenderReadPixels(r, NULL);
-                SDL_SetRenderTarget(r, target);
-            }
-        } else {
-            snap = SDL_RenderReadPixels(r, &rr);
-        }
-        if (snap) {
-            SDL_Surface* rgba = snap;
-            if (snap->format != SDL_PIXELFORMAT_RGBA32 &&
-                snap->format != SDL_PIXELFORMAT_ABGR8888 &&
-                snap->format != SDL_PIXELFORMAT_ARGB8888) {
-                rgba = SDL_ConvertSurface(snap, SDL_PIXELFORMAT_RGBA32);
-                SDL_DestroySurface(snap);
-                snap = NULL;
-            }
-            if (rgba) {
-                if (SDL_MUSTLOCK(rgba)) SDL_LockSurface(rgba);
-                SurfaceSeparableGaussian(rgba, blurPx);
-                if (SDL_MUSTLOCK(rgba)) SDL_UnlockSurface(rgba);
-                SDL_Texture* tex = SDL_CreateTextureFromSurface(r, rgba);
-                SDL_DestroySurface(rgba);
-                if (tex) {
-                    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
-                    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-                    SDL_SetRenderTarget(r, target);
-                    SDL_SetRenderScale(r, sx, sy);
-                    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-                    SDL_RenderTexture(r, tex, NULL, &rect);
-                    SDL_DestroyTexture(tex);
-                    return;
-                }
-            }
-        }
-        /* Fall through to mip path on failure. */
-        if (target) SDL_SetRenderTarget(r, target);
-    }
-#else
-    (void)useGauss;
 #endif
 
     SDL_Texture* cap = GlassAcquireTarget(r, &g_glassBlurCap,
@@ -1840,7 +1802,7 @@ void DrawWidgetContentBlur(SDL_Renderer* r, SDL_FRect rect, float blurPx) {
 // stalls; we require an offscreen target (window.c forces one on MOCIDA_WEB)
 // and reuse TARGET textures across frames.
 void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
-                           float blurPx, float refraction) {
+                           float blurPx, float refraction, float radius) {
     if (!r || rect.w < 2.0f || rect.h < 2.0f || blurPx < 1.0f) return;
     g_glassBlurSeen = 1; // ask the next frame to render offscreen (no readback)
 
@@ -1873,6 +1835,49 @@ void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
     SDL_Texture* cur = GlassRunMipDualFilter(r, cap, sw, sh, blurPx);
     if (blurPx >= 8.0f)
         cur = GlassRunMipDualFilter(r, cur, sw, sh, blurPx);
+
+    // Stamp blur through a rounded-rect alpha mask when the Glass has radius.
+    // Without this the frost is a sharp rectangle under the rounded tint and
+    // menus (File) look square / unreadable at the corners.
+    if (radius > 0.5f) {
+        SDL_Texture* mask = GlassAcquireTarget(r, &g_glassRoundMask,
+                                               &g_glassRoundMaskW, &g_glassRoundMaskH, sw, sh);
+        SDL_Texture* out = GlassAcquireTarget(r, &g_glassRoundOut,
+                                              &g_glassRoundOutW, &g_glassRoundOutH, sw, sh);
+        if (mask && out) {
+            SDL_SetRenderTarget(r, mask);
+            SDL_SetRenderScale(r, 1.0f, 1.0f);
+            SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+            SDL_SetRenderDrawColor(r, 0, 0, 0, 0);
+            SDL_RenderClear(r);
+            SDL_FRect local = { 0.0f, 0.0f, (float)sw, (float)sh };
+            const float rPx = SDL_min(radius * sx, SDL_min(local.w, local.h) * 0.5f);
+            DrawRoundedRectFill(r, local, (UIColor){ 255, 255, 255, 1.0f }, rPx);
+
+            SDL_SetRenderTarget(r, out);
+            SDL_SetRenderDrawColor(r, 0, 0, 0, 0);
+            SDL_RenderClear(r);
+            SDL_SetTextureBlendMode(mask, SDL_BLENDMODE_NONE);
+            SDL_RenderTexture(r, mask, NULL, NULL);
+            SDL_BlendMode keep = SDL_ComposeCustomBlendMode(
+                SDL_BLENDFACTOR_DST_ALPHA, SDL_BLENDFACTOR_ZERO, SDL_BLENDOPERATION_ADD,
+                SDL_BLENDFACTOR_DST_ALPHA, SDL_BLENDFACTOR_ZERO, SDL_BLENDOPERATION_ADD);
+            SDL_SetTextureBlendMode(cur, keep);
+            SDL_SetTextureAlphaMod(cur, 255);
+            SDL_SetTextureColorMod(cur, 255, 255, 255);
+            SDL_RenderTexture(r, cur, NULL, NULL);
+
+            SDL_SetRenderTarget(r, target);
+            SDL_SetRenderScale(r, sx, sy);
+            SDL_SetTextureScaleMode(out, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(out, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureAlphaMod(out, 255);
+            SDL_SetTextureColorMod(out, 255, 255, 255);
+            SDL_RenderTexture(r, out, NULL, &rect);
+            SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+            return;
+        }
+    }
 
     SDL_SetRenderTarget(r, target);
     SDL_SetRenderScale(r, sx, sy);
