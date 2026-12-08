@@ -3011,7 +3011,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     // Like the GPU vertex scratch below, this is used only on the render thread.
     static MeshTriKey order[UI_SCENE_MAX_GLOBAL_TRIS];
     UIGpuMeshPass* gpuPass = gpuPassEarly;
-    const int tryGpuFill = wantGpu;
+    /* Non-const: realloc failure below falls back to the soft path. */
+    int tryGpuFill = wantGpu;
     int nTri = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &scene->meshes[mi];
@@ -3038,9 +3039,14 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             float z2 = dy * sp + z1 * cp;
             if (z2 > pad) continue; /* whole AABB behind camera */
             float ahead = -z2;
-            const float drawDistance = scene->daylightHour > 0.0f ? 8500.0f : 900.0f;
+            /* Previously daylightHour==0 (before SetDaylightHour, or indoor
+               scopes) clamped draw distance to 900. ContinuousWorld terrain,
+               sky and far props then popped in/out or never appeared while
+               nearby house meshes still drew. Keep a long horizon always;
+               frustum pad + behind-camera tests still cull. */
+            const float drawDistance = 8500.0f;
             if (ahead > drawDistance + pad) continue;
-            if (ahead > 1.0f && fabsf(x1) > ahead * 2.4f + pad) continue;
+            if (ahead > 1.0f && fabsf(x1) > ahead * 2.8f + pad) continue;
             (void)y2;
         }
         int triCount = m->indexCount > 0 ? m->indexCount / 3
