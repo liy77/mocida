@@ -123,6 +123,7 @@ struct UIGpuMeshPass {
     SDL_GPUShader* vert;
     SDL_GPUShader* frag;
     SDL_GPUGraphicsPipeline* pipeline;
+    SDL_GPUGraphicsPipeline* opaqueDepth;
     SDL_GPUTexture* colorTex;
     SDL_GPUTexture* msaaTex;
     SDL_GPUTexture* motionTex;
@@ -539,6 +540,41 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
                     : p->samples == SDL_GPU_SAMPLECOUNT_2 ? "MSAA 2x" : p->sceneFxaa ? "FXAA" : "single sample",
                 p->fsrEasu && p->fsrRcas ? "ready" : "unavailable",
                 p->postReady ? "SSAO/SSR/bloom/DOF/tonemap" : "unavailable");
+    }
+    // Opt in for the built-in opaque material. Coverage must match the
+    // fragment program, so custom shaders must supply their own depth variant.
+    const char* prepass = SDL_getenv("MOCIDA_DEPTH_PREPASS");
+    if (p->pipeline && p->materialPipeline && prepass && !SDL_strcmp(prepass, "1")) {
+        const char* file = UIGpuMesh_FindShader(dev, "mesh_opaque_depth.frag.spv");
+        SDL_GPUShader* depth = file ? UIGpuMesh_LoadShader(dev, file, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0) : NULL;
+        if (depth) {
+            SDL_GPUGraphicsPipelineCreateInfo z = pci;
+            SDL_GPUColorTargetDescription masked[SDL_arraysize(ctd)];
+            for (Uint32 i = 0; i < z.target_info.num_color_targets; ++i) {
+                masked[i] = ctd[i];
+                masked[i].blend_state.enable_color_write_mask = true;
+                masked[i].blend_state.color_write_mask = 0;
+            }
+            z.target_info.color_target_descriptions = masked;
+            z.fragment_shader = depth;
+            p->opaqueDepth = SDL_CreateGPUGraphicsPipeline(dev, &z);
+            if (p->opaqueDepth) {
+                SDL_GPUGraphicsPipelineCreateInfo shaded = pci;
+                shaded.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+                shaded.depth_stencil_state.enable_depth_write = false;
+                SDL_GPUGraphicsPipeline* equal = SDL_CreateGPUGraphicsPipeline(dev, &shaded);
+                if (equal) {
+                    SDL_ReleaseGPUGraphicsPipeline(dev, p->pipeline);
+                    p->pipeline = equal;
+                } else {
+                    SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
+                    p->opaqueDepth = NULL;
+                }
+            }
+            SDL_ReleaseGPUShader(dev, depth);
+        }
+        if (p->opaqueDepth) UI_INFO(UI_CAT_RENDER, "Depth prepass: opaque material");
+        else UI_WARN(UI_CAT_RENDER, "No compatible depth pipeline, using single pass");
     }
     if (!p->pipeline) {
         snprintf(p->status, sizeof(p->status), "pipeline failed: %s",
@@ -1364,6 +1400,11 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
         const char* m3 = SDL_getenv("MOCIDA_GPU_MESH");
         if (m3 && m3[0] == '3' && drawN > 3) drawN = 3;
     }
+    if (pass->opaqueDepth && drawN) {
+        SDL_BindGPUGraphicsPipeline(rp, pass->opaqueDepth);
+        SDL_DrawGPUPrimitives(rp, drawN, 1, 0, 0);
+        SDL_BindGPUGraphicsPipeline(rp, pass->pipeline);
+    }
     SDL_DrawGPUPrimitives(rp, drawN, 1, 0, 0);
     SDL_EndGPURenderPass(rp);
 
@@ -1591,6 +1632,11 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
         p->frag = oldFrag;
         return 0;
     }
+    if (p->opaqueDepth) {
+        // A replacement fragment shader can discard or modify depth.
+        SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
+        p->opaqueDepth = NULL;
+    }
     p->pipeline = pipe;
     if (oldPipe) SDL_ReleaseGPUGraphicsPipeline(dev, oldPipe);
     if (oldFrag) SDL_ReleaseGPUShader(dev, oldFrag);
@@ -1605,6 +1651,7 @@ void UIGpuMesh_Shutdown(void) {
     g_meshPass = NULL;
     SDL_GPUDevice* dev = p->gpu ? (SDL_GPUDevice*)UIGpu_Device(p->gpu) : NULL;
     if (dev) {
+        if (p->opaqueDepth) SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
         if (p->pipeline) SDL_ReleaseGPUGraphicsPipeline(dev, p->pipeline);
         if (p->vert) SDL_ReleaseGPUShader(dev, p->vert);
         if (p->frag) SDL_ReleaseGPUShader(dev, p->frag);

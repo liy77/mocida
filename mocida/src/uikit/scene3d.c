@@ -1142,11 +1142,10 @@ static int CmpMeshTriKey(const void* a, const void* b) {
 }
 
 /* Transform a local mesh vertex into camera view space (x1,y2,z2). */
-static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
+static void MeshPointView(const UIMesh3D* m, const UIMeshPose* pose,
                          const UICamera3D* cam,
                          float cy, float sy, float cp, float sp,
-                         uint32_t idx, float* ox, float* oy, float* oz) {
-    float* p = &m->positions[idx * 3];
+                         const float* p, float* ox, float* oy, float* oz) {
     float lx = p[0] * m->scale;
     float ly = p[1] * m->scale;
     float lz = p[2] * m->scale;
@@ -1165,6 +1164,44 @@ static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
     float y2 = dy * cp - z1 * sp;
     float z2 = dy * sp + z1 * cp;
     *ox = x1; *oy = y2; *oz = z2;
+}
+
+// A sphere around a skinned actor can enclose the camera even when the
+// complete pose is below the near field. Test separating planes in local
+// coordinates before welding normals, queuing uploads or clipping triangles.
+static bool PoseOutside(const UIMesh3D* mesh, const UIMeshPose* pose, const UICamera3D* cam,
+                        float cy, float sy, float cp, float sp, float tanX, float tanY,
+                        float x, float y, float z) {
+    if (z <= 0 && fabsf(x) <= -z*tanX && fabsf(y) <= -z*tanY) return false;
+    const float base[4][3] = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+    float cx[4], cyy[4], dz[4];
+    for (int j = 0; j < 4; ++j)
+        MeshPointView(mesh,pose,cam,cy,sy,cp,sp,base[j],cx+j,cyy+j,dz+j);
+    for (int plane = 0; plane < 3; ++plane) {
+        float slope = plane == 0 ? tanY : plane == 1 ? tanX : 1.0f;
+        float axis = plane == 0 ? y : plane == 1 ? x : 0;
+        if (fabsf(axis) + z*slope <= 0) continue;
+        float coeff[4];
+        for (int j = 0; j < 4; ++j) {
+            float component = plane == 0 ? cyy[j] : plane == 1 ? cx[j] : 0;
+            coeff[j] = (axis < 0 ? -component : component) + slope*dz[j];
+        }
+        float a=coeff[1]-coeff[0], b=coeff[2]-coeff[0], d=coeff[3]-coeff[0];
+        int i = 0;
+        for (; i < mesh->vertexCount; ++i) {
+            const float* p = mesh->positions + 3*i;
+            if (p[0]*a + p[1]*b + p[2]*d + coeff[0] <= 2.0f) break;
+        }
+        if (i == mesh->vertexCount) return true;
+    }
+    return false;
+}
+
+static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
+                         const UICamera3D* cam,
+                         float cy, float sy, float cp, float sp,
+                         uint32_t idx, float* ox, float* oy, float* oz) {
+    MeshPointView(m,pose,cam,cy,sy,cp,sp,&m->positions[idx * 3],ox,oy,oz);
 }
 
 /* Godot Forward+ opaque path analogue: color + depth framebuffer, per-pixel
@@ -3057,6 +3094,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             float z1 = -dx * sy + dz * cy;
             float y2 = dy * cp - z1 * sp;
             float z2 = dy * sp + z1 * cp;
+            if (fpsMode && m->previousVertices && m->vertexCount > 512 &&
+                PoseOutside(m, &currentPose[mi], cam, cy, sy, cp, sp,
+                    bufW * .5f / (focal * zoom), bufH * .5f / (focal * zoom), x1, y2, z2))
+                continue;
             if (z2 > pad) continue; /* whole AABB behind camera */
             float ahead = -z2;
             /* Previously daylightHour==0 (before SetDaylightHour, or indoor
