@@ -321,26 +321,34 @@ impl FirstPersonController {
         if !self.grounded {
             a *= self.cfg.air_control.clamp(0.0, 1.0);
         }
-        let w = (a * dt).clamp(0.0, 1.0);
+        // Integrate both velocity and distance under constant input, including
+        // coasting with zero air control. Endpoint Euler changes travel with FPS.
+        let w = -(-a * dt).exp_m1();
+        let response = if a > 1e-5 { w / a } else { dt };
         self.vx = hvx + (tx - hvx) * w;
         self.vz = hvz + (tz - hvz) * w;
 
         let previous_x = cam.x;
         let previous_z = cam.z;
         let was_grounded = self.grounded;
-        let mx = self.vx * dt;
-        let mz = self.vz * dt;
-        let nx = cam.x + mx;
-        let nz = cam.z + mz;
-        if !mocida::capsule_blocked(scene, nx, cam.y, cam.z, self.cfg.radius, eye) {
-            cam.x = nx;
-        } else {
-            self.vx = 0.0;
-        }
-        if !mocida::capsule_blocked(scene, cam.x, cam.y, nz, self.cfg.radius, eye) {
-            cam.z = nz;
-        } else {
-            self.vz = 0.0;
+        let mx = tx * dt + (hvx - tx) * response;
+        let mz = tz * dt + (hvz - tz) * response;
+        // Subdivide fast diagonals and stop only the blocked component.
+        let steps = (mx.hypot(mz) / (self.cfg.radius * 0.5).max(1.)).ceil().clamp(1., 32.) as i32;
+        let (mut dx, mut dz) = (mx / steps as f32, mz / steps as f32);
+        for _ in 0..steps {
+            if !mocida::capsule_blocked(scene, cam.x + dx, cam.y, cam.z, self.cfg.radius, eye) {
+                cam.x += dx;
+            } else {
+                self.vx = 0.;
+                dx = 0.;
+            }
+            if !mocida::capsule_blocked(scene, cam.x, cam.y, cam.z + dz, self.cfg.radius, eye) {
+                cam.z += dz;
+            } else {
+                self.vz = 0.;
+                dz = 0.;
+            }
         }
         mocida::resolve_capsule_xz(scene, &mut cam.x, cam.y, &mut cam.z, self.cfg.radius, eye);
 
@@ -361,8 +369,8 @@ impl FirstPersonController {
             self.vy = -self.cfg.jump_speed;
             self.grounded = false;
         }
+        cam.y += (self.vy + 0.5 * self.cfg.gravity * dt) * dt;
         self.vy += self.cfg.gravity * dt;
-        cam.y += self.vy * dt;
         let stand_y = self.cfg.floor_y - eye;
         if cam.y > stand_y {
             cam.y = stand_y;

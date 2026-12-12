@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 layout(set=2, binding=0) uniform sampler2D albedoAtlas;
 layout(set=2, binding=1) uniform sampler2D lightmapAtlas;
 layout(set=2, binding=2) uniform sampler3D voxelGI;
@@ -14,7 +15,11 @@ layout(set=3, binding=0) uniform Frame {
   vec4 uLightDir;    /* xyz dir to light (from surface), w shadowStrength */
   vec4 uShadow;      /* xyz origin, w extent */
   vec4 uPad;
+  vec4 rayInfo;
+  vec4 rayNodes[958];
+  vec4 impacts[4];
 };
+#include "ray_scene.glsl"
 
 layout(location=0) in vec3 vColor;
 layout(location=1) in vec2 vUV;
@@ -149,6 +154,32 @@ void main() {
     float fall = 1.0 - clamp(distance(vWorld, uProbePos.xyz) / max(uProbeTint.w, 1.0), 0.0, 1.0);
     float specW = mix(0.15, 0.75, metallic) * (1.0 - roughness);
     lit = mix(lit, cube * uProbeTint.rgb, fall * uProbePos.w * specW);
+  }
+
+  if (rayInfo.x > 0. && roughness < .55) {
+    float reach = 1e6;
+    vec3 reflectionNormal = N;
+    // Wet walkable surfaces can receive waves without deforming geometry.
+    if (roughness < .19 && metallic < .1 && abs(N.y) > .94 && abs(vWorld.y-rayInfo.z)<12.) {
+      for (int i=0; i<4; ++i) {
+        float age = rayInfo.y - impacts[i].z;
+        if (age < 0. || age > 1.12 || impacts[i].w <= 0.) continue;
+        vec2 radial = vWorld.xz-impacts[i].xy;
+        float r = length(radial);
+        float phase = r-6.-83.*age*sqrt(impacts[i].w);
+        float slope = .083*sin(phase*.55)*exp(-phase*phase*.003)*(1.-smoothstep(.02,1.12,age));
+        reflectionNormal.xz += radial/max(r,1.) * slope * impacts[i].w;
+      }
+      reflectionNormal = normalize(reflectionNormal);
+    }
+    vec4 hit = traceWorld(vWorld + N*.002, reflect(-V,reflectionNormal), reach);
+    if (hit.w > 0.) {
+      // Generic tags encode RGB888. Projects can supply their own hit shader.
+      uint rgb = uint(hit.w);
+      vec3 reflected = vec3((rgb>>16u)&255u, (rgb>>8u)&255u, rgb&255u) / 255.;
+      vec3 fresnel = F0 + (1.-F0)*pow(1.-clamp(NdotV,0.,1.),5.);
+      lit = mix(lit, reflected, fresnel*(1.-smoothstep(.05,.55,roughness)));
+    }
   }
 
   outColor = vec4(clamp(lit * mix(albedo, vec3(1.0), metallic * 0.15), 0.0, 1.0), 1.0);

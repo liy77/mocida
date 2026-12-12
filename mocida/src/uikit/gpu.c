@@ -580,6 +580,29 @@ int UIGpuMesh_FsrAvailable(void) {
     return pass && pass->ready && pass->fsrEasu && pass->fsrRcas;
 }
 
+#include "ray_scene.inc"
+
+
+
+static float waterImpacts[16];
+void UIGpuMesh_WaterStep(const void *scene, int pulse, int grounded,
+                         float x, float z, float floorY, float time) {
+    static const void *previous;
+    static int last, onFloor;
+    static unsigned cursor;
+    if (previous != scene || !scene || fabsf(floorY - rayData[2]) > 14.f) {
+        memset(waterImpacts, 0, sizeof(waterImpacts));
+        previous = scene;
+    } else if (grounded && (!onFloor || last != pulse)) {
+        float *p = waterImpacts + (cursor++ & 3)*4;
+        p[0] = x; p[1] = z; p[2] = time; p[3] = onFloor ? 1.f : 1.55f;
+    }
+    rayData[1] = time;
+    rayData[2] = floorY;
+    last = pulse;
+    onFloor = grounded;
+}
+
 void UIGpuMesh_SetFsrMode(int mode) {
     g_sceneFsrMode = (mode == 1 || mode == 2) && UIGpuMesh_FsrAvailable() ? mode : 0;
 }
@@ -1260,7 +1283,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
             targets[colorTargets].store_op = pass->motionMsaaTex ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
             colorTargets++;
         }
-        float ubo[36];
+        float ubo[36 + RAY_FLOATS + 16];
         SDL_zero(ubo);
         memcpy(ubo, frame, 12 * sizeof(float));
         UIGpuGI* gi = UIGpuGI_State();
@@ -1282,6 +1305,8 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
         ubo[27] = gi->shadowStrength > 0.f ? gi->shadowStrength : 1.0f;
         ubo[28] = gi->shadowOrigin[0]; ubo[29] = gi->shadowOrigin[1]; ubo[30] = gi->shadowOrigin[2];
         ubo[31] = gi->shadowExtent > 1.f ? gi->shadowExtent : 400.f;
+        RayWrite(ubo + 36);
+        memcpy(ubo + 36 + RAY_FLOATS, waterImpacts, sizeof(waterImpacts));
         SDL_PushGPUFragmentUniformData(cmd, 0, ubo, sizeof(ubo));
     } else if (pass->depthLinReady && pass->depthLinTex) {
         targets[1].texture = pass->depthLinMsaaTex ? pass->depthLinMsaaTex : pass->depthLinTex;

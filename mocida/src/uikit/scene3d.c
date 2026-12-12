@@ -3960,6 +3960,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             scene->lightCount > 5 && scene->lights[5].enabled ? scene->lights[5].intensity : 0.0f,
             scene->lightCount > 6 && scene->lights[6].enabled ? scene->lights[6].intensity : 0.0f,
             0.0f, 0.0f};
+        UIGpuMesh_WaterStep(fpsMode ? scene : NULL, scene->fps.stepPulse, scene->fps.grounded,
+            cam->x, cam->z, scene->fps.floorY, (float)SDL_GetTicks() * .001f);
         int gpuOk = UIGpuMesh_RasterScreenTris(
             gpuPass, scene->colorBuf, scene->depthW, scene->depthH,
             gpuVerts, gpuVertCount, 2000.0f, frame);

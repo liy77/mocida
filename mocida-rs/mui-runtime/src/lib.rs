@@ -12481,6 +12481,11 @@ fn dispatch_host_call(field: &str, args: &[Expr]) {
                 unsafe { mocida::sys::UIApp_SetResizePolicyG(policy, lock as i32) };
             }
         }
+        "setSceneRayTracing" => {
+            if let Some(enabled) = args.first().and_then(lit_bool) {
+                unsafe { mocida::sys::UIGpuMesh_SetRayTracing(i32::from(enabled)) };
+            }
+        }
         "setSceneFsr" => {
             if let Some(mode) = args.first().and_then(lit_i32) {
                 unsafe { mocida::sys::UIGpuMesh_SetFsrMode(mode) };
