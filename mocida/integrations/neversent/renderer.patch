@@ -1,8 +1,17 @@
 diff --git a/mocida/src/headers/uikit/gpu_mesh.h b/mocida/src/headers/uikit/gpu_mesh.h
-index 29154fe..7820daf 100644
+index 29154fe..c7fb4f9 100644
 --- a/mocida/src/headers/uikit/gpu_mesh.h
 +++ b/mocida/src/headers/uikit/gpu_mesh.h
-@@ -98,6 +98,12 @@ SDL_GPUTexture* UIGpuMesh_MotionTexture(const UIGpuMeshPass* pass);
+@@ -75,6 +75,8 @@ typedef struct UIGpuResidentMesh {
+     int vertices;
+     unsigned offset;
+     struct UIGpuResidentArena* arena;
++    SDL_GPUBuffer* opaqueIndices;
++    Uint32 indexCount;
+ } UIGpuResidentMesh;
+ 
+ typedef struct UIGpuAnimatedMesh {
+@@ -98,6 +100,12 @@ SDL_GPUTexture* UIGpuMesh_MotionTexture(const UIGpuMeshPass* pass);
  /* Scene-only spatial upscaler: 0 native, 1 FSR 1 Quality, 2 FSR 1 Balanced. */
  int UIGpuMesh_FsrAvailable(void);
  void UIGpuMesh_SetFsrMode(int mode);
@@ -15,8 +24,36 @@ index 29154fe..7820daf 100644
  const char* UIGpuMesh_Status(const UIGpuMeshPass* pass);
  
  /** Push WorldEnvironment / probe / fog / decal / GI into the GPU post stack. */
+@@ -111,6 +119,18 @@ void UIGpuMesh_AtlasBegin(UIGpuMeshPass* pass);
+  * Reserve an atlas tile for this surface (or white if NULL).
+  * Returns slot index >= 0.
+  */
++// Selected large walkable surfaces share their colour and normal chart.
++static inline bool UIGpuMesh_IsPaving(const char* path) {
++    return path && (SDL_strstr(path, "street_asphalt_") || SDL_strstr(path, "street_sidewalk_"));
++}
++static inline int UIGpuMesh_MapEdge(const char* path, int requested) {
++    int quality = UIGpuMesh_FinalWeekQuality();
++    int cap = UIGpuMesh_FinalWeekTextureEdge(quality);
++    if (quality >= 3 && UIGpuMesh_IsPaving(path))
++        requested = SDL_max(requested, quality >= 4 ? 1024 : 512);
++    return SDL_min(requested, cap);
++}
++SDL_Surface* UIGpuMesh_DecodeAtlasSource(const char* path, int edge);
+ int UIGpuMesh_AtlasAcquire(UIGpuMeshPass* pass, SDL_Surface* surf);
+ 
+ /** Existing atlas slot for an asset path, or -1 if not uploaded yet. */
+@@ -138,6 +158,8 @@ bool UIGpuMesh_CanUseAnimated(const UIGpuMeshPass* pass);
+ void UIGpuMesh_SetTemporalScene(UIGpuMeshPass* pass, const void* scene);
+ void UIGpuMesh_SetSceneDistress(const void* scene, float amount);
+ void UIGpuMesh_ReleaseResident(UIGpuResidentMesh* mesh);
++bool UIGpuMesh_UploadOpaque(UIGpuMeshPass* pass, UIGpuResidentMesh* mesh,
++                             const float* vertices, int vertexCount);
+ bool UIGpuMesh_UploadResident(UIGpuMeshPass* pass, UIGpuResidentMesh* mesh,
+                               const float* vertices, int vertexCount);
+ void UIGpuMesh_ReleaseAnimated(UIGpuAnimatedMesh* mesh);
 diff --git a/mocida/src/uikit/gpu.c b/mocida/src/uikit/gpu.c
-index 5d40f43..e908820 100644
+index 5d40f43..1ec7c35 100644
 --- a/mocida/src/uikit/gpu.c
 +++ b/mocida/src/uikit/gpu.c
 @@ -1,3 +1,4 @@
@@ -161,7 +198,147 @@ index 5d40f43..e908820 100644
  void UIGpuMesh_SetFsrMode(int mode) {
      g_sceneFsrMode = (mode == 1 || mode == 2) && UIGpuMesh_FsrAvailable() ? mode : 0;
  }
-@@ -1354,6 +1430,52 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -923,20 +999,56 @@ int UIGpuMesh_AtlasAcquire(UIGpuMeshPass* pass, SDL_Surface* surf) {
+     return slot;
+ }
+ 
++// Pack the authored roughness once at decode time. Both maps use the
++// same footprint, so every mip and fragment needs just one material fetch.
++static SDL_Surface* PavingRoughness(SDL_Surface* normal, const char* path) {
++    if (!normal || !UIGpuMesh_IsPaving(path) || !SDL_strstr(path, "_normal.jpg")) return normal;
++    const char* suffix = SDL_strstr(path, "_normal.jpg");
++    if (SDL_strcmp(suffix, "_normal.jpg")) return normal;
++    char* name = NULL;
++    if (SDL_asprintf(&name, "%.*s_roughness.jpg", (int)(suffix-path), path) < 0) return normal;
++    SDL_Surface* grey = IMG_Load(name);
++    SDL_free(name);
++    if (!grey) return normal;
++    SDL_Surface* mask = SDL_ConvertSurface(grey, SDL_PIXELFORMAT_RGBA32);
++    SDL_DestroySurface(grey);
++    if (!mask) return normal;
++    if (mask->w != normal->w || mask->h != normal->h) {
++        SDL_Surface* scaled = SDL_ScaleSurface(mask, normal->w, normal->h, SDL_SCALEMODE_LINEAR);
++        SDL_DestroySurface(mask);
++        if (!scaled) return normal;
++        mask = scaled;
++    }
++    SDL_Surface* packed = SDL_ConvertSurface(normal, SDL_PIXELFORMAT_RGBA32);
++    if (packed) {
++        for (int y = 0; y < packed->h; ++y) {
++            Uint8* dest = (Uint8*)packed->pixels + (size_t)y * packed->pitch;
++            const Uint8* src = (const Uint8*)mask->pixels + (size_t)y * mask->pitch;
++            for (int x = 0; x < packed->w; ++x) dest[x*4+3] = src[x*4];
++        }
++        SDL_SetSurfaceBlendMode(packed, SDL_BLENDMODE_NONE);
++        SDL_DestroySurface(normal);
++        if (SDL_getenv("MOCIDA_ATLAS_TRACE"))
++            UI_INFO(UI_CAT_RENDER, "Packed roughness: %s %dx%d", path, packed->w, packed->h);
++    }
++    SDL_DestroySurface(mask);
++    return packed ? packed : normal;
++}
++
+ SDL_Surface* UIGpuMesh_DecodeAtlasSource(const char* path, int edge) {
+     // Runs on a worker. Resolve project paths before calling this function.
+-    edge = SDL_min(edge, UIGpuMesh_FinalWeekTextureEdge(UIGpuMesh_FinalWeekQuality()));
++    edge = UIGpuMesh_MapEdge(path, edge);
+     const char* textureSource = FinalWeekTextureSource(path, edge);
+     SDL_Surface* full = IMG_Load(textureSource);
+     if (!full && textureSource != path) full = IMG_Load(path);
+     if (!full) return NULL;
+     const int longest = SDL_max(full->w, full->h);
+-    if (longest <= edge) return full;
++    if (longest <= edge) return PavingRoughness(full, path);
+     const int width = SDL_max(1, (full->w * edge + longest / 2) / longest);
+     const int height = SDL_max(1, (full->h * edge + longest / 2) / longest);
+     SDL_Surface* scaled = SDL_ScaleSurface(full, width, height, SDL_SCALEMODE_LINEAR);
+     SDL_DestroySurface(full);
+-    return scaled;
++    return PavingRoughness(scaled, path);
+ }
+ 
+ void UIGpuMesh_FreeAtlasSource(SDL_Surface* surface) {
+@@ -952,7 +1064,7 @@ int UIGpuMesh_PrewarmAtlas(int scope, const char* path, int edge, SDL_Surface* s
+     if (slot < 0 && UIGpuMesh_AtlasHasRoom(pass)) {
+         SDL_PropertiesID props = SDL_GetSurfaceProperties(source);
+         SDL_SetStringProperty(props, "mocida.mesh.albedo_asset", path);
+-        SDL_SetNumberProperty(props, "mocida.mesh.atlas_edge", edge);
++        SDL_SetNumberProperty(props, "mocida.mesh.atlas_edge", UIGpuMesh_MapEdge(path, edge));
+         slot = UIGpuMesh_AtlasAcquire(pass, source);
+     }
+     if (pass) SubmitAtlas(pass);
+@@ -1128,6 +1240,10 @@ static void ReleaseResidentArena(UIGpuResidentArena* arena) {
+ }
+ 
+ void UIGpuMesh_ReleaseResident(UIGpuResidentMesh* mesh) {
++    if (mesh->opaqueIndices) {
++        SDL_GPUDevice* device = mesh->arena ? mesh->arena->device : UIGpu_Device(g_defaultGpu);
++        if (device) SDL_ReleaseGPUBuffer(device, mesh->opaqueIndices);
++    }
+     if (mesh->arena) {
+         ReleaseResidentArena(mesh->arena);
+     } else if (mesh->buffer && g_defaultGpu) {
+@@ -1278,6 +1394,59 @@ static bool UIGpuMesh_SetAnimatedStream(UIGpuMeshPass* pass, SDL_GPUBuffer** str
+     return queued;
+ }
+ 
++// Meshes arrive as independent corners. Reuse exact vertex payloads only.
++// The bounded direct-mapped cache may miss a reuse, but cannot merge a UV
++// seam, a different normal, a material tag or a different light value.
++static Uint32 CompactOpaque(const float* input, Uint32 count, float* unique,
++                            Uint32* indices, Uint32* table, Uint32 mask) {
++    Uint32 used = 0;
++    for (Uint32 i = 0; i < count; ++i) {
++        const float* src = input + (size_t)i * GPU_CLIP_VERTEX_FLOATS;
++        Uint32 xyz[3];
++        memcpy(xyz, src + 17, sizeof(xyz));
++        Uint32 h = (xyz[0] * 0x9e3779b1u) ^ (xyz[1] * 0x85ebca77u) ^ (xyz[2] * 0xc2b2ae35u);
++        h = (h ^ (h >> 16)) & mask;
++        Uint32 index = table[h] - 1u;
++        if (index >= used || memcmp(unique + (size_t)index * GPU_CLIP_VERTEX_FLOATS,
++                                     src, GPU_CLIP_VERTEX_FLOATS * sizeof(float))) {
++            index = used++;
++            memcpy(unique + (size_t)index * GPU_CLIP_VERTEX_FLOATS, src, GPU_CLIP_VERTEX_FLOATS * sizeof(float));
++            table[h] = index + 1;
++        }
++        indices[i] = index;
++    }
++    return used;
++}
++
++bool UIGpuMesh_UploadOpaque(UIGpuMeshPass* pass, UIGpuResidentMesh* mesh,
++                             const float* vertices, int vertexCount) {
++    const char* setting = SDL_getenv("MOCIDA_INDEX_STATIC");
++    if (vertexCount < 384 || vertexCount > 4000000 || (setting && setting[0]=='0'))
++        return UIGpuMesh_UploadResident(pass, mesh, vertices, vertexCount);
++    Uint32 count = (Uint32)vertexCount, slots = 512;
++    while (slots < count && slots < 65536) slots *= 2;
++    Uint32* table = calloc(slots, sizeof(Uint32));
++    Uint32* indices = malloc(sizeof(Uint32) * count);
++    float* unique = malloc((size_t)GPU_CLIP_VERTEX_FLOATS * sizeof(float) * count);
++    Uint32 used = table && indices && unique
++        ? CompactOpaque(vertices, count, unique, indices, table, slots-1) : count;
++    free(table);
++    bool installed = false;
++    if (used * 10 <= count * 8) {
++        SDL_GPUBuffer* buffer = NULL;
++        if (UIGpuMesh_SetAnimatedStream(pass, &buffer, SDL_GPU_BUFFERUSAGE_INDEX, indices,
++                                        count * sizeof(Uint32)) &&
++            UIGpuMesh_UploadResident(pass, mesh, unique, (int)used)) {
++            mesh->opaqueIndices = buffer;
++            mesh->indexCount = count;
++            installed = true;
++        } else if (buffer) SDL_ReleaseGPUBuffer(UIGpu_Device(pass->gpu), buffer);
++    }
++    free(indices);
++    free(unique);
++    return installed || UIGpuMesh_UploadResident(pass, mesh, vertices, vertexCount);
++}
++
+ void UIGpuMesh_ReleaseAnimated(UIGpuAnimatedMesh* mesh) {
+     SDL_GPUDevice* dev = UIGpu_Device(g_defaultGpu);
+     if (dev) {
+@@ -1354,6 +1523,52 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
                                 const UIGpuResidentMesh* resident, int residentCount,
                                 const UIGpuAnimatedDraw* animated, int animatedCount,
                                 const float projection[UI_GPU_PROJECTION_FLOATS]) {
@@ -214,7 +391,7 @@ index 5d40f43..e908820 100644
      if (!pass || !pass->ready || (!outRgba && !presentTexture) || w < 2 || h < 2)
          return 0;
      /* MOCIDA_GPU_MESH=2 — one diagnostic triangle to validate download path. */
-@@ -1374,7 +1496,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1374,7 +1589,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
          alphaVertCount = 0;
          farZ = 100.0f;
      }
@@ -223,7 +400,7 @@ index 5d40f43..e908820 100644
      if (vertCount % 3 != 0 || alphaVertCount < 0 || alphaVertCount > vertCount || alphaVertCount % 3 != 0) return 0;
      float zMax = 1.0f;
      for (int i = 0; i < vertCount; i++) {
-@@ -1451,6 +1573,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1451,6 +1666,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
      }
      if (vertCount) SDL_UnmapGPUTransferBuffer(dev, pass->upload);
  
@@ -231,7 +408,7 @@ index 5d40f43..e908820 100644
      if (!UIGpuMesh_SubmitGeometryUpload(pass, false)) return 0;
      SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
      if (!cmd) return 0;
-@@ -1494,7 +1617,36 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1494,7 +1710,36 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
      if (pass->materialPipeline) {
          // Lights, camera and time are used by both material variants.
          SDL_PushGPUVertexUniformData(cmd, 0, frame, 16 * sizeof(float));
@@ -269,7 +446,7 @@ index 5d40f43..e908820 100644
      }
  
      SDL_GPUDepthStencilTargetInfo dti;
-@@ -1514,7 +1666,9 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1514,7 +1759,9 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
          SDL_zero(bind);
          bind.texture = pass->atlasTex;
          bind.sampler = pass->sampler;
@@ -280,11 +457,23 @@ index 5d40f43..e908820 100644
      }
      SDL_GPUViewport vp;
      vp.x = 0; vp.y = 0;
-@@ -1537,12 +1691,16 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1537,12 +1784,41 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
          memcpy(residentFrame + 16, projection, UI_GPU_PROJECTION_FLOATS * sizeof(float));
          residentFrame[26] = pass->reverseDepth ? 1.0f : 0.0f;
          if (residentCount) {
 -            SDL_BindGPUGraphicsPipeline(rp, pass->residentPipeline);
++            static unsigned diagnosticFrame;
++            if (SDL_getenv("MOCIDA_FRAME_PHASES") && ++diagnosticFrame % 120 == 0) {
++                Uint64 before = 0, stored = 0;
++                int indexed = 0;
++                for (int j = 0; j < residentCount; ++j) {
++                    before += resident[j].indexCount ? resident[j].indexCount : (Uint32)resident[j].vertices;
++                    stored += resident[j].vertices;
++                    if (resident[j].indexCount) ++indexed;
++                }
++                UI_INFO(UI_CAT_RENDER, "Static geometry: indexed=%d/%d corners=%llu vertices=%llu",
++                        indexed, residentCount, (unsigned long long)before, (unsigned long long)stored);
++            }
 +            // Keep both phases in the same render pass. Identical vertices,
 +            // jitter and depth comparison preserve coplanar material order.
              SDL_PushGPUVertexUniformData(cmd, 0, residentFrame, (16 + UI_GPU_PROJECTION_FLOATS) * sizeof(float));
@@ -297,12 +486,25 @@ index 5d40f43..e908820 100644
 +                for (int i = 0; i < residentCount; ++i) {
 +                    const SDL_GPUBufferBinding binding = { .buffer = resident[i].buffer, .offset = resident[i].offset };
 +                    SDL_BindGPUVertexBuffers(rp, 0, &binding, 1);
-+                    SDL_DrawGPUPrimitives(rp, (Uint32)resident[i].vertices, 1, 0, 0);
++                    if (resident[i].opaqueIndices) {
++                        const SDL_GPUBufferBinding idx = { .buffer = resident[i].opaqueIndices };
++                        SDL_BindGPUIndexBuffer(rp, &idx, SDL_GPU_INDEXELEMENTSIZE_32BIT);
++                        SDL_DrawGPUIndexedPrimitives(rp, resident[i].indexCount, 1, 0, 0, 0);
++                    } else {
++                        // Adjacent slices in a shared arena form one triangle list.
++                        Uint32 n = (Uint32)resident[i].vertices;
++                        while (i+1 < residentCount && resident[i].arena && !resident[i+1].opaqueIndices &&
++                               resident[i+1].buffer == binding.buffer &&
++                               resident[i+1].offset == binding.offset + n * GPU_CLIP_VERTEX_FLOATS * sizeof(float)) {
++                            n += (Uint32)resident[++i].vertices;
++                        }
++                        SDL_DrawGPUPrimitives(rp, n, 1, 0, 0);
++                    }
 +                }
              }
          }
          if (animatedCount) {
-@@ -1570,7 +1728,28 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+@@ -1570,7 +1846,28 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
          SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
          SDL_DrawGPUPrimitives(rp, drawN, 1, 0, 0);
      }
@@ -332,7 +534,7 @@ index 5d40f43..e908820 100644
          SDL_BindGPUGraphicsPipeline(rp, pass->alphaPipeline);
          SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
          SDL_DrawGPUPrimitives(rp, (Uint32)alphaVertCount, 1, (Uint32)(vertCount - alphaVertCount), 0);
-@@ -1713,7 +1892,13 @@ static void DestroyMeshPass(UIGpuMeshPass* p) {
+@@ -1713,7 +2010,13 @@ static void DestroyMeshPass(UIGpuMeshPass* p) {
      SDL_GPUDevice* dev = p->gpu ? (SDL_GPUDevice*)UIGpu_Device(p->gpu) : NULL;
      if (dev) {
          if (p->pipeline) SDL_ReleaseGPUGraphicsPipeline(dev, p->pipeline);
@@ -419,7 +621,7 @@ index 0000000..a2902c7
 +    if (!rayEnabled) dst[0] = 0;
 +}
 diff --git a/mocida/src/uikit/scene3d.c b/mocida/src/uikit/scene3d.c
-index 86551d1..cb4c97a 100644
+index 86551d1..764600c 100644
 --- a/mocida/src/uikit/scene3d.c
 +++ b/mocida/src/uikit/scene3d.c
 @@ -1,4 +1,5 @@
@@ -643,7 +845,39 @@ index 86551d1..cb4c97a 100644
                  prefetchOnly[i] = true;
                  prefetchMeshes++;
                  prefetchCorners += corners;
-@@ -2285,9 +2360,13 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -2187,8 +2262,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+         const int colorEdge = detail->mapEdge > 0
+             ? SDL_min(textureCap, detail->mapEdge)
+             : SDL_min(textureCap, 512);
+-        /* Normals share the albedo atlas — keep them to one tile so ~169 maps fit. */
+-        const int normalEdge = SDL_min(colorEdge, 256);
++        /* Keep ordinary normals to one tile. Reserve detail for the two shared paving sets. */
++        const int normalEdge = UIGpuMesh_MapEdge(m->normalPath, SDL_min(colorEdge, 256));
+         /* GPU path: once a map is in the atlas, drop/skip the CPU surface. */
+         const Uint64 epoch = UIGpuMesh_AtlasEpoch(gpuPassEarly);
+         if (detail->cachedAtlasEpoch != epoch || detail->cachedMaterialRevision != m->materialRevision) {
+@@ -2213,7 +2288,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+            meshes never entered the atlas and drew as flat dark silhouettes. */
+         if (!vehicleSolid && m->albedoPath && !m->albedoSurf && !albedoCached) {
+             const Uint64 decodeStart = detailProfile ? SDL_GetPerformanceCounter() : 0;
+-            m->albedoSurf = FinalWeekLoadSurface(m->albedoPath, colorEdge);
++            m->albedoSurf = FinalWeekLoadSurface(m->albedoPath,
++                UIGpuMesh_MapEdge(m->albedoPath, colorEdge));
+             if (detailProfile) {
+                 Uint64 spent = SDL_GetPerformanceCounter() - decodeStart;
+                 detailDecode += spent;
+@@ -2238,7 +2314,9 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+         else if (!materialPipeline && m->albedoSurf && m->uvs) MeshBoostUVDensity(m);
+         if (m->normalPath && !m->normalSurf && !normalCached) {
+             const Uint64 decodeStart = detailProfile ? SDL_GetPerformanceCounter() : 0;
+-            m->normalSurf = FinalWeekLoadSurface(m->normalPath, normalEdge);
++            if (UIGpuMesh_IsPaving(m->normalPath))
++                m->normalSurf = UIGpuMesh_DecodeAtlasSource(m->normalPath, normalEdge);
++            if (!m->normalSurf) m->normalSurf = FinalWeekLoadSurface(m->normalPath, normalEdge);
+             if (detailProfile) {
+                 Uint64 spent = SDL_GetPerformanceCounter() - decodeStart;
+                 detailDecode += spent;
+@@ -2285,9 +2363,13 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                  m->aoSurf = UIAsset_LoadSurfaceSized(m->aoPath, textureCap);
              }
          }
@@ -659,19 +893,24 @@ index 86551d1..cb4c97a 100644
              detail->animated.geometry || (detail->resident.buffer &&
              memcmp(pose, detail->residentInput.pose, sizeof(pose)) != 0));
          if (detail->smoothRequested || (canCache && (m->previousVertices || (rigidMoving && m->vertexCount <= 20000))))
-@@ -2298,8 +2377,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -2298,8 +2380,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
              animatedCount++;
              if (detail->resident.buffer) UIGpuMesh_ReleaseResident(&detail->resident);
          } else if (canCache && !m->previousVertices) {
 -            residentInputs[i] = ResidentInput(scene, m, detail, gpuPass);
 -            const bool sameGeometry = detail->resident.buffer &&
 +            residentInputs[i] = ResidentInput(scene, m, detail, gpuPass, lightingSeed);
-+            const bool sameGeometry = detail->resident.buffer && (!glass[i] || detail->glassCenters) &&
++            const bool sameGeometry = detail->resident.buffer && (!glass[i] || (detail->glassCenters && !detail->resident.opaqueIndices)) &&
                  SameResidentGeometry(&detail->residentInput, &residentInputs[i]);
              residentValid[i] = sameGeometry && detail->residentInput.lighting == residentInputs[i].lighting;
              if (sameGeometry && !residentValid[i]) {
-@@ -2430,6 +2509,22 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
-                     residentValid[cachedMesh] = UIGpuMesh_UploadResident(
+@@ -2427,9 +2509,26 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+                 if (residentVertexCount) {
+                     UIMeshDetail* detail = &scene->meshDetail[cachedMesh];
+                     const Uint64 uploadStart = detailProfile ? SDL_GetPerformanceCounter() : 0;
+-                    residentValid[cachedMesh] = UIGpuMesh_UploadResident(
++                    residentValid[cachedMesh] = (glass[cachedMesh] ?
++                        UIGpuMesh_UploadResident : UIGpuMesh_UploadOpaque)(
                          gpuPass, &detail->resident, residentScratch, residentVertexCount);
                      if (detailProfile) detailUpload += SDL_GetPerformanceCounter() - uploadStart;
 +                    if (residentValid[cachedMesh] && glass[cachedMesh]) {
@@ -693,7 +932,7 @@ index 86551d1..cb4c97a 100644
                      if (residentValid[cachedMesh]) {
                          detail->residentInput = residentInputs[cachedMesh];
                          residentUploads++;
-@@ -3037,7 +3132,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3037,7 +3136,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                  if (depthMode && (scene->sharedColorTarget || (scene->depthBuf && scene->colorBuf))) {
                      if (tryGpuFill && (!isAlpha || materialPipeline) && (bakeResident || gpuVertCount + 3 <= GPU_VERT_MAX)) {
                          UIAlphaTriangle* alphaTri = NULL;
@@ -702,7 +941,7 @@ index 86551d1..cb4c97a 100644
                              if (alphaCount == alphaCapacity) {
                                  int nextCapacity = alphaCapacity ? alphaCapacity * 2 : 1024;
                                  void* next = realloc(alphaTriangles, (size_t)nextCapacity * sizeof(*alphaTriangles));
-@@ -3147,7 +3242,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3147,7 +3246,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                              if (materialPipeline) {
                                  d[6] = fv[v].u;
                                  d[7] = fv[v].v;
@@ -711,7 +950,7 @@ index 86551d1..cb4c97a 100644
                                      // Keep the original UV V (including integer material tags)
                                      // in a biased band; the fragment shader decodes 4-bit opacity.
                                      const float alpha = SDL_clamp(faceA, 0.0f, 1.0f);
-@@ -3219,20 +3314,48 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3219,20 +3318,48 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
              }
      }
      free(residentScratch);
@@ -765,7 +1004,7 @@ index 86551d1..cb4c97a 100644
          float layer = (float)i;
          if (!fpsMode) {
              const UIMesh3D* mesh = &scene->meshes[i];
-@@ -3260,15 +3383,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3260,15 +3387,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
      scene->previousMaterialFrame = 0;
      bool composedOnGpu = false;
      const Uint64 submittedAt = SDL_GetPerformanceCounter();
@@ -784,7 +1023,7 @@ index 86551d1..cb4c97a 100644
          (scene->colorBuf || scene->sharedColorTarget)) {
          const bool campaignPhone = scene->lightCount > 0 && scene->lights[0].intensity == 204777.0f;
          float frame[UI_GPU_FRAME_FLOATS] = {cam->x, cam->y, cam->z,
-@@ -3284,16 +3408,19 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3284,16 +3412,19 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
              frame[9] = cam->pitch;
              frame[11] = scene->lights[0].x;
          }
@@ -806,7 +1045,7 @@ index 86551d1..cb4c97a 100644
          composedOnGpu = gpuOk && presentTexture;
          static int gpuFailures;
          if (!gpuOk && gpuFailures++ < 6) {
-@@ -3324,8 +3451,9 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3324,8 +3455,9 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
              gpuResultLogged = 1;
          }
      }
@@ -817,7 +1056,7 @@ index 86551d1..cb4c97a 100644
          (gpuFilled || !tryGpuFill || (gpuVertCount < 3 && !residentCount && !animatedCount))) {
          Uint64 now = SDL_GetTicks();
          if (!g_finalWeekFirstFrame) g_finalWeekFirstFrame = now;
-@@ -3387,12 +3515,12 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
+@@ -3387,12 +3519,12 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
          if (ms > softMsMax) softMsMax = ms;
          softFrames++;
          if (softFrames >= 90) {
@@ -858,3 +1097,50 @@ index 0000000..112f8ec
 +                               const UIGpuAnimatedDraw* animated, int animatedCount,
 +                               const float projection[UI_GPU_PROJECTION_FLOATS],
 +                               const UISortedFace* faces, int faceCount);
+diff --git a/mocida/src/uikit/window.c b/mocida/src/uikit/window.c
+index 80336aa..f438d11 100644
+--- a/mocida/src/uikit/window.c
++++ b/mocida/src/uikit/window.c
+@@ -524,6 +524,14 @@ static void SyncTextSupersample(UIWindow* window, float density) {
+ 
+ // Main rendering function - optimized for high performance
+ int UIWindow_Render(UIWindow* window) {
++    // SDL_RenderPresent can block on swapchain availability. Measure wall
++    // time separately from recording work. Neither value is a GPU timestamp.
++    static int measure = -1;
++    if (measure < 0) {
++        const char* setting = SDL_getenv("MOCIDA_FRAME_PHASES");
++        measure = setting && !SDL_strcmp(setting, "1");
++    }
++    const Uint64 entered = measure ? SDL_GetTicksNS() : 0;
+     if (!window || !window->sdlRenderer) return -1;
+     
+     // Query the live window size every frame. The previous 500ms
+@@ -785,7 +793,27 @@ int UIWindow_Render(UIWindow* window) {
+     UIUpscale_ApplyFrame(window->sdlRenderer);
+ 
+     // Present final frame
++    const Uint64 presenting = measure ? SDL_GetTicksNS() : 0;
+     SDL_RenderPresent(window->sdlRenderer);
++    if (measure) {
++        static Uint64 completed, draw, present, outside, maxDraw, maxPresent;
++        static unsigned samples;
++        const Uint64 end = SDL_GetTicksNS();
++        if (completed) {
++            outside += entered - completed;
++            draw += presenting - entered;
++            present += end - presenting;
++            maxDraw = SDL_max(maxDraw, presenting - entered);
++            maxPresent = SDL_max(maxPresent, end - presenting);
++            if (++samples >= 120) {
++                UI_INFO(UI_CAT_RENDER, "Frame phases (120, ms): outside=%.3f render=%.3f present=%.3f maxRender=%.3f maxPresent=%.3f",
++                        outside / 120e6, draw / 120e6, present / 120e6, maxDraw / 1e6, maxPresent / 1e6);
++                samples = 0;
++                draw = present = outside = maxDraw = maxPresent = 0;
++            }
++        }
++        completed = end;
++    }
+ 
+     return 0;
+ }
