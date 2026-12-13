@@ -91,6 +91,7 @@ mod device_frame_catalog;
 mod glb;
 mod highlight;
 mod layout;
+mod field_audio;
 mod first_person;
 mod scene_features;
 use layout::Layout;
@@ -533,6 +534,7 @@ pub struct Reactive {
     _subs: Vec<mocida::Subscription>,
     /// Loaded `Audio` clips — kept alive so a one-shot sound finishes playing
     /// (dropping a `Sound` stops it). They live for the document's lifetime.
+    field_voices: Vec<field_audio::Emitter>,
     _sounds: Vec<Sound>,
     /// Button `clickSound:` slots (path + lazy Sound) kept alive across rebuilds.
     _click_slots: Vec<Rc<RefCell<(Option<Sound>, String, f32)>>>,
@@ -652,6 +654,7 @@ impl Reactive {
             strings: HashMap::new(),
             lists: HashMap::new(),
             _subs: Vec::new(),
+            field_voices: Vec::new(),
             _sounds: Vec::new(),
             _click_slots: Vec::new(),
             timers: Vec::new(),
@@ -797,6 +800,7 @@ impl Reactive {
             scene.update();
         }
         let now = unsafe { mocida::sys::SDL_GetTicks() } as u64;
+        for voice in &self.field_voices { voice.update(now); }
         for t in &self.timers {
             let running = if let Some(sig) = &t.running_sig {
                 sig.borrow().get() != 0
@@ -8931,6 +8935,11 @@ fn build_audio(ctx: &mut Ctx, el: &Element) -> Result<()> {
         .or_else(|| prop_string_value(ctx, el, "src"))
         .unwrap_or_default();
     if source.is_empty() {
+        return Ok(());
+    }
+    if let Some(level) = int_signal_prop(ctx, el, "fieldLevel") {
+        let voice = field_audio::Emitter::bind(ctx, el, source, level);
+        ctx.reactive.field_voices.push(voice);
         return Ok(());
     }
     // Soft-fail: a missing WAV must not abort the whole view (prologue used to
