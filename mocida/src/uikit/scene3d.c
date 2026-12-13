@@ -12,7 +12,7 @@
 #include <math.h>
 
 #define UI_SCENE_MAX_SPRITES   512
-#define UI_SCENE_MAX_LIGHTS    32
+#include "scene_light_pool.h"
 /* Area-9 ContinuousWorld can mount ~456 Mesh3D; keep headroom above that. */
 #define UI_SCENE_MAX_MESHES    512
 #define UI_SCENE_MAX_COLLIDERS 192
@@ -95,7 +95,7 @@ struct UIScene3D {
 
     UISprite3D sprites[UI_SCENE_MAX_SPRITES];
     int spriteCount;
-    UIPointLight lights[UI_SCENE_MAX_LIGHTS];
+    UILightPool lights;
     int lightCount;
     float daylightHour;
     UIMesh3D meshes[UI_SCENE_MAX_MESHES];
@@ -257,6 +257,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
     free(scene->colorBuf);
     free(scene->colorScratch);
     if (scene->colorTex) SDL_DestroyTexture(scene->colorTex);
+    FreeLightPool(&scene->lights);
     free(scene);
 }
 
@@ -371,8 +372,10 @@ UIPointLight* UIScene3D_AddPointLight(UIScene3D* scene,
                                       float x, float y, float z,
                                       float radius, float intensity,
                                       UIColor color) {
-    if (!scene || scene->lightCount >= UI_SCENE_MAX_LIGHTS) return NULL;
-    UIPointLight* L = &scene->lights[scene->lightCount++];
+    if (!scene) return NULL;
+    UIPointLight* L = ReserveLight(&scene->lights, scene->lightCount);
+    if (!L) return NULL;
+    ++scene->lightCount;
     memset(L, 0, sizeof(*L));
     L->x = x; L->y = y; L->z = z;
     L->radius = radius > 0 ? radius : 128.0f;
@@ -416,7 +419,7 @@ UIPointLight* UIScene3D_AddDirectionalLight(UIScene3D* scene,
 
 UIPointLight* UIScene3D_LightAt(UIScene3D* scene, int index) {
     if (!scene || index < 0 || index >= scene->lightCount) return NULL;
-    return &scene->lights[index];
+    return LightSlot(&scene->lights, index);
 }
 
 int UIScene3D_LightCount(const UIScene3D* scene) {
@@ -1644,8 +1647,11 @@ static void AccumLight(const UIScene3D* scene, float x, float y, float z,
         *outR = 1.0f; *outG = 1.0f; *outB = 1.0f;
         return;
     }
-    for (int i = 0; i < scene->lightCount; i++) {
-        const UIPointLight* L = &scene->lights[i];
+    size_t lightCursor = 0;
+    int i;
+    while ((i = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                           x, y, z, 0.0f)) >= 0) {
+        const UIPointLight* L = ReadLight(&scene->lights, i);
         if (!L->enabled) continue;
         float inten = 0.0f;
         if (L->kind == UI_LIGHT_DIRECTIONAL) {
@@ -2850,6 +2856,7 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
 void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                       float originX, float originY, float opacity) {
     if (!scene || !renderer || opacity <= 0.0f) return;
+    PrepareLights(&scene->lights, scene->lightCount);
     scene->originX = originX;
     scene->originY = originY;
     if (scene->mode == UI_GFX_MODE_ORTHOGRAPHIC) {
@@ -3502,12 +3509,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float sy[4] = { cyw, wy[0], wy[1], wy[2] };
                 float sz[4] = { czw, wz[0], wz[1], wz[2] };
                 for (int si = 0; si < nSamp; si++) {
-                    for (int li = 0; li < scene->lightCount; li++) {
-                        const UIPointLight* L = &scene->lights[li];
+                    size_t lightCursor = 0;
+                    int li;
+                    while ((li = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                                           sx[si], sy[si], sz[si], 0.0f)) >= 0) {
+                        const UIPointLight* L = ReadLight(&scene->lights, li);
                         if (!L->enabled) continue;
                         float ldx = L->x - sx[si], ldy = L->y - sy[si], ldz = L->z - sz[si];
-                        float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                        if (llen < 1e-4f || llen >= L->radius) continue;
+                        float distanceSq = ldx * ldx + ldy * ldy + ldz * ldz;
+                        if (distanceSq < 1e-8f || L->radius <= 0.0f || distanceSq >= L->radius * L->radius) continue;
+                        float llen = sqrtf(distanceSq);
                         float t = 1.0f - llen / L->radius;
                         /* Double smoothstep → wide soft pools (Lebombo-like). */
                         float s1 = t * t * (3.0f - 2.0f * t);
@@ -3632,50 +3643,34 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float ambient = (scene->fps.enabled ? 0.34f : 0.08f) * aoMap;
                 float diffAcc = 0.0f, specAcc = 0.0f;
                 float lrAcc = 0.0f, lgAcc = 0.0f, lbAcc = 0.0f;
-                /* Pick up to 6 strongest lights by atten*intensity (not list order). */
-                int bestIdx[6] = { -1, -1, -1, -1, -1, -1 };
-                float bestScore[6] = { -1.f, -1.f, -1.f, -1.f, -1.f, -1.f };
-                for (int li = 0; li < scene->lightCount; li++) {
-                    const UIPointLight* L = &scene->lights[li];
+                /* One pass over the spatial candidates. No ranking or second distance test. */
+                size_t lightCursor = 0;
+                int li;
+                while ((li = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                                       cxw, cyw, cz, 0.0f)) >= 0) {
+                    const UIPointLight* L = ReadLight(&scene->lights, li);
                     if (!L->enabled) continue;
                     float ldx = L->x - cxw, ldy = L->y - cyw, ldz = L->z - cz;
-                    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                    if (llen < 1e-4f || llen >= L->radius) continue;
-                    float atten = 1.0f - llen / L->radius;
-                    atten *= atten;
-                    float score = atten * L->intensity;
-                    for (int s = 0; s < 6; s++) {
-                        if (score > bestScore[s]) {
-                            for (int k = 5; k > s; k--) {
-                                bestScore[k] = bestScore[k - 1];
-                                bestIdx[k] = bestIdx[k - 1];
-                            }
-                            bestScore[s] = score;
-                            bestIdx[s] = li;
-                            break;
-                        }
-                    }
-                }
-                for (int s = 0; s < 6; s++) {
-                    if (bestIdx[s] < 0) break;
-                    const UIPointLight* L = &scene->lights[bestIdx[s]];
-                    float ldx = L->x - cxw, ldy = L->y - cyw, ldz = L->z - cz;
-                    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                    if (llen < 1e-4f) continue;
-                    ldx /= llen; ldy /= llen; ldz /= llen;
+                    float distanceSq = ldx * ldx + ldy * ldy + ldz * ldz;
+                    if (distanceSq < 1e-8f || L->radius <= 0.0f || distanceSq >= L->radius * L->radius) continue;
+                    float llen = sqrtf(distanceSq);
+                    float invLen = 1.0f / llen;
+                    ldx *= invLen; ldy *= invLen; ldz *= invLen;
                     float ndotl = nx * ldx + ny * ldy + nz * ldz;
                     if (ndotl < 0.0f) ndotl = -ndotl;
                     float atten = 1.0f - llen / L->radius;
                     atten *= atten;
                     float inten = atten * L->intensity;
                     diffAcc += ndotl * inten;
-                    float hx = ldx + vdx, hy = ldy + vdy, hz = ldz + vdz;
-                    float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
-                    if (hlen > 1e-4f) {
-                        hx /= hlen; hy /= hlen; hz /= hlen;
-                        float ndoth = nx * hx + ny * hy + nz * hz;
-                        if (ndoth < 0.0f) ndoth = 0.0f;
-                        specAcc += powf(ndoth, shininess) * inten * specStrength;
+                    if (specStrength > 0.0f && inten != 0.0f) {
+                        float hx = ldx + vdx, hy = ldy + vdy, hz = ldz + vdz;
+                        float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
+                        if (hlen > 1e-4f) {
+                            hx /= hlen; hy /= hlen; hz /= hlen;
+                            float ndoth = nx * hx + ny * hy + nz * hz;
+                            if (ndoth < 0.0f) ndoth = 0.0f;
+                            specAcc += powf(ndoth, shininess) * inten * specStrength;
+                        }
                     }
                     float lcr = L->color.r / 255.0f;
                     float lcg = L->color.g / 255.0f;
@@ -3995,11 +3990,11 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         }
         const char* motionDebug = SDL_getenv("MOCIDA_MOTION_DEBUG");
         const float frame[12] = {cam->x, cam->y, cam->z,
-            scene->lightCount > 0 ? scene->lights[0].intensity : 0.0f,
+            scene->lightCount > 0 ? scene->lights.first[0].intensity : 0.0f,
             (float)fpsMode, motionDebug && motionDebug[0] == '1' ? 1.0f : 0.0f,
-            scene->daylightHour, scene->lightCount > 1 ? scene->lights[1].intensity : 0.0f,
-            scene->lightCount > 5 && scene->lights[5].enabled ? scene->lights[5].intensity : 0.0f,
-            scene->lightCount > 6 && scene->lights[6].enabled ? scene->lights[6].intensity : 0.0f,
+            scene->daylightHour, scene->lightCount > 1 ? scene->lights.first[1].intensity : 0.0f,
+            scene->lightCount > 5 && scene->lights.first[5].enabled ? scene->lights.first[5].intensity : 0.0f,
+            scene->lightCount > 6 && scene->lights.first[6].enabled ? scene->lights.first[6].intensity : 0.0f,
             0.0f, 0.0f};
         UIGpuMesh_WaterStep(fpsMode ? scene : NULL, scene->fps.stepPulse, scene->fps.grounded,
             cam->x, cam->z, scene->fps.floorY, (float)SDL_GetTicks() * .001f);
