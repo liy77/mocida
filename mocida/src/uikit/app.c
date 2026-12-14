@@ -1,5 +1,6 @@
 #include <uikit/input.h>
 /* input.c: feeds window events into the polled key / mouse state. */
+void UIInput__ShutdownPads(void);
 void UIInput__OnEvent(const SDL_Event* e);
 /* sound.c: marks every open audio stream as freed by SDL_Quit. */
 void UIAudio__Invalidate(void);
@@ -2348,6 +2349,7 @@ void UIApp_Destroy(UIApp* app) {
     UIScene3D_ClearProcessCaches();
     UIGpu_ShutdownDefault();
     UIAudio__Invalidate();
+    UIInput__ShutdownPads();
     SDL_Quit();
 #ifdef MOCIDA_WEB
     UIApp_ClearWebApp(app);

@@ -17,7 +17,7 @@ int UIInput_KeyDown(const char* name);
 /** 1 while mouse button `button` (1 = left, 2 = middle, 3 = right) is held. */
 int UIInput_MouseDown(int button);
 
-/** Opens / re-opens the first connected gamepad. Hotplug-safe: call once
+/** Tracks the most recently used gamepad. Hotplug-safe: call once
  *  per frame; returns 1 when a pad is available (PS / Xbox / Switch / … —
  *  SDL's gamepad DB maps them to the same button indices). */
 int UIInput_PollGamepad(void);
@@ -38,6 +38,12 @@ const char* UIInput_PadName(void);
  * "generic". Empty string when no pad. Based on SDL_GamepadType + name.
  */
 const char* UIInput_PadKind(void);
+/** Stable SDL instance id, or zero without a gamepad. */
+unsigned int UIInput_PadId(void);
+/** Last intentional input was a gamepad, independent of connection state. */
+int UIInput_PadActive(void);
+/** UI display family, including DualSense Edge and Switch 2. */
+const char* UIInput_PadModel(void);
 
 /**
  * Scales every later rumble. `scale` is 0..1 (0 is off, 1 is full).

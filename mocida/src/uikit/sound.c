@@ -19,6 +19,10 @@ struct UISound {
     float* pannedPcm;
     int stereoLength;
     bool stereoSource;
+    float* fieldPCM;
+    int fieldPos, fieldFrames;
+    float fieldGain[2], fieldGoal[2];
+    bool fieldRunning, fieldRepeat;
     unsigned         epoch;   /**< UIAudio__Epoch() when `stream` was opened. */
 };
 
@@ -129,8 +133,85 @@ UISound* UISound_LoadWav(const char* path) {
     return s;
 }
 
+// A field voice owns its stream until Stop. SDL holds the stream lock while
+// invoking this callback. Feed only the requested frames, including wraparound.
+static void SDLCALL FieldSupply(void* data, SDL_AudioStream* stream, int needed, int total) {
+    (void)total;
+    UISound* s = data;
+    float block[512 * 2];
+    const int stride = 2 * (int)sizeof(float);
+    const float slew = 1.f / (1.f + .014f * s->spec.freq);
+    while (needed > 0) {
+        if (s->fieldPos == s->fieldFrames) {
+            if (!s->fieldRepeat) return;
+            s->fieldPos = 0;
+        }
+        int n = SDL_min(512, 1 + (needed - 1) / stride);
+        n = SDL_min(n, s->fieldFrames - s->fieldPos);
+        for (int i = 0; i < n; ++i) {
+            float v = s->fieldPCM[s->fieldPos++];
+            for (int ch = 0; ch < 2; ++ch) {
+                s->fieldGain[ch] += slew * (s->fieldGoal[ch] - s->fieldGain[ch]);
+                block[2*i+ch] = v * s->fieldGain[ch];
+            }
+        }
+        if (!SDL_PutAudioStreamData(stream, block, n * stride)) return;
+        needed -= n * stride;
+    }
+}
+
+static void FieldDetach(UISound* s) {
+    if (!s->fieldRunning) return;
+    SDL_SetAudioStreamGetCallback(s->stream, NULL, NULL);
+    s->fieldRunning = false;
+}
+
+int UISound_Field(UISound* s, float left, float right, int repeat, int restart) {
+    if (!s || !StreamAlive(s->stream, s->epoch)) return 0;
+    if (!s->fieldPCM) {
+        SDL_AudioSpec mono = { SDL_AUDIO_F32, 1, s->spec.freq };
+        Uint8* output = NULL;
+        int bytes = 0;
+        if (!SDL_ConvertAudioSamples(&s->spec, s->pcm, (int)s->pcmLen,
+                                     &mono, &output, &bytes) || bytes < 4) {
+            SDL_free(output);
+            return 0;
+        }
+        s->fieldPCM = (float*)output;
+        s->fieldFrames = bytes / (int)sizeof(float);
+    }
+    bool start = restart || !s->fieldRunning;
+    if (start) {
+        FieldDetach(s);
+        SDL_ClearAudioStream(s->stream);
+        SDL_AudioSpec stereo = { SDL_AUDIO_F32, 2, s->spec.freq };
+        if (!SDL_SetAudioStreamFormat(s->stream, &stereo, NULL)) return 0;
+        s->stereoSource = true;
+        s->fieldRepeat = repeat != 0;
+        s->fieldPos = 0;
+        s->fieldGain[0] = repeat ? 0.f : left;
+        s->fieldGain[1] = repeat ? 0.f : right;
+    }
+    if (!SDL_LockAudioStream(s->stream)) return 0;
+    s->fieldGoal[0] = left;
+    s->fieldGoal[1] = right;
+    bool done = !s->fieldRepeat && s->fieldPos == s->fieldFrames;
+    SDL_UnlockAudioStream(s->stream);
+    if (start) {
+        if (!SDL_SetAudioStreamGetCallback(s->stream, FieldSupply, s)) return 0;
+        s->fieldRunning = true;
+        SDL_ResumeAudioStreamDevice(s->stream);
+    }
+    if (done && SDL_GetAudioStreamQueued(s->stream) == 0) {
+        UISound_Stop(s);
+        return 0;
+    }
+    return 1;
+}
+
 void UISound_Play(UISound* s) {
     if (!s || !StreamAlive(s->stream, s->epoch) || !s->pcm) return;
+    FieldDetach(s);
     // Clear anything still queued so a rapid re-trigger restarts cleanly.
     SDL_ClearAudioStream(s->stream);
     if (s->stereoSource) {
@@ -143,6 +224,7 @@ void UISound_Play(UISound* s) {
 
 void UISound_PlayPanned(UISound* s, float pan) {
     if (!s || !StreamAlive(s->stream, s->epoch)) return;
+    FieldDetach(s);
     SDL_AudioSpec stereo = {SDL_AUDIO_F32, 2, s->spec.freq};
     if (!s->stereoPcm) {
         if (!SDL_ConvertAudioSamples(&s->spec, s->pcm, (int)s->pcmLen, &stereo,
@@ -192,6 +274,7 @@ void UISound_SetPitch(UISound* s, float pitch) {
 
 void UISound_Stop(UISound* s) {
     if (!s || !StreamAlive(s->stream, s->epoch)) return;
+    FieldDetach(s);
     SDL_ClearAudioStream(s->stream);
     SDL_PauseAudioStreamDevice(s->stream);
 }
@@ -238,6 +321,7 @@ void UISound_PlayFrom(UISound* s, double offset_seconds) {
     Uint32 byte_off;
     Uint32 remain;
     if (!s || !StreamAlive(s->stream, s->epoch) || !s->pcm) return;
+    FieldDetach(s);
     bpf = BytesPerFrame(&s->spec);
     if (bpf <= 0 || s->spec.freq <= 0) {
         UISound_Play(s);
@@ -278,5 +362,6 @@ void UISound_Destroy(UISound* s) {
     if (s->pcm)    SDL_free(s->pcm);
     SDL_free(s->stereoPcm);
     SDL_free(s->pannedPcm);
+    SDL_free(s->fieldPCM);
     free(s);
 }

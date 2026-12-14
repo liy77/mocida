@@ -517,6 +517,14 @@ static void SyncTextSupersample(UIWindow* window, float density) {
 
 // Main rendering function - optimized for high performance
 int UIWindow_Render(UIWindow* window) {
+    // SDL_RenderPresent can block on swapchain availability. Measure wall
+    // time separately from recording work. Neither value is a GPU timestamp.
+    static int measure = -1;
+    if (measure < 0) {
+        const char* setting = SDL_getenv("MOCIDA_FRAME_PHASES");
+        measure = setting && !SDL_strcmp(setting, "1");
+    }
+    const Uint64 entered = measure ? SDL_GetTicksNS() : 0;
     if (!window || !window->sdlRenderer) return -1;
     
     // Query the live window size every frame. The previous 500ms
@@ -778,7 +786,27 @@ int UIWindow_Render(UIWindow* window) {
     UIUpscale_ApplyFrame(window->sdlRenderer);
 
     // Present final frame
+    const Uint64 presenting = measure ? SDL_GetTicksNS() : 0;
     SDL_RenderPresent(window->sdlRenderer);
+    if (measure) {
+        static Uint64 completed, draw, present, outside, maxDraw, maxPresent;
+        static unsigned samples;
+        const Uint64 end = SDL_GetTicksNS();
+        if (completed) {
+            outside += entered - completed;
+            draw += presenting - entered;
+            present += end - presenting;
+            maxDraw = SDL_max(maxDraw, presenting - entered);
+            maxPresent = SDL_max(maxPresent, end - presenting);
+            if (++samples >= 120) {
+                UI_INFO(UI_CAT_RENDER, "Frame phases (120, ms): outside=%.3f render=%.3f present=%.3f maxRender=%.3f maxPresent=%.3f",
+                        outside / 120e6, draw / 120e6, present / 120e6, maxDraw / 1e6, maxPresent / 1e6);
+                samples = 0;
+                draw = present = outside = maxDraw = maxPresent = 0;
+            }
+        }
+        completed = end;
+    }
 
     return 0;
 }

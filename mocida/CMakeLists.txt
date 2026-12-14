@@ -231,7 +231,13 @@ if(EXISTS "${_sdl_tray_unix}")
     endif()
 endif()
 
-add_subdirectory(SDL)
+# The pinned SDL 3.4 source includes Nintendo's Switch 2 USB HID driver.
+option(MOCIDA_MODERN_GAMEPADS "Use the vendored SDL 3.4.22 gamepad drivers" ${WIN32})
+if(MOCIDA_MODERN_GAMEPADS)
+    include(vendor/SDL3.cmake)
+else()
+    add_subdirectory(SDL)
+endif()
 
 # When SDL was built static-only, expose SDL3::SDL3 as an alias for
 # SDL3-static so SDL_image / SDL_ttf's lookup of the SDL3 target

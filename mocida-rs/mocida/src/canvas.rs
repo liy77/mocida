@@ -32,6 +32,16 @@ impl CanvasDraw {
         self.ptr
     }
 
+    /// Composite a tightly packed RGBA8 buffer over the full logical canvas.
+    pub fn draw_rgba(&mut self, pixels: &[u8], width: i32, height: i32) {
+        unsafe extern "C" {
+            fn UICanvas_DrawRgba(canvas: *mut sys::UICanvas, pixels: *const u8, width: i32, height: i32);
+        }
+        if width > 0 && height > 0 && i64::from(width) * i64::from(height) == (pixels.len() / 4) as i64 {
+            unsafe { UICanvas_DrawRgba(self.ptr, pixels.as_ptr(), width, height) };
+        }
+    }
+
     /// Canvas width in logical pixels.
     pub fn width(&self) -> f32 {
         unsafe { sys::UICanvas_GetWidth(self.ptr) }

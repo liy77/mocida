@@ -1,4 +1,4 @@
-//! Polled input for games: held keys, mouse buttons and the first gamepad.
+//! Polled input for games: held keys, mouse buttons and the active gamepad.
 //! Key and mouse state follows the window's events (and the automation
 //! API's `keydown` / `keyup`).
 
@@ -18,7 +18,40 @@ pub fn mouse_down(button: u8) -> bool {
     unsafe { sys::UIInput_MouseDown(button as i32) != 0 }
 }
 
-/// Opens the first connected gamepad if needed; true when one is available.
+
+// Available in the native input ABI even with a previously generated SDK header.
+unsafe extern "C" {
+    fn UIInput_PadActive() -> i32;
+    fn UIInput_PadId() -> u32;
+    fn UIInput_PadModel() -> *const std::ffi::c_char;
+}
+
+/// Last intentional input came from a pad, even when a mouse is also attached.
+pub fn pad_active() -> bool {
+    unsafe { UIInput_PadActive() != 0 }
+}
+
+pub fn pad_id() -> u32 {
+    unsafe { UIInput_PadId() }
+}
+
+pub fn pad_model() -> String {
+    unsafe { CStr::from_ptr(UIInput_PadModel()).to_string_lossy().into_owned() }
+}
+
+/// Radial dead zone with continuous speed and a circular outer limit.
+pub fn pad_stick(right: bool) -> (f32, f32) {
+    let first = if right { 2 } else { 0 };
+    let (x, y) = (pad_axis(first), pad_axis(first + 1));
+    let radius = x.hypot(y);
+    let dead = if right { 0.16 } else { 0.21 };
+    if radius <= dead { return (0.0, 0.0); }
+    let speed = (radius.min(1.0) - dead) / (1.0 - dead);
+    let gain = if right { speed * (0.35 + 0.65 * speed) } else { speed };
+    (x * gain / radius, y * gain / radius)
+}
+
+/// Tracks the last used gamepad; true when one is available.
 pub fn poll_gamepad() -> bool {
     unsafe { sys::UIInput_PollGamepad() != 0 }
 }

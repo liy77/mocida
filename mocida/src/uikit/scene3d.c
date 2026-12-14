@@ -8,11 +8,13 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 
 #define UI_SCENE_MAX_SPRITES   512
-#define UI_SCENE_MAX_LIGHTS    32
+#include "scene_light_pool.h"
 /* Area-9 ContinuousWorld can mount ~456 Mesh3D; keep headroom above that. */
 #define UI_SCENE_MAX_MESHES    512
 #define UI_SCENE_MAX_COLLIDERS 192
@@ -82,7 +84,14 @@ typedef struct {
     bool blends;
 } SceneTexture;
 
+typedef struct {
+    uint32_t* indices;
+    int count;
+    int resolution;
+} ViewportLod;
+
 struct UIScene3D {
+    /* Keep the widget type as the first member. */
     const char* __widget_type;
     float width;
     float height;
@@ -95,7 +104,7 @@ struct UIScene3D {
 
     UISprite3D sprites[UI_SCENE_MAX_SPRITES];
     int spriteCount;
-    UIPointLight lights[UI_SCENE_MAX_LIGHTS];
+    UILightPool lights;
     int lightCount;
     float daylightHour;
     UIMesh3D meshes[UI_SCENE_MAX_MESHES];
@@ -123,6 +132,8 @@ struct UIScene3D {
     float originX, originY;
 
     UICollider3D colliders[UI_SCENE_MAX_COLLIDERS];
+    UICollider3D** overflowColliders;
+    size_t overflowColliderCapacity;
     int colliderCount;
     UIFpsController fps;
     Uint64 fpsLastPC;
@@ -137,6 +148,9 @@ struct UIScene3D {
     float previousProjectionX, previousProjectionY;
     int previousW, previousH;
     int previousMaterialFrame;
+    ViewportLod* lods;
+    int lodCount;
+    SDL_Texture* viewportAA;
 };
 
 static char* DupStr(const char* s) {
@@ -194,15 +208,26 @@ UIScene3D* UIScene3D_Create(float width, float height) {
     return s;
 }
 
+static void ClearViewportLods(UIScene3D* scene) {
+    for (int i = 0; i < scene->lodCount; ++i) free(scene->lods[i].indices);
+    free(scene->lods);
+    scene->lods = NULL;
+    scene->lodCount = 0;
+}
+
 void UIScene3D_Destroy(UIScene3D* scene) {
     if (!scene) return;
+    ClearViewportLods(scene);
     for (size_t i = 0; i < scene->textureCount; ++i) {
         SDL_DestroySurface(scene->textures[i].surface);
         SDL_DestroyTexture(scene->textures[i].texture);
         free(scene->textures[i].mask);
     }
     free(scene->textures);
+    if (scene->viewportAA) SDL_DestroyTexture(scene->viewportAA);
     free(scene->viewportVertices);
+    UIScene3D_ClearColliders(scene);
+    free(scene->overflowColliders);
     UIScene3D_DisableFps(scene);
     UIScene3D_ClearSprites(scene);
     for (int i = UI_SCENE_MAX_MESHES; i < scene->meshCount; ++i) {
@@ -257,6 +282,7 @@ void UIScene3D_Destroy(UIScene3D* scene) {
     free(scene->colorBuf);
     free(scene->colorScratch);
     if (scene->colorTex) SDL_DestroyTexture(scene->colorTex);
+    FreeLightPool(&scene->lights);
     free(scene);
 }
 
@@ -371,8 +397,10 @@ UIPointLight* UIScene3D_AddPointLight(UIScene3D* scene,
                                       float x, float y, float z,
                                       float radius, float intensity,
                                       UIColor color) {
-    if (!scene || scene->lightCount >= UI_SCENE_MAX_LIGHTS) return NULL;
-    UIPointLight* L = &scene->lights[scene->lightCount++];
+    if (!scene) return NULL;
+    UIPointLight* L = ReserveLight(&scene->lights, scene->lightCount);
+    if (!L) return NULL;
+    ++scene->lightCount;
     memset(L, 0, sizeof(*L));
     L->x = x; L->y = y; L->z = z;
     L->radius = radius > 0 ? radius : 128.0f;
@@ -416,7 +444,7 @@ UIPointLight* UIScene3D_AddDirectionalLight(UIScene3D* scene,
 
 UIPointLight* UIScene3D_LightAt(UIScene3D* scene, int index) {
     if (!scene || index < 0 || index >= scene->lightCount) return NULL;
-    return &scene->lights[index];
+    return LightSlot(&scene->lights, index);
 }
 
 int UIScene3D_LightCount(const UIScene3D* scene) {
@@ -902,8 +930,25 @@ int UIScene3D_MeshCount(const UIScene3D* scene) {
 UICollider3D* UIScene3D_AddCollider(UIScene3D* scene,
                                     float minX, float minY, float minZ,
                                     float maxX, float maxY, float maxZ) {
-    if (!scene || scene->colliderCount >= UI_SCENE_MAX_COLLIDERS) return NULL;
-    UICollider3D* c = &scene->colliders[scene->colliderCount++];
+    if (!scene || scene->colliderCount == INT_MAX) return NULL;
+    UICollider3D* c;
+    if (scene->colliderCount < UI_SCENE_MAX_COLLIDERS) {
+        c = &scene->colliders[scene->colliderCount];
+    } else {
+        size_t index = (size_t)(scene->colliderCount - UI_SCENE_MAX_COLLIDERS);
+        if (index >= scene->overflowColliderCapacity) {
+            size_t capacity = scene->overflowColliderCapacity ? scene->overflowColliderCapacity * 2 : 64;
+            if (capacity < scene->overflowColliderCapacity || capacity > SIZE_MAX / sizeof(*scene->overflowColliders)) return NULL;
+            UICollider3D** grown = (UICollider3D**)realloc(scene->overflowColliders, capacity * sizeof(*grown));
+            if (!grown) return NULL;
+            scene->overflowColliders = grown;
+            scene->overflowColliderCapacity = capacity;
+        }
+        c = (UICollider3D*)malloc(sizeof(*c));
+        if (!c) return NULL;
+        scene->overflowColliders[index] = c;
+    }
+    scene->colliderCount++;
     c->minX = minX < maxX ? minX : maxX;
     c->maxX = maxX > minX ? maxX : minX;
     c->minY = minY < maxY ? minY : maxY;
@@ -915,7 +960,16 @@ UICollider3D* UIScene3D_AddCollider(UIScene3D* scene,
 }
 
 void UIScene3D_ClearColliders(UIScene3D* scene) {
-    if (scene) scene->colliderCount = 0;
+    if (!scene) return;
+    for (int i = UI_SCENE_MAX_COLLIDERS; i < scene->colliderCount; ++i) {
+        free(scene->overflowColliders[i - UI_SCENE_MAX_COLLIDERS]);
+    }
+    scene->colliderCount = 0;
+}
+
+static const UICollider3D* UIScene3D_ColliderAt(const UIScene3D* scene, int i) {
+    return i < UI_SCENE_MAX_COLLIDERS ? &scene->colliders[i]
+        : scene->overflowColliders[i - UI_SCENE_MAX_COLLIDERS];
 }
 
 int UIScene3D_ColliderCount(const UIScene3D* scene) {
@@ -1033,7 +1087,7 @@ int UIScene3D_CapsuleBlocked(const UIScene3D* scene, float x, float y, float z,
     float headY = y;
     float feetY = y + eye;
     for (int i = 0; i < scene->colliderCount; i++) {
-        const UICollider3D* c = &scene->colliders[i];
+        const UICollider3D* c = UIScene3D_ColliderAt(scene, i);
         if (!c->solid) continue;
         /* Skip pure floor slabs (very flat on Y). */
         if ((c->maxY - c->minY) < 8.0f) continue;
@@ -1054,7 +1108,7 @@ void UIScene3D_ResolveCapsuleXZ(UIScene3D* scene,
     for (int pass = 0; pass < 4; pass++) {
         int hit = 0;
         for (int i = 0; i < scene->colliderCount; i++) {
-            const UICollider3D* c = &scene->colliders[i];
+            const UICollider3D* c = UIScene3D_ColliderAt(scene, i);
             if (!c->solid) continue;
             if ((c->maxY - c->minY) < 8.0f) continue;
             if (feetY < c->minY || headY > c->maxY) continue;
@@ -1113,7 +1167,8 @@ typedef struct {
 typedef struct {
     int mesh;   /* mesh index in scene->meshes */
     int t;      /* triangle index within that mesh */
-    float depth; /* projected depth — smaller = closer (Godot opaque F2B) */
+    float depth; /* view-space Z: more negative is farther from the camera */
+    int translucent; /* transparent GPU triangles follow all opaque triangles */
 } MeshTriKey;
 
 #define UI_SCENE_MAX_GLOBAL_TRIS 131072
@@ -1141,12 +1196,22 @@ static int CmpMeshTriKey(const void* a, const void* b) {
     return 0;
 }
 
+/* Opaque geometry keeps its authored order. Transparent triangles are sorted
+   far-to-near so source-alpha blending sees the actual background first. */
+static int CmpGpuMeshTriKey(const void* a, const void* b) {
+    const MeshTriKey* ka = (const MeshTriKey*)a;
+    const MeshTriKey* kb = (const MeshTriKey*)b;
+    if (ka->translucent != kb->translucent) return ka->translucent - kb->translucent;
+    if (ka->translucent) return CmpMeshTriKey(a, b);
+    if (ka->mesh != kb->mesh) return ka->mesh < kb->mesh ? -1 : 1;
+    return (ka->t > kb->t) - (ka->t < kb->t);
+}
+
 /* Transform a local mesh vertex into camera view space (x1,y2,z2). */
-static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
+static void MeshPointView(const UIMesh3D* m, const UIMeshPose* pose,
                          const UICamera3D* cam,
                          float cy, float sy, float cp, float sp,
-                         uint32_t idx, float* ox, float* oy, float* oz) {
-    float* p = &m->positions[idx * 3];
+                         const float* p, float* ox, float* oy, float* oz) {
     float lx = p[0] * m->scale;
     float ly = p[1] * m->scale;
     float lz = p[2] * m->scale;
@@ -1165,6 +1230,44 @@ static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
     float y2 = dy * cp - z1 * sp;
     float z2 = dy * sp + z1 * cp;
     *ox = x1; *oy = y2; *oz = z2;
+}
+
+// A sphere around a skinned actor can enclose the camera even when the
+// complete pose is below the near field. Test separating planes in local
+// coordinates before welding normals, queuing uploads or clipping triangles.
+static bool PoseOutside(const UIMesh3D* mesh, const UIMeshPose* pose, const UICamera3D* cam,
+                        float cy, float sy, float cp, float sp, float tanX, float tanY,
+                        float x, float y, float z) {
+    if (z <= 0 && fabsf(x) <= -z*tanX && fabsf(y) <= -z*tanY) return false;
+    const float base[4][3] = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+    float cx[4], cyy[4], dz[4];
+    for (int j = 0; j < 4; ++j)
+        MeshPointView(mesh,pose,cam,cy,sy,cp,sp,base[j],cx+j,cyy+j,dz+j);
+    for (int plane = 0; plane < 3; ++plane) {
+        float slope = plane == 0 ? tanY : plane == 1 ? tanX : 1.0f;
+        float axis = plane == 0 ? y : plane == 1 ? x : 0;
+        if (fabsf(axis) + z*slope <= 0) continue;
+        float coeff[4];
+        for (int j = 0; j < 4; ++j) {
+            float component = plane == 0 ? cyy[j] : plane == 1 ? cx[j] : 0;
+            coeff[j] = (axis < 0 ? -component : component) + slope*dz[j];
+        }
+        float a=coeff[1]-coeff[0], b=coeff[2]-coeff[0], d=coeff[3]-coeff[0];
+        int i = 0;
+        for (; i < mesh->vertexCount; ++i) {
+            const float* p = mesh->positions + 3*i;
+            if (p[0]*a + p[1]*b + p[2]*d + coeff[0] <= 2.0f) break;
+        }
+        if (i == mesh->vertexCount) return true;
+    }
+    return false;
+}
+
+static void MeshVertView(const UIMesh3D* m, const UIMeshPose* pose,
+                         const UICamera3D* cam,
+                         float cy, float sy, float cp, float sp,
+                         uint32_t idx, float* ox, float* oy, float* oz) {
+    MeshPointView(m,pose,cam,cy,sy,cp,sp,&m->positions[idx * 3],ox,oy,oz);
 }
 
 /* Godot Forward+ opaque path analogue: color + depth framebuffer, per-pixel
@@ -1607,8 +1710,11 @@ static void AccumLight(const UIScene3D* scene, float x, float y, float z,
         *outR = 1.0f; *outG = 1.0f; *outB = 1.0f;
         return;
     }
-    for (int i = 0; i < scene->lightCount; i++) {
-        const UIPointLight* L = &scene->lights[i];
+    size_t lightCursor = 0;
+    int i;
+    while ((i = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                           x, y, z, 0.0f)) >= 0) {
+        const UIPointLight* L = ReadLight(&scene->lights, i);
         if (!L->enabled) continue;
         float inten = 0.0f;
         if (L->kind == UI_LIGHT_DIRECTIONAL) {
@@ -1798,6 +1904,7 @@ bool UIScene3D_SetMeshTangents(UIScene3D* scene, int index, const float* tangent
 
 void UIScene3D_ClearMeshes(UIScene3D* scene) {
     if (!scene) return;
+    ClearViewportLods(scene);
     for (int i = UI_SCENE_MAX_MESHES; i < scene->meshCount; ++i) {
         UIMesh3D* mesh = scene->viewportOverflow[i - UI_SCENE_MAX_MESHES];
         if (!mesh) continue;
@@ -1889,7 +1996,7 @@ void UIScene3D_CameraTargetForGesture(const UIScene3D* scene, float x, float y,
                                      float dx, float dy, float zoom, float target[3]) {
     const OrthoView view = BuildOrthoView(scene);
     /* Keep the point under the cursor on the plane through the camera target. */
-    const float scaleDelta = 1.0f / view.zoom - 1.0f / fmaxf(zoom, 0.05f);
+    const float scaleDelta = 1.0f / view.zoom - 1.0f / fmaxf(zoom, 0.02f);
     const float right = -dx / view.zoom + (x - view.cx) * scaleDelta;
     const float up = dy / view.zoom + (view.cyScreen - y) * scaleDelta;
     target[0] = scene->camera.x + right * view.cy + up * view.sy * view.sp;
@@ -2266,12 +2373,12 @@ static float ShadeNormal(float nx, float ny, float nz) {
     if (wrap < 0.0f) wrap = 0.0f;
     else if (wrap > 1.0f) wrap = 1.0f;
     const float sky = ny > 0.0f ? ny * 0.12f : 0.0f;
-    float shade = 0.34f + 0.66f * wrap + sky;
+    float shade = 0.58f + 0.42f * wrap + sky;
     if (shade > 1.0f) shade = 1.0f;
     return shade;
 }
 
-/* 0 = culled, 1 = full mesh, 2 = shaded AABB proxy.
+/* 0 = culled, 1 = full mesh, 2 = clustered mesh.
    Screen extent (longest side, px) is written to *extent when non-NULL. */
 static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh3D* mesh,
                            float sinYaw, float cosYaw, float* extent) {
@@ -2295,11 +2402,10 @@ static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh
     }
     if (!inFront) return 0;
     const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
-    /* Near-plane clip used to force full mesh detail and freeze large maps.
-       Keep a proxy for dense props; only spend triangles on simple shells. */
+    /* Keep the real surface when the camera intersects a map shell. */
     if (perspective && inFront < 8) {
         if (extent) *extent = scene->width;
-        return tris > 48 ? 2 : 1;
+        return 1;
     }
     const float left = scene->originX - 48.0f;
     const float top = scene->originY - 48.0f;
@@ -2309,13 +2415,69 @@ static int ViewportMeshLod(const UIScene3D* scene, const OrthoView* view, UIMesh
     const float w = maxX - minX, h = maxY - minY;
     const float span = w > h ? w : h;
     if (extent) *extent = span;
-    /* Overview of a large map: dense props become boxes until you zoom in. */
-    if (tris > 24 && span < 28.0f) return 2;
-    if (tris > 120 && span < 48.0f) return 2;
-    if (tris > 800 && span < 72.0f) return 2;
-    if (tris > 2500 && span < 110.0f) return 2;
-    if (tris > 8000 && span < 160.0f) return 2;
-    return 1;
+    if (span < 0.75f) return 0;
+    return tris > 600 && span < 210.0f ? 2 : 1;
+}
+
+/* Cluster distant meshes in local space. Reuse original vertex indices so
+   texture coordinates, normals, and the material follow the proxy. Picking
+   still uses the source geometry. No public UIMesh3D ABI changes. */
+static const ViewportLod* ViewportCluster(UIScene3D* scene, int index, const UIMesh3D* mesh,
+                                          int triangles, int resolution) {
+    if (mesh->previousVertices || !mesh->localBoundsReady) return NULL;
+    if (scene->lodCount < scene->meshCount) {
+        ViewportLod* grown = realloc(scene->lods, (size_t)scene->meshCount * sizeof(*grown));
+        if (!grown) return NULL;
+        memset(grown + scene->lodCount, 0, (scene->meshCount - scene->lodCount) * sizeof(*grown));
+        scene->lods = grown;
+        scene->lodCount = scene->meshCount;
+    }
+    ViewportLod* lod = &scene->lods[index];
+    if (lod->resolution == resolution) return lod;
+    int* cells = calloc((size_t)resolution * resolution * resolution, sizeof(*cells));
+    uint32_t* remap = malloc((size_t)mesh->vertexCount * sizeof(*remap));
+    uint32_t* indices = malloc((size_t)triangles * 3 * sizeof(*indices));
+    if (!cells || !remap || !indices) {
+        free(cells);
+        free(remap);
+        free(indices);
+        return NULL;
+    }
+    float span = 0.00001f;
+    for (int axis = 0; axis < 3; ++axis)
+        span = fmaxf(span, mesh->localMax[axis] - mesh->localMin[axis]);
+    const float scale = (resolution - 1) / span;
+    for (int i = 0; i < mesh->vertexCount; ++i) {
+        int cell = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float coord = (mesh->positions[3 * (size_t)i + axis] - mesh->localMin[axis]) * scale;
+            cell = cell * resolution + (int)fminf(resolution - 1, fmaxf(0.0f, coord + 0.5f));
+        }
+        if (!cells[cell]) cells[cell] = i + 1;
+        remap[i] = (uint32_t)(cells[cell] - 1);
+    }
+    int count = 0;
+    for (int t = 0; t < triangles; ++t) {
+        uint32_t src[3];
+        if (!MeshTriangle(mesh, t, src)) continue;
+        const uint32_t a = remap[src[0]], b = remap[src[1]], c = remap[src[2]];
+        if (a == b || b == c || a == c) continue;
+        indices[count++] = a;
+        indices[count++] = b;
+        indices[count++] = c;
+    }
+    free(cells);
+    free(remap);
+    free(lod->indices);
+    if (!count) {
+        free(indices);
+        indices = NULL;
+    } else {
+        uint32_t* compact = realloc(indices, (size_t)count * sizeof(*indices));
+        if (compact) indices = compact;
+    }
+    *lod = (ViewportLod){indices, count, resolution};
+    return lod;
 }
 
 typedef struct {
@@ -2522,49 +2684,6 @@ static int CompareViewportDepth(const void* a, const void* b) {
     return (dl < dr) - (dl > dr);
 }
 
-static int EmitViewportBox(UIScene3D* scene, const OrthoView* view, const UIMesh3D* mesh,
-                           float sinYaw, float cosYaw, SDL_FColor base,
-                           size_t* vertexCount, float* farDepth, float* nearDepth) {
-    static const int faces[6][4] = {
-        { 2, 3, 7, 6 }, { 0, 4, 5, 1 },
-        { 1, 5, 7, 3 }, { 0, 2, 6, 4 },
-        { 4, 6, 7, 5 }, { 0, 1, 3, 2 },
-    };
-    static const float faceNormal[6][3] = {
-        { 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f },
-        { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
-        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f },
-    };
-    if (!ReserveViewportVertices(scene, *vertexCount + 36)) return 0;
-    for (int f = 0; f < 6; ++f) {
-        const float wx = faceNormal[f][0] * cosYaw + faceNormal[f][2] * sinYaw;
-        const float wy = faceNormal[f][1];
-        const float wz = -faceNormal[f][0] * sinYaw + faceNormal[f][2] * cosYaw;
-        const float shade = ShadeNormal(wx, wy, wz);
-        const SDL_FColor color = { base.r * shade, base.g * shade, base.b * shade, base.a };
-        OrthoPoint corner[4];
-        int usable = 1;
-        for (int k = 0; k < 4; ++k) {
-            float x, y, z;
-            MeshCornerWorld(mesh, sinYaw, cosYaw, faces[f][k], &x, &y, &z);
-            corner[k] = ProjectOrtho(view, &scene->camera, x, y, z);
-            if (!isfinite(corner[k].screen.x) || !isfinite(corner[k].screen.y) || !isfinite(corner[k].depth))
-                usable = 0;
-        }
-        if (!usable) continue;
-        const int order[6] = { 0, 1, 2, 0, 2, 3 };
-        for (int k = 0; k < 6; ++k) {
-            const OrthoPoint point = corner[order[k]];
-            *farDepth = fminf(*farDepth, point.depth);
-            *nearDepth = fmaxf(*nearDepth, point.depth);
-            scene->viewportVertices[(*vertexCount)++] = (SDL_MocidaDepthVertex){
-                { point.screen, color, { 0.0f, 0.0f } }, NULL, point.depth, -1.0f, color.a >= 1.0f
-            };
-        }
-    }
-    return 1;
-}
-
 static void RenderViewportFallback(SDL_Renderer* renderer, SDL_MocidaDepthVertex* vertices, size_t count) {
     qsort(vertices, count / 3, 3 * sizeof(*vertices), CompareViewportDepth);
     SDL_Vertex* buffer = malloc(count * sizeof(*buffer));
@@ -2617,9 +2736,9 @@ static SDL_FColor ViewportMeshBaseColor(const UIScene3D* scene, const UIMesh3D* 
     float r, g, b;
     AccumLight(scene, mesh->x, mesh->y, mesh->z, &r, &g, &b);
     /* Editor point lights fall off across large maps — keep a key fill. */
-    if (r < 0.78f) r = 0.78f;
-    if (g < 0.76f) g = 0.76f;
-    if (b < 0.74f) b = 0.74f;
+    if (r < 0.98f) r = 0.98f;
+    if (g < 0.98f) g = 0.98f;
+    if (b < 1.0f) b = 1.0f;
     return (SDL_FColor){
         fminf(1.0f, mesh->color.r / 255.0f * r),
         fminf(1.0f, mesh->color.g / 255.0f * g),
@@ -2640,12 +2759,9 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
     const float clipR = scene->originX + scene->width;
     const float clipB = scene->originY + scene->height;
 
-    /* Soft CPU projection of every GLB triangle freezes large plazas. Collect
-       visible meshes, spend a triangle budget on the biggest first, and box
-       the rest. */
+    /* Spend detail on the selected object and largest visible surfaces. */
     static ViewportDrawItem drawList[8192];
     int drawCount = 0;
-    int totalTris = 0;
     for (int i = 0; i < scene->meshCount && drawCount < 8192; ++i) {
         UIMesh3D* mesh = UIScene3D_MeshAt(scene, i);
         if (!mesh->visible || !mesh->positions || mesh->color.a <= 0.0f) continue;
@@ -2655,52 +2771,37 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
         if (!lod) continue;
         const int tris = (mesh->indices ? mesh->indexCount : mesh->vertexCount) / 3;
         drawList[drawCount++] = (ViewportDrawItem){ i, lod, extent, tris, sinYaw, cosYaw };
-        if (lod == 1) totalTris += tris;
     }
     qsort(drawList, (size_t)drawCount, sizeof(drawList[0]), CompareViewportDrawItem);
 
-    /* ~12k projected tris keeps orbit interactive on large city maps. */
-    int triBudget = 12000;
-    if (scene->meshCount > 250) triBudget = 9000;
-    if (scene->meshCount > 600) triBudget = 7000;
-    if (totalTris < triBudget) triBudget = totalTris;
+    const int triBudget = 90000;
     int trisSpent = 0;
 
     for (int d = 0; d < drawCount; ++d) {
         ViewportDrawItem item = drawList[d];
         UIMesh3D* mesh = UIScene3D_MeshAt(scene, item.index);
         if (!mesh) continue;
-        int lod = item.lod;
-        if (lod == 1 && trisSpent >= triBudget && item.tris > 36) lod = 2;
-
+        const bool simplify = item.index != scene->moveTarget && (item.lod == 2 ||
+            (trisSpent >= triBudget && item.tris > 600 && item.extent < 480.0f));
+        const ViewportLod* lod = simplify
+            ? ViewportCluster(scene, item.index, mesh, item.tris, item.extent < 70.0f ? 10 : 24)
+            : NULL;
+        const int triangles = lod && lod->count ? lod->count / 3 : item.tris;
+        trisSpent += triangles;
         SDL_Texture* texture = NULL;
         bool blends = false;
         float alphaCutoff = -1.0f;
-        if (lod == 1) EnsureMeshTexture(scene, mesh, depthDraw, renderer, &texture, &alphaCutoff, &blends);
+        EnsureMeshTexture(scene, mesh, depthDraw, renderer, &texture, &alphaCutoff, &blends);
         const SDL_FColor base = ViewportMeshBaseColor(scene, mesh, opacity);
-        if (lod == 2) {
-            EmitViewportBox(scene, view, mesh, item.sinYaw, item.cosYaw, base,
-                            &vertexCount, &farDepth, &nearDepth);
-            continue;
-        }
-
         const float lightDirection[3] = {
             0.32f * item.cosYaw - 0.41f * item.sinYaw, 0.85f,
             0.32f * item.sinYaw + 0.41f * item.cosYaw
         };
-        const int triangles = item.tris;
-        /* Medium on-screen props: keep silhouette with every Nth triangle. */
-        int step = 1;
-        if (triangles > 1500 && item.extent < 220.0f) step = 2;
-        if (triangles > 4000 && item.extent < 280.0f) step = 3;
-        if (triangles > 9000 && item.extent < 360.0f) step = 4;
-        const size_t meshStart = vertexCount;
-        int tiny = 0;
-        int emitted = 0;
-        for (int t = 0; t < triangles; t += step) {
-            if (trisSpent + emitted >= triBudget && emitted > 12 && triangles > 64) break;
+        for (int t = 0; t < triangles; ++t) {
             uint32_t indices[3];
-            if (!MeshTriangle(mesh, t, indices)) continue;
+            if (lod && lod->count) {
+                memcpy(indices, lod->indices + t * 3, sizeof(indices));
+            } else if (!MeshTriangle(mesh, t, indices)) continue;
             OrthoPoint projected[4];
             bool backFacing = false;
             const int count = ProjectViewportTriangle(view, &scene->camera, mesh, indices,
@@ -2709,7 +2810,7 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
             if (count < 3) continue;
             const int visible = ProjectedPolyVisible(projected, count, clipL, clipT, clipR, clipB);
             if (visible == 0) continue;
-            if (visible < 0 && triangles > 24) { tiny++; continue; }
+            if (visible < 0 && triangles > 24 && !lod) continue;
             if (!ReserveViewportVertices(scene, vertexCount + (size_t)(count - 2) * 3)) {
                 UI_WARN(UI_CAT_RENDER, "Scene3D: could not allocate viewport geometry");
                 return;
@@ -2732,7 +2833,7 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                     float wrap = ndot * 0.55f + 0.45f;
                     if (wrap < 0.0f) wrap = 0.0f;
                     else if (wrap > 1.0f) wrap = 1.0f;
-                    const float shade = mesh->normals ? 0.42f + 0.58f * wrap : flatShade;
+                    const float shade = mesh->normals ? 0.58f + 0.42f * wrap : flatShade;
                     const SDL_FColor color = { base.r * shade, base.g * shade, base.b * shade, base.a };
                     farDepth = fminf(farDepth, point.depth);
                     nearDepth = fmaxf(nearDepth, point.depth);
@@ -2741,13 +2842,7 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
                         !blends && color.a >= 1.0f
                     };
                 }
-                emitted++;
             }
-        }
-        trisSpent += emitted > 0 ? emitted : (triangles / step);
-        if (vertexCount == meshStart && (tiny > 0 || triangles > 36)) {
-            EmitViewportBox(scene, view, mesh, item.sinYaw, item.cosYaw, base,
-                            &vertexCount, &farDepth, &nearDepth);
         }
     }
     if (!vertexCount || !isfinite(farDepth) || !isfinite(nearDepth)) return;
@@ -2813,17 +2908,45 @@ static void RenderViewportMeshes(UIScene3D* scene, SDL_Renderer* renderer,
 void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                       float originX, float originY, float opacity) {
     if (!scene || !renderer || opacity <= 0.0f) return;
+    PrepareLights(&scene->lights, scene->lightCount);
     scene->originX = originX;
     scene->originY = originY;
     if (scene->mode == UI_GFX_MODE_ORTHOGRAPHIC) {
+        /* Resolve the geometry at 2x per axis. Keep UI and hit testing in logical units. */
+        SDL_Texture* previous = SDL_GetRenderTarget(renderer);
+        int w = (int)ceilf(scene->width * 2), h = (int)ceilf(scene->height * 2);
+        if (scene->viewportAA && (scene->viewportAA->w != w || scene->viewportAA->h != h)) {
+            SDL_DestroyTexture(scene->viewportAA);
+            scene->viewportAA = NULL;
+        }
+        if (!scene->viewportAA && w > 0 && h > 0 && (int64_t)w * h <= 10000000) {
+            scene->viewportAA = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
+            if (scene->viewportAA) {
+                SDL_SetTextureScaleMode(scene->viewportAA, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureBlendMode(scene->viewportAA, SDL_BLENDMODE_NONE);
+            }
+        }
+        const bool resolve = scene->viewportAA && SDL_SetRenderTarget(renderer, scene->viewportAA);
+        if (resolve) {
+            SDL_SetRenderScale(renderer, 2, 2);
+            scene->originX = scene->originY = 0;
+        }
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         const UIColor bg = scene->background;
         SDL_SetRenderDrawColor(renderer, (Uint8)bg.r, (Uint8)bg.g, (Uint8)bg.b, (Uint8)(bg.a * opacity * 255.0f));
         const SDL_FRect bounds = { originX, originY, scene->width, scene->height };
-        SDL_RenderFillRect(renderer, &bounds);
-        const OrthoView view = BuildOrthoView(scene);
+        if (resolve) SDL_RenderClear(renderer);
+        else SDL_RenderFillRect(renderer, &bounds);
+        OrthoView view = BuildOrthoView(scene);
         RenderOrthoGrid(scene, renderer, &view, opacity);
         RenderViewportMeshes(scene, renderer, &view, opacity);
+        if (resolve) {
+            SDL_SetRenderTarget(renderer, previous);
+            SDL_RenderTexture(renderer, scene->viewportAA, NULL, &bounds);
+            scene->originX = originX;
+            scene->originY = originY;
+            view = BuildOrthoView(scene);
+        }
         RenderTransformGizmo(scene, renderer, &view, opacity);
         return;
     }
@@ -3034,6 +3157,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     /* Non-const: realloc failure below falls back to the soft path. */
     int tryGpuFill = wantGpu;
     int nTri = 0;
+    int hasTranslucent = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &scene->meshes[mi];
         if (!m->visible || !m->positions) continue;
@@ -3057,6 +3181,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             float z1 = -dx * sy + dz * cy;
             float y2 = dy * cp - z1 * sp;
             float z2 = dy * sp + z1 * cp;
+            if (fpsMode && m->previousVertices && m->vertexCount > 512 &&
+                PoseOutside(m, &currentPose[mi], cam, cy, sy, cp, sp,
+                    bufW * .5f / (focal * zoom), bufH * .5f / (focal * zoom), x1, y2, z2))
+                continue;
             if (z2 > pad) continue; /* whole AABB behind camera */
             float ahead = -z2;
             /* Previously daylightHour==0 (before SetDaylightHour, or indoor
@@ -3087,7 +3215,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             if ((int)i0 >= m->vertexCount || (int)i1 >= m->vertexCount
                 || (int)i2 >= m->vertexCount) continue;
             float zmin = 0.0f;
-            if (!tryGpuFill) {
+            const int translucent = m->color.a * opacity < 0.99f;
+            if (!tryGpuFill || translucent) {
                 uint32_t idxs[3] = { i0, i1, i2 };
                 zmin = 1e9f;
                 for (int v = 0; v < 3; v++) {
@@ -3101,6 +3230,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             order[nTri].mesh = mi;
             order[nTri].t = t;
             order[nTri].depth = zmin;
+            order[nTri].translucent = translucent;
+            hasTranslucent |= translucent;
             nTri++;
         }
     }
@@ -3108,6 +3239,8 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     /* Soft needs F2B sort; GPU has D16 depth — skip qsort (CPU hitch). */
     if (!tryGpuFill)
         qsort(order, (size_t)nTri, sizeof(MeshTriKey), CmpMeshTriKey);
+    else if (hasTranslucent)
+        qsort(order, (size_t)nTri, sizeof(MeshTriKey), CmpGpuMeshTriKey);
     {
         static int softMeshLogged = 0;
         if (!softMeshLogged && scene->meshCount > 0) {
@@ -3138,6 +3271,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     }
     float* gpuVerts = g_gpuVerts;
     int gpuVertCount = 0;
+    int gpuOpaqueCount = 0;
     int textureSlots[UI_SCENE_MAX_MESHES];
     int normalSlots[UI_SCENE_MAX_MESHES];
     for (int i = 0; i < UI_SCENE_MAX_MESHES; ++i) {
@@ -3461,12 +3595,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float sy[4] = { cyw, wy[0], wy[1], wy[2] };
                 float sz[4] = { czw, wz[0], wz[1], wz[2] };
                 for (int si = 0; si < nSamp; si++) {
-                    for (int li = 0; li < scene->lightCount; li++) {
-                        const UIPointLight* L = &scene->lights[li];
+                    size_t lightCursor = 0;
+                    int li;
+                    while ((li = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                                           sx[si], sy[si], sz[si], 0.0f)) >= 0) {
+                        const UIPointLight* L = ReadLight(&scene->lights, li);
                         if (!L->enabled) continue;
                         float ldx = L->x - sx[si], ldy = L->y - sy[si], ldz = L->z - sz[si];
-                        float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                        if (llen < 1e-4f || llen >= L->radius) continue;
+                        float distanceSq = ldx * ldx + ldy * ldy + ldz * ldz;
+                        if (distanceSq < 1e-8f || L->radius <= 0.0f || distanceSq >= L->radius * L->radius) continue;
+                        float llen = sqrtf(distanceSq);
                         float t = 1.0f - llen / L->radius;
                         /* Double smoothstep → wide soft pools (Lebombo-like). */
                         float s1 = t * t * (3.0f - 2.0f * t);
@@ -3591,50 +3729,34 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float ambient = (scene->fps.enabled ? 0.34f : 0.08f) * aoMap;
                 float diffAcc = 0.0f, specAcc = 0.0f;
                 float lrAcc = 0.0f, lgAcc = 0.0f, lbAcc = 0.0f;
-                /* Pick up to 6 strongest lights by atten*intensity (not list order). */
-                int bestIdx[6] = { -1, -1, -1, -1, -1, -1 };
-                float bestScore[6] = { -1.f, -1.f, -1.f, -1.f, -1.f, -1.f };
-                for (int li = 0; li < scene->lightCount; li++) {
-                    const UIPointLight* L = &scene->lights[li];
+                /* One pass over the spatial candidates. No ranking or second distance test. */
+                size_t lightCursor = 0;
+                int li;
+                while ((li = NextLight(&scene->lights, scene->lightCount, &lightCursor,
+                                       cxw, cyw, cz, 0.0f)) >= 0) {
+                    const UIPointLight* L = ReadLight(&scene->lights, li);
                     if (!L->enabled) continue;
                     float ldx = L->x - cxw, ldy = L->y - cyw, ldz = L->z - cz;
-                    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                    if (llen < 1e-4f || llen >= L->radius) continue;
-                    float atten = 1.0f - llen / L->radius;
-                    atten *= atten;
-                    float score = atten * L->intensity;
-                    for (int s = 0; s < 6; s++) {
-                        if (score > bestScore[s]) {
-                            for (int k = 5; k > s; k--) {
-                                bestScore[k] = bestScore[k - 1];
-                                bestIdx[k] = bestIdx[k - 1];
-                            }
-                            bestScore[s] = score;
-                            bestIdx[s] = li;
-                            break;
-                        }
-                    }
-                }
-                for (int s = 0; s < 6; s++) {
-                    if (bestIdx[s] < 0) break;
-                    const UIPointLight* L = &scene->lights[bestIdx[s]];
-                    float ldx = L->x - cxw, ldy = L->y - cyw, ldz = L->z - cz;
-                    float llen = sqrtf(ldx * ldx + ldy * ldy + ldz * ldz);
-                    if (llen < 1e-4f) continue;
-                    ldx /= llen; ldy /= llen; ldz /= llen;
+                    float distanceSq = ldx * ldx + ldy * ldy + ldz * ldz;
+                    if (distanceSq < 1e-8f || L->radius <= 0.0f || distanceSq >= L->radius * L->radius) continue;
+                    float llen = sqrtf(distanceSq);
+                    float invLen = 1.0f / llen;
+                    ldx *= invLen; ldy *= invLen; ldz *= invLen;
                     float ndotl = nx * ldx + ny * ldy + nz * ldz;
                     if (ndotl < 0.0f) ndotl = -ndotl;
                     float atten = 1.0f - llen / L->radius;
                     atten *= atten;
                     float inten = atten * L->intensity;
                     diffAcc += ndotl * inten;
-                    float hx = ldx + vdx, hy = ldy + vdy, hz = ldz + vdz;
-                    float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
-                    if (hlen > 1e-4f) {
-                        hx /= hlen; hy /= hlen; hz /= hlen;
-                        float ndoth = nx * hx + ny * hy + nz * hz;
-                        if (ndoth < 0.0f) ndoth = 0.0f;
-                        specAcc += powf(ndoth, shininess) * inten * specStrength;
+                    if (specStrength > 0.0f && inten != 0.0f) {
+                        float hx = ldx + vdx, hy = ldy + vdy, hz = ldz + vdz;
+                        float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
+                        if (hlen > 1e-4f) {
+                            hx /= hlen; hy /= hlen; hz /= hlen;
+                            float ndoth = nx * hx + ny * hy + nz * hz;
+                            if (ndoth < 0.0f) ndoth = 0.0f;
+                            specAcc += powf(ndoth, shininess) * inten * specStrength;
+                        }
                     }
                     float lcr = L->color.r / 255.0f;
                     float lcg = L->color.g / 255.0f;
@@ -3719,7 +3841,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 float area2 = ax2 * by2 - ay2 * bx2;
                 if (!isfinite(area2) || fabsf(area2) < 0.01f) continue;
                 if (depthMode && scene->depthBuf && scene->colorBuf) {
-                    if (tryGpuFill && !isAlpha && gpuVertCount + 3 <= GPU_VERT_MAX) {
+                    if (tryGpuFill && gpuVertCount + 3 <= GPU_VERT_MAX) {
                         float zbias0 = vzDepth[0], zbias1 = vzDepth[1], zbias2 = vzDepth[2];
                         if (depthBias != 0.0f) {
                             float bm = 1.0f + depthBias;
@@ -3840,12 +3962,18 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                     }
                                     d[27] = m->metallic;
                                     d[28] = m->roughness > 0.01f ? m->roughness : rough;
+                                    /* Negative material roughness stores alpha in
+                                       its integer part; normal values remain ABI
+                                       compatible with existing mesh shaders. */
+                                    if (isAlpha) d[28] = -(1.0f + roundf(SDL_clamp(faceA, 0.f, 1.f) * 255.f) + SDL_clamp(d[28], 0.f, 1.f) * 0.5f);
                                 }
                             } else {
                                 UIGpuMesh_AtlasMapUV(gpuPass, *atlasSlot, fv[v].u, fv[v].v, &d[6], &d[7]);
+                                if (isAlpha) d[7] = -(1.0f + roundf(SDL_clamp(faceA, 0.f, 1.f) * 255.f) + d[7] * 0.5f);
                             }
                         }
                         gpuVertCount += 3;
+                        if (!isAlpha) gpuOpaqueCount = gpuVertCount;
                         if (materialPipeline) {
                             float u2[3], v2[3];
                             uint32_t corners[3] = { i0, i1, i2 };
@@ -3954,15 +4082,17 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         }
         const char* motionDebug = SDL_getenv("MOCIDA_MOTION_DEBUG");
         const float frame[12] = {cam->x, cam->y, cam->z,
-            scene->lightCount > 0 ? scene->lights[0].intensity : 0.0f,
+            scene->lightCount > 0 ? scene->lights.first[0].intensity : 0.0f,
             (float)fpsMode, motionDebug && motionDebug[0] == '1' ? 1.0f : 0.0f,
-            scene->daylightHour, scene->lightCount > 1 ? scene->lights[1].intensity : 0.0f,
-            scene->lightCount > 5 && scene->lights[5].enabled ? scene->lights[5].intensity : 0.0f,
-            scene->lightCount > 6 && scene->lights[6].enabled ? scene->lights[6].intensity : 0.0f,
+            scene->daylightHour, scene->lightCount > 1 ? scene->lights.first[1].intensity : 0.0f,
+            scene->lightCount > 5 && scene->lights.first[5].enabled ? scene->lights.first[5].intensity : 0.0f,
+            scene->lightCount > 6 && scene->lights.first[6].enabled ? scene->lights.first[6].intensity : 0.0f,
             0.0f, 0.0f};
-        int gpuOk = UIGpuMesh_RasterScreenTris(
+        UIGpuMesh_WaterStep(fpsMode ? scene : NULL, scene->fps.stepPulse, scene->fps.grounded,
+            cam->x, cam->z, scene->fps.floorY, (float)SDL_GetTicks() * .001f);
+        int gpuOk = UIGpuMesh_RasterScreenTrisAlpha(
             gpuPass, scene->colorBuf, scene->depthW, scene->depthH,
-            gpuVerts, gpuVertCount, 2000.0f, frame);
+            gpuVerts, gpuVertCount, gpuOpaqueCount, 2000.0f, frame);
         gpuFilled = gpuOk ? 1 : 0;
         if (gpuOk && materialPipeline) {
             scene->previousMaterialFrame = 1;

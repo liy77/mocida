@@ -21,6 +21,7 @@ UICanvas* UICanvas_Create(float width, float height);
 UIWidget* UICanvas_AsWidget(UICanvas* canvas);
 UIWidget* UICanvas_ToWidget(UICanvas* canvas);
 UICanvas* UICanvas_FromWidget(UIWidget* widget);
+void UICanvas_DrawRgba(UICanvas* canvas, const unsigned char* pixels, int width, int height);
 void      UICanvas_Destroy(UICanvas* canvas);
 
 /**

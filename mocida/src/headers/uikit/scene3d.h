@@ -290,6 +290,7 @@ typedef struct UICollider3D {
     int solid;   /**< 1 = blocks movement */
 } UICollider3D;
 
+/** Stable until ClearColliders or Destroy; returns NULL on allocation failure. */
 UICollider3D* UIScene3D_AddCollider(UIScene3D* scene,
                                     float minX, float minY, float minZ,
                                     float maxX, float maxY, float maxZ);

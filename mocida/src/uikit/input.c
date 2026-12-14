@@ -100,19 +100,141 @@ int UIInput_RelativeMouse(void) {
     return g_relativeMouse;
 }
 
+/* Open every mapped pad so SDL delivers activity for the second device too.
+ * g_pad borrows one of these handles. The event thread owns this list. */
+typedef struct InputPad {
+    SDL_Gamepad *handle;
+    SDL_JoystickID id;
+    struct InputPad *next;
+} InputPad;
+static InputPad *pads;
+static int scannedPads;
+static int padActive;
+static const char *padModel = "";
+
+int UIInput_PadActive(void) { return g_pad && padActive; }
+unsigned int UIInput_PadId(void) { return g_pad ? SDL_GetGamepadID(g_pad) : 0; }
+const char *UIInput_PadModel(void) { return padModel; }
+
+static void RefreshPadKind(void) {
+    const char *kind = "generic";
+    const char *name = SDL_GetGamepadName(g_pad);
+    if (!name) name = "";
+    const SDL_GamepadType type = SDL_GetGamepadType(g_pad);
+    const Uint16 vendor = SDL_GetGamepadVendor(g_pad);
+    const Uint16 product = SDL_GetGamepadProduct(g_pad);
+    padModel = "Gamepad";
+    /* SDL 3.4 groups both Switch generations under the same face layout. */
+    if ((vendor == 0x057e && (product == 0x2069 || product == 0x2066 ||
+         product == 0x2067 || product == 0x2068 || product == 0x2073)) ||
+        SDL_strcasestr(name, "Switch 2") || SDL_strcasestr(name, "Switch2") ||
+        SDL_strcasestr(name, "Joy-Con 2")) {
+        kind = "nintendo";
+        padModel = "Switch 2";
+    } else if (type == SDL_GAMEPAD_TYPE_PS5 || SDL_strcasestr(name,"DualSense") ||
+               (vendor == 0x054c && (product == 0x0ce6 || product == 0x0df2))) {
+        kind = "playstation";
+        padModel = product == 0x0df2 || SDL_strcasestr(name,"Edge") ? "DualSense Edge" : "DualSense";
+    } else if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 ||
+               SDL_strcasestr(name,"dualshock") || SDL_strcasestr(name,"playstation") ||
+               vendor == 0x054c) {
+        kind = "playstation";
+        padModel = "PlayStation";
+    } else if (type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
+               type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
+               type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
+               type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR ||
+               vendor == 0x057e || SDL_strcasestr(name,"Switch") ||
+               SDL_strcasestr(name,"Joy-Con") || SDL_strcasestr(name,"JoyCon") ||
+               !SDL_strcasecmp(name,"Pro Controller")) {
+        kind = "nintendo";
+        padModel = "Switch";
+    } else if (type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE ||
+               vendor == 0x045e || SDL_strcasestr(name,"xbox") || SDL_strcasestr(name,"xinput")) {
+        kind = "xbox";
+        padModel = "Xbox";
+    }
+    SDL_strlcpy(g_padKind,kind,sizeof(g_padKind));
+}
+
+static void SelectPad(SDL_Gamepad *next) {
+    if (g_pad == next) return;
+    if (g_pad && SDL_GamepadConnected(g_pad)) UIInput_StopRumble();
+    g_pad = next;
+    g_padKind[0] = 0;
+    padModel = "";
+    if (g_pad) RefreshPadKind();
+}
+
+static SDL_Gamepad *TrackPad(SDL_JoystickID id) {
+    for (InputPad *p=pads; p; p=p->next) if (p->id == id) return p->handle;
+    SDL_Gamepad *handle = SDL_OpenGamepad(id);
+    if (!handle) return NULL;
+    InputPad *p = SDL_malloc(sizeof(*p));
+    if (!p) { SDL_CloseGamepad(handle); return NULL; }
+    p->id = id;
+    p->handle = handle;
+    p->next = pads;
+    pads = p;
+    if (!g_pad) { SelectPad(handle); padActive = 1; }
+    return handle;
+}
+
+static void RemovePad(SDL_JoystickID id) {
+    for (InputPad **link=&pads; *link; link=&(*link)->next) {
+        InputPad *p = *link;
+        if (p->id != id) continue;
+        *link = p->next;
+        if (p->handle == g_pad) SelectPad(pads ? pads->handle : NULL);
+        SDL_CloseGamepad(p->handle);
+        SDL_free(p);
+        break;
+    }
+}
+
+void UIInput__ShutdownPads(void) {
+    while (pads) RemovePad(pads->id);
+    scannedPads = padActive = 0;
+}
+
+static void ActivatePad(SDL_JoystickID id) {
+    SDL_Gamepad *handle = TrackPad(id);
+    if (handle) { SelectPad(handle); padActive = 1; }
+}
+
+int UIInput_PollGamepad(void) {
+    if (!scannedPads) {
+        SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS, "1", SDL_HINT_DEFAULT);
+        if (!(SDL_WasInit(SDL_INIT_GAMEPAD) & SDL_INIT_GAMEPAD) &&
+            !SDL_InitSubSystem(SDL_INIT_GAMEPAD)) return 0;
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+        if (ids) {
+            for (int i=0; i<count; i++) TrackPad(ids[i]);
+            SDL_free(ids);
+            scannedPads = 1;
+        }
+    }
+    while (g_pad && !SDL_GamepadConnected(g_pad)) RemovePad(SDL_GetGamepadID(g_pad));
+    return g_pad != NULL;
+}
+
 void UIInput__OnEvent(const SDL_Event* e) {
     switch (e->type) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
+            if (e->key.down && !e->key.repeat) padActive = 0;
             if (e->key.scancode > SDL_SCANCODE_UNKNOWN && e->key.scancode < SDL_SCANCODE_COUNT)
                 g_keys[e->key.scancode] = e->key.down ? 1 : 0;
             break;
         case SDL_EVENT_MOUSE_MOTION:
+            if (SDL_fabsf(e->motion.xrel) + SDL_fabsf(e->motion.yrel) >= 2.0f) padActive = 0;
             g_mouseDx += e->motion.xrel;
             g_mouseDy += e->motion.yrel;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e->button.down) padActive = 0;
             if (e->button.button < 8) g_mouse[e->button.button] = e->button.down ? 1 : 0;
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -121,85 +243,30 @@ void UIInput__OnEvent(const SDL_Event* e) {
                 UIInput_SetRelativeMouse(0);
             }
             break;
-        case SDL_EVENT_GAMEPAD_REMOVED:
-            if (g_pad && SDL_GetGamepadID(g_pad) == e->gdevice.which) {
-                SDL_RumbleGamepad(g_pad, 0, 0, 0);
-                SDL_CloseGamepad(g_pad);
-                g_pad = NULL;
-                g_padKind[0] = '\0';
-            }
-            break;
         case SDL_EVENT_GAMEPAD_ADDED:
-            /* Next PollGamepad will open the new pad. */
-            if (!g_pad) { /* keep existing if already open */ }
+            TrackPad(e->gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            RemovePad(e->gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_REMAPPED:
+            if (UIInput_PadId() == e->gdevice.which) RefreshPadKind();
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            ActivatePad(e->gbutton.which);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            /* Ignore stick drift and trigger release when switching prompts. */
+            if (e->gaxis.axis >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER ?
+                e->gaxis.value > 10000 : SDL_abs((int)e->gaxis.value) > 9000)
+                ActivatePad(e->gaxis.which);
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            padActive = 0;
             break;
         default:
             break;
     }
-}
-
-static void RefreshPadKind(void) {
-    g_padKind[0] = '\0';
-    if (!g_pad) return;
-    SDL_GamepadType t = SDL_GetGamepadType(g_pad);
-    const char* name = SDL_GetGamepadName(g_pad);
-    const char* kind = "generic";
-    switch (t) {
-        case SDL_GAMEPAD_TYPE_PS3:
-        case SDL_GAMEPAD_TYPE_PS4:
-        case SDL_GAMEPAD_TYPE_PS5:
-            kind = "playstation";
-            break;
-        case SDL_GAMEPAD_TYPE_XBOX360:
-        case SDL_GAMEPAD_TYPE_XBOXONE:
-            kind = "xbox";
-            break;
-        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
-        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
-        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
-            kind = "nintendo";
-            break;
-        default:
-            if (name) {
-                /* Name fallback when SDL type is standard/unknown. */
-                if (SDL_strcasestr(name, "dualshock") || SDL_strcasestr(name, "dualsense")
-                    || SDL_strcasestr(name, "playstation") || SDL_strcasestr(name, "sony"))
-                    kind = "playstation";
-                else if (SDL_strcasestr(name, "xbox") || SDL_strcasestr(name, "xinput"))
-                    kind = "xbox";
-                else if (SDL_strcasestr(name, "switch") || SDL_strcasestr(name, "joy-con")
-                         || SDL_strcasestr(name, "joycon") || SDL_strcasestr(name, "pro controller"))
-                    kind = "nintendo";
-            }
-            break;
-    }
-    SDL_strlcpy(g_padKind, kind, sizeof(g_padKind));
-}
-
-int UIInput_PollGamepad(void) {
-    if (!(SDL_WasInit(SDL_INIT_GAMEPAD) & SDL_INIT_GAMEPAD)) {
-        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) return 0;
-    }
-    /* Still holding a live pad? */
-    if (g_pad) {
-        SDL_JoystickID id = SDL_GetGamepadID(g_pad);
-        if (SDL_IsGamepad(id)) return 1;
-        SDL_CloseGamepad(g_pad);
-        g_pad = NULL;
-        g_padKind[0] = '\0';
-    }
-    /* Hotplug: open the first available pad every time none is held. */
-    int count = 0;
-    SDL_JoystickID* ids = SDL_GetGamepads(&count);
-    if (ids) {
-        if (count > 0) {
-            g_pad = SDL_OpenGamepad(ids[0]);
-            if (g_pad) RefreshPadKind();
-        }
-        SDL_free(ids);
-    }
-    return g_pad != NULL;
 }
 
 int UIInput_PadButton(int button) {

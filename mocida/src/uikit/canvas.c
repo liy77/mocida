@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "canvas_internal.h"
 #include <uikit/window.h>
 #include <uikit/color.h>
@@ -92,6 +93,7 @@ static void TextCacheClear(UICanvas* c) {
 void UICanvas_Destroy(UICanvas* canvas) {
     if (!canvas) return;
     TextCacheClear(canvas);
+    if (canvas->pixelLayer) SDL_DestroyTexture(canvas->pixelLayer);
     free(canvas->texts);
     free(canvas->states);
     free(canvas->path);
@@ -662,6 +664,31 @@ UICanvas* UICanvas_StrokeCircle(UICanvas* canvas, float x, float y, float radius
                      CurState(canvas)->lineWidth * MatrixScale(canvas),
                      FColorOf(CurState(canvas)->strokeColor, Alpha(canvas)));
     return canvas;
+}
+
+void UICanvas_DrawRgba(UICanvas* canvas, const unsigned char* pixels, int width, int height) {
+    if (!canvas || !pixels || width <= 0 || height <= 0 || width > INT_MAX / 4) return;
+    SDL_Renderer* renderer = UICanvas_GetRenderer(canvas);
+    if (!renderer) return;
+    SDL_Texture* layer = canvas->pixelLayer;
+    if (layer && (layer->w != width || layer->h != height)) {
+        SDL_DestroyTexture(layer);
+        canvas->pixelLayer = layer = NULL;
+    }
+    if (!layer) {
+        canvas->pixelLayer = layer = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                                       SDL_TEXTUREACCESS_STREAMING, width, height);
+        if (!layer) return;
+        SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(layer, SDL_SCALEMODE_LINEAR);
+    }
+    if (!SDL_UpdateTexture(layer, NULL, pixels, width * 4)) return;
+    float x, y;
+    TransformPoint(canvas, 0, 0, &x, &y);
+    const float scale = MatrixScale(canvas);
+    SDL_FRect dst = { x, y, canvas->width * scale, canvas->height * scale };
+    SDL_SetTextureAlphaModFloat(layer, SDL_clamp(Alpha(canvas), 0.0f, 1.0f));
+    SDL_RenderTexture(renderer, layer, NULL, &dst);
 }
 
 UICanvas* UICanvas_DrawImage(UICanvas* canvas, UIImage* image, float x, float y, float w, float h) {

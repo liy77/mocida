@@ -78,6 +78,10 @@ void UISound_PlayFrom(UISound* s, double offset_seconds);
  */
 double UISound_QueuedSeconds(const UISound* s);
 
+/** Stream a mono emitter with smoothed stereo gains. Pass restart on the
+ * first frame of an event. Returns zero on completion or failure. */
+int UISound_Field(UISound* s, float left, float right, int repeat, int restart);
+
 void UISound_Destroy(UISound* s);
 
 #endif // UIKIT_SOUND_H

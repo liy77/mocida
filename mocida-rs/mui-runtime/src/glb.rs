@@ -18,13 +18,15 @@ pub(crate) struct Part {
     pub metallic_roughness: Option<PartTexture>,
     pub normal_map: Option<PartTexture>,
     pub occlusion: Option<PartTexture>,
-    pub obj_uv: Vec<f32>,
+    pub uv: Vec<f32>,
     pub cull_back_faces: bool,
     pub metallic: f32,
     pub roughness: f32,
     /// Optional skinning (JOINTS_0 / WEIGHTS_0) — applied when a clip is sampled.
     pub joints: Option<Vec<[u16; 4]>>,
     pub weights: Option<Vec<[f32; 4]>>,
+    /// glTF skin belonging to the node that owns this mesh primitive.
+    skin_index: Option<usize>,
     path: String,
 }
 
@@ -55,10 +57,234 @@ struct CachedModel {
     path: PathBuf,
     stamp: (Option<SystemTime>, u64),
     model: Rc<Model>,
+    bytes: usize,
+}
+
+const MODEL_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MODEL_CACHE_ENTRIES: usize = 128;
+
+impl Model {
+    fn retained_bytes(&self) -> usize {
+        fn vector<T>(values: &Vec<T>) -> usize {
+            values.capacity().saturating_mul(std::mem::size_of::<T>())
+        }
+        fn texture(value: &Option<PartTexture>, seen: &mut HashSet<usize>) -> usize {
+            value.as_ref().map_or(0, |texture| {
+                let image = if seen.insert(texture.image.as_ptr() as usize) {
+                    texture.image.len().saturating_add(2 * std::mem::size_of::<usize>())
+                } else { 0 };
+                image.saturating_add(vector(&texture.uv))
+            })
+        }
+        let mut images = HashSet::new();
+        let mut bytes = std::mem::size_of::<Self>().saturating_add(vector(&self.parts));
+        for part in &self.parts {
+            for allocation in [
+                vector(&part.positions), vector(&part.indices), vector(&part.uv), part.path.capacity(),
+                part.normals.as_ref().map_or(0, vector), part.tangents.as_ref().map_or(0, vector),
+                part.joints.as_ref().map_or(0, vector), part.weights.as_ref().map_or(0, vector),
+                texture(&part.texture, &mut images), texture(&part.metallic_roughness, &mut images),
+                texture(&part.normal_map, &mut images), texture(&part.occlusion, &mut images),
+            ] { bytes = bytes.saturating_add(allocation); }
+        }
+        bytes
+    }
+}
+
+struct ModelCache {
+    entries: VecDeque<CachedModel>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl Default for ModelCache {
+    fn default() -> Self {
+        let limit = std::env::var("MOCIDA_MODEL_CACHE_BYTES").ok()
+            .and_then(|value| value.parse::<usize>().ok()).unwrap_or(MODEL_CACHE_BYTES);
+        Self { entries: VecDeque::new(), bytes: 0, limit }
+    }
+}
+
+impl ModelCache {
+    fn remove(&mut self, index: usize) -> Option<CachedModel> {
+        let entry = self.entries.remove(index)?;
+        self.bytes = self.bytes.saturating_sub(entry.bytes);
+        Some(entry)
+    }
+
+    fn get(&mut self, path: &Path, stamp: (Option<SystemTime>, u64)) -> Option<Rc<Model>> {
+        let index = self.entries.iter().position(|entry| entry.path == path)?;
+        let entry = self.remove(index)?;
+        if entry.stamp != stamp { return None; }
+        let model = entry.model.clone();
+        self.bytes = self.bytes.saturating_add(entry.bytes);
+        self.entries.push_front(entry);
+        Some(model)
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: (Option<SystemTime>, u64), model: Rc<Model>) {
+        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) { self.remove(index); }
+        let bytes = model.retained_bytes().saturating_add(path.capacity());
+        // An oversized live model remains usable by its scene, but the cache
+        // must not pin it in memory after that scene has been closed.
+        if bytes > self.limit { self.trace("bypass"); return; }
+        while !self.entries.is_empty() && (self.entries.len() >= MODEL_CACHE_ENTRIES
+            || self.bytes.saturating_add(bytes) > self.limit) {
+            self.remove(self.entries.len() - 1);
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.push_front(CachedModel { path, stamp, model, bytes });
+        self.trace("insert");
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.trace("clear");
+    }
+
+    fn trace(&self, operation: &str) {
+        if std::env::var_os("MOCIDA_MODEL_CACHE_TRACE").is_some() {
+            eprintln!("mocida model cache: {operation} entries={} bytes={} limit={}", self.entries.len(), self.bytes, self.limit);
+        }
+    }
 }
 
 thread_local! {
-    static CACHE: RefCell<VecDeque<CachedModel>> = const { RefCell::new(VecDeque::new()) };
+    static CACHE: RefCell<ModelCache> = RefCell::new(ModelCache::default());
+}
+
+pub(crate) fn clear_model_cache() { CACHE.with_borrow_mut(ModelCache::clear); }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn skinning_uses_each_parts_own_palette_and_identity_default() {
+        let gltf = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"nodes":[{},{}],"skins":[{"joints":[0]},{"joints":[1]}]}"#).unwrap();
+        fn part(skin_index: Option<usize>) -> Part {
+            Part {
+                positions: vec![[0.0, 0.0, 0.0]], normals: None, tangents: None,
+                indices: vec![], color: Color::WHITE, texture: None, metallic_roughness: None,
+                normal_map: None, occlusion: None, uv: vec![], cull_back_faces: false,
+                metallic: 0.0, roughness: 0.5, joints: Some(vec![[0, 0, 0, 0]]),
+                weights: Some(vec![[1.0, 0.0, 0.0, 0.0]]), skin_index, path: String::new(),
+            }
+        }
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let mut a = identity;
+        let mut b = identity;
+        a[3][0] = 2.0;
+        b[3][0] = 7.0;
+        let mut parts = [part(Some(0)), part(Some(1)), part(None)];
+        skin_parts(&gltf, &[], &[(0, a), (1, b)].into_iter().collect(), &mut parts);
+        assert_eq!(parts[0].positions[0], [2.0, 0.0, 0.0]);
+        assert_eq!(parts[1].positions[0], [7.0, 0.0, 0.0]);
+        assert_eq!(parts[2].positions[0], [0.0, 0.0, 0.0]);
+    }
+
+    fn model(vertices: usize) -> Rc<Model> {
+        Rc::new(Model { bounds: ([0.0; 3], [1.0; 3]), parts: vec![Part {
+            positions: Vec::with_capacity(vertices), normals: None, tangents: None,
+            indices: Vec::new(), color: Color::WHITE, texture: None, metallic_roughness: None,
+            normal_map: None, occlusion: None, uv: Vec::new(), cull_back_faces: false,
+            metallic: 0.0, roughness: 0.5, joints: None, weights: None, skin_index: None, path: String::new(),
+        }] })
+    }
+
+    #[test]
+    fn byte_budget_evicts_least_recent_and_does_not_pin_oversized_models() {
+        let first = model(128);
+        let cost = first.retained_bytes() + PathBuf::from("one").capacity();
+        let mut cache = ModelCache { entries: VecDeque::new(), bytes: 0, limit: cost * 2 };
+        let stamp = (None, 1);
+        cache.insert("one".into(), stamp, first.clone());
+        cache.insert("two".into(), stamp, model(128));
+        assert!(cache.get(Path::new("one"), stamp).is_some());
+        cache.insert("tri".into(), stamp, model(128));
+        assert!(cache.get(Path::new("two"), stamp).is_none());
+        assert!(cache.get(Path::new("one"), stamp).is_some());
+        assert!(cache.bytes <= cache.limit);
+        let oversized = model(1024);
+        let weak = Rc::downgrade(&oversized);
+        cache.insert("big".into(), stamp, oversized);
+        assert!(weak.upgrade().is_none(), "cache retained the oversized allocation");
+    }
+
+    #[test]
+    fn changed_files_and_explicit_invalidation_release_cache_ownership() {
+        let first = model(128);
+        let weak = Rc::downgrade(&first);
+        let mut cache = ModelCache { entries: VecDeque::new(), bytes: 0, limit: 100_000 };
+        cache.insert("one".into(), (None, 1), first);
+        assert!(cache.get(Path::new("one"), (None, 2)).is_none());
+        assert!(weak.upgrade().is_none());
+        assert_eq!(cache.bytes, 0);
+        let next = model(128);
+        let weak = Rc::downgrade(&next);
+        cache.insert("one".into(), (None, 2), next);
+        cache.clear();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn accounting_counts_reserved_geometry_and_deduplicates_shared_image_storage() {
+        let mut value = model(128);
+        let before = value.retained_bytes();
+        assert!(before >= 128 * std::mem::size_of::<[f32; 3]>());
+        let image: Rc<[u8]> = vec![1; 8192].into();
+        let part = &mut Rc::get_mut(&mut value).unwrap().parts[0];
+        part.texture = Some(PartTexture { image: image.clone(), uv: Vec::new(), force_opaque: true, cutoff: 0.5 });
+        part.normal_map = Some(PartTexture { image, uv: Vec::new(), force_opaque: true, cutoff: 0.5 });
+        assert_eq!(value.retained_bytes() - before, 8192 + 2 * std::mem::size_of::<usize>());
+    }
+
+    /// Native allocator probe over real asset data. The opt-in legacy mode is
+    /// confined to this ignored test so the old retention can be measured.
+    #[test]
+    #[ignore = "requires MOCIDA_MEMORY_MODEL and a process memory sampler"]
+    fn real_asset_cache_memory_probe() {
+        let source = PathBuf::from(std::env::var_os("MOCIDA_MEMORY_MODEL").expect("MOCIDA_MEMORY_MODEL"));
+        let legacy = std::env::var_os("MOCIDA_MEMORY_PROBE_LEGACY").is_some();
+        let began = std::time::Instant::now();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let root = std::env::temp_dir().join(format!("mocida-cache-probe-{}-{stamp}", std::process::id()));
+        let models = root.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let prior = std::env::var_os("MOCIDAD_PROJECT");
+        std::env::set_var("MOCIDAD_PROJECT", &root);
+        clear_model_cache();
+        let paths: Vec<_> = (0..24).map(|i| models.join(format!("model-{i:02}.glb"))).collect();
+        for path in &paths { std::fs::hard_link(&source, path).unwrap(); }
+        let mut old_cache = HashMap::<usize, Rc<Model>>::new();
+        for round in 0..4 {
+            for (index, path) in paths.iter().enumerate() {
+                let model = if legacy {
+                    old_cache.entry(index).or_insert_with(|| Rc::new(read_model(path).unwrap())).clone()
+                } else {
+                    project_model(&format!("models/model-{index:02}.glb")).unwrap()
+                };
+                assert!(!model.parts.is_empty());
+                drop(model);
+                std::thread::sleep(std::time::Duration::from_millis(180));
+            }
+            let (entries, bytes) = if legacy {
+                (old_cache.len(), old_cache.values().map(|m| m.retained_bytes()).sum())
+            } else {
+                CACHE.with_borrow(|cache| { assert!(cache.bytes <= cache.limit); (cache.entries.len(), cache.bytes) })
+            };
+            eprintln!("MODEL_MEMORY_PROBE elapsed={:.3} legacy={legacy} round={round} entries={entries} bytes={bytes}", began.elapsed().as_secs_f64());
+        }
+        old_cache.clear(); clear_model_cache();
+        eprintln!("MODEL_MEMORY_PROBE elapsed={:.3} phase=cleared", began.elapsed().as_secs_f64());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        for path in paths { std::fs::remove_file(path).unwrap(); }
+        std::fs::remove_dir(&models).unwrap(); std::fs::remove_dir(&root).unwrap();
+        if let Some(value) = prior { std::env::set_var("MOCIDAD_PROJECT", value); }
+        else { std::env::remove_var("MOCIDAD_PROJECT"); }
+    }
 }
 
 pub(crate) fn project_asset(relative: &str) -> Option<PathBuf> {
@@ -92,17 +318,7 @@ pub(crate) fn project_model_clip(relative: &str, clip: &str, time: f32) -> Optio
     // Animated poses are not cached (time scrubbing); bind pose still is.
     let use_cache = clip.is_empty();
     if use_cache {
-        let hit = CACHE.with_borrow_mut(|cache| {
-            if let Some(index) = cache.iter().position(|entry| entry.path == path) {
-                let entry = cache.remove(index)?;
-                if entry.stamp == stamp {
-                    let model = entry.model.clone();
-                    cache.push_front(entry);
-                    return Some(model);
-                }
-            }
-            None
-        });
+        let hit = CACHE.with_borrow_mut(|cache| cache.get(&path, stamp));
         if hit.is_some() {
             return hit;
         }
@@ -113,14 +329,7 @@ pub(crate) fn project_model_clip(relative: &str, clip: &str, time: f32) -> Optio
         read_model_posed(&path, clip, time)?
     });
     if use_cache {
-        CACHE.with_borrow_mut(|cache| {
-            cache.push_front(CachedModel {
-                path,
-                stamp,
-                model: model.clone(),
-            });
-            cache.truncate(128);
-        });
+        CACHE.with_borrow_mut(|cache| cache.insert(path, stamp, model.clone()));
     }
     Some(model)
 }
@@ -205,12 +414,13 @@ fn read_obj(path: &Path) -> Option<Model> {
         metallic_roughness: None,
         normal_map: None,
         occlusion: None,
-        obj_uv: if complete_uv { uv } else { Vec::new() },
+        uv: if complete_uv { uv } else { Vec::new() },
         cull_back_faces: false,
         metallic: 0.0,
         roughness: 0.5,
         joints: None,
         weights: None,
+        skin_index: None,
         path: String::new(),
     };
     Some(Model { parts: vec![part], bounds: (low, high) })
@@ -448,7 +658,8 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
         }
         pending.extend(node.children().map(|child| (child, matrix, name.clone())));
         let Some(mesh) = node.mesh() else { continue };
-        let will_skin = node.skin().is_some() && !clip.is_empty();
+        let skin_index = node.skin().map(|skin| skin.index());
+        let will_skin = skin_index.is_some() && !clip.is_empty();
         let (basis, determinant) = normal_basis(matrix);
         for primitive in mesh.primitives() {
             let mode = primitive.mode();
@@ -669,7 +880,9 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
                 _ => (None, None),
             };
             parts.push(Part {
-                obj_uv: Vec::new(),
+                uv: reader.read_tex_coords(0).map(|uv| uv.into_f32().flatten().collect::<Vec<_>>())
+                    .filter(|uv| uv.len() == positions.len() * 2 && uv.iter().all(|v| v.is_finite()))
+                    .unwrap_or_default(),
                 positions,
                 normals,
                 tangents,
@@ -684,6 +897,7 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
                 roughness,
                 joints,
                 weights,
+                skin_index,
                 path: name.clone(),
             });
         }
@@ -835,10 +1049,9 @@ fn skin_parts(
             Source::Bin if buffer.length() <= blob.len() => Some(blob),
             _ => None,
         });
-        let Some(ibm) = reader.read_inverse_bind_matrices() else {
-            continue;
-        };
-        let ibms: Vec<Matrix> = ibm
+        let joints: Vec<_> = skin.joints().map(|n| n.index()).collect();
+        // inverseBindMatrices is optional in glTF; omitted matrices are identity.
+        let ibms: Vec<Matrix> = reader.read_inverse_bind_matrices().map(|ibm| ibm
             .map(|m| {
                 let mut out = [[0.0f32; 4]; 4];
                 for col in 0..4 {
@@ -848,8 +1061,7 @@ fn skin_parts(
                 }
                 out
             })
-            .collect();
-        let joints: Vec<_> = skin.joints().map(|n| n.index()).collect();
+            .collect()).unwrap_or_else(|| vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]; joints.len()]);
         if joints.len() != ibms.len() {
             continue;
         }
@@ -866,11 +1078,8 @@ fn skin_parts(
     if palettes.is_empty() {
         return;
     }
-    // Parts don't know which skin — use the first palette (typical single-skin GLBs).
-    let Some((_, palette)) = palettes.iter().next() else {
-        return;
-    };
     for part in parts.iter_mut() {
+        let Some(palette) = part.skin_index.and_then(|index| palettes.get(&index)) else { continue; };
         let (Some(joints), Some(weights)) = (&part.joints, &part.weights) else {
             continue;
         };
