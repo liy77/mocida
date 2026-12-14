@@ -3,6 +3,7 @@
 #include <uikit/debug.h>
 #include <uikit/input.h>
 #include <uikit/gpu_mesh.h>
+#include "gpu_vsm.h"
 #include <uikit/gpu_gi.h>
 #include <SDL3/SDL_mocida_depth.h>
 #include <limits.h>
@@ -39,12 +40,6 @@ void UIScene3D_ClearProcessCaches(void) {
     g_gpuVerts = NULL;
     g_gpuVertsCap = 0;
 }
-
-typedef struct {
-    const float* geometry;
-    float x, y, z, scale;
-    float cy, sy, cp, sp, cr, sr;
-} UIMeshPose;
 
 static void MeshPointWorld(const UIMesh3D* mesh, float lx, float ly, float lz,
                            float* x, float* y, float* z);
@@ -3165,7 +3160,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     if (doGiStamp) {
         giStampFrames++;
         /* GPU light-space depth — every 8th frame during the bake window. */
-        if ((giStampFrames % 8) == 0) {
+        if (!UIGpuMesh_VsmEnabled(gpuPass) && (giStampFrames % 8) == 0) {
             UIScene3D_BakeShadows(scene);
         }
     }
@@ -3206,17 +3201,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 uint32_t idx = (v == 0) ? i0 : (v == 1) ? i1 : i2;
                 uv[v].x = (m->uvs && (int)idx < m->vertexCount) ? m->uvs[idx * 2] : 0.0f;
                 uv[v].y = (m->uvs && (int)idx < m->vertexCount) ? m->uvs[idx * 2 + 1] : 0.0f;
-                float* p = &m->positions[idx * 3];
-                float lx = p[0] * m->scale;
-                float ly = p[1] * m->scale;
-                float lz = p[2] * m->scale;
-                float rx = lx * mcr - ly * msr, ry = lx * msr + ly * mcr;
-                float py = ry * mcp - lz * msp, pz = ry * msp + lz * mcp;
-                float lx1 = rx * mcy + pz * msy;
-                float ly2 = py, lz2 = -rx * msy + pz * mcy;
-                wx[v] = lx1 + m->x;
-                wy[v] = ly2 + m->y;
-                wz[v] = lz2 + m->z;
+                MeshPoseWorld(pose, idx, &wx[v], &wy[v], &wz[v]);
                 float dx = wx[v] - cam->x;
                 float dy = wy[v] - cam->y;
                 float dz = wz[v] - cam->z;
@@ -3248,7 +3233,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 rawV[v].prevClip[0] = rawV[v].prevClip[1] = rawV[v].prevClip[2] = 0.0f;
                 const UIMeshPose* prev = &scene->previousPose[order[ki].mesh];
                 if (history && prev->geometry == m->positions) {
-                    const float* prior = m->previousVertices ? &m->previousVertices[idx * 3] : p;
+                    const float* prior = m->previousVertices ? &m->previousVertices[idx * 3] : pose->geometry + (size_t)idx * 3;
                     const float px = prior[0] * prev->scale, py = prior[1] * prev->scale, pz = prior[2] * prev->scale;
                     const float rx = px * prev->cr - py * prev->sr, ry = px * prev->sr + py * prev->cr;
                     const float y1 = ry * prev->cp - pz * prev->sp, z1 = ry * prev->sp + pz * prev->cp;
@@ -3960,9 +3945,13 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             scene->lightCount > 5 && scene->lights[5].enabled ? scene->lights[5].intensity : 0.0f,
             scene->lightCount > 6 && scene->lights[6].enabled ? scene->lights[6].intensity : 0.0f,
             0.0f, 0.0f};
-        int gpuOk = UIGpuMesh_RasterScreenTris(
+        const UIGpuShadowScene shadows = {
+            scene->meshes, currentPose, scene->meshCount,
+            { cy, sy, cp, sp, focal * zoom * 2.f / bufW, focal * zoom * 2.f / bufH }
+        };
+        int gpuOk = UIGpuMesh_RasterScene(
             gpuPass, scene->colorBuf, scene->depthW, scene->depthH,
-            gpuVerts, gpuVertCount, 2000.0f, frame);
+            gpuVerts, gpuVertCount, 2000.0f, frame, &shadows);
         gpuFilled = gpuOk ? 1 : 0;
         if (gpuOk && materialPipeline) {
             scene->previousMaterialFrame = 1;

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "virtual_shadow.glsl"
 layout(set=2, binding=0) uniform sampler2D albedoAtlas;
 layout(set=2, binding=1) uniform sampler2D lightmapAtlas;
 layout(set=2, binding=2) uniform sampler3D voxelGI;
@@ -14,6 +16,9 @@ layout(set=3, binding=0) uniform Frame {
   vec4 uLightDir;    /* xyz dir to light (from surface), w shadowStrength */
   vec4 uShadow;      /* xyz origin, w extent */
   vec4 uPad;
+  vec4 vsmLight;
+  vec4 vsmVolume;
+  uvec4 vsmTable[20];
 };
 
 layout(location=0) in vec3 vColor;
@@ -110,7 +115,9 @@ void main() {
   vec3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
   vec3 spec = D * G * F / max(4.0 * NdotV * NdotL, 1e-4);
   vec3 diffuse = (1.0 - metallic) * albedo / 3.14159265;
-  float sh = sampleShadowPCF(vWorld);
+  float sh = vsmVolume.w > 0.0
+      ? vsmVisibility(shadowMap, vWorld, vsmLight, vsmVolume, vsmTable)
+      : sampleShadowPCF(vWorld);
   vec3 direct = (diffuse + spec) * max(uCam.w, 0.35) * NdotL * sh;
 
   vec3 lit = vColor * 0.55 + direct;

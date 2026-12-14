@@ -1,5 +1,6 @@
 #include <uikit/gpu.h>
 #include <uikit/gpu_mesh.h>
+#include "gpu_vsm.h"
 #include <uikit/gpu_gi.h>
 #include <uikit/debug.h>
 #include <stdio.h>
@@ -128,6 +129,7 @@ struct UIGpuMeshPass {
     SDL_GPUTexture* motionTex;
     SDL_GPUTexture* motionMsaaTex;
     SDL_GPUTexture* depthLinTex; /* R16F linear/hw depth for post SSAO/DOF */
+    SDL_GPUTexture* depthLinMsaaTex;
     SDL_GPUTexture* gbufNormalTex; /* RGBA8 packed world normal + metallic */
     SDL_GPUTexture* gbufNormalMsaaTex;
     SDL_GPUTextureFormat depthFmt;
@@ -147,6 +149,7 @@ struct UIGpuMeshPass {
     SDL_GPUTexture* probeTex;
     SDL_GPUTexture* decalTex;
     SDL_GPUTexture* shadowTex;
+    struct UIGpuVsm* vsm;
     SDL_GPUGraphicsPipeline* fsrEasu;
     SDL_GPUGraphicsPipeline* fsrRcas;
     SDL_GPUGraphicsPipeline* postFx;
@@ -254,6 +257,8 @@ static const char* UIGpuMesh_FindShader(const char* name) {
     }
     return NULL;
 }
+
+#include "gpu_vsm.inc"
 
 static SDL_GPUGraphicsPipeline* UIGpuMesh_CreatePostPipeline(
         SDL_GPUDevice* dev, SDL_GPUShader* vertex, const char* shader,
@@ -475,7 +480,9 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
         if (requested != SDL_GPU_SAMPLECOUNT_1 && postVertex
             && SDL_GPUTextureSupportsSampleCount(dev, p->colorFmt, requested)
             && SDL_GPUTextureSupportsSampleCount(dev, p->depthFmt, requested)
-            && SDL_GPUTextureSupportsSampleCount(dev, ctd[1].format, requested)) {
+            && SDL_GPUTextureSupportsSampleCount(dev, ctd[1].format, requested)
+            && (!p->materialPipeline || (SDL_GPUTextureSupportsSampleCount(dev, ctd[2].format, requested)
+                && SDL_GPUTextureSupportsSampleCount(dev, ctd[3].format, requested)))) {
             p->samples = requested;
         }
     }
@@ -532,6 +539,7 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
 
     p->ready = 1;
     if (p->materialPipeline) {
+        p->vsm = VsmCreate(dev, p->depthFmt);
         UIGpuGI_LightmapClear(0.55f, 0.55f, 0.58f);
         UIGpuGI_LightmapUpload(p);
         UIGpuGI_VoxelClear(-256.f, -64.f, -256.f, 16.f);
@@ -737,6 +745,7 @@ static int UIGpuMesh_EnsureTargets(UIGpuMeshPass* p, int w, int h, int rw, int r
     if (p->gbufNormalTex) { SDL_ReleaseGPUTexture(dev, p->gbufNormalTex); p->gbufNormalTex = NULL; }
     if (p->gbufNormalMsaaTex) { SDL_ReleaseGPUTexture(dev, p->gbufNormalMsaaTex); p->gbufNormalMsaaTex = NULL; }
     if (p->depthLinTex) { SDL_ReleaseGPUTexture(dev, p->depthLinTex); p->depthLinTex = NULL; }
+    if (p->depthLinMsaaTex) { SDL_ReleaseGPUTexture(dev, p->depthLinMsaaTex); p->depthLinMsaaTex = NULL; }
     if (p->fsrIntermediate) { SDL_ReleaseGPUTexture(dev, p->fsrIntermediate); p->fsrIntermediate = NULL; }
     if (p->fsrOutput) { SDL_ReleaseGPUTexture(dev, p->fsrOutput); p->fsrOutput = NULL; }
     if (p->postA) { SDL_ReleaseGPUTexture(dev, p->postA); p->postA = NULL; }
@@ -803,6 +812,12 @@ static int UIGpuMesh_EnsureTargets(UIGpuMeshPass* p, int w, int h, int rw, int r
         depthLin.format = SDL_GPU_TEXTUREFORMAT_R16_FLOAT;
         p->depthLinTex = SDL_CreateGPUTexture(dev, &depthLin);
         if (!p->depthLinTex) return 0;
+        if (p->samples != SDL_GPU_SAMPLECOUNT_1) {
+            depthLin.sample_count = p->samples;
+            depthLin.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            p->depthLinMsaaTex = SDL_CreateGPUTexture(dev, &depthLin);
+            if (!p->depthLinMsaaTex) return 0;
+        }
     }
     if (p->postReady) {
         p->postA = SDL_CreateGPUTexture(dev, &cti);
@@ -1087,6 +1102,12 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
                                uint32_t* outRgba, int w, int h,
                                const float* verts, int vertCount,
                                float farZ, const float frame[12]) {
+    return UIGpuMesh_RasterScene(pass, outRgba, w, h, verts, vertCount, farZ, frame, NULL);
+}
+
+int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
+                          const float* verts, int vertCount, float farZ,
+                          const float frame[12], const UIGpuShadowScene* scene) {
     if (!pass || !pass->ready || !outRgba || w < 2 || h < 2)
         return 0;
     /* MOCIDA_GPU_MESH=2 — one diagnostic triangle to validate download path. */
@@ -1192,6 +1213,13 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
     SDL_EndGPUCopyPass(copy);
     if (uploadAtlas) SDL_GenerateMipmapsForGPUTexture(cmd, pass->atlasTex);
 
+    VsmUniforms vsm = {0};
+    if (pass->vsm && scene && !VsmRender(dev, cmd, pass->vsm, scene, frame, rh, &vsm)) {
+        UI_WARN(UI_CAT_RENDER, "VSM stream failed, reverting to baked shadows: %s", SDL_GetError());
+        VsmRelease(dev, pass->vsm);
+        pass->vsm = NULL;
+    }
+
     SDL_GPUColorTargetInfo targets[4];
     SDL_zero(targets);
     SDL_GPUColorTargetInfo cti = {0};
@@ -1204,6 +1232,14 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
     cti.load_op = SDL_GPU_LOADOP_CLEAR;
     cti.store_op = pass->msaaTex ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
     targets[0] = cti;
+    /* Vulkan requires all active MRT attachments to match the sample count. */
+    SDL_GPUColorTargetInfo linearDepth = {
+        .texture = pass->depthLinMsaaTex ? pass->depthLinMsaaTex : pass->depthLinTex,
+        .resolve_texture = pass->depthLinMsaaTex ? pass->depthLinTex : NULL,
+        .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = pass->depthLinMsaaTex ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE,
+        .clear_color = {1.f, 0.f, 0.f, 0.f}
+    };
     int colorTargets = 1;
     if (pass->materialPipeline) {
         /* MRT: color, normalMR, depthLin, roughMotion */
@@ -1219,11 +1255,7 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
             colorTargets = 2;
         }
         if (pass->depthLinReady && pass->depthLinTex) {
-            targets[colorTargets].texture = pass->depthLinTex;
-            targets[colorTargets].load_op = SDL_GPU_LOADOP_CLEAR;
-            targets[colorTargets].store_op = SDL_GPU_STOREOP_STORE;
-            targets[colorTargets].clear_color.r = 1.0f;
-            colorTargets++;
+            targets[colorTargets++] = linearDepth;
         }
         if (pass->motionTex) {
             targets[colorTargets].texture = pass->motionMsaaTex ? pass->motionMsaaTex : pass->motionTex;
@@ -1232,7 +1264,8 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
             targets[colorTargets].store_op = pass->motionMsaaTex ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
             colorTargets++;
         }
-        float ubo[36];
+        _Static_assert(sizeof(VsmUniforms) == 22 * 16, "VSM std140 layout");
+        float ubo[36 + sizeof(VsmUniforms) / sizeof(float)];
         SDL_zero(ubo);
         memcpy(ubo, frame, 12 * sizeof(float));
         UIGpuGI* gi = UIGpuGI_State();
@@ -1254,12 +1287,16 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
         ubo[27] = gi->shadowStrength > 0.f ? gi->shadowStrength : 1.0f;
         ubo[28] = gi->shadowOrigin[0]; ubo[29] = gi->shadowOrigin[1]; ubo[30] = gi->shadowOrigin[2];
         ubo[31] = gi->shadowExtent > 1.f ? gi->shadowExtent : 400.f;
+        if (vsm.volume[3] > 0.f) {
+            /* Shader normalizes -uLightDir. The sun lies above the caster. */
+            ubo[24] = -vsm.light[2];
+            ubo[25] = 1.f;
+            ubo[26] = -vsm.light[3];
+            memcpy(ubo + 36, &vsm, sizeof(vsm));
+        }
         SDL_PushGPUFragmentUniformData(cmd, 0, ubo, sizeof(ubo));
     } else if (pass->depthLinReady && pass->depthLinTex) {
-        targets[1].texture = pass->depthLinTex;
-        targets[1].load_op = SDL_GPU_LOADOP_CLEAR;
-        targets[1].store_op = SDL_GPU_STOREOP_STORE;
-        targets[1].clear_color.r = 1.0f;
+        targets[1] = linearDepth;
         colorTargets = 2;
     }
 
@@ -1288,7 +1325,8 @@ int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
             binds[2].sampler = pass->sampler;
             binds[3].texture = pass->probeTex ? pass->probeTex : pass->atlasTex;
             binds[3].sampler = pass->sampler;
-            binds[4].texture = pass->shadowTex ? pass->shadowTex : pass->atlasTex;
+            binds[4].texture = vsm.volume[3] > 0.f ? pass->vsm->sunMap
+                : pass->shadowTex ? pass->shadowTex : pass->atlasTex;
             binds[4].sampler = pass->sampler;
             nBind = 5;
         }
@@ -1545,6 +1583,7 @@ void UIGpuMesh_Shutdown(void) {
         if (p->colorTex) SDL_ReleaseGPUTexture(dev, p->colorTex);
         if (p->depthTex) SDL_ReleaseGPUTexture(dev, p->depthTex);
         if (p->depthLinTex) SDL_ReleaseGPUTexture(dev, p->depthLinTex);
+        if (p->depthLinMsaaTex) SDL_ReleaseGPUTexture(dev, p->depthLinMsaaTex);
         if (p->gbufNormalTex) SDL_ReleaseGPUTexture(dev, p->gbufNormalTex);
         if (p->gbufNormalMsaaTex) SDL_ReleaseGPUTexture(dev, p->gbufNormalMsaaTex);
         if (p->msaaTex) SDL_ReleaseGPUTexture(dev, p->msaaTex);
@@ -1559,6 +1598,7 @@ void UIGpuMesh_Shutdown(void) {
         if (p->voxelTex) SDL_ReleaseGPUTexture(dev, p->voxelTex);
         if (p->probeTex) SDL_ReleaseGPUTexture(dev, p->probeTex);
         if (p->decalTex) SDL_ReleaseGPUTexture(dev, p->decalTex);
+        VsmRelease(dev, p->vsm);
         if (p->shadowTex) SDL_ReleaseGPUTexture(dev, p->shadowTex);
         if (p->fsrEasu) SDL_ReleaseGPUGraphicsPipeline(dev, p->fsrEasu);
         if (p->fsrRcas) SDL_ReleaseGPUGraphicsPipeline(dev, p->fsrRcas);
