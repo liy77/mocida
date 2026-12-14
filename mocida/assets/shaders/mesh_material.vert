@@ -31,5 +31,8 @@ void main() {
   vMetalRough = inMetalRough;
   vec2 prev = inPrevClip.z > 1e-5 ? inPrevClip.xy / inPrevClip.z : inPos.xy;
   vMotion = inPos.xy - prev;
-  gl_Position = vec4(inPos, 1.0);
+  // The Scene3D VSM stream supplies -viewDistance in place of NDC depth.
+  // Reconstruct W so world position and UVs follow the projected triangle.
+  float w = -inPos.z;
+  gl_Position = w > 0.0 ? vec4(inPos.xy * w, w - 1.0, w) : vec4(inPos, 1.0);
 }

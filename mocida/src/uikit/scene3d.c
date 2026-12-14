@@ -3147,6 +3147,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     static int giPackReady;
     static int lastGiMeshCount = -1;
     const int wantGiStamp = tryGpuFill && materialPipeline;
+    const bool virtualShadows = wantGiStamp && UIGpuMesh_VsmEnabled(gpuPass);
     if (wantGiStamp && scene->meshCount != lastGiMeshCount) {
         lastGiMeshCount = scene->meshCount;
         giStampFrames = 0;
@@ -3160,7 +3161,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     if (doGiStamp) {
         giStampFrames++;
         /* GPU light-space depth — every 8th frame during the bake window. */
-        if (!UIGpuMesh_VsmEnabled(gpuPass) && (giStampFrames % 8) == 0) {
+        if (!virtualShadows && (giStampFrames % 8) == 0) {
             UIScene3D_BakeShadows(scene);
         }
     }
@@ -3752,6 +3753,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                         }
                         const UIMeshDetail* meshDetail = &scene->meshDetail[order[ki].mesh];
                         const int vehicle = materialPipeline && meshDetail->surface == UI_MESH_SURFACE_VEHICLE;
+                        const bool flatReceiver = virtualShadows && !(vehicle && meshDetail->normals);
+                        /* Orient two-sided flat receivers toward the viewer. */
+                        const float faceSide = flatReceiver && nx * (cam->x - wx[0]) + ny * (cam->y - wy[0])
+                                             + nz * (cam->z - wz[0]) < 0.f ? -1.f : 1.f;
                         if (vehicle) {
                             // A curved car panel can alternate between the CPU wall
                             // and prop heuristics. The full material lights it per pixel.
@@ -3795,7 +3800,13 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                 if (meshDetail->surface == UI_MESH_SURFACE_TURF) d[15] = -d[15];
                                 memcpy(d + 16, fv[v].world, sizeof(fv[v].world));
                                 memcpy(d + 19, fv[v].prevClip, sizeof(fv[v].prevClip));
-                                memcpy(d + 22, fv[v].smoothNormal, sizeof(fv[v].smoothNormal));
+                                if (flatReceiver) {
+                                    d[22] = nx * faceSide;
+                                    d[23] = ny * faceSide;
+                                    d[24] = nz * faceSide;
+                                } else {
+                                    memcpy(d + 22, fv[v].smoothNormal, sizeof(fv[v].smoothNormal));
+                                }
                                 /* UV2: prefer offline unwrap; else packed chart. */
                                 {
                                     int useLm = 0;

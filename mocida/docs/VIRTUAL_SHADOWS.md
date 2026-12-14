@@ -41,7 +41,7 @@ Keep the compiled material and sun shaders together. Rebuild from the
 `mocida/assets/shaders` directory using the Vulkan SDK tools in PowerShell.
 
 ```powershell
-foreach ($shader in 'sun_vsm.vert','sun_vsm.frag','mesh_material.frag','mesh_material_revz.frag') {
+foreach ($shader in 'sun_vsm.vert','sun_vsm.frag','mesh_material.vert','mesh_material_revz.vert','mesh_material.frag','mesh_material_revz.frag') {
     glslc -O -I . $shader -o "$shader.spv"
     if ($LASTEXITCODE) { throw $shader }
     spirv-val "$shader.spv"
@@ -53,4 +53,5 @@ Configure with `MOCIDA_BUILD_TESTS=ON`, build `test_virtual_shadows` and run
 it from the `mocida` directory. Pass `--plan-only` for CPU-only checks of
 page packing, overlap culling and camera rotation. The full test also renders
 an off-camera caster on Vulkan, checks receiver pixels with all three modes
-and verifies root fallback and shadow removal.
+and verifies root fallback and shadow removal. A Scene3D check measures the
+projected shadow on a large receiver without authored normals.

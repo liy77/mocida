@@ -1161,6 +1161,9 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
         /* Vulkan clip Y-up; soft pixels are Y-down. */
         float ndcY = 1.0f - (s[1] / (float)h) * 2.0f;
         float ndcZ = pass->reverseDepth ? s[2] : SDL_clamp(s[2] / farZ, 0.000001f, 0.999f);
+        /* Negative Z marks a positive view distance for the VSM material
+           vertex shader. Restore clip W for perspective-correct receivers. */
+        if (scene && pass->vsm) ndcZ = -fmaxf(1.f, s[2]);
         float* d = dst + i * stride;
         d[0] = ndcX;
         d[1] = ndcY;

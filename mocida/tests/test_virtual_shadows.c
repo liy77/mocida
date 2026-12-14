@@ -102,12 +102,55 @@ static int verifyPixels(const char* mode) {
     return 0;
 }
 
+/* Exercise Scene3D's public mesh path. Both quads lack authored normals.
+   The receiver spans a large depth interval, so affine interpolation would
+   put the shadow outside the probe pixel. */
+static int verifyFlatReceiver(void) {
+    SDL_Surface* surface = SDL_CreateSurface(480, 300, SDL_PIXELFORMAT_RGBA32);
+    CHECK(surface);
+    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+    CHECK(renderer);
+    UIScene3D* scene = UIScene3D_Create(480, 300);
+    CHECK(scene);
+    UIScene3D_SetMode(scene, UI_GFX_MODE_3D_AUX);
+    UIScene3D_EnableFps(scene, 0, 0, 0);
+    UICamera3D* eye = UIScene3D_Camera(scene);
+    eye->y = 0;
+    eye->pitch = -15;
+    eye->zoom = 1;
+    const float floor[] = {-260,120,-120, 260,120,-120, 260,120,-520, -260,120,-520};
+    const float top[] = {-45,10,-275, 45,10,-275, 45,10,-365, -45,10,-365};
+    const uint32_t indices[] = {0,1,2, 0,2,3};
+    UIMesh3D* receiver = UIScene3D_AddMesh(scene, floor, 4, indices, 6);
+    CHECK(receiver);
+    receiver->castsShadow = 0;
+    UIMesh3D* caster = UIScene3D_AddMesh(scene, top, 4, indices, 6);
+    CHECK(caster);
+    UIScene3D_AddDirectionalLight(scene, .48f, -1, -.36f, 1.3f, (UIColor){255,255,255,1});
+    Uint8 red[2];
+    for (int i = 0; i < 2; ++i) {
+        caster->castsShadow = i;
+        UIScene3D_Render(scene, renderer, 0, 0, 1);
+        SDL_RenderPresent(renderer);
+        red[i] = ((const Uint8*)surface->pixels)[120 * surface->pitch + 205 * 4];
+    }
+    printf("Scene3D flat receiver: %u -> %u\n", red[0], red[1]);
+    UIScene3D_Destroy(scene);
+    UIScene3D_ClearProcessCaches();
+    UIGpuMesh_Shutdown();
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(surface);
+    CHECK(red[0] > red[1] + 5);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(!verifyPlan(512) && !verifyPlan(768));
     if (argc > 1 && !strcmp(argv[1], "--plan-only")) return 0;
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "MOCIDA_REQUIRE_RENDERER", "vulkan", true);
     CHECK(!verifyPixels("0") && !verifyPixels("1") && !verifyPixels("2"));
+    CHECK(!verifyFlatReceiver());
     UIGpu_ShutdownDefault();
     SDL_Quit();
     return 0;
