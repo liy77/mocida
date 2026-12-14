@@ -93,8 +93,13 @@ mod glb;
 mod highlight;
 mod layout;
 mod field_audio;
+pub mod world_audio;
+pub mod world_systems;
+pub mod world_query;
+mod world_audio_bind;
 pub mod components;
 mod first_person;
+mod world_scene;
 mod scene_features;
 use layout::Layout;
 
@@ -566,6 +571,7 @@ pub struct Reactive {
     _subs: Vec<mocida::Subscription>,
     /// Loaded `Audio` clips — kept alive so a one-shot sound finishes playing
     /// (dropping a `Sound` stops it). They live for the document's lifetime.
+    world_track: Option<world_audio_bind::Track>,
     field_voices: Vec<field_audio::Emitter>,
     _sounds: Vec<Sound>,
     /// Button `clickSound:` slots (path + lazy Sound) kept alive across rebuilds.
@@ -574,6 +580,7 @@ pub struct Reactive {
     timers: Vec<TimerEntry>,
     /// Scene3D FPS binders — sync pause / nearExit / camZ each frame.
     fps_binds: Vec<FpsBindEntry>,
+    worlds: Vec<RefCell<world_scene::World>>,
     scene_features: Vec<scene_features::SceneFeatures>,
     /// Active `Gamepad` pollers (hotplug + edge-triggered buttons each frame).
     gamepads: Vec<RefCell<GamepadEntry>>,
@@ -686,11 +693,13 @@ impl Reactive {
             strings: HashMap::new(),
             lists: HashMap::new(),
             _subs: Vec::new(),
+            world_track: None,
             field_voices: Vec::new(),
             _sounds: Vec::new(),
             _click_slots: Vec::new(),
             timers: Vec::new(),
             fps_binds: Vec::new(),
+            worlds: Vec::new(),
             scene_features: Vec::new(),
             gamepads: Vec::new(),
             footstep_wood: RefCell::new(Vec::new()),
@@ -837,6 +846,8 @@ impl Reactive {
             scene.update();
         }
         let now = unsafe { mocida::sys::SDL_GetTicks() } as u64;
+        for world in &self.worlds { world.borrow_mut().update(); }
+        if let Some(track) = &self.world_track { track.update(); }
         for voice in &self.field_voices { voice.update(now); }
         for t in &self.timers {
             let running = if let Some(sig) = &t.running_sig {
@@ -7526,6 +7537,7 @@ fn add_editor_mesh(ctx: &mut Ctx, child: &Element, scene: &mut Scene3D,
 }
 
 fn scene3d_walk_nodes(
+    world: &mut world_scene::World,
     ctx: &mut Ctx,
     nodes: &[Node],
     scene: &mut Scene3D,
@@ -7536,7 +7548,7 @@ fn scene3d_walk_nodes(
     for node in nodes {
         match node {
             Node::Element(child) => {
-                scene3d_add_element(ctx, child, scene, lib, mesh_yaw_binds, mesh_textures)?;
+                scene3d_add_element(world, ctx, child, scene, lib, mesh_yaw_binds, mesh_textures)?;
             }
             Node::If {
                 cond_raw,
@@ -7545,9 +7557,9 @@ fn scene3d_walk_nodes(
                 ..
             } => {
                 if eval_condition(ctx, cond_raw) {
-                    scene3d_walk_nodes(ctx, then, scene, lib, mesh_yaw_binds, mesh_textures)?;
+                    scene3d_walk_nodes(world, ctx, then, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 } else if let Some(els) = els {
-                    scene3d_walk_nodes(ctx, els, scene, lib, mesh_yaw_binds, mesh_textures)?;
+                    scene3d_walk_nodes(world, ctx, els, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 }
             }
             Node::For {
@@ -7580,7 +7592,7 @@ fn scene3d_walk_nodes(
                 let saved = ctx.env.vars.get(pattern).cloned();
                 for item in &items {
                     bind_loop_item(ctx, pattern, &aux, item);
-                    scene3d_walk_nodes(ctx, body, scene, lib, mesh_yaw_binds, mesh_textures)?;
+                    scene3d_walk_nodes(world, ctx, body, scene, lib, mesh_yaw_binds, mesh_textures)?;
                 }
                 match saved {
                     Some(v) => {
@@ -7614,6 +7626,7 @@ fn scene3d_mesh_color(ctx: &Ctx, child: &Element) -> Option<Rgba> {
 }
 
 fn scene3d_add_element(
+    world: &mut world_scene::World,
     ctx: &mut Ctx,
     child: &Element,
     scene: &mut Scene3D,
@@ -7674,7 +7687,7 @@ fn scene3d_add_element(
                 .unwrap_or_else(|| "box".into());
             let part = prop_string_value(ctx, child, "part")
                 .or_else(|| prop_string_value(ctx, child, "node"));
-            let Some(geom) = mesh3d_resolve_geometry(&shape, part.as_deref()) else {
+            let Some(geom) = world.resolve(ctx, child, &shape, part.as_deref()) else {
                 return Ok(());
             };
             let clip = prop_string_value(ctx, child, "clip")
@@ -7981,7 +7994,8 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
     let mut lib = ShaderLibrary::new(None)?;
     let mut mesh_yaw_binds: Vec<(Element, usize, Option<String>, Option<String>)> = Vec::new();
     let mut mesh_textures = EditorMeshTextures::default();
-    scene3d_walk_nodes(ctx, &el.children, &mut scene, &mut lib, &mut mesh_yaw_binds, &mut mesh_textures)?;
+    let mut world = world_scene::World::new(ctx, el, scene.as_ptr());
+    scene3d_walk_nodes(&mut world, ctx, &el.children, &mut scene, &mut lib, &mut mesh_yaw_binds, &mut mesh_textures)?;
 
     let shader_raw = prop_string_value(ctx, el, "shader")
         .or_else(|| style::enum_member(el, "shader").map(|s| s.to_string()))
@@ -8220,6 +8234,7 @@ fn build_scene3d(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         features.update();
         ctx.reactive.scene_features.push(features);
     }
+    world.mount(ctx);
     for (mesh_el, mesh_idx, clip, clip_path) in &mesh_yaw_binds {
         subscribe_reactive_mesh_orient(
             ctx,
@@ -9069,6 +9084,10 @@ fn str_signal_prop(ctx: &Ctx, el: &Element, name: &str) -> Option<Rc<RefCell<Sig
 /// outlives this build and finishes playing (a dropped `Sound` stops). Returns
 /// no widget — handled in `build_node`, so it never disturbs the layout.
 fn build_audio(ctx: &mut Ctx, el: &Element) -> Result<()> {
+    if let Some(sanity) = int_signal_prop(ctx, el, "worldSanity") {
+        ctx.reactive.world_track = world_audio_bind::Track::bind(ctx, el, sanity);
+        return Ok(());
+    }
     let source = el
         .positional
         .as_ref()

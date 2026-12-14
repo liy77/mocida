@@ -923,6 +923,58 @@ UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index) {
         ? &scene->meshes[index] : scene->viewportOverflow[index - UI_SCENE_MAX_MESHES];
 }
 
+int UIScene3D_StreamGeometry(UIScene3D* scene, int index, const float* xyz, int count,
+                             const uint32_t* indices, int n, const float* uv, int smooth) {
+    if (!scene || index < 0 || index >= scene->meshCount || index >= UI_SCENE_MAX_MESHES ||
+        count < 0 || n < 0 || (count && (!xyz || count < 3)) || (n && (!indices || !count)) ||
+        (size_t)count > SIZE_MAX / (3 * sizeof(float)) || (size_t)n > SIZE_MAX / sizeof(uint32_t))
+        return 0;
+    for (int j = 0; j < n; ++j)
+        if (indices[j] >= (uint32_t)count) return 0;
+
+    size_t bytes = (size_t)count * 3 * sizeof(float);
+    size_t uvBytes = (size_t)count * 2 * sizeof(float);
+    size_t indexBytes = (size_t)n * sizeof(uint32_t);
+    float* positions = count ? malloc(bytes) : NULL;
+    float* tex = (count && uv) ? malloc(uvBytes) : NULL;
+    uint32_t* ids = n ? malloc(indexBytes) : NULL;
+    if ((count && !positions) || (count && uv && !tex) || (n && !ids)) {
+        free(positions);
+        free(tex);
+        free(ids);
+        return 0;
+    }
+    if (positions) memcpy(positions, xyz, bytes);
+    if (tex) memcpy(tex, uv, uvBytes);
+    if (ids) memcpy(ids, indices, indexBytes);
+
+    UIMesh3D* m = &scene->meshes[index];
+    UIMeshDetail* d = &scene->meshDetail[index];
+    // Release derived buffers before replacing the topology.
+    free(m->lightmapUvs);
+    free(m->normals);
+    free(m->tangents);
+    m->lightmapUvs = m->normals = m->tangents = NULL;
+    free(d->weld);
+    free(d->normals);
+    free(d->shade);
+    *d = (UIMeshDetail){ .mapEdge = d->mapEdge, .alphaCutout = d->alphaCutout, .surface = d->surface };
+    scene->previousPose[index] = (UIMeshPose){0};
+    free(m->positions);
+    free(m->uvs);
+    free(m->indices);
+    free(m->previousVertices);
+    m->previousVertices = NULL;
+    m->positions = positions;
+    m->uvs = tex;
+    m->indices = ids;
+    m->vertexCount = count;
+    m->indexCount = n;
+    m->uvBoosted = 0;
+    if (count && smooth) UIScene3D_SetMeshDetail(scene, index, d->mapEdge, smooth);
+    return 1;
+}
+
 int UIScene3D_MeshCount(const UIScene3D* scene) {
     return scene ? scene->meshCount : 0;
 }
