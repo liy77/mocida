@@ -22,6 +22,7 @@
 #include <uikit/scene3d.h>
 #include <uikit/walker.h>
 #include "canvas_internal.h"
+#include "font_internal.h"
 #include "device_simulator_internal.h"
 #include <uikit/asset.h>
 #include <uikit/image.h>
@@ -44,6 +45,7 @@ typedef struct FontCacheEntry {
     char *path;
     float size;
     TTF_Font *font;
+    UIFontFallbacks fallbacks;
     struct FontCacheEntry *next;
 } FontCacheEntry;
 

@@ -405,7 +405,7 @@ pub fn search_fonts() {
 
 /// CSS `@font-face`-style registration (mirrors `UIFont_Register`).
 ///
-/// `src` is a filesystem / MEMFS path or an `http(s)://` URL. When `family` is
+/// `src` is a filesystem / MEMFS path, a `mocida://` key or an `http(s)://` URL. When `family` is
 /// empty, the family name embedded in the font file is used. Returns `true` on
 /// success.
 pub fn register_font(family: &str, src: &str) -> bool {
@@ -463,8 +463,28 @@ pub fn measure(text: &str, size: f32, family: Option<&str>, style: FontStyle) ->
     (ok != 0).then_some((w, h))
 }
 
-/// Resolves a font family name to an on-disk path (mirrors
-/// `UIGetFont`). Returns `None` if the family is unknown.
+/// Register a local, remote or mocida:// source under an explicit name.
+/// Returns the renderer key for Text::font_family and measure.
+pub fn load_font(family: &str, source: &str) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+    let family = family.trim();
+    if family.is_empty() || family.contains(',') || source.trim().is_empty() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "expected one font family and a source",
+        ));
+    }
+    if !register_font(family, source) {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("could not load font {family}"),
+        ));
+    }
+    get_font(family).ok_or_else(|| Error::new(ErrorKind::NotFound, family.to_owned()))
+}
+
+/// Resolve a single family or an ordered list such as "Display, Japanese".
+/// The result is a renderer key. Missing families fall back to the system default.
 pub fn get_font(family: &str) -> Option<String> {
     let c = CString::new(family).ok()?;
     let raw = unsafe { sys::UIGetFont(c.as_ptr()) };

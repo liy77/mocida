@@ -122,7 +122,7 @@ static TTF_Font* GetFont(const char *path, float size) {
         FontCacheEntry *tail = g_fontCache;
         while (tail && tail->next) { p = tail; tail = tail->next; }
         if (tail) {
-            if (tail->font) TTF_CloseFont(tail->font);
+            UIFont_CloseStack(tail->font, &tail->fallbacks);
             free(tail->path);
             if (p) p->next = NULL; else g_fontCache = NULL;
             free(tail);
@@ -130,13 +130,12 @@ static TTF_Font* GetFont(const char *path, float size) {
     }
 
     // Load new font.
-    TTF_Font *f = TTF_OpenFont(path, size);
-    if (!f) return NULL;
-
     FontCacheEntry *ne = (FontCacheEntry*)malloc(sizeof(FontCacheEntry));
-    if (!ne) { TTF_CloseFont(f); return NULL; }
+    if (!ne) return NULL;
     ne->path = _strdup(path);
-    if (!ne->path) { free(ne); TTF_CloseFont(f); return NULL; }
+    if (!ne->path) { free(ne); return NULL; }
+    TTF_Font *f = UIFont_OpenStack(path, size, &ne->fallbacks);
+    if (!f) { free(ne->path); free(ne); return NULL; }
     ne->size = size;
     ne->font = f;
     ne->next = g_fontCache;
@@ -459,7 +458,7 @@ static void CleanupWindowFontCache(void) {
     FontCacheEntry* e = g_fontCache;
     g_fontCache = NULL;
     while (e) {
-        if (e->font) TTF_CloseFont(e->font);
+        UIFont_CloseStack(e->font, &e->fallbacks);
         free(e->path);
         FontCacheEntry* n = e->next;
         free(e);

@@ -105,7 +105,7 @@ Every public header in `mocida/src/headers/uikit/` has a Rust module.
 | `alignment.h`       | `alignment`           | `Align`, `Alignment`, `Widget::align` / `align_to_parent`.                |
 | `color.h`           | `color`               | `Color` with `repr(C)` layout match, predefined constants.                |
 | `rect.h`            | `rect`                | `Rectangle` builder.                                                      |
-| `text.h`            | `text`                | `Text`, `WrapMode`, `TextHAlign`/`VAlign`, `search_fonts` / `get_font`.   |
+| `text.h`            | `text`                | `Text`, `WrapMode`, `TextHAlign`/`VAlign`, `load_font` / `get_font` ([font stacks and MUI components](MUI_COMPONENTS.md)).   |
 | `button.h`          | `button`              | `Button` + state-style table + `on_click` closure trampoline.             |
 | `shadow.h`          | `shadow`              | `Shadow` (matches `UI_SHADOW_DEFAULT` exactly).                           |
 | `children.h`        | `children`            | `Children` collection + `get_by_id` / `sort_by_z` / `relayout`.           |

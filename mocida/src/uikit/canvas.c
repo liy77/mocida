@@ -1,5 +1,6 @@
 #include <limits.h>
 #include "canvas_internal.h"
+#include "font_internal.h"
 #include <uikit/window.h>
 #include <uikit/color.h>
 #include <uikit/font.h>
@@ -307,6 +308,7 @@ typedef struct {
     char* path;
     float size;
     TTF_Font* font;
+    UIFontFallbacks fallbacks;
 } CanvasFontCacheEntry;
 
 static CanvasFontCacheEntry* s_fontCache = NULL;
@@ -318,7 +320,7 @@ static int s_fontCacheCap = 0;
 
 void UICanvas_ClearFontCache(void) {
     for (int i = 0; i < s_fontCacheCount; i++) {
-        if (s_fontCache[i].font) TTF_CloseFont(s_fontCache[i].font);
+        UIFont_CloseStack(s_fontCache[i].font, &s_fontCache[i].fallbacks);
         free(s_fontCache[i].path);
         s_fontCache[i].font = NULL;
         s_fontCache[i].path = NULL;
@@ -339,20 +341,15 @@ static TTF_Font* CanvasGetFont(const char* family, float size) {
         }
     }
     if (!TTF_WasInit() && !TTF_Init()) return NULL;
-    TTF_Font* font = TTF_OpenFont(path, size);
+    UIFontFallbacks fallbacks;
+    TTF_Font* font = UIFont_OpenStack(path, size, &fallbacks);
     if (!font) return NULL;
 #ifdef _WIN32
-    {
-        TTF_Font* fb = TTF_OpenFont("C:\\Windows\\Fonts\\seguisym.ttf", size);
-        if (fb) {
-            TTF_SetFontHinting(fb, TTF_HINTING_LIGHT);
-            TTF_AddFallbackFont(font, fb);
-        }
-    }
+    UIFont_AppendFallback(font, size, "C:\\Windows\\Fonts\\seguisym.ttf", &fallbacks);
 #endif
     if (s_fontCacheCount >= CANVAS_FONT_CACHE_MAX) {
         /* Evict oldest slot (index 0); shift the rest down. */
-        if (s_fontCache[0].font) TTF_CloseFont(s_fontCache[0].font);
+        UIFont_CloseStack(s_fontCache[0].font, &s_fontCache[0].fallbacks);
         free(s_fontCache[0].path);
         memmove(s_fontCache, s_fontCache + 1,
                 (size_t)(s_fontCacheCount - 1) * sizeof(*s_fontCache));
@@ -363,15 +360,16 @@ static TTF_Font* CanvasGetFont(const char* family, float size) {
         if (nc > CANVAS_FONT_CACHE_MAX) nc = CANVAS_FONT_CACHE_MAX;
         CanvasFontCacheEntry* grown =
             (CanvasFontCacheEntry*)realloc(s_fontCache, (size_t)nc * sizeof(*s_fontCache));
-        if (!grown) { TTF_CloseFont(font); return NULL; }
+        if (!grown) { UIFont_CloseStack(font, &fallbacks); return NULL; }
         s_fontCache = grown;
         s_fontCacheCap = nc;
     }
     char* dup = strdup(path);
-    if (!dup) { TTF_CloseFont(font); return NULL; }
+    if (!dup) { UIFont_CloseStack(font, &fallbacks); return NULL; }
     s_fontCache[s_fontCacheCount].path = dup;
     s_fontCache[s_fontCacheCount].size = size;
     s_fontCache[s_fontCacheCount].font = font;
+    s_fontCache[s_fontCacheCount].fallbacks = fallbacks;
     s_fontCacheCount++;
     return font;
 }

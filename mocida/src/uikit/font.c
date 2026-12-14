@@ -1,4 +1,6 @@
 #include <uikit/font.h>
+#include "font_internal.h"
+#include <uikit/bundle.h>
 #include <uikit/debug.h>
 #include <uikit/net.h>
 #include <stdio.h>
@@ -24,7 +26,7 @@
 
 // Resolved family -> path, including misses (path = default), so repeated
 // lookups of the same family are a short string compare instead of a scan.
-typedef struct { char* family; const char* path; } FontLookup;
+typedef struct { char* family; const char* path; char* owned; } FontLookup;
 static FontLookup* s_lookups = NULL;
 static int s_lookupCount = 0;
 /* Separates "system scan done" from "registry pointer non-NULL" so
@@ -45,6 +47,7 @@ static const char* RememberLookup(const char* family, const char* path) {
     s_lookups = grown;
     s_lookups[s_lookupCount].family = strdup(family);
     s_lookups[s_lookupCount].path = path;
+    s_lookups[s_lookupCount].owned = NULL;
     if (s_lookups[s_lookupCount].family) s_lookupCount++;
     return path;
 }
@@ -484,7 +487,10 @@ static void EnsureRegistry(void) {
 }
 
 static void ClearLookupCache(void) {
-    for (int i = 0; i < s_lookupCount; i++) free(s_lookups[i].family);
+    for (int i = 0; i < s_lookupCount; i++) {
+        free(s_lookups[i].family);
+        free(s_lookups[i].owned);
+    }
     free(s_lookups);
     s_lookups = NULL;
     s_lookupCount = 0;
@@ -550,6 +556,7 @@ static char* CachePathFor(const char* family, const char* ext) {
 static int AppendFontEntry(const char* family, const char* path) {
     if (!family || !family[0] || !path || !path[0]) return 0;
     EnsureRegistry();
+    if (!UIFonts) return 0;
     /* Count current entries (NULL-terminated). */
     int n = 0;
     while (UIFonts[n]) n++;
@@ -592,13 +599,14 @@ static int AppendFontEntry(const char* family, const char* path) {
 
 static int ProbeFamilyName(const char* path, char* out, size_t outCap) {
     if (!path || !out || outCap == 0) return 0;
-    (void)TTF_Init(); /* idempotent in SDL_ttf 3 */
+    if (!TTF_Init()) return 0;
     TTF_Font* font = TTF_OpenFont(path, 12);
-    if (!font) return 0;
+    if (!font) { TTF_Quit(); return 0; }
     const char* fam = TTF_GetFontFamilyName(font);
     if (fam && fam[0]) snprintf(out, outCap, "%s", fam);
     else snprintf(out, outCap, "Unknown");
     TTF_CloseFont(font);
+    TTF_Quit();
     return 1;
 }
 
@@ -621,30 +629,27 @@ int UIFont_RegisterData(const char* family, const void* data, size_t size, const
         free(path);
         return 0;
     }
-    if (!useFamily || !useFamily[0]) {
-        if (!ProbeFamilyName(path, famBuf, sizeof(famBuf))) {
-            remove(path);
-            free(path);
-            return 0;
-        }
-        useFamily = famBuf;
+    if (!ProbeFamilyName(path, famBuf, sizeof(famBuf))) {
+        remove(path);
+        free(path);
+        return 0;
     }
+    if (!useFamily || !useFamily[0]) useFamily = famBuf;
     int ok = AppendFontEntry(useFamily, path);
     free(path);
     return ok;
 }
 
 int UIFont_Register(const char* family, const char* src) {
+    src = UIApp_ResolveBundle(src);
     if (!src || !src[0]) return 0;
 
     /* Prefer an already-present local / VFS file (boot preload, staged listen). */
     if (PathIsFile(src)) {
         char famBuf[256];
         const char* useFamily = family;
-        if (!useFamily || !useFamily[0]) {
-            if (!ProbeFamilyName(src, famBuf, sizeof(famBuf))) return 0;
-            useFamily = famBuf;
-        }
+        if (!ProbeFamilyName(src, famBuf, sizeof(famBuf))) return 0;
+        if (!useFamily || !useFamily[0]) useFamily = famBuf;
         return AppendFontEntry(useFamily, src);
     }
 
@@ -666,6 +671,80 @@ int UIFont_Register(const char* family, const char* src) {
     return 0;
 }
 
+// A stack key contains resolved file paths, so an alias change naturally
+// selects a new cache entry. Single-family lookups retain their file path.
+#define FONT_SEPARATOR '\x1f'
+
+static const char* ResolveStack(const char* families) {
+    char* names = strdup(families);
+    if (!names) return NULL;
+    char* key = NULL;
+    size_t used = 0;
+    for (char* name = names; name;) {
+        char* next = strchr(name, ',');
+        if (next) *next++ = '\0';
+        while (isspace((unsigned char)*name)) name++;
+        char* end = name + strlen(name);
+        while (end > name && isspace((unsigned char)end[-1])) *--end = '\0';
+        const char* path = *name ? ResolveFamily(name) : NULL;
+        if (!path && *name) {
+            const char* alias = FamilyAlias(name);
+            if (alias) path = ResolveFamily(alias);
+        }
+        if (path) {
+            size_t length = strlen(path);
+            char* grown = realloc(key, used + length + 2);
+            if (!grown) { free(key); free(names); return NULL; }
+            key = grown;
+            if (used) key[used++] = FONT_SEPARATOR;
+            memcpy(key + used, path, length + 1);
+            used += length;
+        }
+        name = next;
+    }
+    free(names);
+    if (!key) return NULL;
+    int slot = s_lookupCount;
+    RememberLookup(families, key);
+    if (s_lookupCount == slot) { free(key); return NULL; }
+    s_lookups[slot].owned = key;
+    return key;
+}
+
+void UIFont_AppendFallback(TTF_Font* font, float size, const char* path, UIFontFallbacks* fb) {
+    TTF_Font* extra = TTF_OpenFont(path, size);
+    if (!extra) return;
+    TTF_Font** items = realloc(fb->items, (fb->count + 1) * sizeof(*items));
+    if (!items) { TTF_CloseFont(extra); return; }
+    fb->items = items;
+    TTF_SetFontHinting(extra, TTF_HINTING_LIGHT);
+    if (TTF_AddFallbackFont(font, extra)) fb->items[fb->count++] = extra;
+    else TTF_CloseFont(extra);
+}
+
+TTF_Font* UIFont_OpenStack(const char* key, float size, UIFontFallbacks* fb) {
+    *fb = (UIFontFallbacks){0};
+    if (!strchr(key, FONT_SEPARATOR)) return TTF_OpenFont(key, size);
+    char* paths = strdup(key);
+    TTF_Font* font = NULL;
+    for (char* path = paths; path;) {
+        char* next = strchr(path, FONT_SEPARATOR);
+        if (next) *next++ = '\0';
+        if (!font) font = TTF_OpenFont(path, size);
+        else UIFont_AppendFallback(font, size, path, fb);
+        path = next;
+    }
+    free(paths);
+    return font;
+}
+
+void UIFont_CloseStack(TTF_Font* font, UIFontFallbacks* fb) {
+    if (font) TTF_CloseFont(font);
+    for (size_t i = 0; i < fb->count; ++i) TTF_CloseFont(fb->items[i]);
+    free(fb->items);
+    *fb = (UIFontFallbacks){0};
+}
+
 char* UIGetFont(const char* family_name) {
     if (family_name == NULL || family_name[0] == '\0') {
         return (char*)UIGetDefaultFontPath();
@@ -680,6 +759,10 @@ char* UIGetFont(const char* family_name) {
         SDL_PathInfo info;
         // Kept for the rest of the run, like the other cached lookups.
         if (SDL_GetPathInfo(family_name, &info) && info.type == SDL_PATHTYPE_FILE) path = strdup(family_name);
+    }
+    if (!path && strchr(family_name, ',')) {
+        const char* stack = ResolveStack(family_name);
+        if (stack) return (char*)stack;
     }
     if (!path) path = ResolveFamily(family_name);
     if (!path) {

@@ -92,6 +92,7 @@ mod glb;
 mod highlight;
 mod layout;
 mod field_audio;
+pub mod components;
 mod first_person;
 mod scene_features;
 use layout::Layout;
@@ -1429,7 +1430,7 @@ pub fn apply_app_fonts(doc: &mui_syntax::ast::Document, base_dir: Option<&std::p
 }
 
 fn resolve_font_src(src: &str, base_dir: Option<&std::path::Path>) -> String {
-    if src.starts_with("http://") || src.starts_with("https://") || src.starts_with('/') {
+    if src.starts_with("mocida://") || src.starts_with("http://") || src.starts_with("https://") || src.starts_with('/') {
         return src.to_string();
     }
     if let Some(base) = base_dir {
@@ -2194,7 +2195,7 @@ fn build_node(ctx: &mut Ctx, node: &Node, layout: &mut Layout) -> Result<Option<
             Ok(None)
         }
         Node::Element(el) => {
-            let w = build_element(ctx, el, layout)?;
+            let Some(w) = build_element(ctx, el, layout)? else { return Ok(None); };
             // `tooltip: "text"` on any element: a hover label after a short delay.
             if let Some(text) = prop_string_value(ctx, el, "tooltip").filter(|t| !t.is_empty()) {
                 if let Ok(tt) = mocida::Tooltip::new(&w, &text, 12.0) {
@@ -2681,14 +2682,15 @@ fn place(el: &Element, layout: &mut Layout, w: f32, h: f32) -> (f32, f32) {
     (x, y)
 }
 
-fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
+fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Option<Widget>> {
     // A user/imported component takes precedence over the built-in fallbacks
     // (but not over a core widget name, which can't be shadowed).
     let widget = if !is_builtin(&el.name)
         && ctx.components.contains_key(&el.name)
         && !ctx.expanding.contains(&el.name)
     {
-        build_component(ctx, el, layout)?
+        let Some(widget) = build_component(ctx, el, layout)? else { return Ok(None); };
+        widget
     } else {
         match el.name.as_str() {
             "Rectangle" | "Rect" | "Box" | "Gradient" => build_rectangle(ctx, el, layout)?,
@@ -2755,7 +2757,7 @@ fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wid
         None => widget,
     };
     // Universal polish: gradient fill / reflection / sheen / fade on ANY element.
-    Ok(apply_visual_fx(ctx, el, widget))
+    Ok(Some(apply_visual_fx(ctx, el, widget)))
 }
 
 /// `gradientDir` → mocida mode: 0=V, 1=H, 2=diag TL→BR, 3=diag TR→BL.
@@ -3193,8 +3195,10 @@ fn is_builtin(name: &str) -> bool {
 /// view's params, then build its body as a sub-tree (wrapped in a Stack so a
 /// multi-node component lays out and sizes cleanly). String/int param values
 /// from the call flow into the component's `${param}` interpolation.
-fn build_component(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let view = ctx.components.get(&el.name).cloned().unwrap();
+fn build_component(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Option<Widget>> {
+    // Borrow the immutable registry. A district can contain thousands of meshes.
+    let components = ctx.components;
+    let view = &components[&el.name];
 
     // Seed an env for the component: each param = the call's arg (a prop or the
     // positional), else the param default. Use live_env so int/string signals
@@ -3202,12 +3206,14 @@ fn build_component(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     // — plain `ctx.env` only has static defaults and left params empty, so
     // in-component `if typeI == N` never matched and the body rendered blank.
     let mut comp_env = Env::default();
-    let live = ctx.live_env();
-    for (i, p) in view.params.iter().enumerate() {
-        let val = call_arg_string(el, &p.name, i, &live)
-            .or_else(|| p.default.as_ref().and_then(literal_display));
-        if let Some(v) = val {
-            comp_env.vars.insert(p.name.clone(), v);
+    if !view.params.is_empty() {
+        let live = ctx.live_env();
+        for (i, p) in view.params.iter().enumerate() {
+            let val = call_arg_string(el, &p.name, i, &live)
+                .or_else(|| p.default.as_ref().and_then(literal_display));
+            if let Some(v) = val {
+                comp_env.vars.insert(p.name.clone(), v);
+            }
         }
     }
 
@@ -3241,12 +3247,8 @@ fn build_component(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     ctx.pending_click = saved_click;
     ctx.env = saved_env;
 
-    match result {
-        Some(widget) => Ok(finish_placed(ctx, el, widget)),
-        // Empty component (no renderable root) — emit a zero-ish spacer so the
-        // call still produces a widget.
-        None => sized_text("", 1.0, Color::rgb(0, 0, 0), layout),
-    }
+    // Signal, audio and timer components must not occupy a layout slot.
+    Ok(result.map(|widget| finish_placed(ctx, el, widget)))
 }
 
 /// Resolve the call-site value for a component param: a matching named prop, or
@@ -11619,6 +11621,10 @@ fn render_text_expr_env(e: &Expr, env: &Env) -> String {
         ExprKind::Literal(Literal::Float(f)) => f.to_string(),
         ExprKind::Literal(Literal::Bool(b)) => b.to_string(),
         ExprKind::Ident(n) => resolve_name(n, env),
+        // Mikasa lowers interpolated values to __mika_show(value).
+        ExprKind::Call { callee, args, .. } if is_show_call(callee) && args.len() == 1 => {
+            render_text_expr_env(&args[0], env)
+        }
         ExprKind::Call { callee, args, .. } if is_format_call(callee) => {
             render_format_call(args, env)
         }
@@ -12716,7 +12722,7 @@ fn collect_idents(e: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Call { callee, args, .. } => {
             // Skip the `format` callee itself; collect from args.
-            if !is_format_call(callee) {
+            if !is_format_call(callee) && !is_show_call(callee) {
                 collect_idents(callee, out);
             }
             for a in args {
@@ -12752,6 +12758,10 @@ fn resolve_name(name: &str, env: &Env) -> String {
     env.get(name)
         .map(str::to_string)
         .unwrap_or_else(|| format!("{{{name}}}"))
+}
+
+fn is_show_call(callee: &Expr) -> bool {
+    matches!(&callee.kind, ExprKind::Ident(n) if n == "__mika_show")
 }
 
 fn is_format_call(callee: &Expr) -> bool {
@@ -13196,6 +13206,8 @@ mod tests {
             })
             .expect("Button");
         let tmpl = text.positional.as_ref().expect("positional");
+
+        assert_eq!(names_read(tmpl), ["count"]);
 
         // Helper: render the label for a given count value.
         let render_at = |count: i32| {

@@ -106,6 +106,7 @@ void UISearchFonts();
  * CSS `@font-face`-style registration: bind `family` to a font file or URL.
  *
  * `src` may be:
+ *   - a mocida:// key registered in app.bundle
  *   - an absolute / relative filesystem (or MEMFS) path to `.ttf` / `.otf` / `.ttc`
  *   - an `http://` / `https://` URL (downloaded into a cache file, then opened)
  *
@@ -121,9 +122,10 @@ int UIFont_Register(const char* family, const char* src);
 int UIFont_RegisterData(const char* family, const void* data, size_t size, const char* ext);
 
 /**
- * Retrieves the font file path for a given font family name.
- * @param family_name The name of the font family.
- * @return The file path of the font, or NULL if not found.
+ * Resolve a family or comma-separated fallback list to a renderer key.
+ * For a single family the key is a path. Pass stack keys unchanged to
+ * widgets and measurement. Missing families are skipped, then the system
+ * default is used. Copy the key before changing the font registry.
  */
 char* UIGetFont(const char* family_name);
 
