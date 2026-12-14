@@ -82,6 +82,7 @@ pub fn build_reactive_env(reactive: &Reactive) -> ReactiveEnv {
     env
 }
 
+pub mod mui_loading;
 pub mod device_profiles;
 pub mod device_simulator;
 pub mod device_frames;
@@ -1887,7 +1888,7 @@ fn subscribe_condition(ctx: &mut Ctx, cond_raw: &str) {
     let cond = cond_raw.to_string();
     let last = Rc::new(std::cell::Cell::new(eval_condition_env(
         &cond,
-        &ctx.live_env(),
+        &ctx.snapshot(names.clone()),
     )));
     let dirty = ctx.reactive.dirty.clone();
     // One shared re-evaluator, fanned out to every dependency signal.
@@ -2006,10 +2007,16 @@ fn flush_ident(cur: &mut String, out: &mut Vec<String>) {
     }
 }
 
+struct HandlerBindings {
+    ints: HashMap<String, Rc<RefCell<Signal<i32>>>>,
+    strings: HashMap<String, Rc<RefCell<Signal<String>>>>,
+}
+
 /// Build context threaded through the tree: the static string env (param
 /// defaults), the live signals, the component registry, and accumulating
 /// subscriptions.
 struct Ctx<'a> {
+    bindings: RefCell<Option<Rc<HandlerBindings>>>,
     env: Env,
     reactive: Reactive,
     /// Imported components, instantiable as elements.
@@ -2044,6 +2051,7 @@ struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     fn new(components: &'a Registry) -> Self {
         Ctx {
+            bindings: RefCell::new(None),
             env: Env::default(),
             reactive: Reactive::new(),
             components,
@@ -2118,31 +2126,52 @@ impl<'a> Ctx<'a> {
         self.reactive.lists.get(name)
     }
 
-    /// A snapshot env = the static env overlaid with every signal's CURRENT
-    /// value (int + string). Used for the initial render of text/conditions so
-    /// they reflect live state, not just the recorded binding defaults.
-    fn live_env(&self) -> Env {
-        let mut env = self.env.clone();
-        for (name, sig) in &self.reactive.signals {
-            env.vars
-                .insert(name.clone(), sig.borrow().get().to_string());
-        }
-        for (name, sig) in &self.reactive.strings {
-            env.vars.insert(name.clone(), sig.borrow().get());
-        }
-        // Seed live window/screen metrics so raw `if Window.height > Window.width`
-        // conditions resolve (and flip on web resize rebuild).
-        for (ns, field) in [
-            ("Window", "width"),
-            ("Window", "height"),
-            ("Screen", "width"),
-            ("Screen", "height"),
-        ] {
-            if let Some(n) = screen_metric(ns, field) {
-                env.vars.insert(format!("{ns}.{field}"), n.to_string());
-            }
+    // Snapshot only the values an expression reads. Screen members resolve
+    // through screen_member. Raw conditions share the dependency scanner.
+    fn expression_env(&self, expr: &Expr) -> Env {
+        self.snapshot(names_read(expr))
+    }
+
+    fn condition_env(&self, raw: &str) -> Env {
+        let mut names = Vec::new();
+        push_idents(raw, &mut names);
+        self.snapshot(names)
+    }
+
+    fn snapshot(&self, names: Vec<String>) -> Env {
+        let mut env = Env::default();
+        for name in names {
+            let value = if let Some(s) = self.signal(&name) {
+                s.borrow().get().to_string()
+            } else if let Some(s) = self.string_signal(&name) {
+                s.borrow().get()
+            } else if let Some(value) = self.env.get(&name) {
+                value.to_owned()
+            } else {
+                continue;
+            };
+            env.vars.insert(name, value);
         }
         env
+    }
+
+    // The registry only grows while constructing a tree. Earlier callbacks
+    // keep the exact bindings in scope at their declaration site.
+    fn handler_bindings(&self) -> Rc<HandlerBindings> {
+        let mut cached = self.bindings.borrow_mut();
+        if let Some(snapshot) = cached.as_ref() {
+            if snapshot.ints.len() == self.reactive.signals.len()
+                && snapshot.strings.len() == self.reactive.strings.len()
+            {
+                return Rc::clone(snapshot);
+            }
+        }
+        let snapshot = Rc::new(HandlerBindings {
+            ints: self.reactive.signals.clone(),
+            strings: self.reactive.strings.clone(),
+        });
+        *cached = Some(Rc::clone(&snapshot));
+        snapshot
     }
 }
 
@@ -3201,13 +3230,26 @@ fn build_component(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<O
     let view = &components[&el.name];
 
     // Seed an env for the component: each param = the call's arg (a prop or the
-    // positional), else the param default. Use live_env so int/string signals
+    // positional), else the param default. Read the live int/string signals
     // at the call site (`PrologueText(typeI: typeI)`) pass their current value
     // — plain `ctx.env` only has static defaults and left params empty, so
     // in-component `if typeI == N` never matched and the body rendered blank.
     let mut comp_env = Env::default();
     if !view.params.is_empty() {
-        let live = ctx.live_env();
+        let mut names = Vec::new();
+        if let Some(expr) = &el.positional {
+            collect_idents(expr, &mut names);
+        }
+        for arg in el
+            .positionals_rest
+            .iter()
+            .chain(el.props.iter().map(|p| &p.value))
+        {
+            if let PropValue::Expr(expr) = arg {
+                collect_idents(expr, &mut names);
+            }
+        }
+        let live = ctx.snapshot(names);
         for (i, p) in view.params.iter().enumerate() {
             let val = call_arg_string(el, &p.name, i, &live)
                 .or_else(|| p.default.as_ref().and_then(literal_display));
@@ -10309,7 +10351,7 @@ fn color_eval(ctx: &Ctx, el: &Element, name: &str) -> Option<Rgba> {
         return Some(c);
     }
     match &find_prop(el, name)?.value {
-        PropValue::Expr(e) => color_from_expr(e, &ctx.live_env()),
+        PropValue::Expr(e) => color_from_expr(e, &ctx.expression_env(e)),
         _ => None,
     }
 }
@@ -10736,33 +10778,45 @@ fn handler_block_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn 
     handler_block_from(ctx, handler)
 }
 
+// Keep parsed handlers alive only while at least one tree uses them. The
+// next tree binds fresh signals even when the block itself is reused.
+fn parsed_handler(source: &str) -> Rc<mikasa_syntax::expr::Block> {
+    thread_local! {
+        static BLOCKS: RefCell<HashMap<String, std::rc::Weak<mikasa_syntax::expr::Block>>> =
+            RefCell::new(HashMap::new());
+    }
+    BLOCKS.with(|blocks| {
+        if let Some(block) = blocks.borrow().get(source).and_then(std::rc::Weak::upgrade) {
+            return block;
+        }
+        let block = Rc::new(mikasa_syntax::expr::parse_stmts(source).0);
+        let mut entries = blocks.borrow_mut();
+        if entries.len() >= 2048 {
+            entries.retain(|_, value| value.strong_count() != 0);
+        }
+        if entries.len() < 2048 {
+            entries.insert(source.to_owned(), Rc::downgrade(&block));
+        }
+        block
+    })
+}
+
 /// Full-block `if` / `+=` interpreter from an already-resolved [`Handler`]
 /// (call-site `onClick` forwarded onto `GameBtn` → inner `Button`).
 fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> {
-    let (block, _) = mikasa_syntax::expr::parse_stmts(&handler.raw);
+    let block = parsed_handler(&handler.raw);
     if block.stmts.is_empty() && block.tail.is_none() {
         return None;
     }
-    let ints: HashMap<String, Rc<RefCell<Signal<i32>>>> = ctx
-        .reactive
-        .signals
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let strs: HashMap<String, Rc<RefCell<Signal<String>>>> = ctx
-        .reactive
-        .strings
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let bindings = ctx.handler_bindings();
     let locals = ctx.env.vars.clone();
     Some(Box::new(move || {
         let kc = KeyEvalCtx {
             param: "_",
             key: "",
             mods: 0,
-            ints: &ints,
-            strs: &strs,
+            ints: &bindings.ints,
+            strs: &bindings.strings,
             locals: &locals,
         };
         run_key_block(&block, &kc);
@@ -10930,27 +10984,16 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
     // interpreter does not run — so the first `if` of every key handler
     // (Escape opening settings) never executed.
     let body = strip_handler_params(&handler.raw);
-    let (block, _) = mikasa_syntax::expr::parse_stmts(body);
-    let ints: HashMap<String, Rc<RefCell<Signal<i32>>>> = ctx
-        .reactive
-        .signals
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let strs: HashMap<String, Rc<RefCell<Signal<String>>>> = ctx
-        .reactive
-        .strings
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let block = parsed_handler(body);
+    let bindings = ctx.handler_bindings();
     let locals = ctx.env.vars.clone();
     Some(Box::new(move |key: &str, mods: i32| {
         let kc = KeyEvalCtx {
             param: &param,
             key,
             mods,
-            ints: &ints,
-            strs: &strs,
+            ints: &bindings.ints,
+            strs: &bindings.strings,
             locals: &locals,
         };
         // Run the WHOLE handler — stmts *and* the tail. A trailing
@@ -11478,7 +11521,7 @@ fn gradient_colors_array(ctx: &Ctx, el: &Element) -> Option<Vec<Color>> {
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let c = color_from_expr(item, &ctx.live_env())?;
+        let c = color_from_expr(item, &ctx.expression_env(item))?;
         out.push(to_color(c));
     }
     if out.len() >= 2 {
@@ -11519,7 +11562,7 @@ fn prop_bool(el: &Element, name: &str) -> Option<bool> {
 /// right radio on the initial render. Returns `None` if absent / not boolean.
 fn eval_bool_prop(ctx: &Ctx, el: &Element, name: &str) -> Option<bool> {
     match &find_prop(el, name)?.value {
-        PropValue::Expr(e) => eval_bool_expr_env(e, &ctx.live_env()),
+        PropValue::Expr(e) => eval_bool_expr_env(e, &ctx.expression_env(e)),
         _ => None,
     }
 }
@@ -11609,7 +11652,7 @@ fn operand_value_env(e: &Expr, env: &Env) -> String {
 /// context: a live signal → its current value, else the static env, else a
 /// `{name}` placeholder.
 fn render_text_expr(e: &Expr, ctx: &Ctx) -> String {
-    render_text_expr_env(e, &ctx.live_env())
+    render_text_expr_env(e, &ctx.expression_env(e))
 }
 
 /// Pure version: render against a fully-resolved string env (used by the
@@ -12277,7 +12320,7 @@ fn subscribe_reactive_visible(ctx: &mut Ctx, el: &Element, ptr: *mut mocida::sys
 
     // General bool expression: `screen == "city"`, `boot >= 4`, `a && b`, …
     let reads = names_read(expr);
-    if let Some(v) = eval_bool_expr_env(expr, &ctx.live_env()) {
+    if let Some(v) = eval_bool_expr_env(expr, &ctx.expression_env(expr)) {
         unsafe {
             (*ptr).visible = if v { 1 } else { 0 };
         }
@@ -12708,6 +12751,7 @@ fn names_read(e: &Expr) -> Vec<String> {
 
 fn collect_idents(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
+        ExprKind::Unary { expr, .. } => collect_idents(expr, out),
         ExprKind::Ident(n) => {
             if !out.contains(n) {
                 out.push(n.clone());
@@ -12845,7 +12889,7 @@ fn binding_display(e: &Expr, env: &Env) -> Option<String> {
 /// to `true` so content isn't hidden. This is the build-time subset; full
 /// reactive re-evaluation awaits the evaluator.
 fn eval_condition(ctx: &Ctx, raw: &str) -> bool {
-    eval_condition_env(raw, &ctx.live_env())
+    eval_condition_env(raw, &ctx.condition_env(raw))
 }
 
 /// Pure condition evaluator against a resolved string env (signal values folded
@@ -13077,6 +13121,31 @@ unsafe fn str_from_signal(ptr: *mut mocida::sys::UISignal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handler_cache_shares_code_only_while_live() {
+        let block = parsed_handler("count += 1");
+        let weak = Rc::downgrade(&block);
+        assert!(Rc::ptr_eq(&block, &parsed_handler("count += 1")));
+        assert!(!Rc::ptr_eq(&block, &parsed_handler("count += 2")));
+        drop(block);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn sparse_snapshot_sees_unary_operands_and_skips_unrelated_state() {
+        let registry = Registry::new();
+        let mut ctx = Ctx::new(&registry);
+        ctx.env.vars.insert("count".into(), "7".into());
+        ctx.env.vars.insert("unrelated".into(), "large".into());
+        let v = view0("view V() { Text(-count) }");
+        let Node::Element(text) = &v.body[0] else {
+            panic!("Text")
+        };
+        let env = ctx.expression_env(text.positional.as_ref().unwrap());
+        assert_eq!(env.get("count"), Some("7"));
+        assert!(env.get("unrelated").is_none());
+    }
 
     #[test]
     fn if_condition_evaluation() {

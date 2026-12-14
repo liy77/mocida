@@ -386,7 +386,7 @@ fn build_seeded(
     let entry_path = path
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("<sample>.mui"));
-    let mut loaded = mui_syntax::loader::load_from(source, &entry_path);
+    let mut loaded = mui_runtime::mui_loading::load_from(source, &entry_path);
     for w in &loaded.warnings {
         eprintln!("mui-dev: import: {w}");
     }
