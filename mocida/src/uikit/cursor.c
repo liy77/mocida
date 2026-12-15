@@ -53,7 +53,10 @@ void UICursor_Apply(UICursor kind) {
         cursor = g_cache[kind];
     }
     SDL_SetCursor(cursor);
-    if (ui_cursor__hook_apply_done) ui_cursor__hook_apply_done(kind);
+    // Cocoa hook forces a system NSCursor shape. Skip it when a custom
+    // image is installed — otherwise [NSCursor arrowCursor] stomps the
+    // colour cursor and the moon/brand pointer never appears.
+    if (!custom && ui_cursor__hook_apply_done) ui_cursor__hook_apply_done(kind);
     g_active = kind;
     g_active_is_custom = custom != NULL;
 }
