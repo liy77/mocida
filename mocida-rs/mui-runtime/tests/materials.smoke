@@ -1,0 +1,24 @@
+# Material studio: run on the SDL backend at the default 880 x 504.
+wait 550
+tree
+expect "Material studio"
+expect "Blue titanium"
+expect "12 px"
+drag 627 270 810 270
+wait 240
+expect "28 px"
+click id:finish
+wait 260
+expect "Copper alloy"
+drag 800 270 497 270
+wait 240
+expect "0 px"
+resize 995 600
+wait 370
+tree
+expect "Copper alloy"
+expect "0 px"
+click id:finish
+wait 250
+expect "Blue titanium"
+quit

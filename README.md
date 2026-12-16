@@ -10,7 +10,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square">
 </p>
 
-<p><b>Mocida</b> — a modular UI and graphics toolkit on SDL3.<br/>
+<p><b>Mocida</b> — native desktop controls and an SDL3 renderer for custom UI.<br/>
 One C core, idiomatic Rust bindings, and a declarative MUI runtime for apps and 2.5D games.</p>
 
 </div>
@@ -19,10 +19,13 @@ One C core, idiomatic Rust bindings, and a declarative MUI runtime for apps and 
 
 ## Why Mocida
 
-Mocida is the host surface for desktop apps, MUI views, and Mocidad games. The same widget tree, canvas, shaders, and animation clock run on Windows, macOS, Linux, and WebAssembly — with GPU acceleration when the device allows it, and a software path when it does not.
+Open a form with the controls people know from their desktop. Switch to SDL3 for a custom interface, a canvas, or an entire game. Both paths can start from the same declarative MUI file.
+
+**Native by default in `mui-dev` for supported desktop forms.** The host uses Win32 on Windows, AppKit on macOS, and GTK 3 on Linux. If the host or view is unsupported, automatic mode keeps the full scene on SDL. Existing `UIApp` and game render loops still use SDL.
 
 | Layer | Role |
 | ----- | ---- |
+| **Native controls** ([C ABI](mocida/docs/NATIVE_UI.md)) | Desktop forms, OS events and a standalone C library without SDL |
 | **C toolkit** (`mocida/`) | Widgets, layout, render, GPU/shaders, 2.5D scene, animation |
 | **Rust** (`mocida-rs/`) | Safe FFI (`mocida-sys`) + builders (`mocida`) |
 | **MUI** (`mui-runtime`, `mui-dev`) | Declarative `.mui` → live window; hot-reload; signals |
@@ -40,9 +43,29 @@ Mocida is the host surface for desktop apps, MUI views, and Mocidad games. The s
 
 ---
 
+## Try the two interfaces
+
+After the [full build](#quick-start), run these commands from the repository root. Close each window to try the next one.
+
+```sh
+# The same form, first with automatic selection and then with SDL
+./mocida-rs/target/release/mui-dev mui/examples/native_controls.mui
+./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_controls.mui
+
+# Per-panel glass and metal, with a live blur slider and finish toggle
+./mocida-rs/target/release/mui-dev mui/examples/materials.mui
+```
+
+For forms without an SDL runtime, use the [standalone C library](mocida/docs/NATIVE_UI.md#standalone-c-library) or [`mui-native`](mocida/docs/NATIVE_UI.md#standalone-mui-runner). The full `mui-dev` build still links the SDL toolkit for compatibility. See the [feature matrix](mocida/docs/NATIVE_UI.md#current-coverage) and [Windows comparison](mocida/docs/NATIVE_UI.md#compare-idle-resource-use-on-windows).
+
+The `ui-backend=` line identifies the host. Use `--ui-backend native` to require native controls instead of falling back. See [backend selection, prerequisites and probes](mocida/docs/NATIVE_UI.md) or inspect the [desktop form](mui/examples/native_controls.mui) and [material studio](mui/examples/materials.mui).
+
 ## Capabilities
 
 ### UI
+
+- Native controls: text, buttons, toggles, sliders and single-line inputs. Layout and events use a small [C interface](mocida/src/headers/uikit/native.h); the full renderer is not required for C-only forms.
+- Portable Liquid Glass and Liquid Metal: a lightweight window backdrop on native hosts, or composited `Glass` regions on SDL. No extra decorative bars across panel tops. Set `MOCIDA_REDUCE_TRANSPARENCY=1` to use solid surfaces.
 
 - Component model on one `UIWidget` envelope: stacks (flex wrap / grow / shrink / stretch), text, buttons, inputs, dialogs, tabs, scroll/grid (`fr` + span), image (`srcset`), video, glass/backdrop, file drop, WebView.
 - Visual polish: multi-stop / radial / conic gradients, separable Gaussian `filterBlur`, `backdropBlur`, sheen/reflection, inset shadows, dashed borders, per-corner radii, scale/translate, hover/focus transitions, sticky/fixed, `%`/`vw`/`vh`/`rem` in MUI.
@@ -100,21 +123,30 @@ Logger (terminal / file / TCP), Chrome-Trace profiler, bounds/FPS/overdraw overl
 
 ## Quick start
 
+**Native controls only** (C11, CMake 3.20+ for these commands; no Rust or SDL checkout). Install GTK 3.22+ development files and `pkg-config` on Linux to enable the GTK host; [headless instructions](mocida/docs/NATIVE_UI.md#test-the-native-host) cover test machines without a display.
+
 ```sh
-python mocida/setup.py          # first machine: tools + deps
-python build.py                 # debug: C → Rust
+cmake -S mocida/src/native -B build/native -DMOCIDA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --config Release
+ctest --test-dir build/native -C Release --output-on-failure
+```
+
+**Full build** (including `mui-dev`, SDL, Rust and C). Install Rust and libclang, and check out [Mikasa](https://github.com/liy77/mikasa) alongside this repository. The [MUI runtime](mocida-rs/mui-runtime/Cargo.toml) reads its parser crates from `../mikasa/crates/`.
+
+```sh
+python mocida/setup.py --skip-build  # bootstrap C dependencies on a new machine
 python build.py --config release
 ```
 
 | Command | Effect |
 | ------- | ------ |
 | `python build.py` | Full graph, Debug |
-| `python build.py c` / `rust` | C only / Rust only |
+| `python build.py c` / `rust` | C only / C followed by Rust |
 | `python build.py --force` | Clean rebuild |
 | `python build.py --verbose` | Full compiler / cargo log |
 | `python mocida/docs.py --serve` | Doxygen locally |
 
-Environment wired by `build.py`: `MOCIDA_INCLUDE_DIR`, `MOCIDA_LIB_DIR`, optional `MOCIDA_LIB_NAME` / `MOCIDA_STATIC`.
+Environment set for Cargo by `build.py`: `MOCIDA_INCLUDE_DIR`, `MOCIDA_LIB_DIR`, optional `MOCIDA_LIB_NAME` / `MOCIDA_STATIC`.
 
 ---
 
@@ -141,7 +173,7 @@ Docs: [`mocida-rs/README.md`](mocida-rs/README.md) · [`mocida-rs/EXAMPLES.md`](
 
 | Path | Contents |
 | ---- | -------- |
-| [`mocida/`](mocida/README.md) | C toolkit (SDL3, headers under `src/headers/uikit/`) |
+| [`mocida/`](mocida/README.md) | C toolkit (native + SDL3, headers under `src/headers/uikit/`) |
 | [`mocida/docs/`](mocida/docs/mainpage.md) | Doxygen main page + [`VISUAL.md`](mocida/docs/VISUAL.md) polish APIs |
 | [`mocida-rs/`](mocida-rs/README.md) | `mocida-sys`, `mocida`, `mui-runtime`, `mui-dev` |
 | [`mui/`](mui/README.md) | Language + [`STYLE.md`](mui/STYLE.md) + examples |

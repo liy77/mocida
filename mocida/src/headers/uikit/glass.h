@@ -5,6 +5,7 @@
 #include <uikit/children.h>
 #include <uikit/color.h>
 #include <stdint.h>
+#include <uikit/material.h>
 
 #define UI_WIDGET_GLASS "@uikit/glass"
 
@@ -15,7 +16,7 @@
  *    of the whole window, drawn by the OS compositor behind the entire surface.
  *    These belong in `app { backdrop: }`, NOT in a per-widget Glass.
  *
- *  - Region (Acrylic / Liquid Glass / Vibrancy* / KDE blur-region): the effect
+ *  - Region (Acrylic / Liquid Glass / Liquid Metal / Vibrancy* / KDE blur-region): the effect
  *    applies to a sub-area, so it can back a `Glass {}` widget.
  *
  * `UI_BACKDROP_AUTO` asks the runtime to pick the platform default (Mica on
@@ -33,13 +34,14 @@ typedef enum {
     /* --- Region --- */
     UI_BACKDROP_ACRYLIC,           /**< Win11 DWMSBT_TRANSIENTWINDOW. */
     UI_BACKDROP_ACRYLIC_LEGACY,    /**< Win10 ACCENT_ENABLE_ACRYLICBLURBEHIND. */
-    UI_BACKDROP_LIQUID_GLASS,      /**< macOS/iOS 26 Liquid Glass material. */
+    UI_BACKDROP_LIQUID_GLASS = UIMATERIAL_LIQUID_GLASS, /**< Portable region glass. */
     UI_BACKDROP_VIBRANCY_SIDEBAR,  /**< NSVisualEffectMaterialSidebar. */
     UI_BACKDROP_VIBRANCY_HEADER,   /**< NSVisualEffectMaterialHeaderView. */
     UI_BACKDROP_VIBRANCY_MENU,     /**< NSVisualEffectMaterialMenu. */
     UI_BACKDROP_VIBRANCY_POPOVER,  /**< NSVisualEffectMaterialPopover. */
     UI_BACKDROP_VIBRANCY_HUD,      /**< NSVisualEffectMaterialHUDWindow. */
-    UI_BACKDROP_KDE_BLUR_REGION    /**< KWin per-region blur. */
+    UI_BACKDROP_KDE_BLUR_REGION,   /**< KWin per-region blur. */
+    UI_BACKDROP_LIQUID_METAL = UIMATERIAL_LIQUID_METAL /**< In-app reflective alloy. */
 } UIBackdropMaterial;
 
 /** Per-effect tunable knobs, as a bitmask (UIBackdropMaterial_SupportedProps). */
@@ -70,7 +72,7 @@ typedef enum {
  * spacing + alignment), but draws a glass background first: either the OS
  * region effect (Acrylic / Liquid Glass / Vibrancy / KDE region) where
  * available, or an in-app painted approximation (tinted rounded rect + a
- * soft top highlight) as a universal fallback.
+ * rounded edge, never a top strip) as a universal fallback.
  *
  * The effect-specific knobs (blurPx, refraction, noise, vibrancyState) are
  * applied best-effort: only those the active material supports are read; the
@@ -93,7 +95,7 @@ typedef struct {
     UIGlassThickness thickness;    /**< thin|regular|thick material preset. */
 
     /* Effect-specific knobs (best-effort) */
-    float           blurPx;        /**< KDE blur radius (px). */
+    float           blurPx;        /**< Backdrop blur (px); not used by metal. */
     float           refraction;    /**< Liquid Glass refraction 0..1. */
     float           noise;         /**< Acrylic / HUD grain 0..1. */
     UIVibrancyState vibrancyState; /**< AppKit vibrancy state. */
@@ -118,7 +120,7 @@ typedef struct {
 /**
  * Parses an `effect:` string into a material. "auto"/NULL -> AUTO,
  * "none"/"off" -> NONE. Recognises mica, mica-alt, acrylic, acrylic-legacy,
- * liquid, vibrancy-sidebar/header/menu/popover/hud, kde-window, kde-region.
+ * liquid, liquid-metal, vibrancy-sidebar/header/menu/popover/hud, kde-window, kde-region.
  * Unknown strings fall back to AUTO.
  */
 UIBackdropMaterial UIBackdrop_FromString(const char* effect);

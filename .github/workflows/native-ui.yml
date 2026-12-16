@@ -1,0 +1,116 @@
+name: Desktop native UI
+
+# The standalone C library needs no SDL checkout, Rust toolchain or release token.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-ui.yml"
+      - "mocida/cmake/native.cmake"
+      - "mocida/src/native/**"
+      - "mocida/src/headers/uikit/native.h"
+      - "mocida/src/headers/uikit/material.h"
+      - "mocida/tests/test_native_ui.c"
+      - "mocida/tests/test_material.c"
+      - "mocida-rs/Cargo.toml"
+      - "mocida-rs/*/Cargo.toml"
+      - "mocida-rs/mocida-sys/build.rs"
+      - "mocida-rs/mui-dev/build.rs"
+      - "mocida-rs/mui-dev/src/**"
+      - "mocida-rs/mui-runtime/src/**"
+      - "mui/examples/native_*.mui"
+      - "mui/examples/materials.mui"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ui-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: ${{ matrix.backend }} / C ABI + materials
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            backend: win32
+          - os: macos-latest
+            backend: appkit
+          - os: ubuntu-latest
+            backend: gtk3
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+          submodules: false
+      - name: Install GTK and a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev pkg-config xvfb xauth
+      - name: Configure native controls
+        run: cmake -S mocida/src/native -B build/native -DMOCIDA_NATIVE_UI=ON -DMOCIDA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Compile
+        run: cmake --build build/native --config Release --parallel 2
+      - name: Activate a real platform button in a hidden window
+        if: runner.os != 'Linux'
+        env:
+          MOCIDA_EXPECT_BACKEND: ${{ matrix.backend }}
+        run: ctest --test-dir build/native -C Release --no-tests=error --output-on-failure
+      - name: Activate a GTK button under Xvfb
+        if: runner.os == 'Linux'
+        env:
+          MOCIDA_EXPECT_BACKEND: gtk3
+          GDK_BACKEND: x11
+        run: xvfb-run -a ctest --test-dir build/native -C Release --no-tests=error --output-on-failure
+      - name: Compile the native-disabled configuration
+        run: |
+          cmake -S mocida/src/native -B build/stub -DMOCIDA_NATIVE_UI=OFF -DMOCIDA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/stub --config Release --parallel 2
+      - name: Verify unavailable host and portable materials without a display
+        env:
+          MOCIDA_EXPECT_BACKEND: none
+        run: ctest --test-dir build/stub -C Release --no-tests=error --output-on-failure
+      - name: Fetch pinned public parser sources for standalone MUI
+        if: runner.os == 'macOS'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: liy77/mikasa
+          ref: adcacbfd8226a7ccef1bf99a3f3b939ea747096b
+          path: mikasa
+          persist-credentials: false
+          sparse-checkout: |
+            crates/mikasa-syntax
+            crates/mui-syntax
+      - name: Build and probe standalone MUI on AppKit
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          BINDGEN_EXTRA_CLANG_ARGS="-isysroot $(xcrun --show-sdk-path)"
+          export LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
+          cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
+            "MOCIDA_LIB_DIR=$PWD/build/native" MOCIDA_LIB_NAME=mocida_native \
+            cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native --bin mui-native
+          runner=./build/mui-native/native/mui-native
+          otool -L "$runner" | tee build/linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
+          for sample in native_controls native_rows; do
+            "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
+            grep -F 'ui-backend=appkit' build/probe.log
+            grep -F 'native-probe ok events=1' build/probe.log
+          done
+          if "$runner" --native-probe mui/examples/materials.mui > build/unsupported.log 2>&1; then
+            exit 1
+          fi
+          grep -F 'native UI unavailable' build/unsupported.log

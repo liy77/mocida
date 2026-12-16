@@ -31,7 +31,10 @@ UIBackdropMaterial UIBackdrop_FromString(const char* effect) {
     if (!strcmp(buf, "mica-alt"))         return UI_BACKDROP_MICA_ALT;
     if (!strcmp(buf, "acrylic"))          return UI_BACKDROP_ACRYLIC;
     if (!strcmp(buf, "acrylic-legacy"))   return UI_BACKDROP_ACRYLIC_LEGACY;
-    if (!strcmp(buf, "liquid") ||
+    if (!strcmp(buf, "metal") || !strcmp(buf, "liquid-metal") ||
+        !strcmp(buf, "liquidmetal"))       return UI_BACKDROP_LIQUID_METAL;
+    if (!strcmp(buf, "liquidglass") ||
+        !strcmp(buf, "liquid") ||
         !strcmp(buf, "liquid-glass") ||
         !strcmp(buf, "glass") ||
         !strcmp(buf, "web-glass"))        return UI_BACKDROP_LIQUID_GLASS;
@@ -68,6 +71,9 @@ uint32_t UIBackdropMaterial_SupportedProps(UIBackdropMaterial m) {
         case UI_BACKDROP_ACRYLIC:
         case UI_BACKDROP_ACRYLIC_LEGACY:
             return UI_GLASS_PROP_TINT | UI_GLASS_PROP_BLUR | UI_GLASS_PROP_NOISE;
+
+        case UI_BACKDROP_LIQUID_METAL:
+            return UI_GLASS_PROP_TINT;
 
         case UI_BACKDROP_LIQUID_GLASS:
             // In-app / web simulation paints blur + refraction + light grain.
@@ -137,6 +143,11 @@ UIGlass* UIGlass_Create(UIBackdropMaterial material) {
     // the in-app + web simulation of each type reads differently — liquid has
     // refraction + lighter tint, acrylic is grainier, vibrancy sits between.
     switch (material) {
+        case UI_BACKDROP_LIQUID_METAL:
+            g->blurPx      = 0.0f;
+            g->tint        = (UIColor){ 159, 174, 194, 1.0f };
+            g->tintOpacity = 1.0f;
+            break;
         case UI_BACKDROP_LIQUID_GLASS:
             g->blurPx      = 24.0f;
             g->refraction  = 0.45f;
@@ -278,12 +289,19 @@ void UIGlass_Destroy(UIGlass* g) {
 }
 
 // ---- global glass controls (live) ----
-static int   g_glassGlobalEnabled   = 1;
+static int   g_glassGlobalEnabled   = -1;
 static float g_glassGlobalBlurScale = 1.0f;
 static float g_glassGlobalTintScale = 1.0f;
 
 void  UIGlass_SetGlobalEnabled(int on)         { g_glassGlobalEnabled = on ? 1 : 0; }
-int   UIGlass_GetGlobalEnabled(void)           { return g_glassGlobalEnabled; }
+int UIGlass_GetGlobalEnabled(void) {
+    /* Resolve the startup preference once. The live switch still wins. */
+    if (g_glassGlobalEnabled < 0) {
+        const char* reduce = getenv("MOCIDA_REDUCE_TRANSPARENCY");
+        g_glassGlobalEnabled = !(reduce && strcmp(reduce, "1") == 0);
+    }
+    return g_glassGlobalEnabled;
+}
 void  UIGlass_SetGlobalBlurScale(float scale)  { g_glassGlobalBlurScale = (scale < 0.0f) ? 0.0f : scale; }
 float UIGlass_GetGlobalBlurScale(void)         { return g_glassGlobalBlurScale; }
 void  UIGlass_SetGlobalTintScale(float scale)  { g_glassGlobalTintScale = (scale < 0.0f) ? 0.0f : scale; }

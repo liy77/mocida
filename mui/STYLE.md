@@ -14,6 +14,76 @@ cargo run -p mui-dev -- examples/glass.mui        # Glass / backdrop materials
 
 ---
 
+## Surface hierarchy
+
+**No decorative top bars.** Begin with the content. Do not paint fake
+title ribbons, horizontal gloss strips or a second heading above every
+panel. Keep actual window controls, menu actions, focus and drag behavior.
+Use type size, alignment and spacing to show what belongs together.
+
+### Liquid Glass and Liquid Metal
+
+From `mocida-rs`, select `MOCIDA_UI_BACKEND=sdl` and run
+`cargo run -p mui-dev -- ../mui/examples/materials.mui`. The interactive
+scene combines rounded linear gradients, two metals and a live glass lens.
+
+```mui
+view Surfaces() {
+  mut frost = signal(12)
+  VStack(alignment: leading, spacing: 16) {
+    Glass(width: 240, height: 96, radius: 24,
+          effect: "liquid-glass", tint: #172236, tintOpacity: 0.80,
+          blur: frost, refraction: 0.4, noise: 0, padding: 20) {
+      Text("Preview", color: #f3f7ff)
+    }
+    Slider(width: 240, min: 0, max: 28, bind: frost)
+    Glass(width: 120, height: 32, radius: 16,
+          effect: "liquid-metal", tint: #b5c6d5) {}
+  }
+}
+```
+
+- **Glass** (`liquid`, `liquid-glass`) samples the content painted behind
+  that panel, not the desktop. Put the backdrop earlier in the tree.
+  `blur: 0` skips capture; `refraction: 0` and `noise: 0` disable those effects.
+  A direct integer signal in `blur:` updates without rebuilding the panel.
+- **Metal** (`metal`, `liquid-metal`) uses a curved reflection field with
+  no capture or blur. It defaults to opaque. Tint the alloy instead of
+  laying a translucent bar on top. Keep body text off highly reflective areas.
+- The native host can use the shared color recipes for its **window background**
+  via `backdrop: "liquid-glass"` or `backdrop: "liquid-metal"` in `App()`.
+  This does not imply a system compositor blur or support for arbitrary
+  SDL scene widgets in native mode. See [native UI](../mocida/docs/NATIVE_UI.md).
+- Set `MOCIDA_REDUCE_TRANSPARENCY=1` at launch for solid surfaces. The
+  SDL C API can also switch this live with `UIGlass_SetGlobalEnabled(0)`.
+  Verify text contrast, corners, keyboard focus and input at both settings.
+
+Run `cargo test -p mui-runtime --test materials` to check material IDs and
+bindings. With a graphics device, run
+`cargo test -p mui-dev --test swift_stacks material_studio -- --ignored`
+for scripted slider, switch and resize checks.
+
+The QA loop takes inspiration from [Rune](https://github.com/anomalyco/rune):
+inspect the element tree and a real rendered frame, then replay input.
+For a visual check, copy `mui-runtime/tests/materials.smoke` to a writable
+temporary location and insert `shot studio.png` after the first `tree`.
+Set `MOCIDA_SCRIPT` to that copy's absolute path and `MOCIDA_WINDOW_HIDDEN=1`,
+then launch the same scene with `mui-dev`. Inspect the PNG in the working
+directory and check the log for `[mocida.script] bye` and no `FAIL` lines.
+Hidden SDL windows still need a usable display driver.
+
+For a local frame-time comparison, configure the full toolkit with
+`-DMOCIDA_BUILD_TESTS=ON` and build `test_material_frames` in Release.
+Set `MOCIDA_WINDOW_HIDDEN=1`, `MOCIDA_VSYNC=0` and unset
+`MOCIDA_REDUCE_TRANSPARENCY`. The program renders six 232 x 160 glass
+panels over colored circles at 800 x 500. It discards 16 warmup frames
+and reports median and p95 wall time for 160 calls to `UIWindow_Render`
+(including present). Keep the GPU, driver and settings fixed, alternate
+revisions, and avoid competing builds. This is not a startup, memory
+or whole-engine benchmark.
+
+---
+
 ## 1. Colors & units
 
 | Form | Example | Notes |

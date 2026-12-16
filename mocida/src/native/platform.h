@@ -1,0 +1,43 @@
+#ifndef MOCIDA_NATIVE_PLATFORM_H
+#define MOCIDA_NATIVE_PLATFORM_H
+
+#include <uikit/native.h>
+#include <uikit/material.h>
+#include <stdlib.h>
+
+static inline int mocida_native_reduce(void) {
+#ifdef _MSC_VER
+    char v[2];
+    size_t size;
+    return getenv_s(&size, v, sizeof(v), "MOCIDA_REDUCE_TRANSPARENCY") == 0 &&
+           size == 2 && v[0] == '1';
+#else
+    const char *v = getenv("MOCIDA_REDUCE_TRANSPARENCY");
+    return v && v[0] == '1' && !v[1];
+#endif
+}
+
+/* A tiny, reusable material tile. Keep body text legible even at a metal
+ * highlight; native controls retain OS contrast and focus behavior. */
+static inline uint32_t mocida_native_sample(const UINativeView *view,
+                                             float u, float v, int reduce) {
+    const int dark = (view->flags & UI_NATIVE_DARK) != 0;
+    const uint32_t base = dark ? 0x0f1723u : 0xf5f7fau;
+    const uint32_t tint = dark ? 0x19222du : 0xe4ebf2u;
+    if (!view->material || reduce) return base;
+    const int metal = view->material == UI_NATIVE_MATERIAL_METAL;
+    const float alpha = metal ? (dark ? 0.27f : 0.54f) : 0.86f;
+    return UIMaterial_SampleRGB(metal ? UIMATERIAL_LIQUID_METAL : UIMATERIAL_LIQUID_GLASS,
+                                u, v, tint, base, alpha, 0);
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int mocida_native_platform_run(const UINativeView *view);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

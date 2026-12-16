@@ -828,7 +828,7 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
 // blur behind the transparent window, and this widget only paints the tint +
 // edge highlight on top. Where there is no native effect (incl. every browser
 // build), the in-app path simulates each material: mip blur + optional liquid
-// refraction/chroma + vibrancy saturate/state + acrylic grain.
+// refraction + vibrancy saturate/state + acrylic grain. No decorative bars.
 static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                                 UIWidgetBase* base, float op) {
 
@@ -864,6 +864,7 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
 #endif
             const int isLiquid =
                 (mat == UI_BACKDROP_LIQUID_GLASS);
+            const int isMetal = (mat == UI_BACKDROP_LIQUID_METAL);
             const int isVibrancy =
                 (mat == UI_BACKDROP_VIBRANCY_SIDEBAR ||
                  mat == UI_BACKDROP_VIBRANCY_HEADER  ||
@@ -878,23 +879,21 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
             float recipeRefr = g->refraction;
             float recipeNoise = g->noise;
             float recipeTintOp = g->tintOpacity;
-            float glowA = 0.16f;
             float edgeA = 0.08f;
             float satA = 0.0f; // vibrancy "saturate()" lift
 
             if (isLiquid) {
-                if (recipeRefr < 0.01f) recipeRefr = 0.42f;
-                glowA = 0.30f;
+                // Defaults are applied once in UIGlass_Create. A caller's
+                // explicit zero noise/refraction really means zero.
                 edgeA = 0.20f;
-                satA = 0.04f;
-                if (recipeNoise < 0.001f) recipeNoise = 0.05f;
+            } else if (isMetal) {
+                recipeBlur = 0.0f;
+                recipeNoise = 0.0f;
+                edgeA = 0.26f;
             } else if (isVibrancy) {
                 // CSS-like backdrop-filter: blur() saturate(1.4–1.8)
                 satA = (mat == UI_BACKDROP_VIBRANCY_HUD) ? 0.10f : 0.07f;
-                glowA = 0.20f;
                 edgeA = 0.12f;
-                if (recipeNoise < 0.001f)
-                    recipeNoise = (mat == UI_BACKDROP_VIBRANCY_HUD) ? 0.14f : 0.04f;
                 if (g->vibrancyState == UI_VIBRANCY_INACTIVE) {
                     recipeBlur *= 0.75f;
                     recipeTintOp *= 0.72f;
@@ -904,9 +903,7 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                     satA *= 1.2f;
                 }
             } else if (isAcrylic) {
-                glowA = 0.14f;
                 edgeA = 0.10f;
-                if (recipeNoise < 0.001f) recipeNoise = 0.16f;
             }
 
             const float effBlur = glassOn ? (recipeBlur * blurScale) : 0.0f;
@@ -934,32 +931,19 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
             }
             if (fillC.a > 1.0f) fillC.a = 1.0f;
 
-            // Specular top highlight — stronger for liquid glass (fresnel rim).
-            if (glassOn && g->radius >= 1.0f) {
-                SDL_FRect topGlow = g_tempRect1;
-                topGlow.h = SDL_max(1.0f, g->radius * (isLiquid ? 0.85f : 0.6f));
-                if (topGlow.h > g_tempRect1.h * 0.28f) topGlow.h = g_tempRect1.h * 0.28f;
-                UIColor glowC = (UIColor){ 255, 255, 255, glowA * op };
-                DrawRoundedRectFill(window->sdlRenderer, topGlow, glowC, g->radius);
-                if (isLiquid) {
-                    // Thin bottom rim catch-light (liquid-glass demos).
-                    SDL_FRect botGlow = g_tempRect1;
-                    botGlow.h = SDL_max(1.0f, g->radius * 0.35f);
-                    if (botGlow.h > g_tempRect1.h * 0.15f) botGlow.h = g_tempRect1.h * 0.15f;
-                    botGlow.y = g_tempRect1.y + g_tempRect1.h - botGlow.h;
-                    UIColor botC = (UIColor){ 255, 255, 255, 0.08f * op };
-                    DrawRoundedRectFill(window->sdlRenderer, botGlow, botC, g->radius);
-                }
+            /* Cover only the panel silhouette. A short rectangle with a
+             * large radius reads as a second title bar, not a reflection.
+             * Use a continuous light field instead, with a one-pixel edge. */
+            UIColor edgeC = { 255, 255, 255, (glassOn ? edgeA : 0.12f) * op };
+            if (glassOn && (isLiquid || isMetal) &&
+                DrawMaterialMesh(window->sdlRenderer, g_tempRect1, g->radius,
+                                 NULL, 0.0f, (int)mat, fillC)) {
+                DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
+                                          UI_COLOR_TRANSPARENT, g->radius, 1, edgeC);
+            } else {
+                DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
+                                          fillC, g->radius, 1, edgeC);
             }
-
-            // Tint fill + edge. fillC MUST be painted — a prior change passed a
-            // fully transparent fill here, so Glass{} never covered the content
-            // behind it (Translucent Popups OFF still looked see-through).
-            UIColor edgeC = glassOn
-                ? (UIColor){ 255, 255, 255, edgeA * op }
-                : (UIColor){ 255, 255, 255, 0.12f * op };
-            DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
-                                      fillC, g->radius, 1, edgeC);
 
             // Vibrancy saturate lift — soft white wash so midtones pop through
             // the frost (CSS `backdrop-filter: … saturate()` stand-in).
@@ -973,16 +957,12 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                 (UIBackdropMaterial_SupportedProps(mat) & UI_GLASS_PROP_NOISE) != 0
                 || isLiquid || isVibrancy || isAcrylic;
             if (glassOn && supportsNoise && recipeNoise > 0.001f) {
-                int nw = (int)(g_tempRect1.w * 0.5f + 0.5f);
-                int nh = (int)(g_tempRect1.h * 0.5f + 0.5f);
-                if (nw < 4) nw = 4;
-                if (nh < 4) nh = 4;
-                SDL_Texture* noise = GetGlassNoiseTexture(window->sdlRenderer, nw, nh);
+                SDL_Texture* noise = GetGlassNoiseTexture(window->sdlRenderer);
                 if (noise) {
-                    SDL_SetTextureBlendMode(noise, SDL_BLENDMODE_BLEND);
-                    SDL_SetTextureAlphaMod(noise, (Uint8)(recipeNoise * 40.0f * op));
-                    SDL_SetTextureScaleMode(noise, SDL_SCALEMODE_LINEAR);
-                    SDL_RenderTexture(window->sdlRenderer, noise, NULL, &g_tempRect1);
+                    UIColor grain = UI_COLOR_WHITE;
+                    grain.a = UIMaterial_Unit(recipeNoise) * (40.0f / 255.0f) * op;
+                    DrawMaterialMesh(window->sdlRenderer, g_tempRect1, g->radius,
+                                     noise, 0.0f, 0, grain);
                 }
             }
         }
@@ -1267,7 +1247,11 @@ static void RenderWidget_Rectangle(UIWindow* window, UIWidget* el,
                 DrawRadialGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2);
             else if (mode == 5)
                 DrawConicGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2);
-            else
+            else if (effRadius > 0.5f) {
+                const SDL_FColor stops[2] = { gc1, gc2 };
+                DrawSurfaceMesh(window->sdlRenderer, g_tempRect1, effRadius,
+                                NULL, 0.0f, 0, UI_COLOR_WHITE, stops, mode);
+            } else
                 DrawLinearGradientRect(window->sdlRenderer, g_tempRect1, gc1, gc2, mode);
             if (bw > 0.0f && rect->borderStyle == 0) {
                 UIColor clear = { 0, 0, 0, 0.0f };

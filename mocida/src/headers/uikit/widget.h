@@ -397,6 +397,10 @@ void UIWidget_Destroy(UIWidget* widget);
  */
 typedef void (*UIOwnedFreeFn)(void* userdata);
 void UIWidget_AttachOwned(const void* owner, void* userdata, UIOwnedFreeFn freeFn);
+/** Main thread only. Test an active owner/token pair without dereferencing
+ * either pointer. Retired hooks stop matching immediately, before freeFn runs.
+ * Bindings must keep a unique token alive until their last possible callback. */
+int UIWidget_HasOwned(const void* owner, const void* userdata);
 /** Internal: retire every hook attached to `owner` (called by UIWidget_Destroy). */
 void UIWidget__ReleaseOwned(const void* owner);
 /**

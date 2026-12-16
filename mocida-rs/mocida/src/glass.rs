@@ -23,12 +23,15 @@ use crate::widget::Widget;
 ///
 /// # Platform availability
 ///
+/// Liquid surfaces below refer to in-app `Glass` elements. Platform-specific
+/// window compositor support is separate from their portable material recipe.
+///
 /// | Material | Windows | macOS | Linux |
 /// |---|:---:|:---:|:---:|
 /// | `None` / `Auto` | ✓ | ✓ | ✓ |
 /// | `Mica`, `MicaAlt` | Win 11+ | — | — |
 /// | `Acrylic`, `AcrylicLegacy` | Win 10+ | — | — |
-/// | `LiquidGlass` | — | macOS/iOS 26+ | — |
+/// | `LiquidGlass`, `LiquidMetal` | yes | yes | yes |
 /// | `Vibrancy*` | — | ✓ | — |
 /// | `KdeBlurWindow`, `KdeBlurRegion` | — | — | KWin |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +53,8 @@ pub enum BackdropMaterial {
     Acrylic = 5,
     /// Windows 10 acrylic blur-behind (legacy API, less smooth than Win11 Acrylic).
     AcrylicLegacy = 6,
-    /// macOS / iOS 26+ Liquid Glass — adaptive material with refraction and
-    /// specular highlights. Falls back to the closest vibrancy on older OSes.
+    /// Portable in-app glass with optional blur, refraction and light grain.
+    /// A platform's window compositor is separate from this region effect.
     LiquidGlass = 7,
     /// macOS sidebar vibrancy (`NSVisualEffectMaterialSidebar`).
     VibrancySidebar = 8,
@@ -65,6 +68,8 @@ pub enum BackdropMaterial {
     VibrancyHud = 12,
     /// KWin per-region blur (Linux/KDE). Use on a [`Glass`] widget.
     KdeBlurRegion = 13,
+    /// Portable alloy with broad studio reflections. No backdrop capture.
+    LiquidMetal = 14,
 }
 
 impl BackdropMaterial {
@@ -105,6 +110,7 @@ impl BackdropMaterial {
             11 => Self::VibrancyPopover,
             12 => Self::VibrancyHud,
             13 => Self::KdeBlurRegion,
+            14 => Self::LiquidMetal,
             _ => Self::Auto,
         }
     }
@@ -186,7 +192,7 @@ impl Glass {
         self
     }
 
-    /// KDE blur radius in pixels (ignored by materials that lack a blur knob).
+    /// Backdrop blur radius in pixels (ignored by materials that lack a blur knob).
     pub fn blur(self, px: f32) -> Self {
         unsafe { sys::UIGlass_SetBlur(self.ptr, px) };
         self

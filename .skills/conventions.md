@@ -8,6 +8,18 @@
 - Use **repo-relative paths** in docs and scripts, not machine-specific
   absolute paths.
 
+## UI rule: no decorative top bars
+
+Start a window, panel or HUD with the actual content or controls. Do not add
+a second title strip, a glossy rectangle across the top edge, or an empty
+ribbon above a heading. Light must follow the silhouette and stay inside
+rounded corners. This does **not** mean hiding native caption buttons,
+system menus, drag regions, keyboard focus or a toolbar with real actions.
+
+Before shipping a surface, check a screenshot at minimum and normal size
+and run again with `MOCIDA_REDUCE_TRANSPARENCY=1`. Labels, focus indicators
+and control state must remain legible without reflections or blur.
+
 ## Commits
 
 - **Do not attribute AI tools as co-authors.** No `Co-Authored-By:` trailers

@@ -770,6 +770,15 @@ void UIWidget_AttachOwned(const void* owner, void* userdata, UIOwnedFreeFn freeF
     s_ownedCount++;
 }
 
+int UIWidget_HasOwned(const void* owner, const void* userdata) {
+    if (!owner || !userdata || !s_ownedCount) return 0;
+    const UIOwnedNode* node = s_owned[OwnedSlot(owner, s_ownedCap)];
+    for (; node; node = node->next) {
+        if (node->owner == owner && node->userdata == userdata) return 1;
+    }
+    return 0;
+}
+
 // Released state is parked here and freed by UIWidget_FlushOwned at the top of
 // the next frame: a callback may destroy its own widget (e.g. a click handler
 // that swaps the tree), so freeing its closure on the spot would pull the code

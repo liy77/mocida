@@ -86,6 +86,7 @@ pub mod device_profiles;
 pub mod device_simulator;
 pub mod device_frames;
 pub mod platform;
+pub mod native;
 pub mod play3d;
 mod device_frame_catalog;
 mod glb;
@@ -1316,6 +1317,15 @@ impl WindowConfig {
         };
         per_os.clone().or_else(|| self.renderer.clone())
     }
+}
+
+/// Reject embedded NUL before passing source to the MUI parser or loader.
+/// NUL is a lexer sentinel; older parsers may stop advancing mid-argument.
+pub fn validate_source(source: &str) -> std::result::Result<(), &'static str> {
+    if source.contains('\0') {
+        return Err("MUI source contains an embedded NUL byte");
+    }
+    Ok(())
 }
 
 /// Resolve the window/bundle settings from a document's `app { }` block (if
@@ -3984,12 +3994,10 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
 /// the universal fallback.
 ///
 /// Two equivalent ways to pick the material:
-///   - `effect: "liquid"` (or `effect: "vibrancy-sidebar"` / `"mica"`
+///   - `effect: "liquid"` (or `effect: "liquid-metal"` / `"vibrancy-sidebar"`
 ///     / `"acrylic"` / `"kde-region"`, …) — the broad picker.
-///   - `method: "liquid"` — sugar for the macOS 26+ / iOS 26+ Liquid
-///     Glass material. Resolves to the same enum, kept as a separate
-///     prop so authors can write it as a stylistic choice ("I want
-///     liquid glass specifically") rather than a material.
+///   - `method: "liquid"` selects the same portable region recipe and
+///     takes precedence over `effect:` when both are present.
 fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     // --- material + glass styling ---
     // Prefer `method:` when set (explicit liquid-glass opt-in); fall back
@@ -4032,8 +4040,11 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     }
     // Effect-specific knobs (applied best-effort; the C side ignores those the
     // active material doesn't understand).
-    if let Some(b) = style::f32_prop(el, "blur") {
-        glass = glass.blur(b);
+    let blur_signal = int_signal_prop(ctx, el, "blur");
+    if let Some(signal) = &blur_signal {
+        glass = glass.blur(signal.borrow().get().max(0) as f32);
+    } else if let Some(b) = dim_prop(ctx, el, "blur") {
+        glass = glass.blur(b.max(0.0));
     }
     if let Some(r) = style::f32_prop(el, "refraction") {
         glass = glass.refraction(r);
@@ -4167,7 +4178,33 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     if let Some(py) = dim_prop(ctx, el, "y") {
         y = py;
     }
+    let ptr = glass.as_ptr();
     let mut widget = glass.into_widget_sized(w, h)?.position(x, y);
+    if let Some(signal) = blur_signal {
+        // Reactive and the widget tree have independent owners. Keep a unique
+        // identity token on both sides: a retired hook must not match even
+        // before it is flushed or if the allocator reuses the widget address.
+        unsafe extern "C" fn release_token(data: *mut std::ffi::c_void) {
+            // SAFETY: C receives exactly one Rc::into_raw reference below.
+            unsafe { drop(Rc::from_raw(data.cast::<u8>())) };
+        }
+        let token = Rc::new(0u8);
+        let raw = Rc::into_raw(Rc::clone(&token));
+        // SAFETY: widget owns ptr now; its C hook releases the shared token.
+        unsafe {
+            mocida::sys::UIWidget_AttachOwned(ptr.cast(), raw.cast_mut().cast(), Some(release_token));
+        }
+        let sub = signal.borrow_mut().subscribe(move |v| {
+            // SAFETY: lookup never reads ptr and both calls run on the UI
+            // thread. No widget can retire between the lookup and setter.
+            unsafe {
+                if mocida::sys::UIWidget_HasOwned(ptr.cast(), Rc::as_ptr(&token).cast()) != 0 {
+                    mocida::sys::UIGlass_SetBlur(ptr, v.get().max(0) as f32);
+                }
+            }
+        })?;
+        ctx.reactive._subs.push(sub);
+    }
     if let Some(op) = style::f32_prop(el, "opacity") {
         widget = widget.opacity(op);
     }
@@ -11587,9 +11624,9 @@ fn text_value(expr: &Expr) -> &Expr {
     expr
 }
 
-/// Pure version: render against a fully-resolved string env (used by the
-/// reactive updater, which fills the env with live signal values first).
-fn render_text_expr_env(e: &Expr, env: &Env) -> String {
+/// Keep literal/variable/format rendering independent of window metrics.
+/// The native-only host uses this same formatter without linking Screen.*.
+fn render_display_expr(e: &Expr, env: &Env, dynamic: fn(&Expr, &Env) -> String) -> String {
     match &text_value(e).kind {
         ExprKind::Literal(Literal::Str(t)) => render_template(t, env),
         ExprKind::Literal(Literal::Int(i)) => i.to_string(),
@@ -11597,8 +11634,18 @@ fn render_text_expr_env(e: &Expr, env: &Env) -> String {
         ExprKind::Literal(Literal::Bool(b)) => b.to_string(),
         ExprKind::Ident(n) => resolve_name(n, env),
         ExprKind::Call { callee, args, .. } if is_format_call(callee) => {
-            render_format_call(args, env)
+            render_format_call(args, env, dynamic)
         }
+        _ => dynamic(e, env),
+    }
+}
+
+fn render_text_expr_env(e: &Expr, env: &Env) -> String {
+    render_display_expr(e, env, render_dynamic_expr)
+}
+
+fn render_dynamic_expr(e: &Expr, env: &Env) -> String {
+    match &text_value(e).kind {
         // Log helpers `level(line)` / `msg(line)`: split a "level: text" entry so
         // a `for line in log_lines` body can show `msg(line)` colored by
         // `level(line)`. Recognised in text, conditions, and colors.
@@ -12724,7 +12771,7 @@ fn is_format_call(callee: &Expr) -> bool {
     matches!(&callee.kind, ExprKind::Ident(n) if n == "format" || n == "format!")
 }
 
-fn render_format_call(args: &[Expr], env: &Env) -> String {
+fn render_format_call(args: &[Expr], env: &Env, dynamic: fn(&Expr, &Env) -> String) -> String {
     let Some((template, rest)) = args.split_first() else {
         return String::new();
     };
@@ -12732,7 +12779,7 @@ fn render_format_call(args: &[Expr], env: &Env) -> String {
         ExprKind::Literal(Literal::Str(t)) => render_template_raw(t),
         _ => return String::new(),
     };
-    let mut fills = rest.iter().map(|a| render_text_expr_env(a, env));
+    let mut fills = rest.iter().map(|a| render_display_expr(a, env, dynamic));
     let mut out = String::with_capacity(tmpl.len());
     let mut chars = tmpl.chars().peekable();
     while let Some(c) = chars.next() {

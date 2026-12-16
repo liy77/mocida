@@ -23,6 +23,7 @@
 
 ## What's inside
 
+- **C-only desktop forms.** Use [`<uikit/native.h>`](src/headers/uikit/native.h) for native Win32, AppKit and GTK 3 controls. The [standalone library](docs/NATIVE_UI.md) requires no SDL; the existing `UIWidget` renderer below still uses SDL3.
 - **Widgets that look right.** Rounded rectangles with analytic-coverage anti-aliasing, SDF-based drop shadows, multi-stop / radial / conic gradients, separable Gaussian + backdrop blur, configurable MSAA (1×/4×/16×/64× SPP), optional SSAA / FXAA / TAA on top. See [`docs/VISUAL.md`](docs/VISUAL.md).
 - **A real component model.** Buttons, text, images, text fields/areas, tabs, dialogs, popups, dropdowns, sliders, switches, file drop zones, scroll views, grids, video, and an embedded WebView2 surface — all built around the same `UIWidget` envelope.
 - **Shaders & 2.5D.** `UIGpu` (soft SDL_GPU), `UIShader` (`unlit` / `lit_sprite` / `hd2d` + custom passes), `UIScene3D` (depth-sorted sprites, lights, camera, meshes) — same API on GPU or software fallback. The Vulkan mesh pass supports [directional virtual shadows](docs/VIRTUAL_SHADOWS.md) with `MOCIDA_VSM=1` or `2`.

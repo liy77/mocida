@@ -19,3 +19,10 @@ readme = "README.md"
 
 [workspace.dependencies]
 mocida-sys = { path = "mocida-sys", version = "0.1.0" }
+
+# Link-time elimination keeps the native-only executable independent of
+# otherwise unused renderer code in the shared MUI runtime (notably on MSVC).
+[profile.native]
+inherits = "release"
+lto = "fat"
+strip = "symbols"

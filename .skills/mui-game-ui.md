@@ -29,6 +29,19 @@ Build on **Mocidad’s own stack** — do not invent parallel runtimes.
 - HUD layers (menus, dialogue, status widgets) as later siblings so they paint
   on top. Put persistent status chrome **last** so dialogue cannot cover it.
 
+## First row and materials
+
+- **No decorative top bars.** Start each panel with a label, useful action
+  or scene content. Never fake a title bar or overlay a wide glossy band;
+  preserve real controls and leave the OS drag area usable.
+- In the SDL renderer use `Glass(effect: "liquid-glass")` only where a
+  backdrop conveys depth. A direct integer signal can drive `blur:`. For
+  a reflective accent without a backdrop capture use `effect: "liquid-metal"`.
+  Keep text on a quiet contrasting surface, not on a metal highlight.
+- Inspect `mui/examples/materials.mui` at normal and minimum size. Check
+  that rounded corners do not leak, then repeat with
+  `MOCIDA_REDUCE_TRANSPARENCY=1`; all actions must still be understandable.
+
 ## Glass / vibrancy
 
 `Glass` is demonstrated in `mui/examples/glass.mui`. Prefer it for frosted HUD

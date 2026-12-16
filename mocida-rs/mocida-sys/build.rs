@@ -32,6 +32,9 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}/uikit/net.h");
         println!("cargo:rerun-if-changed={dir}/uikit/upscale.h");
         println!("cargo:rerun-if-changed={dir}/uikit/input.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/native.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/widget.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/glass.h");
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=MOCIDA_INCLUDE_DIR");
@@ -128,7 +131,8 @@ fn main() {
     //
     // For wasm32-unknown-emscripten, SDL is linked through Emscripten flags
     // rather than a platform import lib, so skip this search entirely.
-    if !is_web {
+    let native_only = lib_name == "mocida_native";
+    if !is_web && !native_only {
         if let Some(lib_dir) = &lib_dir {
             let sdl_subdir = lib_dir.join("SDL");
             // Register both candidate SDL3 import-lib paths as rerun triggers so
@@ -169,10 +173,51 @@ fn main() {
         }
     }
 
+    // CMake's PRIVATE link dependencies do not travel inside a static
+    // archive. Mirror the system controls dependencies, not the SDL stack.
+    if native_only {
+        if let Some(dir) = &lib_dir {
+            let archive = if target.contains("windows-msvc") {
+                "mocida_native.lib"
+            } else {
+                "libmocida_native.a"
+            };
+            println!("cargo:rerun-if-changed={}", dir.join(archive).display());
+        }
+        if target.contains("darwin") {
+            for framework in ["Cocoa", "CoreFoundation"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+            println!("cargo:rustc-link-lib=objc");
+            println!("cargo:rustc-link-lib=c++");
+        }
+    }
+    if target.contains("linux") && (native_only || link_static) {
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG");
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+        let pkg_config = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
+        // The C target is a portable stub when GTK development files are
+        // absent, so missing pkg-config is not itself a build failure.
+        if let Ok(result) = std::process::Command::new(pkg_config)
+            .args(["--libs", "gtk+-3.0 >= 3.22"])
+            .output()
+        {
+            if result.status.success() {
+                for flag in String::from_utf8_lossy(&result.stdout).split_whitespace() {
+                    if let Some(dir) = flag.strip_prefix("-L") {
+                        println!("cargo:rustc-link-search=native={dir}");
+                    } else if let Some(lib) = flag.strip_prefix("-l") {
+                        println!("cargo:rustc-link-lib={lib}");
+                    }
+                }
+            }
+        }
+    }
+
     // macOS: mocida's static lib bundles SDL3/SDL3_image/SDL3_ttf (also static)
     // and references WebKit, AVFoundation, CoreMedia, curl, and other OS libs.
     // Surface them here so consumers don't have to thread them through manually.
-    if cfg!(target_os = "macos") && !is_web {
+    if cfg!(target_os = "macos") && !is_web && !native_only {
         if let Some(lib_dir) = &lib_dir {
             // Every directory that contains one of the .a files below.
             let extra_dirs = [
@@ -234,6 +279,7 @@ fn main() {
         for lib in [
             "user32",
             "gdi32",
+            "comctl32",
             "shell32",
             "ole32",
             "oleaut32",

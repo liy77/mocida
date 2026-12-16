@@ -2,6 +2,7 @@
 #define UIKIT_APP_H
 
 #include <uikit/color.h>
+#include <uikit/native.h>
 #include <uikit/window.h>
 #include <uikit/children.h>
 #include <uikit/widget.h>
