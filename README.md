@@ -21,7 +21,7 @@ One C core, idiomatic Rust bindings, and a declarative MUI runtime for apps and 
 
 Open a form with the controls people know from their desktop. Switch to SDL3 for a custom interface, a canvas, or an entire game. Both paths can start from the same declarative MUI file.
 
-**Native by default in `mui-dev` for supported desktop forms.** The host uses Win32 on Windows, AppKit on macOS, and GTK 3 on Linux. If the host or view is unsupported, automatic mode keeps the full scene on SDL. Existing `UIApp` and game render loops still use SDL.
+**Experimental native desktop host, preferred by default for supported forms in `mui-dev`.** The host uses Win32 on Windows, AppKit on macOS, and GTK 3 on Linux. If the host or view is unsupported, automatic mode keeps the full scene on SDL. Existing `UIApp` and game render loops still use SDL.
 
 | Layer | Role |
 | ----- | ---- |
@@ -48,23 +48,25 @@ Open a form with the controls people know from their desktop. Switch to SDL3 for
 After the [full build](#quick-start), run these commands from the repository root. Close each window to try the next one.
 
 ```sh
-# The same form, first with automatic selection and then with SDL
-./mocida-rs/target/release/mui-dev mui/examples/native_controls.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_controls.mui
+# Orbit Studio: the same project font, image and controls on both hosts
+./mocida-rs/target/release/mui-dev mui/examples/native_studio.mui
+./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_studio.mui
 
 # Per-panel glass and metal, with a live blur slider and finish toggle
 ./mocida-rs/target/release/mui-dev mui/examples/materials.mui
 ```
 
-For forms without an SDL runtime, use the [standalone C library](mocida/docs/NATIVE_UI.md#standalone-c-library) or [`mui-native`](mocida/docs/NATIVE_UI.md#standalone-mui-runner). The full `mui-dev` build still links the SDL toolkit for compatibility. See the [feature matrix](mocida/docs/NATIVE_UI.md#current-coverage) and [Windows comparison](mocida/docs/NATIVE_UI.md#compare-idle-resource-use-on-windows).
+For forms without an SDL runtime, use the [standalone C library](mocida/docs/NATIVE_UI.md#standalone-c-library) or [`mui-native`](mocida/docs/NATIVE_UI.md#standalone-mui-runner). The full `mui-dev` build still links the SDL toolkit for compatibility. See the [feature matrix](mocida/docs/NATIVE_UI.md#current-coverage) and [Windows screenshots and comparison](mocida/docs/NATIVE_UI.md#orbit-studio-on-both-hosts).
 
-The `ui-backend=` line identifies the host. Use `--ui-backend native` to require native controls instead of falling back. See [backend selection, prerequisites and probes](mocida/docs/NATIVE_UI.md) or inspect the [desktop form](mui/examples/native_controls.mui) and [material studio](mui/examples/materials.mui).
+The `ui-backend=` line identifies the host. Use `--ui-backend native` to require native controls instead of falling back. See [backend selection, prerequisites and probes](mocida/docs/NATIVE_UI.md) or inspect the [Orbit Studio demo](mui/examples/native_studio.mui), [minimal form](mui/examples/native_controls.mui) and [material studio](mui/examples/materials.mui).
+
+The [Win32 Canvas painter](mocida/docs/EXPERIMENTAL_GRAPHICS.md) and [D3D12/Vulkan offscreen mesh API](mocida/src/native/scene3d/README.md) are separate, opt-in experiments. Neither replaces the SDL game renderer. There is no native Metal renderer yet.
 
 ## Capabilities
 
 ### UI
 
-- Native controls: text, buttons, toggles, sliders and single-line inputs. Layout and events use a small [C interface](mocida/src/headers/uikit/native.h); the full renderer is not required for C-only forms.
+- Native controls: text, buttons, toggles, sliders, single-line inputs and local PNG/JPEG images. Add a project font without installing it system-wide. Layout and events use a small [C interface](mocida/src/headers/uikit/native.h); the full renderer is not required for C-only forms.
 - Portable Liquid Glass and Liquid Metal: a lightweight window backdrop on native hosts, or composited `Glass` regions on SDL. No extra decorative bars across panel tops. Set `MOCIDA_REDUCE_TRANSPARENCY=1` to use solid surfaces.
 
 - Component model on one `UIWidget` envelope: stacks (flex wrap / grow / shrink / stretch), text, buttons, inputs, dialogs, tabs, scroll/grid (`fr` + span), image (`srcset`), video, glass/backdrop, file drop, WebView.

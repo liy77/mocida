@@ -1,4 +1,5 @@
 #include "platform.h"
+#include <string.h>
 
 /* The only public native entry points are always available, including
  * configurations built without a native host. They never initialize SDL. */
@@ -32,6 +33,25 @@ static int valid_utf8(const char *text) {
     return 1;
 }
 
+int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
+    if (!width || !height || width == height) return 0;
+    *width = *height = 0;
+#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+    int32_t w = 0, h = 0;
+    if (!path || !*path || !valid_utf8(path) ||
+        !mocida_native_image_size(path, &w, &h) ||
+        w < 1 || h < 1 || w > MOCIDA_IMAGE_MAX_SIDE || h > MOCIDA_IMAGE_MAX_SIDE ||
+        (int64_t)w * h > MOCIDA_IMAGE_MAX_PIXELS)
+        return 0;
+    *width = w;
+    *height = h;
+    return 1;
+#else
+    (void)path;
+    return 0;
+#endif
+}
+
 static int valid_view(const UINativeView *v) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
@@ -39,21 +59,43 @@ static int valid_view(const UINativeView *v) {
         v->minHeight < 0 || v->minHeight > v->height ||
         (v->flags & ~(UI_NATIVE_DARK | UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)) ||
         v->material < UI_NATIVE_MATERIAL_NONE || v->material > UI_NATIVE_MATERIAL_METAL ||
+        v->fontCount < 0 || v->fontCount > MOCIDA_FONT_COUNT_MAX || (v->fontCount && !v->fonts) ||
         !valid_utf8(v->title))
         return 0;
 
+    for (int i = 0; i < v->fontCount; ++i) {
+        const UINativeFont *f = &v->fonts[i];
+        if (!f->family || !*f->family || !valid_utf8(f->family) ||
+            !f->path || !*f->path || !valid_utf8(f->path)) return 0;
+        for (int j = 0; j < i; ++j)
+            if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
+    }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > UI_NATIVE_INPUT ||
+        if (c->kind < UI_NATIVE_TEXT || c->kind > UI_NATIVE_IMAGE ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
-            c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text))
+            c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
+            !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
+            (c->textColor && (c->kind != UI_NATIVE_TEXT || (c->textColor >> 24) != 255)) ||
+            (c->kind == UI_NATIVE_IMAGE &&
+                (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
+                 c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
         if (c->kind == UI_NATIVE_SLIDER &&
             (c->minimum >= c->maximum || c->value < c->minimum || c->value > c->maximum))
             return 0;
     }
     return 1;
+}
+
+int UINative_CheckAssets(const UINativeView *view) {
+#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+    return valid_view(view) && mocida_native_check_assets(view);
+#else
+    (void)view;
+    return 0;
+#endif
 }
 
 int UINative_Run(const UINativeView *view) {

@@ -14,6 +14,10 @@ use mui_syntax::style;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+mod assets;
+pub use assets::image_dimensions;
+use assets::Assets;
 
 /// Named signal values carried between native previews. A changed signal
 /// type gets its fresh initializer rather than a coerced stale value.
@@ -100,6 +104,7 @@ struct Form<'a> {
     min_height: i32,
     material: i32,
     dark: bool,
+    assets: Assets,
 }
 
 fn only(el: &Element, supported: &[&str]) -> Result<(), String> {
@@ -205,6 +210,24 @@ fn plain_label(e: &Expr) -> bool {
 
 impl<'a> Form<'a> {
     fn prepare(doc: &'a Document, cfg: &WindowConfig) -> Result<Self, String> {
+        Self::prepare_in(doc, cfg, None)
+    }
+
+    fn prepare_in(
+        doc: &'a Document,
+        cfg: &WindowConfig,
+        base: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut form = Self::structure(doc, cfg, base)?;
+        form.assets.load(&mut form.controls)?;
+        Ok(form)
+    }
+
+    fn structure(
+        doc: &'a Document,
+        cfg: &WindowConfig,
+        base: Option<&Path>,
+    ) -> Result<Self, String> {
         if !doc.errors.is_empty() || !doc.imports.is_empty() || doc.views.len() != 1 {
             return Err(
                 "native forms require a valid document with one self-contained view".into(),
@@ -219,12 +242,9 @@ impl<'a> Form<'a> {
             || cfg.aa.is_some()
             || cfg.render_quality.is_some()
             || cfg.taa_blend.is_some()
-            || doc
-                .app
-                .as_ref()
-                .is_some_and(|a| a.host.is_some() || !a.fonts.is_empty())
+            || doc.app.as_ref().is_some_and(|a| a.host.is_some())
         {
-            return Err("custom window, renderer, fonts or host settings require SDL".into());
+            return Err("custom window, renderer or host settings require SDL".into());
         }
         if !(1..=32767).contains(&cfg.width)
             || !(1..=32767).contains(&cfg.height)
@@ -264,6 +284,7 @@ impl<'a> Form<'a> {
             min_height: cfg.min_height,
             material,
             dark,
+            assets: Assets::new(doc, base)?,
         };
         let Some((Node::Element(stack), declarations)) = view.body.split_last() else {
             return Err("expected a top-level VStack".into());
@@ -476,23 +497,53 @@ impl<'a> Form<'a> {
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
+            "Image" => {
+                only(el, &["width", "height", "src", "source", "fillMode"])?;
+                self.assets.image(el, &mut c, self.controls.len())?;
+                label = None;
+                (ffi::UI_NATIVE_IMAGE, Binding::None, 120)
+            }
             "Text" => {
-                only(el, &["width", "height", "size", "weight"])?;
+                only(
+                    el,
+                    &[
+                        "width",
+                        "height",
+                        "color",
+                        "size",
+                        "fontSize",
+                        "font",
+                        "fontFamily",
+                        "weight",
+                        "bold",
+                        "italic",
+                        "fontStyle",
+                    ],
+                )?;
                 if label.is_none() {
                     return Err("missing Text label".into());
                 }
-                c.fontSize = metric(el, "size", 15, 1, 512)?;
-                if find_prop(el, "weight").is_some() {
-                    c.bold = match style::enum_member(el, "weight").as_deref() {
-                        Some("bold") => 1,
-                        Some("normal" | "regular") => 0,
-                        _ => return Err("unsupported text weight".into()),
-                    };
-                }
+                self.assets.typography(el, &mut c, 15)?;
                 (ffi::UI_NATIVE_TEXT, Binding::None, c.fontSize + 8)
             }
             "Button" => {
-                only(el, &["width", "height", "onClick"])?;
+                only(
+                    el,
+                    &[
+                        "width",
+                        "height",
+                        "onClick",
+                        "size",
+                        "fontSize",
+                        "font",
+                        "fontFamily",
+                        "weight",
+                        "bold",
+                        "italic",
+                        "fontStyle",
+                    ],
+                )?;
+                self.assets.typography(el, &mut c, 0)?;
                 let h = handler(el, "onClick")?;
                 if !h.params.is_empty() || label.is_none() {
                     return Err("Button requires a label and a simple click action".into());
@@ -549,7 +600,24 @@ impl<'a> Form<'a> {
                 )
             }
             "TextField" => {
-                only(el, &["width", "height", "value", "onChange"])?;
+                only(
+                    el,
+                    &[
+                        "width",
+                        "height",
+                        "value",
+                        "onChange",
+                        "size",
+                        "fontSize",
+                        "font",
+                        "fontFamily",
+                        "weight",
+                        "bold",
+                        "italic",
+                        "fontStyle",
+                    ],
+                )?;
+                self.assets.typography(el, &mut c, 0)?;
                 if label.is_some() {
                     return Err("native TextField uses value:".into());
                 }
@@ -573,9 +641,10 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
+            "Image" => 1,
             "Text" => c.fontSize + 2,
             "Toggle" => 28,
-            _ => 36,
+            _ => 36.max(c.fontSize + 10),
         };
         c.height = metric(
             el,
@@ -608,6 +677,23 @@ impl<'a> Form<'a> {
         });
         self.controls.push(c);
         Ok(c.height)
+    }
+
+    // A non-owning snapshot. Its backing strings and vectors live in self;
+    // no code may resize them until the synchronous C call returns.
+    fn view(&mut self, cfg: &WindowConfig) -> ffi::UINativeView {
+        ffi::UINativeView {
+            width: cfg.width,
+            height: cfg.height,
+            minWidth: self.min_width,
+            minHeight: self.min_height,
+            material: self.material,
+            controls: self.controls.as_mut_ptr(),
+            count: self.controls.len() as i32,
+            fonts: self.assets.fonts.as_ptr(),
+            fontCount: self.assets.fonts.len() as i32,
+            ..ffi::UINativeView::default()
+        }
     }
 
     fn layout(&mut self, width: i32) {
@@ -695,6 +781,8 @@ impl<'a> Form<'a> {
 /// scheduled only for clients that need to watch for source changes.
 #[derive(Default)]
 pub struct Options<'a> {
+    /// The .mui document directory. Required for local images and FontFace files.
+    pub base_dir: Option<&'a Path>,
     pub seed: Option<&'a State>,
     pub hidden: bool,
     pub probe: bool,
@@ -760,10 +848,54 @@ unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
     i32::from(session.failed || session.reload)
 }
 
-/// Validate a document before replacing the last good strict-native preview.
-/// No OS API is needed until try_run.
+/// Validate an in-memory form without allowing filesystem resources.
 pub fn preflight(doc: &Document, cfg: &WindowConfig) -> Result<(), String> {
     Form::prepare(doc, cfg).map(|_| ())
+}
+
+/// Check document structure and local image metadata without creating any
+/// windows. Use check_reload on the UI thread before a live preview remount.
+pub fn preflight_in(
+    doc: &Document,
+    cfg: &WindowConfig,
+    base_dir: Option<&Path>,
+) -> Result<(), String> {
+    Form::prepare_in(doc, cfg, base_dir).map(|_| ())
+}
+
+/// Decode proposed resources before a hot reload releases the previous form.
+/// In auto mode, structurally unsupported trees may still pass through to SDL.
+/// Files can still change between this check and mount; this is not a lock.
+///
+/// # Safety
+/// Only call on the main UI thread, e.g. from a synchronous on_poll callback.
+pub unsafe fn check_reload(
+    doc: &Document,
+    cfg: &WindowConfig,
+    base_dir: Option<&Path>,
+    allow_sdl: bool,
+) -> Result<(), String> {
+    let mut form = match Form::structure(doc, cfg, base_dir) {
+        Ok(f) => f,
+        Err(_) if allow_sdl => return Ok(()),
+        Err(reason) => return Err(reason),
+    };
+    form.assets.load(&mut form.controls)?;
+    if form.assets.fonts.is_empty()
+        && !form
+            .controls
+            .iter()
+            .any(|c| !c.assetPath.is_null() || !c.fontFamily.is_null())
+    {
+        return Ok(());
+    }
+    let view = form.view(cfg);
+    // SAFETY: caller provides the UI thread. All borrowed allocations stay
+    // live; this synchronous operation does not dispatch view callbacks.
+    if unsafe { ffi::UINative_CheckAssets(&view) } != 1 {
+        return Err("cannot decode the proposed images or fonts".into());
+    }
+    Ok(())
 }
 
 /// Run an eligible form without opening an SDL window. Native presentation
@@ -783,7 +915,7 @@ pub unsafe fn try_run(
     if backend == "none" {
         return Ok(Outcome::Unsupported("native host not built".into()));
     }
-    let mut form = match Form::prepare(doc, cfg) {
+    let mut form = match Form::prepare_in(doc, cfg, options.base_dir) {
         Ok(form) => form,
         Err(reason) => return Ok(Outcome::Unsupported(reason)),
     };
@@ -808,21 +940,12 @@ pub unsafe fn try_run(
         failed: false,
         reload: false,
     };
-    let mut view = ffi::UINativeView {
-        title: title.as_ptr(),
-        width: cfg.width,
-        height: cfg.height,
-        minWidth: session.form.min_width,
-        minHeight: session.form.min_height,
-        flags,
-        material: session.form.material,
-        controls: session.form.controls.as_mut_ptr(),
-        count: session.form.controls.len() as i32,
-        userData: (&mut session as *mut Session<'_, '_>).cast(),
-        onEvent: Some(on_event),
-        onLayout: Some(on_layout),
-        onPoll: None,
-    };
+    let mut view = session.form.view(cfg);
+    view.title = title.as_ptr();
+    view.flags = flags;
+    view.userData = (&mut session as *mut Session<'_, '_>).cast();
+    view.onEvent = Some(on_event);
+    view.onLayout = Some(on_layout);
     if session.options.on_poll.is_some() {
         view.onPoll = Some(on_poll);
     }
@@ -834,7 +957,7 @@ pub unsafe fn try_run(
     }
     if result == ffi::UI_NATIVE_UNAVAILABLE.0 as i32 {
         return Ok(Outcome::Unsupported(format!(
-            "{backend} is unavailable in this session"
+            "{backend} cannot open this form (check the display, control sizes, images and font families)"
         )));
     }
     if result != ffi::UI_NATIVE_COMPLETE.0 as i32 {
@@ -919,6 +1042,65 @@ mod tests {
                 Form::prepare(&doc, &crate::window_config(&doc, "Studio")).is_err(),
                 "{before} -> {after}"
             );
+        }
+    }
+
+    #[test]
+    fn asset_sources_are_literal_local_and_bounded() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mui/examples");
+        const STUDIO: &str = include_str!("../../../mui/examples/native_studio.mui");
+        let doc = mui_syntax::parse(STUDIO);
+        let cfg = crate::window_config(&doc, "Studio");
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        assert!(preflight(&doc, &cfg).is_err());
+        for (before, after) in [
+            (
+                "assets/native-studio/Orbitron-Medium.ttf",
+                "../malformed.ttf",
+            ),
+            (
+                "assets/native-studio/Orbitron-Medium.ttf",
+                "https://example.invalid/font.ttf",
+            ),
+            ("assets/native-studio/orbit.png", "../picture.png"),
+            (
+                "assets/native-studio/orbit.png",
+                "https://example.invalid/picture.png",
+            ),
+            (
+                "assets/native-studio/orbit.png",
+                "assets/native-studio/Orbitron-Medium.ttf",
+            ),
+            (
+                "assets/native-studio/orbit.png",
+                "assets/native-studio/${scene}.png",
+            ),
+            ("fillMode: fit", "fillMode: tile"),
+            ("#9cb0c7", "#9cb0c780"),
+            ("font: \"Studio\"", "font: scene"),
+        ] {
+            let src = STUDIO.replace(before, after);
+            assert_ne!(src, STUDIO);
+            let invalid = mui_syntax::parse(&src);
+            assert!(
+                preflight_in(&invalid, &cfg, Some(&base)).is_err(),
+                "{before} -> {after}"
+            );
+        }
+        if compiled_backend() != "none" {
+            let mut form = Form::prepare_in(&doc, &cfg, Some(&base)).unwrap();
+            assert_eq!(form.assets.fonts.len(), 1);
+            assert_eq!(form.controls[0].textColor, 0xff9cb0c7);
+            assert_eq!(form.controls[2].fontSize, 39);
+            assert_eq!(form.controls[4].kind, ffi::UI_NATIVE_IMAGE.0 as i32);
+            assert_eq!(
+                form.controls[4].imageFit,
+                ffi::UI_NATIVE_FIT_CONTAIN.0 as i32
+            );
+            form.layout(640);
+            assert_eq!(form.controls[4].width, 640 - 56);
+            form.event(11, 1, "").unwrap();
+            assert_eq!(form.slots[10].text.to_str().unwrap(), "TAKES / 1");
         }
     }
 

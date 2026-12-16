@@ -1,0 +1,1 @@
+Mocida test fixture: intentionally plain text, not an image or a font.

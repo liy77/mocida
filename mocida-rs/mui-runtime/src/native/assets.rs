@@ -1,0 +1,256 @@
+//! Path and typography checks for one native form. Files never become global
+//! search paths, and the controls borrow immutable NUL-terminated strings.
+use super::*;
+use std::path::{Component, PathBuf};
+
+/// Ask the selected OS decoder for the source-pixel dimensions of a local
+/// PNG or JPEG. Native-disabled hosts and unsupported files return None.
+pub fn image_dimensions(path: &Path) -> Option<(i32, i32)> {
+    let path = CString::new(path.to_str()?).ok()?;
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: the three distinct pointers are valid until this returns.
+    (unsafe { ffi::UINative_ImageSize(path.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
+}
+
+fn literal(expr: &Expr) -> Result<String, String> {
+    let mut expr = expr;
+    if let ExprKind::Call { callee, args, .. } = &expr.kind {
+        if is_format_call(callee) && args.len() == 1 {
+            expr = &args[0];
+        }
+    }
+    let ExprKind::Literal(Literal::Str(t)) = &expr.kind else {
+        return Err("expected a literal asset name".into());
+    };
+    let mut out = String::new();
+    for part in &t.parts {
+        let StrPart::Lit(s) = part else {
+            return Err("dynamic assets require SDL".into());
+        };
+        out.push_str(s);
+    }
+    if out.trim().is_empty() || out.contains(['\r', '\n', '\0']) {
+        return Err("empty or invalid asset name".into());
+    }
+    Ok(out)
+}
+
+fn value(el: &Element, keys: &[&str], mut arg: Option<String>) -> Result<Option<String>, String> {
+    for key in keys {
+        if let Some(prop) = find_prop(el, key) {
+            let PropValue::Expr(expr) = &prop.value else {
+                return Err(format!("{}: {key} must be a literal", el.name));
+            };
+            if arg.replace(literal(expr)?).is_some() {
+                return Err(format!("{}: specify only one {}", el.name, keys[0]));
+            }
+        }
+    }
+    Ok(arg)
+}
+
+#[derive(Default)]
+pub(super) struct Assets {
+    root: Option<PathBuf>,
+    pub(super) fonts: Vec<ffi::UINativeFont>,
+    strings: Vec<CString>,
+    font_paths: Vec<String>,
+    image_paths: Vec<(usize, String)>,
+}
+
+impl Assets {
+    pub(super) fn new(doc: &Document, base: Option<&Path>) -> Result<Self, String> {
+        let mut assets = Assets {
+            root: base.map(|p| {
+                if p.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    p.to_owned()
+                }
+            }),
+            ..Self::default()
+        };
+        let Some(app) = &doc.app else {
+            return Ok(assets);
+        };
+        if app.fonts.len() > 16 {
+            return Err("at most 16 native font faces per form".into());
+        }
+        let mut seen = HashSet::new();
+        for face in &app.fonts {
+            if face.family.trim().is_empty()
+                || face.family.contains(['\r', '\n', '\0'])
+                || !seen.insert(&face.family)
+            {
+                return Err("FontFace needs a unique nonempty alias".into());
+            }
+            Self::supported(&face.src, &["ttf", "otf"])?;
+            assets.font_paths.push(face.src.clone());
+            let family = assets.store(&face.family)?;
+            let path = std::ptr::null();
+            assets.fonts.push(ffi::UINativeFont { family, path });
+        }
+        Ok(assets)
+    }
+
+    // Moving CString handles within this Vec does not move their buffers.
+    fn store(&mut self, s: &str) -> Result<*const c_char, String> {
+        let s = CString::new(s).map_err(|_| "NUL in asset")?;
+        let ptr = s.as_ptr();
+        self.strings.push(s);
+        Ok(ptr)
+    }
+
+    fn supported(src: &str, extensions: &[&str]) -> Result<(), String> {
+        let rel = Path::new(src);
+        if src.contains([':', '\0', '\r', '\n'])
+            || src.starts_with(['/', '\\'])
+            || rel
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+            || !rel
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        {
+            return Err(format!(
+                "expected a local, document-relative {} asset",
+                extensions.join("/")
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve(base: &Path, src: &str, limit: u64) -> Result<PathBuf, String> {
+        let file = base
+            .join(src)
+            .canonicalize()
+            .map_err(|_| format!("missing native asset: {src}"))?;
+        if !file.starts_with(base) {
+            return Err("asset escapes the document directory".into());
+        }
+        let meta = file
+            .metadata()
+            .map_err(|_| format!("cannot read native asset: {src}"))?;
+        if !meta.is_file() || !(1..=limit).contains(&meta.len()) {
+            return Err(format!("empty, oversized or non-file asset: {src}"));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn image(
+        &mut self,
+        el: &Element,
+        c: &mut ffi::UINativeControl,
+        index: usize,
+    ) -> Result<(), String> {
+        let src = value(
+            el,
+            &["source", "src"],
+            el.positional.as_ref().map(literal).transpose()?,
+        )?
+        .ok_or("missing image source")?;
+        c.imageFit = match style::enum_member(el, "fillMode").as_deref() {
+            None if find_prop(el, "fillMode").is_none() => ffi::UI_NATIVE_FIT_INTRINSIC,
+            Some("none") => ffi::UI_NATIVE_FIT_INTRINSIC,
+            Some("center") => ffi::UI_NATIVE_FIT_CENTER,
+            Some("fit") => ffi::UI_NATIVE_FIT_CONTAIN,
+            Some("cover") => ffi::UI_NATIVE_FIT_COVER,
+            Some("stretch" | "scale") => ffi::UI_NATIVE_FIT_STRETCH,
+            _ => return Err("unsupported native image fillMode".into()),
+        }
+        .0 as i32;
+        Self::supported(&src, &["png", "jpg", "jpeg"])?;
+        self.image_paths.push((index, src));
+        Ok(())
+    }
+
+    // Separate format/shape checks from filesystem and decoder errors.
+    // Unsupported trees can go to SDL without touching any assets. Once
+    // eligible, a failed read during hot reload leaves the old form intact.
+    pub(super) fn load(&mut self, controls: &mut [ffi::UINativeControl]) -> Result<(), String> {
+        if self.font_paths.is_empty() && self.image_paths.is_empty() {
+            return Ok(());
+        }
+        let base = self
+            .root
+            .as_ref()
+            .ok_or("native assets need a document directory")?
+            .canonicalize()
+            .map_err(|_| "cannot open document directory")?;
+        for (i, src) in std::mem::take(&mut self.font_paths).into_iter().enumerate() {
+            let path = Self::resolve(&base, &src, 16 << 20)?;
+            self.fonts[i].path = self.store(path.to_str().ok_or("non-UTF8 font path")?)?;
+        }
+        let mut images = HashMap::new();
+        let mut pixels = 0_i64;
+        for (i, src) in std::mem::take(&mut self.image_paths) {
+            let path = Self::resolve(&base, &src, 64 << 20)?;
+            let c = &mut controls[i];
+            if let Some(p) = images.get(&path) {
+                c.assetPath = *p;
+            } else {
+                let (w, h) = image_dimensions(&path)
+                    .ok_or_else(|| format!("unsupported or oversized PNG/JPEG: {src}"))?;
+                pixels += i64::from(w) * i64::from(h);
+                if pixels > 33_554_432 {
+                    return Err("native form exceeds decoded image budget".into());
+                }
+                c.assetPath = self.store(path.to_str().ok_or("non-UTF8 image path")?)?;
+                images.insert(path, c.assetPath);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn typography(
+        &mut self,
+        el: &Element,
+        c: &mut ffi::UINativeControl,
+        default: i32,
+    ) -> Result<(), String> {
+        if find_prop(el, "size").is_some() && find_prop(el, "fontSize").is_some() {
+            return Err("duplicate font size".into());
+        }
+        let size = if find_prop(el, "size").is_some() {
+            "size"
+        } else {
+            "fontSize"
+        };
+        c.fontSize = metric(el, size, default, 1, 512)?;
+        if let Some(name) = value(el, &["font", "fontFamily"], None)? {
+            c.fontFamily = self.store(&name)?;
+        }
+        for name in ["bold", "italic"] {
+            if find_prop(el, name).is_some() && style::bool_prop(el, name).is_none() {
+                return Err(format!("expected literal {name}"));
+            }
+        }
+        if find_prop(el, "weight").is_some()
+            && !matches!(
+                style::enum_member(el, "weight").as_deref(),
+                Some("bold" | "normal" | "regular")
+            )
+        {
+            return Err("unsupported text weight".into());
+        }
+        if find_prop(el, "fontStyle").is_some()
+            && !matches!(
+                style::enum_member(el, "fontStyle").as_deref(),
+                Some("bold" | "normal" | "italic" | "oblique")
+            )
+        {
+            return Err("unsupported native fontStyle".into());
+        }
+        let bits = style::font_style_bits(el);
+        c.bold = i32::from(bits & style::FONT_BOLD != 0);
+        c.italic = i32::from(bits & style::FONT_ITALIC != 0);
+        if find_prop(el, "color").is_some() {
+            let rgb = style::color_prop(el, "color")
+                .filter(|c| c.a == 255)
+                .ok_or("expected opaque text color")?;
+            c.textColor = u32::from_be_bytes([255, rgb.r, rgb.g, rgb.b]);
+        }
+        Ok(())
+    }
+}

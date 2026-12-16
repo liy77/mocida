@@ -266,7 +266,7 @@ fn parse_args() -> CliOptions {
                 eprintln!(
                     "usage: mui-dev [options] <file.mui>
 
-                       --ui-backend NAME     auto (prefer native), native (strict) or sdl
+                       --ui-backend NAME     auto (prefer experimental native), native (strict) or sdl
                        --native-probe        create hidden native controls, click first button, exit
                        --minimized, -m       start minimized (don't steal focus)
                        --display N, -d N     place window on display N (0 = primary)
@@ -415,7 +415,11 @@ fn build_seeded(
     // Instantiate against the full registry (imported components + this file's
     // own sibling views), so a view can render another view defined alongside it.
     let components = loaded.registry();
-    let (children, reactive) = mui_runtime::build_view_seeded(view, &components, seed)?;
+    let image_root = path
+        .and_then(|_| entry_path.parent())
+        .filter(|dir| !dir.as_os_str().is_empty());
+    let (children, reactive) =
+        mui_runtime::build_view_seeded_with_image_root(view, &components, seed, image_root)?;
     Ok(Built {
         children,
         reactive,

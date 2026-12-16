@@ -185,7 +185,7 @@ fn main() {
             println!("cargo:rerun-if-changed={}", dir.join(archive).display());
         }
         if target.contains("darwin") {
-            for framework in ["Cocoa", "CoreFoundation"] {
+            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO"] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             println!("cargo:rustc-link-lib=objc");
@@ -199,7 +199,7 @@ fn main() {
         // The C target is a portable stub when GTK development files are
         // absent, so missing pkg-config is not itself a build failure.
         if let Ok(result) = std::process::Command::new(pkg_config)
-            .args(["--libs", "gtk+-3.0 >= 3.22"])
+            .args(["--libs", "gtk+-3.0 >= 3.22", "pangocairo", "pangoft2 >= 1.38", "fontconfig >= 2.12.5"])
             .output()
         {
             if result.status.success() {
@@ -258,7 +258,7 @@ fn main() {
         }
 
         // OS frameworks required by mocida (WebView, AV, Metal, etc.)
-        for fw in ["WebKit", "AppKit", "Foundation", "CoreGraphics", "CoreText",
+        for fw in ["WebKit", "AppKit", "Foundation", "CoreGraphics", "CoreText", "ImageIO",
                    "IOKit", "CoreFoundation", "Security", "Metal", "QuartzCore",
                    "UniformTypeIdentifiers", "AVFoundation", "CoreMedia",
                    "CoreVideo", "CoreAudio", "AudioToolbox", "GameController",
@@ -287,6 +287,10 @@ fn main() {
             "shcore",
             "advapi32",
             "dwmapi",
+            "windowscodecs",
+            "msimg32",
+            "dwrite",
+            "d2d1",
             "imm32",
             "version",
             "winmm",

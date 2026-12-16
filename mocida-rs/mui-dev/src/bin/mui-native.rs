@@ -23,7 +23,7 @@ fn run() -> Result<(), String> {
         if arg == "--native-probe" {
             probe = true;
         } else if arg == "--help" || arg == "-h" {
-            println!("{USAGE}");
+            println!("{USAGE}\nExperimental desktop host, no SDL fallback.");
             return Ok(());
         } else if path.is_some() || arg.to_string_lossy().starts_with('-') {
             return Err(USAGE.into());
@@ -53,6 +53,7 @@ fn run() -> Result<(), String> {
     let cfg = mui_runtime::window_config(&doc, &entry.name);
     let mut ready = |name: &str| eprintln!("mui-native: ui-backend={name}");
     let options = Options {
+        base_dir: path.parent(),
         seed: None,
         hidden: std::env::var("MOCIDA_WINDOW_HIDDEN").as_deref() == Ok("1"),
         probe,

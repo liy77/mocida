@@ -1,5 +1,7 @@
 # Native desktop UI
 
+The native desktop host is **experimental**. Automatic mode prefers it for supported forms, but SDL remains available and handles unsupported views.
+
 A settings panel can use platform widgets without running an SDL render loop. A game viewport, a simulated phone, or a custom glass card still needs a renderer. Mocida selects a host **for the entire view**, rather than dropping unsupported controls.
 
 ## Choose a host in MUI
@@ -24,15 +26,16 @@ The command-line setting overrides the environment. Check the `ui-backend=` diag
 
 ### What qualifies as a native form?
 
-Start with [Studio controls](../../mui/examples/native_controls.mui). The [adapter](../../mocida-rs/mui-runtime/src/native.rs) accepts one self-contained, parameterless view. Declare literal integer and string signals before a full-window `VStack(width: Window.width, height: Window.height, alignment: stretch)`. Use numeric padding, spacing and sizes. [Publish scene](../../mui/examples/native_rows.mui) shows a nested column and a responsive row.
+Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Studio](../../mui/examples/native_studio.mui) uses the same image, project font and controls in both hosts. The [adapter](../../mocida-rs/mui-runtime/src/native.rs) accepts one self-contained, parameterless view. Declare literal integer and string signals before a full-window `VStack(width: Window.width, height: Window.height, alignment: stretch)`. Use numeric padding, spacing and sizes. [Publish scene](../../mui/examples/native_rows.mui) shows a nested column and a responsive row.
 
 - Stretch columns use automatic leaf widths and can nest up to eight levels. An `HStack` takes explicitly sized leaf controls, not nested containers. Use top, center or bottom alignment, or stretch with equal heights. Keep vertical spacers fixed; a row may have one flexible `Spacer(minLength: 12)` in addition to fixed spacers.
-- `Text` supports simple labels, interpolation, size and normal or bold weight. Bind `TextField` with `value: name, onChange: { |v| name = v }`.
+- `Text` supports simple labels, interpolation, size, opaque text colors, bold and italic. Declare an alias with `fonts: [FontFace("Studio", "assets/example.ttf")]` in `App` and use `Text("Title", font: "Studio")`. Bind `TextField` with `value: name, onChange: { |v| name = v }`.
+- Plain `Image` nodes can load a local PNG/JPEG still image with `fillMode: fit` (contain), `cover`, `stretch`/`scale`, `none` (intrinsic size, top left), or `center`. Keep assets inside the view directory and use relative paths. The file must be a complete PNG or JPEG ending at its standard IEND or EOI marker. Per-image limits are 8192 pixels per side, 16,777,216 total pixels, and 64 MiB of encoded data; unique decoded images share a 33,554,432-pixel budget per form. Project font files are capped at 16 MiB and there can be at most 16 per form. Unsupported assets or styles are rejected during native preflight, rather than dropped from the view.
 - Use `Toggle(isOn: snap)` and `Slider(min: 0, max: 100, bind: exposure)` with integer signals; use a separate label for the slider. A button can increment or assign an integer signal.
 - Keep controls inside the window. Allow at least 36 logical units of height for buttons, text fields and sliders, 28 for toggles, and the font size plus two for text. Omit the background or use `#f5f7fa` (light) or `#0f1723` (dark).
 - Other styling, unsupported nesting, conditional content, imports, external bundles, device simulation, custom window placement and SDL automation (`MOCIDA_SCRIPT`, `MOCIDA_CONTROL`) require the full renderer. In auto mode, the diagnostic explains why native controls were skipped.
 
-Native `mui-dev` watches the file and reopens the form on a valid edit. Compatible named signals survive a native-to-native reload. An edit can also change the selected host. An invalid parse keeps the last good form. Existing C `UIApp` applications, game hosts and the web renderer have not been switched to OS controls.
+Native `mui-dev` watches the MUI source file, not every image or font. It checks proposed assets before reopening a supported form. A malformed source or unreadable proposed resource keeps the last good form. Compatible named signals survive a native-to-native reload. In `auto`, a structurally unsupported edit may switch to SDL; strict `native` will not switch. Existing C `UIApp` applications, game hosts and the web renderer have not been switched to OS controls.
 
 ## Current coverage
 
@@ -42,6 +45,7 @@ Native `mui-dev` watches the file and reopens the form on a valid edit. Compatib
 | --- | --- | --- |
 | Window, resizing, keyboard focus, single-line editing | OS window and controls, logical coordinates | SDL window and widget handling |
 | Text, button, toggle, slider, input | Five native control kinds | `UIWidget` controls with renderer-specific styling |
+| Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
 | MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
 | Custom painting, overlapping layers, rich layout and animation | No general-purpose native scene renderer | [Material studio](../../mui/examples/materials.mui), [stack inspector](../../mui/examples/swift_stacks.mui) |
@@ -69,9 +73,9 @@ This build does not need SDL, Cargo, the MUI parser, or the full toolkit's asset
 
 | Platform | `UINative_Backend()` | Build and runtime requirements |
 | --- | --- | --- |
-| Windows desktop | `win32` | Windows 10/11 with a recent Windows SDK; Win32 common controls and GDI |
-| macOS desktop | `appkit` | Apple Clang with Objective-C++ and ARC, Cocoa, a graphical login session |
-| Linux desktop | `gtk3` | `pkg-config`, GTK 3.22+ development headers and a reachable GTK display (Wayland or X11) |
+| Windows desktop | `win32` | Windows 10/11, a recent Windows SDK and a C++17 toolchain; Win32 controls, GDI, WIC and DirectWrite |
+| macOS desktop | `appkit` | Apple Clang with Objective-C++ and ARC, Cocoa, CoreText and ImageIO, a graphical login session |
+| Linux desktop | `gtk3` | `pkg-config`, GTK 3.22+, PangoFT2 1.38+, Fontconfig 2.12.5+, and a reachable GTK display (Wayland or X11) |
 | Disabled, unsupported or missing GTK development files | `none` | No native window; valid views return `UI_NATIVE_UNAVAILABLE` |
 
 The backend string identifies the **compiled** host. On Debian/Ubuntu, install `libgtk-3-dev` and `pkg-config` before configuring. Reconfigure CMake if the headers were added later.
@@ -123,6 +127,7 @@ int main(void) {
 - Call [`UINative_Run`](../src/headers/uikit/native.h) synchronously on the application UI thread. One window at a time. The caller owns the view, the control array, and UTF-8 strings until return. Keep the count and control kinds fixed.
 - Positions are nonnegative logical units from the content area's top left. Dimensions are 1 to 32767; minimum window sizes cannot exceed the initial size. A view accepts 1 to 1024 controls. Windows, AppKit and GTK use different font and widget metrics: allow room for each theme's minimum control size, especially text fields and buttons. Sliders require `minimum < maximum` and an in-range value.
 - `onLayout` can update control rectangles at startup and on resize. `onEvent` receives a zero-based control index and a value: button 1, toggle 0/1, slider position, or input text. Input text is borrowed only for the call: copy it to persistent storage before assigning it to a control. Change label text or values in place; return nonzero to close.
+- For images, provide a local file path and choose `UI_NATIVE_FIT_CONTAIN`, `UI_NATIVE_FIT_COVER` or `UI_NATIVE_FIT_STRETCH`. `UINative_ImageSize` reports intrinsic dimensions with no window; invalid or unsupported assets return zero. `UINative_CheckAssets` checks image decoding and font availability before opening a window, without reserving the files or invoking callbacks. Font aliases in `UINativeView.fonts` are scoped to the run, not installed globally. Keep asset paths and font definitions immutable during that run.
 - Leave `onPoll` null unless a file watcher is needed. A nonzero return closes the host. `UI_NATIVE_HIDDEN` runs the normal event loop without showing the window; `UI_NATIVE_PROBE` runs the one-shot button check instead.
 - Compare status explicitly: `UI_NATIVE_COMPLETE` is success, `UI_NATIVE_UNAVAILABLE` allows fallback, `UI_NATIVE_INVALID` signals bad input, and `UI_NATIVE_ERROR` must not replay callbacks. A Boolean test would treat negative errors as success.
 
@@ -178,7 +183,7 @@ cmake --build build/stub --config Release
 MOCIDA_EXPECT_BACKEND=none ctest --test-dir build/stub -C Release --no-tests=error --output-on-failure
 ```
 
-The [native PR workflow](../../.github/workflows/native-ui.yml) checks the [C probe](../tests/test_native_ui.c) and [material tests](../tests/test_material.c) on each desktop, then rebuilds with native support disabled and expects `none`. The macOS job also builds the SDL-free `mui-native` binary using a pinned public Mikasa parser revision, checks dynamic dependencies, probes both forms and verifies that a renderer-only view is refused. The workflow does not build the hybrid host, test SDL, or verify visual quality.
+The [native PR workflow](../../.github/workflows/native-ui.yml) checks the [C probe](../tests/test_native_ui.c), [asset tests](../tests/test_native_assets.c), and [material tests](../tests/test_material.c) on each desktop, then rebuilds with native support disabled and expects `none`. The macOS job also builds the SDL-free `mui-native` binary using a pinned public Mikasa parser revision, checks dynamic dependencies, probes the controls, nested-row and asset-backed forms and verifies that a renderer-only view is refused. The workflow does not build the hybrid host, test SDL, or verify visual quality.
 
 ### Reproduce the backend split
 
@@ -231,6 +236,16 @@ The standalone native test and the separately linked `mui-native` must have no S
 2. Repeat with `--ui-backend sdl`. Compare behavior, not pixel identity: desktop controls follow OS metrics and focus conventions.
 3. For performance, use the same Release executable, input, display scale and idle interval. Warm both paths, alternate the order and compare multiple runs. Report the actual backend, working set and process CPU time. Hidden windows do not measure visible rendering speed.
 
+### Orbit Studio on both hosts
+
+<!-- orbit-studio-comparison -->
+
+| Windows native (Win32) | SDL3 (Direct3D 12) |
+| --- | --- |
+| ![Orbit Studio using Win32 native controls](images/native-studio/win32.png) | ![Orbit Studio using the SDL renderer](images/native-studio/sdl.png) |
+
+Both are unscaled 592 × 620 captures of the same [Orbit Studio view](../../mui/examples/native_studio.mui) at the same initial state. They use the same project font and image. A capture helper linked to the same native MUI adapter and toolkit DLL paints only the app's client area with in-process Win32 print messages. The SDL capture uses `mui-dev`'s screenshot command. Window chrome and the desktop are not included.
+
 ### Compare idle resource use on Windows
 
 Run the [Windows harness](../tools/measure-ui-hosts.ps1) with the full Release build on a quiet machine. Use `-MuiDev <path-to-mui-dev.exe>` for a different output directory.
@@ -239,6 +254,15 @@ Run the [Windows harness](../tools/measure-ui-hosts.ps1) with the full Release b
 ./mocida/tools/measure-ui-hosts.ps1 -Rounds 3
 ```
 
-The harness launches only its own hidden copies of `mui-dev.exe`, using the same [Studio controls form](../../mui/examples/native_controls.mui). It checks that default selection reports `win32` and forced SDL reports `sdl`. Both use the **same SDL-linked executable**, not the smaller standalone build. After one warm-up per backend, each round runs Win32, SDL, SDL, Win32; three rounds give six samples per backend.
+The harness launches only its own hidden copies of `mui-dev.exe`. Its default fixture is [Orbit Studio](../../mui/examples/native_studio.mui), including the same MUI file, image and font in both modes. Use `-Fixture Controls` for the earlier controls-only baseline. It checks that default selection reports `win32` and forced SDL reports `sdl`. Both use the **same SDL-linked executable**, not the smaller standalone build. After one warm-up per backend, each round runs Win32, SDL, SDL, Win32; three rounds give six samples per backend.
+
+<!-- orbit-studio-measurement -->
+
+Local test on Windows x64 26H2 (26300.10251), with SDL 3.2.10 and the Direct3D 12 renderer. Both paths ran the same Release hybrid executable and the same form (6 measured launches each).
+
+| Backend | Median working set | Median CPU time per ~1 s idle |
+| --- | ---: | ---: |
+| Win32 native | 22.09 MiB | 0.00 ms |
+| SDL3 (Direct3D 12) | 112.03 MiB | 54.69 ms |
 
 After the backend reports the form is mounted, it waits two seconds, measures process CPU time over about one second, then samples the working set in MiB and stops the test process. The output shows medians. CPU counters have limited resolution, so a zero sample is not proof of zero work. Working set includes shared resident pages. Driver choice, system load and caches affect results. This does not measure FPS, first paint or visible rendering cost.

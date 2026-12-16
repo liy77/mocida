@@ -14,8 +14,22 @@ enum {
     UI_NATIVE_BUTTON,
     UI_NATIVE_TOGGLE,
     UI_NATIVE_SLIDER,
-    UI_NATIVE_INPUT
+    UI_NATIVE_INPUT,
+    UI_NATIVE_IMAGE
 };
+
+enum {
+    UI_NATIVE_FIT_CONTAIN = 0,
+    UI_NATIVE_FIT_COVER,
+    UI_NATIVE_FIT_STRETCH,
+    UI_NATIVE_FIT_INTRINSIC, /* image pixels in logical units, clip at the top left */
+    UI_NATIVE_FIT_CENTER     /* intrinsic size, centered in the box */
+};
+
+typedef struct UINativeFont {
+    const char *family; /* exact alias, not a system-wide registration */
+    const char *path;   /* canonical local single-face TTF/OTF */
+} UINativeFont;
 
 enum {
     UI_NATIVE_UNAVAILABLE = 0, /* no native window shown; auto may try SDL */
@@ -43,6 +57,11 @@ typedef struct UINativeControl {
     int32_t value, minimum, maximum;
     int32_t fontSize; /* 0 uses the platform font */
     int32_t bold;
+    const char *assetPath; /* canonical local PNG/JPEG for UI_NATIVE_IMAGE */
+    const char *fontFamily; /* alias declared in fonts, or an installed family */
+    int32_t imageFit;
+    int32_t italic;
+    uint32_t textColor; /* UI_NATIVE_TEXT only: 0 = theme; otherwise 0xFFRRGGBB */
 } UINativeControl;
 
 typedef struct UINativeView {
@@ -60,6 +79,9 @@ typedef struct UINativeView {
     void (*onLayout)(void *userData, int32_t width, int32_t height);
     /* Optional file watcher: return nonzero to close for a reload. */
     int (*onPoll)(void *userData);
+    /* Assets are immutable for the duration of a run. No system install. */
+    const UINativeFont *fonts;
+    int32_t fontCount;
 } UINativeView;
 
 /* Calls are synchronous, one view at a time, on the application UI thread.
@@ -67,6 +89,14 @@ typedef struct UINativeView {
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
 int UINative_Run(const UINativeView *view);
+/* UI thread only. Validate and decode a proposed view's assets without
+ * opening a window or invoking callbacks. May be called inside onPoll.
+ * Returns 1 if assets are usable now; 0 on invalid input or failure.
+ * This does not reserve files or guarantee future window creation. */
+int UINative_CheckAssets(const UINativeView *view);
+/* Check intrinsic dimensions before decoding pixels. Returns 1 on success,
+ * 0 on a missing/unsupported/oversized image or a native-disabled build. */
+int UINative_ImageSize(const char *path, int32_t *width, int32_t *height);
 
 #ifdef __cplusplus
 }

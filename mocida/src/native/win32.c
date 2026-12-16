@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "platform.h"
+#include "win32_assets.h"
 
 enum { FIRST_ID = 100, TILE = 64, WATCH_TIMER = 1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
@@ -25,6 +26,7 @@ typedef struct {
     HWND window;
     UINT dpi;
     NativeItem *items;
+    NativeAssets *assets;
     int ready, syncing, failed, done, highContrast;
     BITMAPINFO bitmap;
     uint32_t tile[TILE * TILE];
@@ -108,19 +110,65 @@ static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
     if (saved) RestoreDC(dc, saved);
 }
 
-static void update_fonts(NativeHost *h) {
+static int font_matches(HFONT font, const wchar_t *expected) {
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return 0;
+    HGDIOBJ old = SelectObject(dc, font);
+    wchar_t name[LF_FACESIZE];
+    int ok = old && GetTextFaceW(dc, LF_FACESIZE, name) &&
+             CompareStringOrdinal(name, -1, expected, -1, TRUE) == CSTR_EQUAL;
+    if (old) SelectObject(dc, old);
+    DeleteDC(dc);
+    return ok;
+}
+
+static HFONT control_font(NativeAssets *assets, int index, const UINativeControl *c, UINT dpi) {
+    const wchar_t *family = c->fontFamily ? mocida_win_family(assets, index) : L"Segoe UI";
+    HFONT font = CreateFontW(-MulDiv(c->fontSize ? c->fontSize : 15, (int)dpi, 96), 0, 0, 0,
+                             c->bold ? FW_BOLD : FW_NORMAL, c->italic != 0, 0, 0, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, family);
+    if (font && c->fontFamily && !font_matches(font, family)) {
+        DeleteObject(font);
+        return NULL; /* GDI substituted a different face. */
+    }
+    return font;
+}
+
+int mocida_native_check_assets(const UINativeView *view) {
+    NativeAssets *assets = mocida_win_load_assets(view);
+    if (!assets) return 0;
+    int okay = 1;
+    for (int i = 0; i < view->count; ++i) {
+        const UINativeControl *c = &view->controls[i];
+        if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER) continue;
+        HFONT font = control_font(assets, i, c, 96);
+        if (!font) {
+            okay = 0;
+            break;
+        }
+        DeleteObject(font);
+    }
+    mocida_win_drop_assets(assets);
+    return okay;
+}
+
+static int update_fonts(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
-        HFONT font = CreateFontW(-pixels(h, c->fontSize ? c->fontSize : 15), 0, 0, 0,
-                                 c->bold ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                 DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-        if (!font) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER) continue;
+        HFONT font = control_font(h->assets, i, c, h->dpi);
+        if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
         if (item->font) DeleteObject(item->font);
         item->font = font;
+        if (c->kind == UI_NATIVE_INPUT) {
+            int space = pixels(h, 7);
+            SendMessageW(item->hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(space, space));
+        }
     }
+    return 1;
 }
 
 static void layout(NativeHost *h) {
@@ -188,6 +236,7 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
+        if (c->kind == UI_NATIVE_IMAGE) continue;
         if (!sync_text(item, c->text, c->kind)) {
             h->failed = 1;
             break;
@@ -259,7 +308,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DPICHANGED: {
         h->dpi = LOWORD(wp);
-        if (h->ready) update_fonts(h);
+        if (h->ready && !update_fonts(h)) h->failed = 1;
         const RECT *r = (const RECT *)lp;
         SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOACTIVATE | SWP_NOZORDER);
@@ -294,13 +343,29 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PRINTCLIENT:
         paint_backdrop(h, (HDC)wp, NULL);
         return 0;
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT *draw = (const DRAWITEMSTRUCT *)lp;
+        if (!draw || draw->CtlType != ODT_STATIC || draw->CtlID < FIRST_ID) break;
+        UINT index = draw->CtlID - FIRST_ID;
+        if (index >= (UINT)h->view->count || h->view->controls[index].kind != UI_NATIVE_IMAGE ||
+            draw->hwndItem != h->items[index].hwnd) break;
+        paint_backdrop(h, draw->hDC, draw->hwndItem);
+        if (!mocida_win_draw_image(h->assets, (int)index, draw->hDC, &draw->rcItem, h->dpi)) h->failed = 1;
+        return TRUE;
+    }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         if (h->highContrast) break;
         HDC dc = (HDC)wp;
         paint_backdrop(h, dc, (HWND)lp);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, h->view->flags & UI_NATIVE_DARK ? RGB(241, 245, 251) : RGB(23, 37, 59));
+        COLORREF textColor = h->view->flags & UI_NATIVE_DARK ? RGB(241, 245, 251) : RGB(23, 37, 59);
+        int index = GetDlgCtrlID((HWND)lp) - FIRST_ID;
+        if (index >= 0 && index < h->view->count && h->items[index].hwnd == (HWND)lp) {
+            uint32_t rgb = h->view->controls[index].textColor;
+            if (rgb) textColor = RGB(rgb >> 16, rgb >> 8, rgb);
+        }
+        SetTextColor(dc, textColor);
         return (LRESULT)GetStockObject(NULL_BRUSH);
     }
     case WM_CLOSE:
@@ -323,6 +388,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         DWORD ex = 0;
         const wchar_t *name;
         switch (c->kind) {
+        case UI_NATIVE_IMAGE:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | SS_OWNERDRAW;
+            break;
         case UI_NATIVE_TEXT:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS;
@@ -355,7 +424,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             SendMessageW(w, TBM_SETRANGEMAX, TRUE, c->maximum);
         }
     }
-    update_fonts(h);
+    if (!update_fonts(h)) return 0;
     sync_controls(h);
     return !h->failed;
 }
@@ -380,6 +449,13 @@ int mocida_native_platform_run(const UINativeView *view) {
     h.items = (NativeItem *)calloc((size_t)view->count, sizeof(NativeItem));
     wchar_t *title = utf16(view->title);
     if (!h.items || !title) goto cleanup;
+    for (int i = 0; i < view->count; ++i) {
+        if (view->fontCount || view->controls[i].fontFamily || view->controls[i].kind == UI_NATIVE_IMAGE) {
+            h.assets = mocida_win_load_assets(view);
+            if (!h.assets) goto cleanup;
+            break;
+        }
+    }
     RECT r = frame(&h, view->width, view->height);
     if (!CreateWindowExW(WS_EX_CONTROLPARENT, CLASS_NAME, title,
                          WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -436,6 +512,7 @@ cleanup:
             free(h.items[i].lastText);
         }
     }
+    mocida_win_drop_assets(h.assets);
     free(h.items);
     free(title);
     if (previous) SetThreadDpiAwarenessContext(previous);

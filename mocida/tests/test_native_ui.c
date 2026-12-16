@@ -118,16 +118,26 @@ int main(void) {
     }
 
     UINativeControl controls[] = {
-        { UI_NATIVE_TEXT, "Caf\303\251", 20, 12, 280, 26, 0, 0, 0, 16, 1 },
-        { UI_NATIVE_INPUT, "Project", 20, 44, 280, 40, 0, 0, 0, 0, 0 },
-        { UI_NATIVE_TOGGLE, "Snap", 20, 90, 120, 32, 1, 0, 1, 0, 0 },
-        { UI_NATIVE_SLIDER, "", 20, 128, 280, 40, 68, 0, 100, 0, 0 },
-        { UI_NATIVE_BUTTON, "Apply", 20, 174, 124, 40, 0, 0, 0, 0, 0 },
-        { UI_NATIVE_BUTTON, "Cancel", 160, 174, 124, 40, 0, 0, 0, 0, 0 },
+        { .kind = UI_NATIVE_TEXT, .text = "Caf\303\251", .x = 20, .y = 12,
+          .width = 280, .height = 26, .fontSize = 16, .bold = 1 },
+        { .kind = UI_NATIVE_INPUT, .text = "Project", .x = 20, .y = 44,
+          .width = 280, .height = 40 },
+        { .kind = UI_NATIVE_TOGGLE, .text = "Snap", .x = 20, .y = 90,
+          .width = 120, .height = 32, .value = 1, .maximum = 1 },
+        { .kind = UI_NATIVE_SLIDER, .text = "", .x = 20, .y = 128,
+          .width = 280, .height = 40, .value = 68, .maximum = 100 },
+        { .kind = UI_NATIVE_BUTTON, .text = "Apply", .x = 20, .y = 174,
+          .width = 124, .height = 40 },
+        { .kind = UI_NATIVE_BUTTON, .text = "Cancel", .x = 160, .y = 174,
+          .width = 124, .height = 40 },
     };
     Probe probe = { controls, NULL, 0, 0, 0, 0 };
-    UINativeView view = { "Mocida native probe", 320, 240, 300, 220, UI_NATIVE_PROBE,
-                          UI_NATIVE_MATERIAL_NONE, controls, CONTROL_COUNT, &probe, activate, layout, NULL };
+    UINativeView view = {
+        .title = "Mocida native probe", .width = 320, .height = 240,
+        .minWidth = 300, .minHeight = 220, .flags = UI_NATIVE_PROBE,
+        .controls = controls, .count = CONTROL_COUNT, .userData = &probe,
+        .onEvent = activate, .onLayout = layout,
+    };
     probe.view = &view;
     CHECK(sizeof(controls) / sizeof(controls[0]) == CONTROL_COUNT);
     CHECK(check_invalid(view) == EXIT_SUCCESS);

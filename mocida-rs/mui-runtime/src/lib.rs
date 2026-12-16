@@ -90,6 +90,7 @@ pub mod native;
 pub mod play3d;
 mod device_frame_catalog;
 mod glb;
+mod image_source;
 mod highlight;
 mod stack_layout;
 mod layout;
@@ -1659,6 +1660,18 @@ pub fn build_view_seeded(
     components: &Registry,
     seed: &HashMap<String, String>,
 ) -> Result<(Children, Reactive)> {
+    build_view_seeded_with_image_root(view, components, seed, None)
+}
+
+/// Build with a local fallback for Image paths that cannot be found through
+/// the legacy working directory or executable directory lookup. The root is
+/// the entry document directory; it only applies to relative local images.
+pub fn build_view_seeded_with_image_root(
+    view: &View,
+    components: &Registry,
+    seed: &HashMap<String, String>,
+    image_root: Option<&std::path::Path>,
+) -> Result<(Children, Reactive)> {
     // A structural rebuild recreates every Scroll; the outermost build carries
     // each one's offset over (matched by source position) so lists don't jump
     // back to the top whenever their content changes.
@@ -1672,7 +1685,7 @@ pub fn build_view_seeded(
         let built = SCROLLS_BUILT.with(|v| std::mem::take(&mut *v.borrow_mut()));
         SCROLLS_PREV.with(|m| *m.borrow_mut() = built.into_iter().collect());
     }
-    let result = build_view_seeded_inner(view, components, seed);
+    let result = build_view_seeded_inner(view, components, seed, image_root);
     BUILD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
     if outer {
         SCROLLS_PREV.with(|m| m.borrow_mut().clear());
@@ -1689,8 +1702,10 @@ fn build_view_seeded_inner(
     view: &View,
     components: &Registry,
     seed: &HashMap<String, String>,
+    image_root: Option<&std::path::Path>,
 ) -> Result<(Children, Reactive)> {
     let mut ctx = Ctx::new(components);
+    ctx.image_root = image_root;
     ctx.env = Env::from_view(view);
     // Clear the game-canvas pointer: it is re-set during this build only if a
     // `game-host` rect is actually present, so a tree without the Game tab leaves
@@ -1990,6 +2005,7 @@ struct Ctx<'a> {
     reactive: Reactive,
     /// Imported components, instantiable as elements.
     components: &'a Registry,
+    image_root: Option<&'a std::path::Path>,
     /// Recursion guard against a component that (directly or transitively)
     /// instantiates itself — names currently being expanded.
     expanding: Vec<String>,
@@ -2023,6 +2039,7 @@ impl<'a> Ctx<'a> {
             env: Env::default(),
             reactive: Reactive::new(),
             components,
+            image_root: None,
             expanding: Vec::new(),
             avail_w: 0.0,
             avail_h: 0.0,
@@ -6200,6 +6217,7 @@ fn build_image(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     if let Some(picked) = pick_srcset(ctx, el) {
         source = picked;
     }
+    let source = image_source::resolve(&source, ctx.image_root);
     let fill = fill_mode_from(style::enum_member(el, "fillMode").as_deref());
     // Default tint must be transparent — opaque white was color-modding every
     // untinted Image to white (and looked like a broken Material icon).

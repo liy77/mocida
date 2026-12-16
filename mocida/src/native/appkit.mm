@@ -1,8 +1,161 @@
 /* AppKit host for the desktop control ABI. Windows, controls, text editing,
  * accessibility, and event delivery are all native; no SDL event bridge. */
 #import <Cocoa/Cocoa.h>
+#import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 
 #include "platform.h"
+#include "assets_posix.h"
+#include <errno.h>
+
+static size_t read_asset_bytes(void *info, void *buffer, off_t position, size_t count) {
+    FILE *file = (FILE *)info;
+    size_t done = 0;
+    while (done < count) {
+        ssize_t n = pread(fileno(file), (unsigned char *)buffer + done,
+                          count - done, position + (off_t)done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    return done;
+}
+
+static void close_asset(void *info) {
+    fclose((FILE *)info);
+}
+
+static CGDataProviderRef asset_provider(const char *path, bool font, int *kind) {
+    size_t bytes = 0;
+    FILE *file = mocida_asset_open(path, font ? MOCIDA_FONT_MAX_BYTES : MOCIDA_IMAGE_MAX_BYTES, &bytes);
+    if (!file) return NULL;
+    const int type = mocida_asset_type(file);
+    if ((font && type != MOCIDA_ASSET_FONT) ||
+        (!font && type != MOCIDA_ASSET_PNG && type != MOCIDA_ASSET_JPEG)) {
+        fclose(file);
+        return NULL;
+    }
+    /* ImageIO can seek for metadata without copying the encoded file. */
+    const CGDataProviderDirectCallbacks callbacks = {
+        0, NULL, NULL, read_asset_bytes, close_asset
+    };
+    CGDataProviderRef provider = CGDataProviderCreateDirect(file, (off_t)bytes, &callbacks);
+    if (!provider) fclose(file);
+    if (kind) *kind = type;
+    return provider;
+}
+
+static CGImageSourceRef image_source(const char *path) {
+    int type = 0;
+    CGDataProviderRef provider = asset_provider(path, false, &type);
+    if (!provider) return NULL;
+    CGImageSourceRef source = CGImageSourceCreateWithDataProvider(provider, NULL);
+    CGDataProviderRelease(provider);
+    if (!source) return NULL;
+    CFStringRef actual = CGImageSourceGetType(source);
+    CFStringRef expected = type == MOCIDA_ASSET_PNG ? CFSTR("public.png") : CFSTR("public.jpeg");
+    if (!actual || !CFEqual(actual, expected) || CGImageSourceGetCount(source) < 1) {
+        CFRelease(source);
+        return NULL;
+    }
+    return source;
+}
+
+static bool image_dimensions(CGImageSourceRef source, uint64_t pixelsLeft,
+                             int32_t *width, int32_t *height) {
+    CFDictionaryRef properties = CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+    if (!properties) return false;
+    CFNumberRef w = (CFNumberRef)CFDictionaryGetValue(properties, kCGImagePropertyPixelWidth);
+    CFNumberRef h = (CFNumberRef)CFDictionaryGetValue(properties, kCGImagePropertyPixelHeight);
+    int32_t iw = 0, ih = 0;
+    const bool valid = w && h && CFGetTypeID(w) == CFNumberGetTypeID() &&
+        CFGetTypeID(h) == CFNumberGetTypeID() &&
+        CFNumberGetValue(w, kCFNumberSInt32Type, &iw) && CFNumberGetValue(h, kCFNumberSInt32Type, &ih) &&
+        iw > 0 && ih > 0 && iw <= MOCIDA_IMAGE_MAX_SIDE && ih <= MOCIDA_IMAGE_MAX_SIDE &&
+        (uint64_t)iw * ih <= MOCIDA_IMAGE_MAX_PIXELS && (uint64_t)iw * ih <= pixelsLeft;
+    CFRelease(properties);
+    if (!valid) return false;
+    *width = iw;
+    *height = ih;
+    return true;
+}
+
+extern "C" int mocida_native_image_size(const char *path, int32_t *width, int32_t *height) {
+    if (!width || !height) return 0;
+    *width = *height = 0;
+    CGImageSourceRef source = image_source(path);
+    if (!source) return 0;
+    const bool valid = image_dimensions(source, MOCIDA_IMAGE_MAX_PIXELS, width, height);
+    CFRelease(source);
+    return valid;
+}
+
+static NSImage *load_native_image(const char *path, uint64_t *pixelsLeft) {
+    CGImageSourceRef source = image_source(path);
+    if (!source) return nil;
+    NSImage *image = nil;
+    int32_t width = 0, height = 0;
+    if (image_dimensions(source, *pixelsLeft, &width, &height)) {
+        NSDictionary *options = @{ (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES };
+        CGImageRef bitmap = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+        if (bitmap && CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete &&
+            CGImageGetWidth(bitmap) == (size_t)width && CGImageGetHeight(bitmap) == (size_t)height) {
+            image = [[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(width, height)];
+            if (image) *pixelsLeft -= (uint64_t)width * height;
+        }
+        if (bitmap) CGImageRelease(bitmap);
+    }
+    CFRelease(source);
+    return image;
+}
+
+static CGFontRef load_native_font(const char *path) {
+    CGDataProviderRef provider = asset_provider(path, true, NULL);
+    if (!provider) return NULL;
+    CGFontRef font = CGFontCreateWithDataProvider(provider);
+    CGDataProviderRelease(provider);
+    if (font && !CGFontGetNumberOfGlyphs(font)) {
+        CGFontRelease(font);
+        return NULL;
+    }
+    return font;
+}
+
+@interface MocidaImageView : NSView
+- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit;
+@end
+
+@implementation MocidaImageView {
+    NSImage *_image;
+    int32_t _fit;
+}
+- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit {
+    self = [super initWithFrame:NSZeroRect];
+    if (self) {
+        _image = image;
+        _fit = fit;
+        self.accessibilityElement = YES;
+        self.accessibilityRole = NSAccessibilityImageRole;
+    }
+    return self;
+}
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    const NSRect bounds = self.bounds;
+    const NSSize intrinsic = _image.size;
+    if (NSIsEmptyRect(bounds)) return;
+    MocidaAssetRect rect = mocida_asset_rect(_fit, bounds.size.width, bounds.size.height,
+                                           intrinsic.width, intrinsic.height);
+    const NSRect draw = NSMakeRect(NSMinX(bounds) + rect.x, NSMinY(bounds) + rect.y,
+                                   rect.width, rect.height);
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(bounds);
+    [_image drawInRect:draw fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+              fraction:1.0 respectFlipped:YES hints:@{ NSImageHintInterpolation: @(NSImageInterpolationHigh) }];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
 
 static NSString *nativeString(const char *text) {
     return text ? ([NSString stringWithUTF8String:text] ?: @"") : @"";
@@ -90,31 +243,103 @@ static NSString *nativeString(const char *text) {
 @end
 
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate>
+- (BOOL)checkAssetsForView:(const UINativeView *)spec;
 - (int)runView:(const UINativeView *)spec;
 @end
 
 @implementation MocidaControlHost {
     const UINativeView *_spec;
     NSWindow *_window;
-    NSMutableArray<NSControl *> *_controls;
+    NSMutableArray<NSView *> *_controls;
+    NSMutableDictionary<NSString *, NSImage *> *_images;
+    NSMutableDictionary<NSString *, id> *_fonts;
+    BOOL _highContrast;
     NSMutableArray<NSString *> *_modelText;
     NSSize _lastSize;
     BOOL _syncing;
     BOOL _closing;
 }
 
-- (NSControl *)createControl:(const UINativeControl *)control {
+- (BOOL)prepareAssets {
+    if (_spec->fontCount) _fonts = [NSMutableDictionary dictionaryWithCapacity:_spec->fontCount];
+    for (int i = 0; i < _spec->fontCount; ++i) {
+        const UINativeFont *spec = &_spec->fonts[i];
+        CGFontRef face = load_native_font(spec->path);
+        if (!face) return NO;
+        _fonts[nativeString(spec->family)] = CFBridgingRelease(face);
+    }
+    uint64_t pixelsLeft = MOCIDA_IMAGE_TOTAL_PIXELS;
+    for (int i = 0; i < _spec->count; ++i) {
+        const UINativeControl *control = &_spec->controls[i];
+        if (control->kind != UI_NATIVE_IMAGE) continue;
+        if (!_images) _images = [NSMutableDictionary dictionary];
+        NSString *key = nativeString(control->assetPath);
+        if (_images[key]) continue;
+        NSImage *image = load_native_image(control->assetPath, &pixelsLeft);
+        if (!image) return NO;
+        _images[key] = image;
+    }
+    return YES;
+}
+
+- (NSFont *)fontForControl:(const UINativeControl *)c widget:(NSControl *)widget {
+    const CGFloat size = c->fontSize ? c->fontSize : (widget.font ? widget.font.pointSize : NSFont.systemFontSize);
+    NSString *family = nativeString(c->fontFamily);
+    CGFontRef face = (__bridge CGFontRef)_fonts[family];
+    if (face) {
+        /* Keep the local file's actual weight and don't register it system-
+         * wide or replace it with an installed font of the same family. */
+        CTFontRef font = CTFontCreateWithGraphicsFont(face, size, NULL, NULL);
+        if (font && c->italic && !(CTFontGetSymbolicTraits(font) & kCTFontItalicTrait)) {
+            const CGAffineTransform slant = CGAffineTransformMake(1, 0, 0.21, 1, 0, 0);
+            CTFontRef tilted = CTFontCreateWithGraphicsFont(face, size, &slant, NULL);
+            if (tilted) {
+                CFRelease(font);
+                font = tilted;
+            }
+        }
+        return CFBridgingRelease(font);
+    }
+
+    NSFont *font = nil;
+    const NSFontWeight weight = c->bold ? NSFontWeightBold : NSFontWeightRegular;
+    NSFontTraitMask traits = (c->bold ? NSBoldFontMask : 0) | (c->italic ? NSItalicFontMask : 0);
+    NSFontManager *manager = NSFontManager.sharedFontManager;
+    NSString *lower = family.lowercaseString;
+    if ([lower isEqualToString:@"monospace"]) {
+        if (@available(macOS 10.15, *)) font = [NSFont monospacedSystemFontOfSize:size weight:weight];
+        else font = [NSFont userFixedPitchFontOfSize:size];
+    } else if (family.length && ![lower isEqualToString:@"system"] && ![lower isEqualToString:@"system-ui"]) {
+        if ([lower isEqualToString:@"sans-serif"] || [lower isEqualToString:@"sans"]) family = @"Helvetica";
+        else if ([lower isEqualToString:@"serif"]) family = @"Times";
+        font = [manager fontWithFamily:family traits:traits weight:(c->bold ? 9 : 5) size:size]
+               ?: [NSFont fontWithName:family size:size];
+        if (!font) return nil;
+    }
+    if (!font) font = [NSFont systemFontOfSize:size weight:weight];
+    if (c->italic) font = [manager convertFont:font toHaveTrait:NSItalicFontMask] ?: font;
+    return font;
+}
+
+- (NSView *)createControl:(const UINativeControl *)control {
     switch (control->kind) {
     case UI_NATIVE_TEXT: {
         NSTextField *label = [NSTextField labelWithString:@""];
         label.lineBreakMode = NSLineBreakByTruncatingTail;
-        label.textColor = (_spec->flags & UI_NATIVE_DARK) ? NSColor.whiteColor : NSColor.blackColor;
+        uint32_t rgb = (_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u;
+        if (control->textColor && !_highContrast) rgb = control->textColor;
+        label.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+                                             green:((rgb >> 8) & 255) / 255.0
+                                              blue:(rgb & 255) / 255.0 alpha:1.0];
         return label;
     }
     case UI_NATIVE_BUTTON:
         return [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
     case UI_NATIVE_TOGGLE:
         return [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
+    case UI_NATIVE_IMAGE:
+        return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
+                                                 fit:control->imageFit];
     case UI_NATIVE_SLIDER: {
         NSSlider *slider = [NSSlider sliderWithValue:control->value minValue:control->minimum
                                            maxValue:control->maximum target:self action:@selector(activate:)];
@@ -136,9 +361,18 @@ static NSString *nativeString(const char *text) {
     _syncing = YES;
     for (int i = 0; i < _spec->count; ++i) {
         const UINativeControl *c = &_spec->controls[i];
-        NSControl *widget = _controls[i];
+        NSView *view = _controls[i];
         NSRect rect = NSMakeRect(c->x, c->y, c->width, c->height);
-        if (!NSEqualRects(rect, widget.frame)) widget.frame = rect;
+        if (!NSEqualRects(rect, view.frame)) view.frame = rect;
+        if (c->kind == UI_NATIVE_IMAGE) {
+            NSString *label = nativeString(c->text);
+            if (![_modelText[i] isEqualToString:label]) {
+                _modelText[i] = label;
+                view.accessibilityLabel = label;
+            }
+            continue;
+        }
+        NSControl *widget = (NSControl *)view;
         if (c->kind == UI_NATIVE_TOGGLE) {
             NSButton *toggle = (NSButton *)widget;
             toggle.state = c->value ? NSControlStateValueOn : NSControlStateValueOff;
@@ -219,8 +453,21 @@ static NSString *nativeString(const char *text) {
     [self activate:(NSTextField *)notification.object];
 }
 
+- (BOOL)checkAssetsForView:(const UINativeView *)spec {
+    _spec = spec;
+    if (![self prepareAssets]) return NO;
+    for (int i = 0; i < spec->count; ++i) {
+        const UINativeControl *control = &spec->controls[i];
+        if (control->fontFamily && control->kind != UI_NATIVE_SLIDER && control->kind != UI_NATIVE_IMAGE &&
+            ![self fontForControl:control widget:nil]) return NO;
+    }
+    return YES;
+}
+
 - (int)runView:(const UINativeView *)spec {
     _spec = spec;
+    if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
+    _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     _window = [[MocidaControlWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, spec->width, spec->height)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -240,17 +487,24 @@ static NSString *nativeString(const char *text) {
     NSButton *firstButton = nil;
     for (int i = 0; i < spec->count; ++i) {
         const UINativeControl *c = &spec->controls[i];
-        NSControl *widget = [self createControl:c];
+        NSView *widget = [self createControl:c];
         if (!widget) {
             [_window close];
             return UI_NATIVE_UNAVAILABLE;
         }
-        widget.tag = i;
-        if ([widget isKindOfClass:NSButton.class])
-            widget.lineBreakMode = NSLineBreakByTruncatingTail;
-        if (c->fontSize || c->bold) {
-            widget.font = [NSFont systemFontOfSize:(c->fontSize ? c->fontSize : NSFont.systemFontSize)
-                                           weight:(c->bold ? NSFontWeightSemibold : NSFontWeightRegular)];
+        if (c->kind != UI_NATIVE_IMAGE) {
+            NSControl *control = (NSControl *)widget;
+            control.tag = i;
+            if ([control isKindOfClass:NSButton.class])
+                control.lineBreakMode = NSLineBreakByTruncatingTail;
+            if (c->kind != UI_NATIVE_SLIDER && (c->fontSize || c->bold || c->italic || c->fontFamily)) {
+                NSFont *font = [self fontForControl:c widget:control];
+                if (!font) {
+                    [_window close];
+                    return UI_NATIVE_UNAVAILABLE;
+                }
+                control.font = font;
+            }
         }
         [_window.contentView addSubview:widget];
         [_controls addObject:widget];
@@ -291,6 +545,14 @@ static NSString *nativeString(const char *text) {
     return UI_NATIVE_COMPLETE;
 }
 @end
+
+extern "C" int mocida_native_check_assets(const UINativeView *view) {
+    if (![NSThread isMainThread]) return 0;
+    @autoreleasepool {
+        MocidaControlHost *host = [[MocidaControlHost alloc] init];
+        return [host checkAssetsForView:view];
+    }
+}
 
 extern "C" int mocida_native_platform_run(const UINativeView *view) {
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;

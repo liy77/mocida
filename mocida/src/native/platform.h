@@ -5,6 +5,14 @@
 #include <uikit/material.h>
 #include <stdlib.h>
 
+/* Bound pixel work before decoding. Limits apply to the native form only. */
+#define MOCIDA_IMAGE_MAX_SIDE 8192
+#define MOCIDA_IMAGE_MAX_PIXELS 16777216
+#define MOCIDA_IMAGE_TOTAL_PIXELS 33554432
+#define MOCIDA_IMAGE_MAX_BYTES 67108864
+#define MOCIDA_FONT_MAX_BYTES 16777216
+#define MOCIDA_FONT_COUNT_MAX 16
+
 static inline int mocida_native_reduce(void) {
 #ifdef _MSC_VER
     char v[2];
@@ -35,7 +43,9 @@ static inline uint32_t mocida_native_sample(const UINativeView *view,
 extern "C" {
 #endif
 
+int mocida_native_check_assets(const UINativeView *view);
 int mocida_native_platform_run(const UINativeView *view);
+int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,45 @@
+// Native and SDL use the same MUI tree, font and artwork.
+// From mocida-rs:
+//   cargo run -p mui-dev -- ../mui/examples/native_studio.mui
+//   cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/native_studio.mui
+App() {
+  title: "Mocida - Render Studio"
+  width: 592
+  height: 620
+  minWidth: 528
+  minHeight: 620
+  background: #0f1723
+  fonts: [FontFace("Studio", "assets/native-studio/Orbitron-Medium.ttf")]
+  entry: OrbitStudio
+}
+
+view OrbitStudio() {
+  mut scene = signal("Nightside")
+  mut exposure = signal(68)
+  mut takes = signal(0)
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 28, spacing: 12) {
+    HStack(alignment: center, spacing: 0) {
+      Text("RENDER WORKSPACE", font: "Studio", size: 12, color: #9cb0c7, width: 235, height: 19)
+      Spacer()
+      Text("01 / STUDIO", font: "Studio", size: 12, color: #86ded2, width: 86, height: 19)
+    }
+    Text("Orbit Studio", font: "Studio", size: 39, color: #f1f5fb, height: 52)
+    Text("Frame a shot. Tune the light. Record a take.", size: 15, color: #b8c8dc, height: 23)
+    Image("assets/native-studio/orbit.png", fillMode: fit, height: 178)
+    HStack(alignment: center, spacing: 0) {
+      Text("Exposure", size: 15, weight: bold, color: #f1f5fb, width: 190, height: 22)
+      Spacer()
+      Text("${exposure}%", font: "Studio", size: 14, color: #86ded2, width: 44, height: 22)
+    }
+    Slider(min: 0, max: 100, bind: exposure, height: 36)
+    Text("Scene name", size: 15, weight: bold, color: #f1f5fb, height: 22)
+    TextField(value: scene, onChange: { |v| scene = v }, height: 36)
+    HStack(alignment: center, spacing: 12) {
+      Text("TAKES / ${takes}", font: "Studio", size: 13, color: #9cb0c7, width: 185, height: 24)
+      Spacer()
+      Button("Record take", onClick: { takes += 1 }, width: 136, height: 42)
+    }
+    Text("LOCAL PREVIEW", font: "Studio", size: 10, color: #9cb0c7, height: 17)
+  }
+}

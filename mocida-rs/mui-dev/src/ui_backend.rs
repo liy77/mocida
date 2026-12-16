@@ -111,13 +111,14 @@ pub(super) fn try_launch(
             eprintln!("mui-dev: invalid source; keeping the last good native form");
             return false;
         }
-        if pref == Backend::Native {
-            let view = mui_runtime::entry_view(&updated).expect("checked entry");
-            let cfg = mui_runtime::window_config(&updated, &view.name);
-            if let Err(reason) = native::preflight(&updated, &cfg) {
-                eprintln!("mui-dev: keeping the last good native form: {reason}");
-                return false;
-            }
+        let view = mui_runtime::entry_view(&updated).expect("checked entry");
+        let cfg = mui_runtime::window_config(&updated, &view.name);
+        // SAFETY: native hosts call this poll closure on their UI thread.
+        if let Err(reason) =
+            unsafe { native::check_reload(&updated, &cfg, path.parent(), pref == Backend::Auto) }
+        {
+            eprintln!("mui-dev: keeping the last good native form: {reason}");
+            return false;
         }
         pending = Some(next);
         true
@@ -127,6 +128,7 @@ pub(super) fn try_launch(
         Outcome::Unsupported(reason)
     } else {
         let mut options = Options {
+            base_dir: path.and_then(Path::parent),
             seed,
             hidden: std::env::var("MOCIDA_WINDOW_HIDDEN").as_deref() == Ok("1"),
             probe: opts.native_probe,

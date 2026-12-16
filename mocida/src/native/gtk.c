@@ -1,7 +1,10 @@
 /* GTK owns the window, controls, focus/IME and event dispatch; no SDL loop. */
+#define _POSIX_C_SOURCE 200809L
 #include "platform.h"
+#include "assets_posix.h"
 
 #include <gtk/gtk.h>
+#include <pango/pangofc-fontmap.h>
 #include <string.h>
 
 typedef struct NativeGtk NativeGtk;
@@ -9,6 +12,7 @@ typedef struct {
     NativeGtk *host;
     GtkWidget *widget;
     char *modelText;
+    cairo_surface_t *image;
     int index;
     int x, y, w, h;
 } GtkSlot;
@@ -20,7 +24,11 @@ struct NativeGtk {
     GtkSlot *slots;
     GMainLoop *loop;
     cairo_surface_t *tile;
+    GHashTable *images;
+    PangoFontMap *fontMap;
+    char **aliases;
     int width, height;
+    gboolean highContrast;
     gboolean syncing;
     gboolean closing;
 };
@@ -29,13 +37,17 @@ static const char *label_text(const UINativeControl *control) {
     return control->text ? control->text : "";
 }
 
-/* One small, opaque RGB surface per window. Never resample the material
- * per pixel on each repaint. Cairo scales it at the current display DPI. */
-static cairo_surface_t *make_tile(const UINativeView *view) {
+static gboolean high_contrast(void) {
     char *theme = NULL;
     g_object_get(gtk_settings_get_default(), "gtk-theme-name", &theme, NULL);
-    const int reduce = mocida_native_reduce() || (theme && strstr(theme, "HighContrast"));
+    gboolean enabled = theme && (strstr(theme, "HighContrast") || strstr(theme, "highcontrast"));
     g_free(theme);
+    return enabled;
+}
+
+/* One small opaque surface per window, scaled at the current display DPI. */
+static cairo_surface_t *make_tile(const UINativeView *view, gboolean highContrast) {
+    const int reduce = mocida_native_reduce() || highContrast;
 
     const int size = (reduce || !view->material) ? 1 : 64;
     cairo_surface_t *tile = cairo_image_surface_create(CAIRO_FORMAT_RGB24, size, size);
@@ -70,6 +82,242 @@ static gboolean draw_material(GtkWidget *area, cairo_t *cr, gpointer data) {
     return TRUE;
 }
 
+typedef struct {
+    int32_t width, height;
+    uint64_t pixelsAvailable;
+    gboolean metadataOnly;
+    gboolean rejected;
+} ImageProbe;
+
+static void probe_image_size(GdkPixbufLoader *loader, gint width, gint height, gpointer data) {
+    ImageProbe *probe = data;
+    if (width < 1 || height < 1 || width > MOCIDA_IMAGE_MAX_SIDE ||
+        height > MOCIDA_IMAGE_MAX_SIDE ||
+        (uint64_t)width * height > MOCIDA_IMAGE_MAX_PIXELS ||
+        (uint64_t)width * height > probe->pixelsAvailable) probe->rejected = TRUE;
+    else {
+        probe->width = width;
+        probe->height = height;
+    }
+    /* Intrinsic sizing never needs a full bitmap. */
+    if (probe->metadataOnly || probe->rejected) gdk_pixbuf_loader_set_size(loader, 1, 1);
+}
+
+static gboolean load_image(const char *path, ImageProbe *probe, cairo_surface_t **surface) {
+    size_t fileBytes = 0;
+    FILE *file = mocida_asset_open(path, MOCIDA_IMAGE_MAX_BYTES, &fileBytes);
+    if (!file) return FALSE;
+    const int type = mocida_asset_type(file);
+    const char *decoder = type == MOCIDA_ASSET_PNG ? "png" :
+                          type == MOCIDA_ASSET_JPEG ? "jpeg" : NULL;
+    GdkPixbufLoader *loader = decoder ? gdk_pixbuf_loader_new_with_type(decoder, NULL) : NULL;
+    if (!loader) {
+        fclose(file);
+        return FALSE;
+    }
+    g_signal_connect(loader, "size-prepared", G_CALLBACK(probe_image_size), probe);
+    unsigned char buffer[8192];
+    gboolean okay = TRUE;
+    while (fileBytes && !probe->rejected) {
+        const size_t size = MIN(fileBytes, sizeof(buffer));
+        if (fread(buffer, 1, size, file) != size ||
+            !gdk_pixbuf_loader_write(loader, buffer, size, NULL)) {
+            okay = FALSE;
+            break;
+        }
+        fileBytes -= size;
+        if (probe->metadataOnly && probe->width) break;
+    }
+    gboolean complete = gdk_pixbuf_loader_close(loader, NULL);
+    gboolean valid = okay && !probe->rejected && probe->width && probe->height;
+    if (!probe->metadataOnly && valid) {
+        GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+        valid = complete && pixbuf && gdk_pixbuf_get_width(pixbuf) == probe->width &&
+                gdk_pixbuf_get_height(pixbuf) == probe->height;
+        /* A no-window preflight can decode without a GDK display. Only the
+         * real window needs the cached, premultiplied Cairo bitmap. */
+        if (valid && surface) {
+            *surface = gdk_cairo_surface_create_from_pixbuf(pixbuf, 1, NULL);
+            valid = *surface && cairo_surface_status(*surface) == CAIRO_STATUS_SUCCESS;
+            if (!valid && *surface) {
+                cairo_surface_destroy(*surface);
+                *surface = NULL;
+            }
+        }
+    }
+    if (!valid) probe->width = probe->height = 0;
+    g_object_unref(loader);
+    fclose(file);
+    return valid;
+}
+
+int mocida_native_image_size(const char *path, int32_t *width, int32_t *height) {
+    ImageProbe probe = {0};
+    if (!width || !height) return 0;
+    probe.metadataOnly = TRUE;
+    probe.pixelsAvailable = MOCIDA_IMAGE_MAX_PIXELS;
+    const int valid = load_image(path, &probe, NULL);
+    *width = probe.width;
+    *height = probe.height;
+    return valid;
+}
+
+static void free_image(gpointer image) {
+    if (image) cairo_surface_destroy(image);
+}
+
+static gboolean prepare_images(NativeGtk *host, gboolean render) {
+    uint64_t pixelsLeft = MOCIDA_IMAGE_TOTAL_PIXELS;
+    for (int i = 0; i < host->view->count; ++i) {
+        const UINativeControl *c = &host->view->controls[i];
+        if (c->kind != UI_NATIVE_IMAGE) continue;
+        if (!host->images) host->images = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                                             free_image);
+        if (g_hash_table_contains(host->images, c->assetPath)) continue;
+        ImageProbe probe = {0};
+        probe.pixelsAvailable = pixelsLeft;
+        cairo_surface_t *image = NULL;
+        if (!load_image(c->assetPath, &probe, render ? &image : NULL)) return FALSE;
+        pixelsLeft -= (uint64_t)probe.width * probe.height;
+        g_hash_table_insert(host->images, g_strdup(c->assetPath), image);
+    }
+    return TRUE;
+}
+
+static gboolean draw_image(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    const GtkSlot *slot = data;
+    const UINativeControl *c = &slot->host->view->controls[slot->index];
+    cairo_surface_t *image = slot->image;
+    const double w = gtk_widget_get_allocated_width(widget);
+    const double h = gtk_widget_get_allocated_height(widget);
+    const double sw = cairo_image_surface_get_width(image);
+    const double sh = cairo_image_surface_get_height(image);
+    if (w <= 0 || h <= 0) return TRUE;
+    const MocidaAssetRect draw = mocida_asset_rect(c->imageFit, w, h, sw, sh);
+
+    cairo_save(cr);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_clip(cr);
+    cairo_translate(cr, draw.x, draw.y);
+    cairo_scale(cr, draw.width / sw, draw.height / sh);
+    cairo_set_source_surface(cr, image, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_rectangle(cr, 0, 0, sw, sh);
+    cairo_fill(cr);
+    cairo_restore(cr);
+    return TRUE;
+}
+
+static gboolean prepare_fonts(NativeGtk *host) {
+    const UINativeView *view = host->view;
+    if (!view->fontCount) return TRUE;
+    FcConfig *config = FcInitLoadConfig();
+    if (!config) return FALSE;
+
+    /* Add a private alias while the app font is scanned. Don't modify the
+     * global font registry or the font map of any unrelated GTK widget. */
+    GString *rules = g_string_new("<fontconfig>");
+    host->aliases = g_new0(char *, view->fontCount);
+    gboolean okay = TRUE;
+    for (int i = 0; i < view->fontCount; ++i) {
+        const char *path = view->fonts[i].path;
+        FILE *file = mocida_asset_open(path, MOCIDA_FONT_MAX_BYTES, NULL);
+        okay = file && mocida_asset_type(file) == MOCIDA_ASSET_FONT;
+        if (file) fclose(file);
+        if (!okay) break;
+        char *escaped = g_markup_escape_text(path, -1);
+        host->aliases[i] = g_strdup_printf("Mocida private face %d", i);
+        g_string_append_printf(rules,
+            "<match target=\"scan\"><test name=\"file\" compare=\"eq\"><string>%s</string>"
+            "</test><edit name=\"family\" mode=\"prepend_first\" binding=\"strong\">"
+            "<string>%s</string></edit></match>", escaped, host->aliases[i]);
+        g_free(escaped);
+    }
+    g_string_append(rules, "</fontconfig>");
+    if (okay) okay = FcConfigParseAndLoadFromMemory(config, (const FcChar8 *)rules->str, FcFalse) &&
+                    FcConfigSetRescanInterval(config, 0) && FcConfigBuildFonts(config);
+    g_string_free(rules, TRUE);
+    for (int i = 0; okay && i < view->fontCount; ++i)
+        okay = FcConfigAppFontAddFile(config, (const FcChar8 *)view->fonts[i].path);
+
+    /* Do not accidentally match an installed face with the same family. */
+    for (int i = 0; okay && i < view->fontCount; ++i) {
+        FcPattern *query = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, host->aliases[i], NULL);
+        FcResult result;
+        FcChar8 *selected = NULL;
+        FcPattern *match = NULL;
+        if (query) {
+            FcConfigSubstitute(config, query, FcMatchPattern);
+            FcDefaultSubstitute(query);
+            match = FcFontMatch(config, query, &result);
+        }
+        okay = match && FcPatternGetString(match, FC_FILE, 0, &selected) == FcResultMatch &&
+               !strcmp((const char *)selected, view->fonts[i].path);
+        if (query) FcPatternDestroy(query);
+        if (match) FcPatternDestroy(match);
+    }
+    if (okay) {
+        host->fontMap = pango_cairo_font_map_new_for_font_type(CAIRO_FONT_TYPE_FT);
+        okay = host->fontMap && PANGO_IS_FC_FONT_MAP(host->fontMap);
+        if (okay) pango_fc_font_map_set_config(PANGO_FC_FONT_MAP(host->fontMap), config);
+    }
+    FcConfigDestroy(config);
+    return okay;
+}
+
+static const char *font_family(const NativeGtk *host, const char *family) {
+    if (!family || !*family) return NULL;
+    for (int i = 0; i < host->view->fontCount; ++i)
+        if (!strcmp(host->view->fonts[i].family, family)) return host->aliases[i];
+    if (!g_ascii_strcasecmp(family, "system") || !g_ascii_strcasecmp(family, "system-ui")) return NULL;
+    return family;
+}
+
+static gboolean generic_family(const char *family) {
+    static const char *const names[] = {"system", "system-ui", "sans", "sans-serif", "serif", "monospace"};
+    for (unsigned i = 0; i < G_N_ELEMENTS(names); ++i)
+        if (!g_ascii_strcasecmp(family, names[i])) return TRUE;
+    return FALSE;
+}
+
+static gboolean font_requests_fit(const NativeGtk *host) {
+    GHashTable *available = NULL;
+    gboolean okay = TRUE;
+    for (int i = 0; i < host->view->count; ++i) {
+        const UINativeControl *c = &host->view->controls[i];
+        if (!c->fontFamily || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_IMAGE) continue;
+        const char *family = font_family(host, c->fontFamily);
+        if (family != c->fontFamily || generic_family(family)) continue;
+
+        /* Pango normally substitutes an unknown family silently. Signal
+         * unavailable instead, matching the other native hosts. */
+        if (!available) {
+            PangoFontFamily **families = NULL;
+            int count = 0;
+            pango_font_map_list_families(pango_cairo_font_map_get_default(), &families, &count);
+            available = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+            for (int j = 0; j < count; ++j)
+                g_hash_table_add(available, g_utf8_casefold(pango_font_family_get_name(families[j]), -1));
+            g_free(families);
+        }
+        char *key = g_utf8_casefold(family, -1);
+        okay = g_hash_table_contains(available, key);
+        g_free(key);
+        if (!okay) break;
+    }
+    if (available) g_hash_table_unref(available);
+    return okay;
+}
+
+static void release_assets(NativeGtk *host) {
+    if (host->images) g_hash_table_unref(host->images);
+    if (host->fontMap) g_object_unref(host->fontMap);
+    if (host->aliases)
+        for (int i = 0; i < host->view->fontCount; ++i) g_free(host->aliases[i]);
+    g_free(host->aliases);
+}
+
 static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     GtkWidget *w = slot->widget;
     if (GTK_IS_BUTTON(w)) {
@@ -82,13 +330,20 @@ static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     if (c->fontSize > 0)
         pango_attr_list_insert(attrs, pango_attr_size_new_absolute(c->fontSize * PANGO_SCALE));
     if (c->bold) pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
+    if (c->italic) pango_attr_list_insert(attrs, pango_attr_style_new(PANGO_STYLE_ITALIC));
+    const char *family = font_family(slot->host, c->fontFamily);
+    if (family) pango_attr_list_insert(attrs, pango_attr_family_new(family));
 
     /* Only text directly on the shared surface needs a contrasting foreground.
      * Buttons and text fields retain their GTK theme's own foreground. */
     if (c->kind == UI_NATIVE_TEXT || c->kind == UI_NATIVE_TOGGLE) {
         const gboolean dark = (slot->host->view->flags & UI_NATIVE_DARK) != 0;
-        pango_attr_list_insert(attrs, dark ? pango_attr_foreground_new(0xf2f2, 0xf5f5, 0xfafa)
-                                           : pango_attr_foreground_new(0x1717, 0x2121, 0x3030));
+        uint32_t rgb = dark ? 0xf2f5fau : 0x172130u;
+        if (c->kind == UI_NATIVE_TEXT && c->textColor && !slot->host->highContrast)
+            rgb = c->textColor;
+        pango_attr_list_insert(attrs, pango_attr_foreground_new(((rgb >> 16) & 255) * 257,
+                                                               ((rgb >> 8) & 255) * 257,
+                                                               (rgb & 255) * 257));
     }
     if (GTK_IS_ENTRY(w)) gtk_entry_set_attributes(GTK_ENTRY(w), attrs);
     else gtk_label_set_attributes(GTK_LABEL(w), attrs);
@@ -135,7 +390,7 @@ static void sync_controls(NativeGtk *host) {
         else if (GTK_IS_ENTRY(w)) {
             if (strcmp(gtk_entry_get_text(GTK_ENTRY(w)), s) != 0)
                 gtk_entry_set_text(GTK_ENTRY(w), s);
-        } else if (GTK_IS_SCALE(w)) {
+        } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE) {
             atk_object_set_name(gtk_widget_get_accessible(w), s);
         }
         apply_text_style(slot, c);
@@ -243,17 +498,39 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_IMAGE:
+        slot->widget = gtk_drawing_area_new();
+        slot->image = g_hash_table_lookup(host->images, c->assetPath);
+        atk_object_set_role(gtk_widget_get_accessible(slot->widget), ATK_ROLE_IMAGE);
+        g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_image), slot);
+        break;
     }
     gtk_fixed_put(GTK_FIXED(host->fixed), slot->widget, c->x, c->y);
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
+}
+
+int mocida_native_check_assets(const UINativeView *view) {
+    NativeGtk host = {0};
+    host.view = view;
+    const int valid = prepare_images(&host, FALSE) && prepare_fonts(&host) && font_requests_fit(&host);
+    release_assets(&host);
+    return valid;
 }
 
 int mocida_native_platform_run(const UINativeView *view) {
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
     NativeGtk host = {0};
     host.view = view;
-    host.tile = make_tile(view);
-    if (!host.tile) return UI_NATIVE_UNAVAILABLE;
+    host.highContrast = high_contrast();
+    if (!prepare_images(&host, TRUE) || !prepare_fonts(&host) || !font_requests_fit(&host)) {
+        release_assets(&host);
+        return UI_NATIVE_UNAVAILABLE;
+    }
+    host.tile = make_tile(view, host.highContrast);
+    if (!host.tile) {
+        release_assets(&host);
+        return UI_NATIVE_UNAVAILABLE;
+    }
     host.loop = g_main_loop_new(NULL, FALSE);
     host.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(host.window), view->title ? view->title : "");
@@ -266,6 +543,7 @@ int mocida_native_platform_run(const UINativeView *view) {
     GtkWidget *overlay = gtk_overlay_new();
     GtkWidget *area = gtk_drawing_area_new();
     host.fixed = gtk_fixed_new();
+    if (host.fontMap) gtk_widget_set_font_map(host.fixed, host.fontMap);
     gtk_container_add(GTK_CONTAINER(host.window), overlay);
     gtk_container_add(GTK_CONTAINER(overlay), area);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), host.fixed);
@@ -299,5 +577,6 @@ cleanup:
     g_free(host.slots);
     cairo_surface_destroy(host.tile);
     g_main_loop_unref(host.loop);
+    release_assets(&host);
     return status;
 }
