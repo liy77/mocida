@@ -8,9 +8,19 @@ on:
       - "mocida/cmake/native.cmake"
       - "mocida/src/native/**"
       - "mocida/src/headers/uikit/native.h"
+      - "mocida/src/headers/uikit/canvas_painter*.h"
+      - "mocida/src/headers/uikit/native_canvas_win32.h"
+      - "mocida/src/headers/uikit/native_scene3d*.h"
       - "mocida/src/headers/uikit/material.h"
       - "mocida/tests/test_native_ui.c"
+      - "mocida/tests/native_win32_*.c"
+      - "mocida/tests/canvas*.h"
+      - "mocida/tests/test_native_scene3d.cpp"
+      - "mocida/tests/native_scene3d_mesh.c"
       - "mocida/tests/test_material.c"
+      - "mocida/tests/test_native_assets.c"
+      - "mocida/tests/fixtures/**"
+      - "mui/examples/assets/native-studio/**"
       - "mocida-rs/Cargo.toml"
       - "mocida-rs/*/Cargo.toml"
       - "mocida-rs/mocida-sys/build.rs"
@@ -105,7 +115,7 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows; do
+          for sample in native_controls native_rows native_studio; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
@@ -114,3 +124,33 @@ jobs:
             exit 1
           fi
           grep -F 'native UI unavailable' build/unsupported.log
+
+  vulkan-offscreen:
+    name: Vulkan / Mesa CPU offscreen pixels (no SDL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Install Vulkan headers, shader compiler and software ICD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers
+      - name: Build the standalone Vulkan mesh target
+        run: |
+          cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release \
+            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_BUILD_TESTS=ON
+          cmake --build build/scene3d --parallel 2
+          ldd build/scene3d/test_native_scene3d | tee build/scene3d/linked.txt
+          if grep -Ei 'libSDL|libmocida\.' build/scene3d/linked.txt; then exit 1; fi
+      - name: Verify offscreen pixels using only Lavapipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          ctest --test-dir build/scene3d -V --no-tests=error | tee build/scene3d/pixels.log
+          grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d/pixels.log
