@@ -24,7 +24,7 @@
 #include <uikit/appearance.h>
 #include <uikit/native_canvas_win32.h>
 
-enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1 };
+enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1, SURFACE_TIMER = 2 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 static const DWORD DIALOG_STYLE = WS_POPUP | WS_CAPTION | WS_CLIPCHILDREN;
 static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
@@ -66,6 +66,7 @@ struct NativeHost {
     const UINativeContainerInfo *info;
     const UINativeSurface *surface;
     int surfaceAttached;
+    UINT_PTR surfaceTimer;
     const UINativeCanvasBinding *canvases;
     HWND window;
     UINT dpi;
@@ -1180,6 +1181,9 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == WATCH_TIMER && h->view->onPoll && h->view->onPoll(h->view->userData)) h->done = 1;
+        if (wp == SURFACE_TIMER && h->surfaceTimer && h->ready && !h->done && !h->failed &&
+            !IsIconic(window) && IsWindowVisible(h->items[h->surface->index].hwnd) &&
+            !resize_surface(h)) h->failed = 1;
         return 0;
     case WM_MOVE:
         if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
@@ -1913,6 +1917,10 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         h.surfaceAttached = surface->onAttach(surface->userData, UI_NATIVE_SURFACE_HWND,
                                               h.items[surface->index].hwnd);
         if (!h.surfaceAttached || !resize_surface(&h)) goto cleanup;
+        if ((view->flags & UI_NATIVE_ANIMATE_SURFACE) && !(view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN))) {
+            h.surfaceTimer = SetTimer(h.window, SURFACE_TIMER, 33, NULL);
+            if (!h.surfaceTimer) goto cleanup;
+        }
     }
     h.ready = 1;
     layout(&h);
@@ -1963,6 +1971,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     result = h.failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 cleanup:
     h.ready = 0;
+    if (h.surfaceTimer) KillTimer(h.window, h.surfaceTimer);
     if (h.surfaceAttached) surface->onDetach(surface->userData);
     if (h.dialogIndex >= 0) DestroyWindow(h.items[h.dialogIndex].hwnd);
     if (h.window) DestroyWindow(h.window);

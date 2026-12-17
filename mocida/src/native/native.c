@@ -93,7 +93,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
         v->minWidth < 0 || v->minWidth > v->width ||
         v->minHeight < 0 || v->minHeight > v->height ||
-        (v->flags & ~(UI_NATIVE_DARK | UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)) ||
+        (v->flags & ~(UI_NATIVE_DARK | UI_NATIVE_PROBE | UI_NATIVE_HIDDEN | UI_NATIVE_ANIMATE_SURFACE)) ||
         v->material < UI_NATIVE_MATERIAL_NONE || v->material > UI_NATIVE_MATERIAL_VIBRANCY ||
         v->fontCount < 0 || v->fontCount > MOCIDA_FONT_COUNT_MAX || (v->fontCount && !v->fonts) ||
         !valid_utf8(v->title))

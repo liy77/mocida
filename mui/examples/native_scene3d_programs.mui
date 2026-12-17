@@ -1,0 +1,20 @@
+App() {
+  title: "Mocida - Native Direct3D 12 Shader Programs"
+  width: 520
+  height: 360
+  minWidth: 360
+  minHeight: 340
+  background: #f5f7fa
+  entry: NativeShaderPrograms
+}
+
+view NativeShaderPrograms() {
+  mut checks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Direct3D 12 vertex and pixel programs", size: 20, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", vertexProgram: "assets/native_scene3d_vertex_program.hlsl", pixelProgram: "assets/native_scene3d_pixel_program.hlsl", height: 240, background: #101828) {
+      Mesh3D(shape: "box", z: -250, scale: 135, yaw: 24, pitch: 15, color: #ef301a)
+    }
+    Button("Native shader check ${checks}", onClick: { checks = 1 })
+  }
+}

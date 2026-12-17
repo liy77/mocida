@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include "triangle_sort.hpp"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -10,6 +11,7 @@ struct UINative3D {
     float scale25D = 0;
     bool uploaded = false;
     bool window = false;
+    bool triangleSort = false;
     std::vector<UINative3DDraw> draws, ordered;
 };
 
@@ -112,9 +114,20 @@ static int upload(UINative3D* scene, const UINative3DMesh* mesh,
         const auto& d = draws[i];
         if (d.firstIndex != nextIndex || !d.indexCount || d.indexCount % 3 ||
             d.indexCount > mesh->indexCount - nextIndex || d.alphaMode > UI_NATIVE_3D_ALPHA_BLEND ||
-            d.billboard > UI_NATIVE_3D_BILLBOARD_Y_AXIS || (d.flags & ~UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA) ||
+            d.billboard > UI_NATIVE_3D_BILLBOARD_Y_AXIS || (d.flags & ~63u) ||
             !(d.opacity >= 0 && d.opacity <= 1 && d.alphaCutoff >= 0 && d.alphaCutoff <= 1))
             return fail("Invalid native material draw range or alpha settings");
+        if ((d.flags & UI_NATIVE_3D_MATERIAL_PBR) &&
+            (!scene->driver->supportsPbr() || d.billboard ||
+             !(d.metallic >= 0 && d.metallic <= 1 && d.roughness >= 0 && d.roughness <= 1)))
+            return fail("Unsupported native PBR mesh or invalid metallic and roughness factors");
+        if ((d.flags >> 2) && (!(d.flags & UI_NATIVE_3D_MATERIAL_PBR) || !mesh->rgba ||
+                              !mesh->texHeight || mesh->texHeight % 5))
+            return fail("Native PBR maps need a five-plane material atlas");
+        if ((d.flags & UI_NATIVE_3D_MAP_NORMAL) && !(d.normalScale >= 0 && d.normalScale <= 16))
+            return fail("Invalid native PBR normal scale");
+        if ((d.flags & UI_NATIVE_3D_MAP_OCCLUSION) && !(d.occlusionStrength >= 0 && d.occlusionStrength <= 1))
+            return fail("Invalid native PBR occlusion strength");
         for (float center : d.center)
             if (!std::isfinite(center) || std::abs(center) > 1e10f)
                 return fail("Invalid native material sort anchor");
@@ -140,9 +153,14 @@ static int upload(UINative3D* scene, const UINative3DMesh* mesh,
     if (!validArea(input.texWidth, input.texHeight, input.texBytes))
         return fail("Invalid albedo dimensions or truncated data");
     try {
-        if (drawCount) scene->draws.assign(draws, draws + drawCount);
-        else scene->draws.clear();
-        scene->ordered.reserve(drawCount);
+        std::vector<UINative3DDraw> authored, expanded;
+        if (drawCount) authored.assign(draws, draws + drawCount);
+        if (scene->triangleSort) {
+            if (const char* error = prepareTransparentTriangles(input, authored, expanded))
+                return fail(error);
+        }
+        scene->draws = scene->triangleSort ? std::move(expanded) : std::move(authored);
+        scene->ordered.reserve(scene->draws.size());
         scene->driver->upload(input);
         scene->uploaded = true;
         return 1;
@@ -172,6 +190,30 @@ int UINative3D_SetPixelExpression(UINative3D* scene, const char* expression, siz
     } catch (const std::exception& e) {
         return fail(e.what());
     }
+}
+
+int UINative3D_SetShaderProgram(UINative3D* scene, uint32_t stage,
+                               const char* source, size_t bytes) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || stage > UI_NATIVE_3D_SHADER_PIXEL ||
+        (bytes && !source) || bytes > 16 * 1024)
+        return fail("Invalid native shader program");
+    try {
+        scene->driver->setShaderProgram(stage, source, bytes);
+        return 1;
+    } catch (const std::exception& e) {
+        return fail(e.what());
+    }
+}
+
+int UINative3D_SetTriangleSort(UINative3D* scene, int enabled) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || (enabled != 0 && enabled != 1))
+        return fail("Invalid native triangle sorting setting");
+    if (scene->uploaded && scene->triangleSort != (enabled != 0))
+        return fail("Configure native triangle sorting before uploading a mesh");
+    scene->triangleSort = enabled != 0;
+    return 1;
 }
 
 static void sortDraws(UINative3D& scene, Frame& frame) {
@@ -215,6 +257,9 @@ static bool project(float scale25D, const UINative3DCamera& c, uint32_t width, u
     const float fy = 1.f / std::tan(0.5f * c.verticalFov * radians);
     const float fx = fy * float(height) / float(width);
     const float q = c.farZ / (c.farZ - c.nearZ);
+    frame.eye[0] = c.x;
+    frame.eye[1] = c.y;
+    frame.eye[2] = c.z;
     frame.width = width;
     frame.height = height;
     for (unsigned i = 0; i < 4; ++i) frame.clear[i] = clear[i] / 255.f;

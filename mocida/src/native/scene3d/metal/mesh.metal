@@ -16,8 +16,9 @@ struct DrawUniforms {
     float4 controls; // opacity, alpha cutoff, alpha mode, ignore texture alpha
     float4 anchor;   // world origin, billboard mode
     float4 scale;    // projected offsets for local sprite XY
+    float4 material; // reserved on Metal
 };
-static_assert(sizeof(DrawUniforms) == 112, "Native draw uniform layout changed");
+static_assert(sizeof(DrawUniforms) == 128, "Native draw uniform layout changed");
 struct Varyings {
     float4 position [[position]];
     float3 shade;

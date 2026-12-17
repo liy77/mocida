@@ -1,0 +1,18 @@
+App() {
+  title: "Native Scene3D metallic and roughness"
+  entry: Materials
+  width: 480
+  height: 360
+}
+
+view Materials() {
+  mut angle = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Native metallic-roughness", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "pbr", height: 240, background: #101828, yaw: angle) {
+      Mesh3D(shape: "box", x: -95, y: 7, z: -265, scale: 78, yaw: 20, color: #e29851, metallic: 0, roughness: 0.72)
+      Mesh3D(shape: "box", x: 94, y: 7, z: -265, scale: 78, yaw: 20, color: #e29851, metallic: 1, roughness: 0.4)
+    }
+    Button("Rotate", onClick: { angle = 8 })
+  }
+}

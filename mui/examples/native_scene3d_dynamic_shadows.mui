@@ -1,0 +1,23 @@
+App() {
+  title: "Mocida - Native Dynamic Shadows"
+  width: 480
+  height: 360
+  minWidth: 320
+  minHeight: 360
+  background: #f5f7fa
+  entry: Lighting
+}
+
+view Lighting() {
+  mut sunX = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Move a directional shadow", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "hd2d", height: 240, camY: -80, pitch: -18, background: #141b2a) {
+      DirectionalLight(dx: sunX, dy: 3, dz: 1, intensity: 0.75, color: #fff8e8, castsShadow: true)
+      Mesh3D(shape: "plane", y: 45, z: -295, scale: 295, color: #9ca9be)
+      Mesh3D(shape: "box", x: -20, y: -5, z: -235, scale: 70, yaw: 24, color: #f15e45)
+      Mesh3D(shape: "pyramid", x: -100, y: 8, z: -318, scale: 66, color: #35c9b1)
+    }
+    Button("Move sun ${sunX}", onClick: { sunX = 2 })
+  }
+}

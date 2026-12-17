@@ -60,6 +60,7 @@ struct NativeGtk {
     const UINativeContainerInfo *tree;
     const UINativeSurface *surface;
     gboolean surfaceAttached, surfaceFailed;
+    guint surfaceTimer;
     const UINativeCanvasBinding *canvases;
 #ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
     struct wl_surface *waylandSurface;
@@ -773,6 +774,8 @@ static void request_close(NativeGtk *host) {
 }
 
 static void detach_surface(NativeGtk *host) {
+    if (host->surfaceTimer) g_source_remove(host->surfaceTimer);
+    host->surfaceTimer = 0;
 #ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
     if (host->waylandIdle) g_source_remove(host->waylandIdle);
     if (host->waylandFrame) wl_callback_destroy(host->waylandFrame);
@@ -911,6 +914,23 @@ static gboolean draw_surface(GtkWidget *widget, cairo_t *cr, gpointer data) {
         request_close(host);
     }
     return TRUE; /* Vulkan, not Cairo, owns this child's pixels. */
+}
+
+static gboolean animate_surface(gpointer data) {
+    NativeGtk *host = data;
+    if (host->closing || !host->surfaceAttached || !host->window) {
+        host->surfaceTimer = 0;
+        return G_SOURCE_REMOVE;
+    }
+    GtkWidget *widget = host->slots[host->surface->index].widget;
+    GdkWindow *window = gtk_widget_get_window(host->window);
+    if (gtk_widget_get_mapped(widget) && window &&
+        !(gdk_window_get_state(window) & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN))) {
+        /* Reuse the ordinary paint path so Wayland continues to coalesce and
+         * wait for its compositor callback rather than submitting here. */
+        gtk_widget_queue_draw(widget);
+    }
+    return G_SOURCE_CONTINUE;
 }
 
 #ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
@@ -1728,6 +1748,11 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (!controls_fit(&host)) goto cleanup;
 #ifdef MOCIDA_GTK_SURFACE
     if (surface && !attach_surface(&host, overlay)) goto cleanup;
+    if (host.surfaceAttached && (view->flags & UI_NATIVE_ANIMATE_SURFACE) &&
+        !(view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN))) {
+        host.surfaceTimer = g_timeout_add(33, animate_surface, &host);
+        if (!host.surfaceTimer) goto cleanup;
+    }
 #endif
     status = UI_NATIVE_COMPLETE;
     resize_controls(&host, view->width, view->height);

@@ -1,6 +1,5 @@
-//! Bounded static glTF 2.0 geometry and base-color import for native Scene3D.
-//! The native material contract is deliberately unlit: no extra material maps,
-//! animation, morph targets or skinning are silently discarded.
+//! Bounded glTF 2.0 geometry, material textures and retained native poses.
+//! Unsupported extensions, sampler modes and morph targets are rejected explicitly.
 
 use super::Assets;
 use gltf::accessor::{DataType, Dimensions};
@@ -14,6 +13,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+
+#[path = "native_gltf_pose.rs"]
+mod pose;
 
 const MAX_MODEL_BYTES: usize = 24 * 1024 * 1024;
 const MAX_BUFFER_BYTES: usize = 24 * 1024 * 1024;
@@ -38,6 +40,26 @@ pub(super) struct Png {
     pub bytes: Rc<[u8]>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PbrMaps {
+    pub metallic_roughness: Option<Png>,
+    pub normal: Option<Png>,
+    pub occlusion: Option<Png>,
+    pub emissive: Option<Png>,
+    pub emissive_factor: [f32; 3],
+    pub normal_scale: f32,
+    pub occlusion_strength: f32,
+}
+
+impl PbrMaps {
+    pub fn has_textures(&self) -> bool {
+        self.metallic_roughness.is_some()
+            || self.normal.is_some()
+            || self.occlusion.is_some()
+            || self.emissive.is_some()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Primitive {
     pub positions: Vec<[f32; 3]>,
@@ -45,8 +67,12 @@ pub(super) struct Primitive {
     pub uvs: Option<Vec<[f32; 2]>>,
     pub rgba: [f32; 4],
     pub png: Option<Png>,
+    pub maps: PbrMaps,
     pub alpha: Alpha,
     pub double_sided: bool,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub unlit: bool,
     pub path: String,
 }
 
@@ -58,6 +84,33 @@ impl Primitive {
                 .path
                 .strip_suffix(part)
                 .is_some_and(|tail| tail.ends_with('/'))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Model {
+    pub primitives: Vec<Primitive>,
+    rig: pose::Rig,
+}
+
+impl Model {
+    pub fn clip_duration(&self, clip: &str) -> Result<f32, String> {
+        self.rig.clip_duration(clip)
+    }
+
+    pub fn pose_into(
+        &self,
+        clip: &str,
+        seconds: f32,
+        out: &mut Vec<Vec<[f32; 3]>>,
+    ) -> Result<(), String> {
+        self.rig.pose_into(clip, seconds, out)
+    }
+
+    pub fn pose(&self, clip: &str, seconds: f32) -> Result<Vec<Vec<[f32; 3]>>, String> {
+        let mut out = Vec::new();
+        self.pose_into(clip, seconds, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -320,6 +373,38 @@ fn triangles(mode: Mode, source: &[u32], right_handed: bool) -> Result<Vec<u32>,
     Ok(indices)
 }
 
+fn validate_sampler(
+    texture: &gltf::Texture<'_>,
+    role: &str,
+    has_pbr_maps: bool,
+) -> Result<(), String> {
+    use gltf::texture::{MagFilter, MinFilter, WrappingMode};
+    let sampler = texture.sampler();
+    if sampler.mag_filter() == Some(MagFilter::Nearest)
+        || matches!(
+            sampler.min_filter(),
+            Some(
+                MinFilter::Nearest
+                    | MinFilter::NearestMipmapNearest
+                    | MinFilter::NearestMipmapLinear
+            )
+        )
+    {
+        return Err(format!(
+            "native glTF {role} texture supports only linear sampling"
+        ));
+    }
+    if has_pbr_maps
+        && (!matches!(sampler.min_filter(), None | Some(MinFilter::Linear))
+            || (sampler.index().is_some()
+                && (sampler.wrap_s() != WrappingMode::ClampToEdge
+                    || sampler.wrap_t() != WrappingMode::ClampToEdge)))
+    {
+        return Err(format!("native glTF {role} PBR texture requires linear filtering without mipmaps and a clamp-to-edge sampler"));
+    }
+    Ok(())
+}
+
 struct Import<'a> {
     model: &'a Path,
     root: &'a Path,
@@ -392,18 +477,20 @@ impl Import<'_> {
         prim: gltf::Primitive<'_>,
         matrix: Matrix,
         path: String,
-    ) -> Result<Primitive, String> {
+        node: usize,
+        skin: Option<(usize, usize)>,
+    ) -> Result<(Primitive, pose::Geometry), String> {
         if prim.morph_targets().next().is_some() {
             return Err("native glTF does not support morph targets".into());
         }
         if prim.attributes().any(|(semantic, _)| {
             matches!(
                 semantic,
-                Semantic::Colors(_) | Semantic::Joints(_) | Semantic::Weights(_)
+                Semantic::Colors(_) | Semantic::Joints(1..) | Semantic::Weights(1..)
             )
         }) {
             return Err(
-                "native glTF does not support vertex colors, joints or skin weights".into(),
+                "native glTF does not support vertex colors or extra joint/weight sets".into(),
             );
         }
         let position_accessor = prim
@@ -446,14 +533,17 @@ impl Import<'_> {
 
         let material = prim.material();
         let pbr = material.pbr_metallic_roughness();
-        if pbr.metallic_roughness_texture().is_some()
-            || material.normal_texture().is_some()
-            || material.occlusion_texture().is_some()
-            || material.emissive_texture().is_some()
-            || material.emissive_factor() != [0.; 3]
+        let metallic = pbr.metallic_factor();
+        let roughness = pbr.roughness_factor();
+        if ![metallic, roughness]
+            .iter()
+            .all(|value| (0.0..=1.0).contains(value))
         {
-            return Err("native glTF unlit materials support only base color, not PBR, occlusion or emission maps".into());
+            return Err(
+                "native glTF metallic and roughness factors must be finite in 0..=1".into(),
+            );
         }
+        let unlit = material.unlit();
         let mut rgba = pbr.base_color_factor();
         if !rgba.iter().all(|n| (0.0..=1.0).contains(n)) {
             return Err("native glTF base color factor must use finite normalized RGBA".into());
@@ -472,11 +562,80 @@ impl Import<'_> {
             }
             AlphaMode::Blend => Alpha::Blend,
         };
-        let texture = pbr.base_color_texture();
-        if let Some(tex) = &texture {
+        let base_color = pbr.base_color_texture();
+        let metallic_roughness = pbr.metallic_roughness_texture();
+        let normal = material.normal_texture();
+        let occlusion = material.occlusion_texture();
+        let emissive = material.emissive_texture();
+        let emissive_factor = material.emissive_factor();
+        let normal_scale = normal.as_ref().map_or(1.0, |info| info.scale());
+        let occlusion_strength = occlusion.as_ref().map_or(1.0, |info| info.strength());
+        if emissive_factor
+            .iter()
+            .any(|value| !(0.0..=1.0).contains(value))
+            || !(-16.0..=16.0).contains(&normal_scale)
+            || !(0.0..=1.0).contains(&occlusion_strength)
+        {
+            return Err("native glTF requires normalized emissive/occlusion factors and finite normal scale in -16..=16".into());
+        }
+        let has_pbr_maps = metallic_roughness.is_some()
+            || normal.is_some()
+            || occlusion.is_some()
+            || emissive.is_some();
+        if unlit && (has_pbr_maps || emissive_factor != [0.0; 3]) {
+            return Err("native KHR_materials_unlit implements only base color; remove PBR maps or emissive factor".into());
+        }
+        let textures = [
+            (
+                "base color",
+                base_color
+                    .as_ref()
+                    .map(|info| (info.texture(), info.tex_coord())),
+            ),
+            (
+                "metallic/roughness",
+                metallic_roughness
+                    .as_ref()
+                    .map(|info| (info.texture(), info.tex_coord())),
+            ),
+            (
+                "normal",
+                normal
+                    .as_ref()
+                    .map(|info| (info.texture(), info.tex_coord())),
+            ),
+            (
+                "occlusion",
+                occlusion
+                    .as_ref()
+                    .map(|info| (info.texture(), info.tex_coord())),
+            ),
+            (
+                "emissive",
+                emissive
+                    .as_ref()
+                    .map(|info| (info.texture(), info.tex_coord())),
+            ),
+        ];
+        let uv_set = if has_pbr_maps {
+            Some(0)
+        } else {
+            base_color.as_ref().map(|info| info.tex_coord())
+        };
+        for (role, binding) in &textures {
+            if let Some((texture, set)) = binding {
+                if has_pbr_maps && *set != 0 {
+                    return Err(format!(
+                        "native glTF {role} map must use TEXCOORD_0 with PBR maps"
+                    ));
+                }
+                validate_sampler(texture, role, has_pbr_maps)?;
+            }
+        }
+        if let Some(uv_set) = uv_set {
             let accessor = prim
-                .get(&Semantic::TexCoords(tex.tex_coord()))
-                .ok_or("native glTF albedo needs its TEXCOORD stream")?;
+                .get(&Semantic::TexCoords(uv_set))
+                .ok_or("native glTF material needs its TEXCOORD stream")?;
             if accessor.dimensions() != Dimensions::Vec2
                 || accessor.count() != count
                 || match accessor.data_type() {
@@ -488,29 +647,11 @@ impl Import<'_> {
                 return Err("native glTF needs normalized VEC2 texture coordinates".into());
             }
             validate_accessor(&accessor)?;
-            let sampler = tex.texture().sampler();
-            if sampler.mag_filter() == Some(gltf::texture::MagFilter::Nearest)
-                || matches!(
-                    sampler.min_filter(),
-                    Some(
-                        gltf::texture::MinFilter::Nearest
-                            | gltf::texture::MinFilter::NearestMipmapNearest
-                            | gltf::texture::MinFilter::NearestMipmapLinear
-                    )
-                )
-            {
-                return Err("native glTF albedo supports only linear sampling".into());
-            }
         }
         let reader = prim.reader(|buf| self.buffers.get(buf.index()).map(AsRef::as_ref));
         let positions: Vec<_> = reader
             .read_positions()
             .ok_or("cannot read native glTF POSITION data")?
-            // Preserve the coordinate convention used by the existing SDL GLB importer.
-            .map(|[x, y, z]| {
-                let [x, y, z, _] = transform(matrix, [x, y, z, 1.0]);
-                [x, y, z]
-            })
             .collect();
         if positions.len() != count
             || positions
@@ -528,10 +669,10 @@ impl Import<'_> {
         if source.len() != declared || source.iter().any(|&i| i as usize >= count) {
             return Err("native glTF index is outside its vertex range".into());
         }
-        let indices = triangles(mode, &source, determinant(matrix) >= 0.)?;
-        let uvs = if let Some(texture) = &texture {
+        let indices = triangles(mode, &source, skin.is_some() || determinant(matrix) >= 0.)?;
+        let uvs = if let Some(uv_set) = uv_set {
             let uvs = reader
-                .read_tex_coords(texture.tex_coord())
+                .read_tex_coords(uv_set)
                 .ok_or("cannot read native glTF TEXCOORD data")?
                 .into_f32()
                 .collect::<Vec<_>>();
@@ -544,25 +685,54 @@ impl Import<'_> {
         } else {
             None
         };
-        let png = texture
-            .map(|tex| self.image(tex.texture().source()))
-            .transpose()?;
+        let influences =
+            pose::influences(&prim, &self.buffers, count, skin.map(|(_, count)| count))?;
+        let mut decode = |binding: Option<(gltf::Texture<'_>, u32)>| {
+            binding
+                .map(|(texture, _)| self.image(texture.source()))
+                .transpose()
+        };
+        let [base, mr, normal, occlusion, emissive] = textures.map(|(_, binding)| binding);
+        let png = decode(base)?;
+        let maps = PbrMaps {
+            metallic_roughness: decode(mr)?,
+            normal: decode(normal)?,
+            occlusion: decode(occlusion)?,
+            emissive: decode(emissive)?,
+            emissive_factor,
+            normal_scale,
+            occlusion_strength,
+        };
         self.vertices += positions.len();
         self.indices += indices.len();
-        Ok(Primitive {
-            positions,
-            indices,
-            uvs,
-            rgba,
-            png,
-            alpha,
-            double_sided: material.double_sided(),
-            path,
-        })
+        Ok((
+            Primitive {
+                // Composed bind positions are populated when the full node
+                // tree and its skin joints are available.
+                positions: Vec::new(),
+                indices,
+                uvs,
+                rgba,
+                png,
+                maps,
+                alpha,
+                double_sided: material.double_sided(),
+                metallic,
+                roughness,
+                unlit,
+                path,
+            },
+            pose::Geometry {
+                node,
+                skin: skin.map(|(index, _)| index),
+                positions,
+                influences,
+            },
+        ))
     }
 }
 
-fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
+fn load_model_path(model: &Path) -> Result<Model, String> {
     let root = model
         .parent()
         .ok_or("native glTF needs a model directory")?;
@@ -575,9 +745,6 @@ fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
                 "native glTF does not support extension {extension}"
             ));
         }
-    }
-    if gltf.animations().next().is_some() || gltf.skins().next().is_some() {
-        return Err("native glTF does not support animation or skinning".into());
     }
     if gltf.nodes().len() > MAX_NODES || gltf.images().len() > 64 {
         return Err("native glTF exceeds its node or image budget".into());
@@ -603,14 +770,17 @@ fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
     let mut todo = scene
         .nodes()
         .take(MAX_NODES + 1)
-        .map(|node| (node, identity(), String::new(), 1usize))
+        .map(|node| (node, None, identity(), String::new(), 1usize))
         .collect::<Vec<_>>();
     if todo.len() > MAX_NODES {
         return Err("native glTF exceeds its node budget".into());
     }
     todo.reverse();
     let mut seen = HashSet::new();
-    let mut result = Vec::new();
+    let mut primitives = Vec::new();
+    let mut geometries = Vec::new();
+    let mut nodes = Vec::new();
+    let mut skins = HashMap::new();
     let mut importer = Import {
         model,
         root,
@@ -619,16 +789,17 @@ fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
         vertices: 0,
         indices: 0,
     };
-    while let Some((node, parent, mut path, depth)) = todo.pop() {
+    while let Some((node, parent, parent_matrix, mut path, depth)) = todo.pop() {
         if depth > MAX_DEPTH || !seen.insert(node.index()) {
             return Err("native glTF node graph is too deep or has a cycle/shared child".into());
         }
-        let matrix = node.transform().matrix().map(|c| transform(parent, c));
-        if matrix.iter().flatten().any(|value| !value.is_finite())
-            || matrix.iter().map(|column| column[3]).ne([0., 0., 0., 1.])
-        {
-            return Err("native glTF needs finite affine node transforms".into());
-        }
+        let local = pose::Local::at_node(&node)?;
+        let matrix = pose::concatenate(parent_matrix, local.matrix())?;
+        nodes.push(pose::Node {
+            index: node.index(),
+            parent,
+            local,
+        });
         if let Some(name) = node.name() {
             if name.len() > 192 {
                 return Err("native glTF node name exceeds 192 bytes".into());
@@ -651,24 +822,43 @@ fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
             children
                 .into_iter()
                 .rev()
-                .map(|child| (child, matrix, path.clone(), depth + 1)),
+                .map(|child| (child, Some(node.index()), matrix, path.clone(), depth + 1)),
         );
         if let Some(mesh) = node.mesh() {
+            let skin = if let Some(skin) = node.skin() {
+                let index = skin.index();
+                if !skins.contains_key(&index) {
+                    pose::check_skin_budget(skins.len())?;
+                    skins.insert(index, pose::Skin::load(&skin, &importer.buffers)?);
+                }
+                Some((index, skins[&index].joint_count()))
+            } else {
+                None
+            };
             for prim in mesh.primitives() {
-                if result.len() == MAX_PRIMITIVES {
+                if primitives.len() == MAX_PRIMITIVES {
                     return Err("native glTF exceeds its 128 primitive limit".into());
                 }
-                result.push(importer.primitive(prim, matrix, path.clone())?);
+                let (primitive, geometry) =
+                    importer.primitive(prim, matrix, path.clone(), node.index(), skin)?;
+                primitives.push(primitive);
+                geometries.push(geometry);
             }
         }
     }
-    if result.is_empty() {
+    if primitives.is_empty() {
         return Err("native glTF does not contain renderable triangles".into());
     }
-    Ok(result)
+    let rig = pose::Rig::load(&gltf, &importer.buffers, nodes, geometries, skins)?;
+    let mut bind = Vec::new();
+    rig.bind_into(&mut bind)?;
+    for (primitive, positions) in primitives.iter_mut().zip(bind) {
+        primitive.positions = positions;
+    }
+    Ok(Model { primitives, rig })
 }
 
-pub(super) fn load(src: &str, assets: &Assets) -> Result<Vec<Primitive>, String> {
+pub(super) fn load_model(src: &str, assets: &Assets) -> Result<Model, String> {
     let path = Path::new(src);
     let ext = path
         .extension()
@@ -682,13 +872,21 @@ pub(super) fn load(src: &str, assets: &Assets) -> Result<Vec<Primitive>, String>
         return Err("native glTF requires a .gltf or .glb file".into());
     };
     let model = assets.resolve_scene_asset(src, format, MAX_MODEL_BYTES as u64)?;
-    load_path(&model)
+    load_model_path(&model)
+}
+
+pub(super) fn load(src: &str, assets: &Assets) -> Result<Vec<Primitive>, String> {
+    Ok(load_model(src, assets)?.primitives)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn load_path(model: &Path) -> Result<Vec<Primitive>, String> {
+        Ok(load_model_path(model)?.primitives)
+    }
 
     const JSON: &str =
         include_str!("../../../../mui/examples/assets/native-scene-gltf/external.gltf");
@@ -698,6 +896,12 @@ mod tests {
         include_bytes!("../../../../mui/examples/assets/native-scene-gltf/tile colors.png");
     const GLB: &[u8] =
         include_bytes!("../../../../mui/examples/assets/native-scene-gltf/embedded.glb");
+
+    const SKINNED: &[u8] =
+        include_bytes!("../../../../mui/examples/assets/native_scene3d_skinned.glb");
+
+    const PBR_MAPS: &[u8] =
+        include_bytes!("../../../../mui/examples/assets/native_scene3d_pbr_maps.glb");
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -725,6 +929,197 @@ mod tests {
 
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 0.00001, "{a} != {b}");
+    }
+
+    #[test]
+    fn cached_model_evaluates_joint_hierarchy_inverse_binds_and_both_skins() {
+        let f = Fixture::new();
+        let path = f.0.join("animated.glb");
+        std::fs::write(&path, SKINNED).unwrap();
+        let model = load_model_path(&path).unwrap();
+        // No later access to mesh bytes or images is needed for a pose.
+        std::fs::remove_file(&path).unwrap();
+        let idx = |tag| {
+            model
+                .primitives
+                .iter()
+                .position(|p| p.matches(tag))
+                .unwrap()
+        };
+        let rigid = idx("JointB");
+        let actor = idx("Actor");
+        let second = idx("SecondActor");
+        assert_eq!(model.primitives[rigid].positions[0], [1., 2., 0.]);
+        assert_eq!(model.primitives[actor].positions[0], [0., 0., 0.]);
+        assert_eq!(model.primitives[second].positions[0], [1., 2., 0.]);
+        assert_eq!(model.primitives[actor].metallic, 0.25);
+        assert_eq!(model.primitives[actor].roughness, 0.65);
+        assert!(!model.primitives[actor].unlit);
+        assert_eq!(model.clip_duration("Walk").unwrap(), 2.);
+        assert!(model.clip_duration("missing").is_err());
+        assert!(model.pose("Walk", f32::NAN).is_err());
+        let mut posed = model.pose("Walk", 1.).unwrap();
+        assert_eq!(posed[rigid][0], [3., 2., 0.]);
+        assert_eq!(posed[actor][0], [2., 0., 0.]);
+        assert_eq!(posed[actor][1], [3., 0., 0.]);
+        assert_eq!(posed[second][0], [3., 2., 0.]);
+        assert_eq!(posed[second][1], [4., 0., 0.]);
+        let reused = posed[actor].as_ptr();
+        model.pose_into("Walk", 5., &mut posed).unwrap();
+        assert_eq!(posed[actor].as_ptr(), reused);
+        assert_eq!(posed[rigid][0], [5., 4., 0.]);
+        assert_eq!(posed[actor][0], [4., 0., 0.]);
+        assert_eq!(posed[actor][1], [5., 2., 0.]);
+        near(posed[actor][2][1], 1. + 2. * 127. / 255.);
+        assert_eq!(model.pose("", -20.).unwrap()[actor][0], [0., 0., 0.]);
+
+        model.pose_into("Turn", 1., &mut posed).unwrap();
+        near(posed[rigid][0][0], -1.);
+        near(posed[rigid][0][1], 0.);
+        near(posed[actor][1][0], 1.);
+        near(posed[actor][1][1], 0.);
+    }
+
+    fn rewrite_glb_json(original: &[u8], transform: impl FnOnce(&str) -> String) -> Vec<u8> {
+        let bytes = u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
+        let mut json = transform(
+            std::str::from_utf8(&original[20..20 + bytes])
+                .unwrap()
+                .trim(),
+        )
+        .into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let bin = &original[20 + bytes..];
+        let size = 20 + json.len() + bin.len();
+        let mut file = original[..8].to_vec();
+        file.extend((size as u32).to_le_bytes());
+        file.extend((json.len() as u32).to_le_bytes());
+        file.extend(original[16..20].iter().copied());
+        file.extend(json);
+        file.extend(bin);
+        file
+    }
+
+    #[test]
+    fn rejects_cubic_interpolation_and_joint_indices_out_of_range() {
+        let f = Fixture::new();
+        let path = f.0.join("animated.glb");
+        let cubic = rewrite_glb_json(SKINNED, |json| {
+            assert!(json.contains(r#""interpolation":"LINEAR""#));
+            json.replacen(
+                r#""interpolation":"LINEAR""#,
+                r#""interpolation":"CUBICSPLINE""#,
+                1,
+            )
+        });
+        std::fs::write(&path, cubic).unwrap();
+        assert!(load_model_path(&path)
+            .unwrap_err()
+            .contains("not CUBICSPLINE"));
+
+        let bad_target = rewrite_glb_json(SKINNED, |json| {
+            assert!(json.contains(r#""node":1,"path":"translation""#));
+            json.replacen(
+                r#""node":1,"path":"translation""#,
+                r#""node":999,"path":"translation""#,
+                1,
+            )
+        });
+        std::fs::write(&path, bad_target).unwrap();
+        assert!(load_model_path(&path)
+            .unwrap_err()
+            .contains("invalid target node"));
+
+        let mut bad = SKINNED.to_vec();
+        let json = u32::from_le_bytes(bad[12..16].try_into().unwrap()) as usize;
+        // The fixture's JOINTS_0 bytes immediately follow nine POSITION floats.
+        bad[28 + json + 9 * 4] = 5;
+        std::fs::write(&path, bad).unwrap();
+        assert!(load_model_path(&path).unwrap_err().contains("joint index"));
+    }
+
+    #[test]
+    fn pbr_maps_keep_uvs_without_base_color_and_deduplicate_encoded_images() {
+        let f = Fixture::new();
+        let path = f.0.join("pbr.glb");
+        std::fs::write(&path, PBR_MAPS).unwrap();
+        let model = load_model_path(&path).unwrap();
+        let with = model
+            .primitives
+            .iter()
+            .find(|p| p.matches("AllMaps"))
+            .unwrap();
+        let without = model
+            .primitives
+            .iter()
+            .find(|p| p.matches("NoBaseTexture"))
+            .unwrap();
+        assert!(with.png.is_some() && without.png.is_none());
+        assert_eq!(
+            without.uvs.as_ref().unwrap(),
+            &[[0., 0.], [1., 0.], [1., 1.], [0., 1.]]
+        );
+        assert_eq!(with.uvs, without.uvs);
+        assert!(with.maps.has_textures() && without.maps.has_textures());
+        assert!(!without.unlit);
+        assert_eq!(without.maps.normal_scale, 0.55);
+        assert_eq!(without.maps.occlusion_strength, 0.65);
+        assert_eq!(without.maps.emissive_factor, [0.27, 0.22, 0.18]);
+        for (n, a, b) in [
+            (
+                0,
+                &with.maps.metallic_roughness,
+                &without.maps.metallic_roughness,
+            ),
+            (1, &with.maps.normal, &without.maps.normal),
+            (2, &with.maps.occlusion, &without.maps.occlusion),
+            (3, &with.maps.emissive, &without.maps.emissive),
+        ] {
+            let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+            assert_eq!(a.key, path.join(format!("image-{n}.png")));
+            assert!(Rc::ptr_eq(&a.bytes, &b.bytes));
+            assert!(a.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    #[test]
+    fn rejects_incompatible_pbr_map_coordinates_sampler_and_extensions() {
+        let f = Fixture::new();
+        let path = f.0.join("pbr.glb");
+        for (source, replacement, expected) in [
+            (
+                r#""normalTexture":{"index":1,"scale":0.55}"#,
+                r#""normalTexture":{"index":1,"scale":0.55,"texCoord":1}"#,
+                "normal map must use TEXCOORD_0",
+            ),
+            (
+                r#""minFilter":9729"#,
+                r#""minFilter":9728"#,
+                "only linear sampling",
+            ),
+            (
+                r#""minFilter":9729"#,
+                r#""minFilter":9987"#,
+                "without mipmaps",
+            ),
+            (r#""wrapS":33071"#, r#""wrapS":33648"#, "clamp-to-edge"),
+            (r#""scale":0.55"#, r#""scale":60"#, "finite normal scale"),
+            (
+                r#""asset":{"version":"2.0""#,
+                r#""extensionsUsed":["KHR_texture_transform"],"asset":{"version":"2.0""#,
+                "does not support extension KHR_texture_transform",
+            ),
+        ] {
+            let broken = rewrite_glb_json(PBR_MAPS, |json| {
+                assert!(json.contains(source), "{source}");
+                json.replacen(source, replacement, 1)
+            });
+            std::fs::write(&path, broken).unwrap();
+            let err = load_model_path(&path).unwrap_err();
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
     }
 
     #[test]

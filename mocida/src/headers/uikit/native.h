@@ -124,7 +124,10 @@ enum {
 enum {
     UI_NATIVE_PROBE = 1,       /* hidden create, activate first button, close */
     UI_NATIVE_DARK = 2,
-    UI_NATIVE_HIDDEN = 4       /* run normally without showing the window */
+    UI_NATIVE_HIDDEN = 4,      /* run normally without showing the window */
+    /* Refresh the attached visible GPU surface ~30 Hz even if dimensions
+     * stay equal. Ignored in PROBE and HIDDEN modes and without a surface. */
+    UI_NATIVE_ANIMATE_SURFACE = 8
 };
 
 enum {

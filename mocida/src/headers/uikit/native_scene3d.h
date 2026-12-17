@@ -89,8 +89,19 @@ typedef struct UINative3DDraw {
     uint32_t firstIndex, indexCount, alphaMode, billboard;
     float opacity, alphaCutoff, center[3];
     uint32_t flags;
+    float metallic, roughness; /* used only with UI_NATIVE_3D_MATERIAL_PBR */
+    float normalScale, occlusionStrength; /* used only with the corresponding map bit */
 } UINative3DDraw;
-enum { UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA = 1 };
+enum {
+    UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA = 1,
+    UI_NATIVE_3D_MATERIAL_PBR = 2,
+    /* The atlas then has five equal, vertically stacked planes: base color,
+     * metallic/roughness, normal, occlusion, emissive. Same UV in each plane. */
+    UI_NATIVE_3D_MAP_METAL_ROUGHNESS = 4,
+    UI_NATIVE_3D_MAP_NORMAL = 8,
+    UI_NATIVE_3D_MAP_OCCLUSION = 16,
+    UI_NATIVE_3D_MAP_EMISSIVE = 32
+};
 
 typedef struct UINative3DCamera {
     float x, y, z;             /* Mode3DAux FPS: +Y down, looking down -Z */
@@ -127,6 +138,16 @@ int UINative3D_UploadMaterials(UINative3D* scene, const UINative3DMesh* mesh,
  * color, uv and alpha, but cannot override coverage or blending. Null/zero
  * resets to the built-in shader. Other backends reject custom expressions. */
 int UINative3D_SetPixelExpression(UINative3D* scene, const char* expression, size_t bytes);
+/* Trusted local Direct3D 12 HLSL functions. Stage 0 replaces the clip-space
+ * vertex hook; stage 1 replaces the RGB pixel hook. Reset either with
+ * null/zero. The stock raster/depth and alpha contracts still apply. */
+enum { UI_NATIVE_3D_SHADER_VERTEX = 0, UI_NATIVE_3D_SHADER_PIXEL = 1 };
+int UINative3D_SetShaderProgram(UINative3D* scene, uint32_t stage,
+                               const char* source, size_t bytes);
+/* Choose object anchors (default) or triangle centroids for fixed blended
+ * draws. Configure before the first successful upload. This does not solve
+ * intersecting triangles or transparency on an individual pixel. */
+int UINative3D_SetTriangleSort(UINative3D* scene, int enabled);
 /* Select the affine Mode25D mesh projection. Scale is physical pixels per
  * world unit. Zero restores perspective. Uses the same camera pose and a
  * symmetric depth interval [-farZ, farZ] with 0.35 vertical parallax. */

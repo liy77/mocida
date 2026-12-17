@@ -48,7 +48,7 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3DBlob> vs, ps, defaultPS;
+    ComPtr<ID3DBlob> vs, ps, defaultVS, defaultPS;
     std::array<std::array<ComPtr<ID3D12PipelineState>,3>, 2> pipelines;
     ComPtr<ID3D12Fence> fence;
     Event completed;
@@ -166,7 +166,7 @@ class Direct3D final : public Backend {
               "root signature serialization");
         check(dev->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
                                        IID_PPV_ARGS(&root)), "root signature");
-        vs = compile("vertMain", "vs_5_1");
+        vs = defaultVS = compile("vertMain", "vs_5_1");
         ps = defaultPS = compile("fragMain", "ps_5_1");
     }
 
@@ -535,13 +535,41 @@ public:
     }
 
     bool supportsMaterials() const override { return true; }
+    bool supportsPbr() const override { return true; }
+
+    void replaceShaders(ComPtr<ID3DBlob> nextVS, ComPtr<ID3DBlob> nextPS) {
+        waitFor(tick); // queued work may still refer to previous PSOs
+        auto oldVS = std::move(vs), oldPS = std::move(ps);
+        auto oldPipelines = std::move(pipelines);
+        vs = std::move(nextVS);
+        ps = std::move(nextPS);
+        pipelines = {};
+        try {
+            (void)getPipeline(false);
+            (void)getPipeline(true);
+        } catch (...) {
+            vs = std::move(oldVS);
+            ps = std::move(oldPS);
+            pipelines = std::move(oldPipelines);
+            throw;
+        }
+        reuse.invalidate();
+    }
+
     void setPixelExpression(const char* expression, size_t bytes) override {
         auto next = bytes ? compileCustomPixelD3D12({expression, bytes},
-                                                    {kMeshShader, sizeof(kMeshShader) - 1}) : defaultPS;
-        waitFor(tick); // queued command lists can still reference cached PSOs
-        ps = std::move(next);
-        pipelines = {};
-        reuse.invalidate();
+                                                   {kMeshShader, sizeof(kMeshShader) - 1}) : defaultPS;
+        replaceShaders(vs, std::move(next));
+    }
+
+    void setShaderProgram(uint32_t stage, const char* source, size_t bytes) override {
+        const bool vertex = stage == UI_NATIVE_3D_SHADER_VERTEX;
+        auto next = bytes ? compileCustomProgramD3D12(
+            {source, bytes}, {kMeshShader, sizeof(kMeshShader) - 1},
+            vertex ? CustomShaderStage::Vertex : CustomShaderStage::Pixel
+        ) : (vertex ? defaultVS : defaultPS);
+        if (vertex) replaceShaders(std::move(next), ps);
+        else replaceShaders(vs, std::move(next));
     }
 
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }

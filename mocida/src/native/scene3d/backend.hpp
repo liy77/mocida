@@ -12,13 +12,13 @@ struct Frame {
     float rows[4][4];
     const UINative3DDraw* draws = nullptr;
     uint32_t drawCount = 0;
-    float spriteScale[2]{};
+    float spriteScale[2]{}, eye[3]{};
 };
 
 struct DrawUniforms {
-    float rows[4][4], controls[4], anchor[4], scale[4];
+    float rows[4][4], controls[4], anchor[4], scale[4], material[4];
 };
-static_assert(sizeof(DrawUniforms) == 28 * sizeof(float), "packed shader controls required");
+static_assert(sizeof(DrawUniforms) == 32 * sizeof(float), "packed shader controls required");
 
 inline DrawUniforms makeDrawUniforms(const Frame& frame, const UINative3DDraw* draw) {
     DrawUniforms value{};
@@ -33,6 +33,16 @@ inline DrawUniforms makeDrawUniforms(const Frame& frame, const UINative3DDraw* d
         value.anchor[3] = float(draw->billboard);
         value.scale[0] = frame.spriteScale[0];
         value.scale[1] = frame.spriteScale[1];
+        if (draw->flags & UI_NATIVE_3D_MATERIAL_PBR) {
+            // PBR is a fixed world mesh; its anchor xyz carries eye position.
+            std::memcpy(value.anchor, frame.eye, sizeof frame.eye);
+            value.scale[2] = draw->metallic;
+            value.scale[3] = 1.f + draw->roughness;
+            value.scale[0] = 0.2f;
+            value.scale[1] = float(draw->flags >> 2);
+            value.material[0] = draw->normalScale;
+            value.material[1] = draw->occlusionStrength;
+        }
     }
     return value;
 }
@@ -74,6 +84,10 @@ struct Backend {
         throw std::runtime_error("Window presentation unsupported by the requested backend");
     }
     virtual bool supportsMaterials() const { return false; }
+    virtual bool supportsPbr() const { return false; }
+    virtual void setShaderProgram(uint32_t, const char*, size_t bytes) {
+        if (bytes) throw std::runtime_error("Custom shader programs require Direct3D 12");
+    }
     virtual void setPixelExpression(const char*, size_t bytes) {
         if (bytes) throw std::runtime_error("Custom pixel expressions require Direct3D 12");
     }

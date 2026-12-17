@@ -108,4 +108,22 @@ int main(int argc, char** argv) {
         auto* c = pixel(48,48); print("sprite rotated toward camera",c);
         REQUIRE(near(c[0],128) && near(c[1],0) && near(c[2],0) && c[3]==255);
     }
+    {
+        std::unique_ptr<UINative3D, void(*)(UINative3D*)> sorted(
+            UINative3D_Create(backend), UINative3D_Destroy);
+        REQUIRE(sorted && UINative3D_SetTriangleSort(sorted.get(), 1));
+        Mesh m;
+        m.quad(-2,1,0,0); m.quad(-4,1,0,0); m.quad(-3,0,0,1);
+        auto mesh = m.desc();
+        const UINative3DDraw materials[] = {
+            {0,12,UI_NATIVE_3D_ALPHA_BLEND,0,.5f,.5f,{0,0,-2}},
+            {12,6,UI_NATIVE_3D_ALPHA_BLEND,0,.5f,.5f,{0,0,-3}},
+        };
+        REQUIRE(UINative3D_UploadMaterials(sorted.get(), &mesh, materials, 2));
+        REQUIRE(!UINative3D_SetTriangleSort(sorted.get(), 0)); // prepared once for this upload
+        REQUIRE(UINative3D_Render(sorted.get(), &eye, side, side, black.data(), out.data(), out.size()));
+        const auto* c = pixel(48,48); print("triangle depth interleaves two objects", c);
+        REQUIRE(near(c[0],159) && near(c[1],0) && near(c[2],64) && c[3]==255);
+    }
+
 }

@@ -111,6 +111,7 @@ def verify():
     parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
     parser.add_argument('--lighting', action='store_true', help='verify static directional light and shadow form')
     parser.add_argument('--materials', action='store_true', help='verify native glTF, GLB, sprites and alpha batches')
+    parser.add_argument('--advanced', action='store_true', help='verify skeletal posing, reactive shadows and PBR')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -213,6 +214,21 @@ def verify():
                 raise SystemExit("native Direct3D 12 pixel expression did not render")
         elif result.returncode != 1 or "pixelShader requires Direct3D 12" not in out or "ui-backend=" in out:
             raise SystemExit("unsupported native custom shader did not fail before mount")
+    if args.advanced:
+        scenes = ["native_scene3d_skinned.mui", "native_scene3d_dynamic_shadows.mui", "native_scene3d_skinned_play.mui"]
+        if args.host != "appkit":
+            scenes.extend(["native_scene3d_pbr.mui", "native_scene3d_pbr_maps.mui"])
+        if args.host == "win32":
+            scenes.append("native_scene3d_programs.mui")
+        for name in scenes:
+            result = run(runner, SOURCE.with_name(name))
+            out = result.stdout + result.stderr
+            print(out, end="")
+            frames = re.search(r"submitted=(\d+)", out)
+            if result.returncode or not frames or not all(re.search(pattern, out) for pattern in required):
+                raise SystemExit(f"native advanced scene did not submit a frame: {name}")
+            if args.surface != "wayland" and name in scenes[:2] and int(frames[1]) < 2:
+                raise SystemExit(f"native advanced scene did not update after the control event: {name}")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (

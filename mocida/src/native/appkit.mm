@@ -1441,6 +1441,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     }
 }
 
+- (void)animateSurface:(NSTimer *)timer {
+    (void)timer;
+    if (_closing || !_surfaceAttached || ![_window isVisible] || [_window isMiniaturized]) return;
+    if (![_controls[_surface->index] isHiddenOrHasHiddenAncestor]) [self refreshSurface];
+}
+
 - (void)layoutContent {
     NSSize size = _window.contentView.bounds.size;
     if (_closing || NSEqualSizes(size, _lastSize)) return;
@@ -1752,14 +1758,22 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         const BOOL hidden = (spec->flags & UI_NATIVE_HIDDEN) != 0;
         if (!hidden) [_window center];
         NSTimer *watcher = nil;
+        NSTimer *animation = nil;
         if (spec->onPoll) {
             watcher = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:)
                                            userInfo:nil repeats:YES];
             [NSRunLoop.currentRunLoop addTimer:watcher
                                         forMode:(hidden ? NSDefaultRunLoopMode : NSModalPanelRunLoopMode)];
         }
+        if (!hidden && _surfaceAttached && (spec->flags & UI_NATIVE_ANIMATE_SURFACE)) {
+            animation = [NSTimer timerWithTimeInterval:1.0 / 30.0 target:self
+                                              selector:@selector(animateSurface:) userInfo:nil repeats:YES];
+            animation.tolerance = 0.005;
+            [NSRunLoop.currentRunLoop addTimer:animation forMode:NSModalPanelRunLoopMode];
+        }
         if (hidden) CFRunLoopRun();
         else [NSApp runModalForWindow:_window];
+        [animation invalidate];
         [watcher invalidate];
     }
     _closing = YES;

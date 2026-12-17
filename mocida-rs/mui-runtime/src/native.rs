@@ -1642,6 +1642,10 @@ pub unsafe fn try_run(
     // alive until this synchronous call exits. No callback resizes controls.
     #[cfg(feature = "native-scene3d")]
     let mut scene = session.form.scene.take();
+    #[cfg(feature = "native-scene3d")]
+    if scene.as_ref().is_some_and(scene::Scene::autoplay) {
+        view.flags |= 8; // UI_NATIVE_ANIMATE_SURFACE
+    }
     let canvases = session.form.canvas_bindings();
     let run_controls = |has_tree: bool, info: *const ffi::UINativeContainerInfo| unsafe {
         if let Some(canvases) = canvases.as_ref() {

@@ -12,7 +12,7 @@ ownership of its toplevel surface, configure cycle and ordinary input.
 
 Native forms accept one `Scene3D(mode: "3d", shader: "unlit", background: #RRGGBB)`
 per form in a column. Built-in `Mesh3D` primitives, local triangle-only OBJ
-geometry, bounded static glTF/GLB assets and PNG sprites use depth testing,
+geometry, bounded glTF/GLB assets and PNG sprites use depth testing,
 model transforms (scale, roll, pitch, yaw and position), static `zoom`, and
 camera position (`camX`, `camY`, `camZ`) or angles (`yaw`, `pitch`) as
 literals or integer signals. Angles are in degrees; position updates outside
@@ -88,28 +88,49 @@ build/verify-native-shadow with-shadow.png without-shadow.png
 mounts real external `.gltf`, embedded `.glb`, an alpha PNG billboard and an
 overlapping translucent mesh. Use `--materials` to probe the native launcher.
 
-- **Static glTF/GLB:** triangle primitives with baked node transforms, the
-  base-color factor and optional PNG texture, and glTF's OPAQUE/MASK/BLEND
-  modes. No skinning, morph targets, animation, additional PBR maps, general
-  extensions or repeating UVs. The atlas uses linear-clamp sampling and
-  the current native renderer displays both faces regardless of a glTF
-  material's backface setting.
+- **glTF/GLB:** triangle primitives and node transforms, base textures and
+  OPAQUE/MASK/BLEND. [Skeletal clips](../../mui/examples/native_scene3d_skinned.mui)
+  support multiple skins, four weights, and STEP/LINEAR channels including
+  quaternion rotation. Drive a clip by an integer `timeMs` signal or use
+  [`play: true, looping: true`](../../mui/examples/native_scene3d_skinned_play.mui)
+  on a visible native window. The CPU sampler keeps decoded assets and buffers
+  in memory; animated poses currently upload geometry again, so this is not
+  GPU skinning. CUBICSPLINE, morphs, secondary weight sets and arbitrary glTF
+  extensions are not supported. The renderer displays both faces.
+- **PBR:** on Direct3D 12 and Vulkan, `shader: "pbr"` uses a metallic-roughness
+  BRDF (GGX, Smith visibility and Schlick Fresnel), with sRGB transfer and a
+  fixed directional light plus approximate ambient. Standard glTF [base color,
+  metallic/roughness, normal, occlusion and emissive maps](../../mui/examples/native_scene3d_pbr_maps.mui)
+  can be sampled from five padded atlas planes. Texture PNGs share one UV set,
+  use normalized nonrepeating coordinates and are resized to a common tile
+  extent when needed. The material budget is eight atlas tiles (including
+  non-PBR textures). Normal tangent space uses screen derivatives; there is
+  no environment IBL, clearcoat/transmission, or PBR shadow-map pass. Metal
+  currently rejects this shading mode explicitly.
 - **Transparency:** mesh `color` may carry alpha; `opacity` and PNG alpha
   multiply for blended draws. `alphaMode: "mask"` writes depth for pixels
   at or above `alphaCutoff` (default 0.5). Blended draws test opaque depth
-  but do not write depth, and are sorted back-to-front by object anchor
-  for each camera. Intersecting or self-overlapping transparent surfaces
-  are not sorted per triangle; no order-independent transparency.
+  but do not write depth. Sorting defaults to object anchor; request
+  `transparencySort: "triangle"` to sort up to 16,384 blended triangles
+  back-to-front by centroid across objects. Billboards keep their object
+  anchors. Intersecting triangles are not split, and there is no
+  order-independent per-pixel transparency.
 - **Sprites:** a static PNG `Sprite3D`/`Sprite` uses a world-space bottom-center
   anchor and `billboard: none`, `yAxis`, or `spherical`; the latter two
   turn on the GPU without uploading geometry as the camera moves.
   Sprite shadows and animated sprite sheets are not supported.
-- **Shaders:** Windows can load a bounded local [RGB HLSL pixel
-  expression](NATIVE_SCENE3D_PIXEL_SHADER.md) that preserves alpha.
-  This is not arbitrary HLSL, vertex shaders, SDL shader reuse, or portable
-  custom-program support on Vulkan or Metal.
+- **Shaders:** Windows can load trusted document-local [HLSL vertex and pixel
+  programs](NATIVE_SCENE3D_PIXEL_SHADER.md), with full function bodies, helpers
+  and loops for clip position and RGB. The old single RGB expression remains
+  available. Custom code cannot replace pipeline resources, alpha, blend or
+  depth state, and cannot be reused unchanged from arbitrary SDL shaders.
+- **Dynamic planar shadows:** the HD2D directional light can bind integer
+  direction signals. A changed light recomputes clipped shadows on the static
+  receiver using cached geometry; see the [interactive shadow
+  example](../../mui/examples/native_scene3d_dynamic_shadows.mui). Multiple
+  receivers and generalized GPU shadow maps are not implemented.
 
-General/dynamic lights, multi-surface shadows, MTL, simulation, overlapping UI,
+General lighting and multi-surface shadow maps, MTL, simulation, overlapping UI,
 and camera capture remain outside this native subset. Unsupported MUI input
 must fail rather than quietly drop content. This is not full SDL 3D parity.
 
@@ -132,7 +153,7 @@ $env:MOCIDA_NATIVE_SCENE3D_LIB_DIR = (Resolve-Path build/scene3d/Release).Path
 $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
 cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
 build/rust/native/mui-native.exe mui/examples/native_scene3d.mui
-python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.exe --materials
+python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.exe --materials --advanced
 ```
 
 ### macOS and Linux

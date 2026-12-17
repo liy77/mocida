@@ -29,6 +29,10 @@ on:
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
       - "mocida/tests/test_native_scene3d_materials.cpp"
+      - "mocida/tests/test_native_scene3d_pbr.cpp"
+      - "mocida/tests/test_native_triangle_sort.cpp"
+      - "mui/examples/assets/native_scene3d_*.hlsl"
+      - "mui/examples/assets/native_scene3d_*.glb"
       - "mui/examples/assets/native-scene-gltf/**"
       - "mui/examples/assets/native_sprite3d_alpha.png"
       - "mocida/tests/test_native_custom_pixel_*.cpp"
@@ -52,7 +56,7 @@ on:
       - "mocida-rs/mui-dev/src/**"
       - "mocida-rs/mui-runtime/src/**"
       - "mui/examples/native_*.mui"
-      - "mui/examples/assets/native_scene3d_pixel.hlsl"
+      - "mui/examples/assets/native_scene3d_*.hlsl"
       - "mui/examples/appearance.mui"
       - "mui/examples/materials.mui"
 
@@ -302,7 +306,7 @@ jobs:
         shell: pwsh
         run: |
           ctest --test-dir build/d3d12-warp -C Release --no-tests=error -V `
-            -R '^scene3d-(d3d12|aa-d3d12|materials-d3d12|pixel-d3d12|pixel-expression)$'
+            -R '^scene3d-(d3d12|aa-d3d12|materials-d3d12|pbr-d3d12|pixel-d3d12|pixel-expression|triangle-sort)$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -SimpleMatch 'WARP (software test adapter)' `
               build/d3d12-warp/Testing/Temporary/LastTest.log)) {
@@ -349,7 +353,7 @@ jobs:
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icds[0]}"
           export VK_ICD_FILENAMES="${icds[0]}"
-          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-(aa-|materials-)?vulkan$') | tee build/scene3d-vulkan/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-((aa-|materials-|pbr-)?vulkan|triangle-sort)$') | tee build/scene3d-vulkan/pixels.log
           grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d-vulkan/pixels.log
       - name: Verify actual Vulkan X11 pixels across resize under Xvfb
         shell: bash
@@ -445,7 +449,7 @@ jobs:
           runner=build/mui-native/native/mui-native
           xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
           xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" \
-            --camera --model --texture --lighting --materials --host gtk3
+            --camera --model --texture --lighting --materials --advanced --host gtk3
           xvfb-run -a "$runner" --native-probe mui/examples/native_scene_canvas.mui 2>&1 | tee build/scene-canvas.log
           grep -E 'native Scene3D: submitted=[1-9][0-9]*' build/scene-canvas.log
           grep -F 'native-probe ok events=1' build/scene-canvas.log

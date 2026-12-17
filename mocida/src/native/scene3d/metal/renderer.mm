@@ -14,7 +14,7 @@ constexpr MTLPixelFormat windowColorFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat depthFormat = MTLPixelFormatDepth32Float;
 static_assert(offsetof(UINative3DVertex, r) == 12 && offsetof(UINative3DVertex, u) == 24,
               "Update Metal's packed mesh layout");
-static_assert(sizeof(DrawUniforms) == 112, "Update Metal's draw uniform layout");
+static_assert(sizeof(DrawUniforms) == 128, "Update Metal's draw uniform layout");
 
 [[noreturn]] void fail(const char* operation, NSError* error = nil) {
     std::string message = "Metal: ";

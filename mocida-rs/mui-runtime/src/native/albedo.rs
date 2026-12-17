@@ -88,7 +88,65 @@ impl Texture {
 }
 
 #[derive(Default)]
-pub(super) struct Textures(Vec<Texture>);
+pub(super) struct Textures(Vec<Texture>, Vec<MaterialLayers>);
+type Encoded<'a> = Option<(&'a PathBuf, &'a [u8])>;
+struct MaterialLayers {
+    tile: usize,
+    keys: [Option<PathBuf>; 5],
+    emission: [u32; 3],
+    maps: [Option<Texture>; 4],
+    flags: u32,
+}
+
+fn srgb_to_linear(x: f32) -> f32 {
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn linear_to_srgb(x: f32) -> u8 {
+    let y = if x <= 0.0031308 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    };
+    (y.clamp(0., 1.) * 255.).round() as u8
+}
+fn pixel(x: u32, y: u32, width: u32) -> usize {
+    ((y * width + x) * 4) as usize
+}
+fn solid(rgba: [u8; 4]) -> Texture {
+    Texture {
+        path: PathBuf::new(),
+        width: 1,
+        height: 1,
+        rgba: rgba.to_vec(),
+    }
+}
+
+fn tile_to_plane(out: &mut [u8], width: u32, at: [u32; 2], extent: [u32; 2], source: &Texture) {
+    // Scale distinct source resolutions onto the same normalized material UV
+    // extent. Preserve edge texels in a one-pixel gutter on each plane.
+    let axis = |n: u32, dst: u32, src: u32| {
+        let i = n.saturating_sub(1).min(dst - 1);
+        if dst == 1 {
+            0
+        } else {
+            (i * (src - 1) + (dst - 1) / 2) / (dst - 1)
+        }
+    };
+    let [w, h] = extent;
+    for dy in 0..h + 2 {
+        let sy = axis(dy, h, source.height);
+        for dx in 0..w + 2 {
+            let sx = axis(dx, w, source.width);
+            let src = pixel(sx, sy, source.width);
+            let dst = pixel(at[0] + dx, at[1] + dy, width);
+            out[dst..dst + 4].copy_from_slice(&source.rgba[src..src + 4]);
+        }
+    }
+}
 
 impl Textures {
     #[cfg(test)]
@@ -102,6 +160,98 @@ impl Textures {
 
     pub fn add_encoded(&mut self, key: PathBuf, bytes: &[u8]) -> Result<usize, String> {
         self.insert(key, true, |key| Texture::decode(key, bytes))
+    }
+
+    pub fn add_pbr(
+        &mut self,
+        base: Encoded<'_>,
+        maps: [Encoded<'_>; 4],
+        emissive: [f32; 3],
+    ) -> Result<(usize, u32), String> {
+        let all = [base, maps[0], maps[1], maps[2], maps[3]];
+        let keys = all.map(|asset| asset.map(|(p, _)| p.clone()));
+        let emission = emissive.map(f32::to_bits);
+        if let Some(previous) = self
+            .1
+            .iter()
+            .find(|m| m.keys == keys && m.emission == emission)
+        {
+            return Ok((previous.tile, previous.flags));
+        }
+        if self.0.len() >= MAX_TEXTURES {
+            return Err(format!(
+                "native Scene3D supports at most {MAX_TEXTURES} atlas tiles"
+            ));
+        }
+        let decode = |png: Encoded<'_>| {
+            png.map(|(path, bytes)| Texture::decode(path.clone(), bytes))
+                .transpose()
+        };
+        let mut base = decode(base)?.unwrap_or_else(|| solid([255; 4]));
+        let mut maps = [
+            decode(maps[0])?,
+            decode(maps[1])?,
+            decode(maps[2])?,
+            decode(maps[3])?,
+        ];
+        if emissive.iter().any(|&x| x > 0.) {
+            if maps[3].is_none() {
+                maps[3] = Some(solid([255; 4]));
+            }
+            if let Some(tex) = &mut maps[3] {
+                for pixel in tex.rgba.chunks_exact_mut(4) {
+                    for i in 0..3 {
+                        pixel[i] = linear_to_srgb(
+                            srgb_to_linear(f32::from(pixel[i]) / 255.) * emissive[i],
+                        );
+                    }
+                }
+            }
+        } else {
+            maps[3] = None;
+        }
+        let flags = maps.iter().enumerate().fold(0, |bits, (i, map)| {
+            bits | if map.is_some() { 4 << i } else { 0 }
+        });
+        let width = maps
+            .iter()
+            .flatten()
+            .map(|t| t.width)
+            .max()
+            .unwrap_or(1)
+            .max(base.width);
+        let height = maps
+            .iter()
+            .flatten()
+            .map(|t| t.height)
+            .max()
+            .unwrap_or(1)
+            .max(base.height);
+        if base.width != width || base.height != height {
+            let mut padded = vec![0; ((width + 2) * (height + 2) * 4) as usize];
+            tile_to_plane(&mut padded, width + 2, [0, 0], [width, height], &base);
+            base.rgba.clear();
+            for row in 1..=height {
+                let start = pixel(1, row, width + 2);
+                base.rgba
+                    .extend_from_slice(&padded[start..start + width as usize * 4]);
+            }
+            base.width = width;
+            base.height = height;
+        }
+        // Material recipes occupy a dedicated tile; regular albedo path lookups
+        // must not deduplicate to a resampled recipe's base image.
+        base.path = PathBuf::new();
+        let tile = self.0.len();
+        self.0.push(base);
+        self.1.push(MaterialLayers {
+            tile,
+            keys,
+            emission,
+            maps,
+            flags,
+        });
+        Ok((tile, flags))
     }
 
     fn insert(
@@ -142,21 +292,30 @@ impl Textures {
         let rows = (self.0.len() as u32).div_ceil(columns);
         // A separate white column samples color-only meshes at (0,0).
         let width = 1 + columns * pitch_x;
-        let height = rows * pitch_y;
+        let plane_height = rows * pitch_y;
+        let height = if self.1.is_empty() {
+            plane_height
+        } else {
+            plane_height * 5
+        };
         let mut rgba = vec![255; (width * height * 4) as usize];
         let mut tiles = Vec::with_capacity(self.0.len());
         for (i, tex) in self.0.into_iter().enumerate() {
             let x = 1 + i as u32 % columns * pitch_x;
             let y = i as u32 / columns * pitch_y;
-            // Gutter texels repeat the nearest edge, so filtering cannot
-            // sample a differently colored tile or the white column.
-            for ty in 0..tex.height + 2 {
-                let sy = ty.saturating_sub(1).min(tex.height - 1);
-                for tx in 0..tex.width + 2 {
-                    let sx = tx.saturating_sub(1).min(tex.width - 1);
-                    let src = ((sy * tex.width + sx) * 4) as usize;
-                    let dst = (((y + ty) * width + x + tx) * 4) as usize;
-                    rgba[dst..dst + 4].copy_from_slice(&tex.rgba[src..src + 4]);
+            let extent = [tex.width, tex.height];
+            tile_to_plane(&mut rgba, width, [x, y], extent, &tex);
+            if let Some(pbr) = self.1.iter().find(|m| m.tile == i) {
+                for (map, data) in pbr.maps.iter().enumerate() {
+                    if let Some(data) = data {
+                        tile_to_plane(
+                            &mut rgba,
+                            width,
+                            [x, y + (map as u32 + 1) * plane_height],
+                            extent,
+                            data,
+                        );
+                    }
                 }
             }
             tiles.push([x + 1, y + 1, tex.width, tex.height]);
@@ -201,32 +360,35 @@ mod tests {
             [180, 180, 0, 255],
         ];
         let red = [212, 64, 50, 255];
-        let atlas = Textures(vec![
-            Texture {
-                path: "a".into(),
-                width: 2,
-                height: 2,
-                rgba: colors.concat(),
-            },
-            Texture {
-                path: "b".into(),
-                width: 1,
-                height: 1,
-                rgba: red.to_vec(),
-            },
-            Texture {
-                path: "c".into(),
-                width: 1,
-                height: 1,
-                rgba: red.to_vec(),
-            },
-            Texture {
-                path: "d".into(),
-                width: 1,
-                height: 1,
-                rgba: red.to_vec(),
-            },
-        ])
+        let atlas = Textures(
+            vec![
+                Texture {
+                    path: "a".into(),
+                    width: 2,
+                    height: 2,
+                    rgba: colors.concat(),
+                },
+                Texture {
+                    path: "b".into(),
+                    width: 1,
+                    height: 1,
+                    rgba: red.to_vec(),
+                },
+                Texture {
+                    path: "c".into(),
+                    width: 1,
+                    height: 1,
+                    rgba: red.to_vec(),
+                },
+                Texture {
+                    path: "d".into(),
+                    width: 1,
+                    height: 1,
+                    rgba: red.to_vec(),
+                },
+            ],
+            Vec::new(),
+        )
         .build()
         .unwrap();
         let pixel = |x: u32, y: u32| {
@@ -262,6 +424,7 @@ mod tests {
                     rgba: vec![255; 4],
                 })
                 .collect(),
+            Vec::new(),
         );
         assert_eq!(textures.add("3".into()).unwrap(), 3);
         assert!(textures

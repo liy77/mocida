@@ -747,6 +747,7 @@ public:
     }
 
     bool supportsMaterials() const override { return true; }
+    bool supportsPbr() const override { return true; }
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
     void setSampleCount(uint32_t count) override {
         if (sampleCount == count) return;
