@@ -134,11 +134,12 @@ test("native-owned static tabs, segmented choices and scroll parents validate th
 test("strict native windows mount tabs, segmented and scroll children in-process", {
   skip: !expected, timeout: 5000,
 }, () => {
-  const win = new NativeWindow({ title: "Owned native controls", width: 320, height: 260 });
-  win.add({ kind: "tabs", ...rect, items: ["Queue", "Reports"] });
-  win.add({ kind: "segmented", ...rect, y: 58, height: 42,
+  const win = new NativeWindow({ title: "Owned native controls", width: 360, height: 350 });
+  // GTK notebooks and AppKit tabs need room for their system header and bezel.
+  win.add({ kind: "tabs", ...rect, width: 300, height: 64, items: ["Queue", "Reports"] });
+  win.add({ kind: "segmented", ...rect, y: 92, width: 300, height: 52,
     material: "system-liquid-glass", items: ["Light", "Dark"], selected: 1 });
-  const scroll = win.add({ kind: "scroll", ...rect, y: 112, width: 280, height: 125,
+  const scroll = win.add({ kind: "scroll", ...rect, y: 160, width: 300, height: 150,
     contentHeight: 500 });
   win.add({ kind: "text", parent: scroll, ...rect, width: 180, text: "First row" });
   win.add({ kind: "text", parent: scroll, ...rect, width: 180, y: 460, text: "Offscreen row" });
