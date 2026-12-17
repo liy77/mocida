@@ -207,6 +207,44 @@ static int test_moving_lens(void) {
     return 0;
 }
 
+static int gradient_poll(void *data) {
+    int *passed = data;
+    HWND window = FindWindowW(L"Mocida.Native.Controls.v1", L"Mocida Win32 native gradient probe");
+    DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    VERIFY(window && pid == GetCurrentProcessId());
+    uint32_t pixels[BOX_W * BOX_H];
+    VERIFY(capture(window, pixels));
+    const uint32_t left = rgb_at(pixels,25,BOX_H/2,BOX_W);
+    const uint32_t right = rgb_at(pixels,83,BOX_H/2,BOX_W);
+    VERIFY((left >> 16) > 180 && (left & 255u) < 75);
+    VERIFY((right >> 16) < 72 && (right & 255u) > 180);
+    HWND lens = GetDlgItem(window, 101);
+    VERIFY(capture(lens, pixels));
+    const uint32_t center = rgb_at(pixels,BOX_W/2,BOX_H/2,BOX_W);
+    VERIFY((center >> 16) >= 114 && (center >> 16) <= 144);
+    VERIFY((center & 255u) >= 108 && (center & 255u) <= 140);
+    printf("Win32 native Gradient: painted #%06x -> #%06x with clear Glass #%06x\n", left, right, center);
+    *passed = 1;
+    return 1;
+}
+
+static int test_gradient(void) {
+    UINativeControl items[] = {
+        {.kind=UI_NATIVE_RECTANGLE, .x=12,.y=12,.width=BOX_W,.height=BOX_H,.minimum=20,
+         .value=UI_NATIVE_SHAPE_HORIZONTAL,.textColor=0xffff0000u,.maximum=0x0000ff},
+        {.x=42,.y=24,.width=48,.height=48},
+    };
+    const UINativeRegionStyle style = {UI_NATIVE_MATERIAL_GLASS, 0, 14, 0, 0, 1, 0, 0};
+    VERIFY(UINative_InitMaterialRegion(&items[1], &style));
+    int passed = 0;
+    const UINativeView view = {.title="Mocida Win32 native gradient probe",.width=132,.height=96,
+        .count=2,.controls=items,.flags=UI_NATIVE_HIDDEN|UI_NATIVE_DARK,
+        .onPoll=gradient_poll,.userData=&passed};
+    VERIFY(UINative_Run(&view) == UI_NATIVE_COMPLETE && passed);
+    return 0;
+}
+
 int main(void) {
     Probe probe = {0};
     char reduce[4] = {0};
@@ -252,6 +290,6 @@ int main(void) {
         fprintf(stderr, "region probe failed: result=%d polls=%d passed=%d\n", result, probe.polls, probe.passed);
         return EXIT_FAILURE;
     }
-    if (!probe.reduced && test_moving_lens()) return EXIT_FAILURE;
+    if (!probe.reduced && (test_moving_lens() || test_gradient())) return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

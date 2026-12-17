@@ -96,6 +96,26 @@ int main(void) {
     authored[2] = authored[1];
     authored[1] = glass;
     CHECK(!mocida_native_valid_region_underlay(&view, 1));
+    UINativeControl gradient = {.kind=UI_NATIVE_RECTANGLE, .width=160,.height=100,
+        .minimum=20,.maximum=0x0000ff,.textColor=0xffff0000u};
+    for (int mode = UI_NATIVE_SHAPE_VERTICAL; mode <= UI_NATIVE_SHAPE_DIAGONAL_ALT; ++mode) {
+        gradient.value = mode;
+        CHECK(mocida_native_gradient_tile(&tile, &gradient, 160, 100, 1));
+        const uint64_t paint = tile.revision;
+        CHECK(tile.pixels[0] == 0); /* antialiased rounded corner */
+        CHECK(mocida_native_gradient_tile(&tile, &gradient, 160, 100, 1));
+        CHECK(tile.revision == paint);
+        const uint32_t a = tile.pixels[26 * 160 + 30], b = tile.pixels[73 * 160 + 129];
+        CHECK(a != b && (a >> 24) == 255 && (b >> 24) == 255);
+    }
+    gradient.value = UI_NATIVE_SHAPE_HORIZONTAL;
+    authored[0] = gradient;
+    authored[1] = glass;
+    view.count = 2;
+    mocida_native_region_window_source(&backdrop, &view, 1, 200, 130);
+    CHECK(mocida_native_region_window(&backdrop, 40, 40) == 0xbf0040u);
+    CHECK(mocida_native_region_window(&backdrop, 80, 40) == 0x800080u);
+    mocida_native_region_drop(&tile);
     printf("clear glass keeps 6720 center pixels, warps %d rim pixels; four Rune presets and cached pointer verified\n", rimChanges);
     return 0;
 }

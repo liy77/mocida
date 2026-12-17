@@ -268,6 +268,25 @@ static BOOL appkitReducesTransparency(void) {
 @end
 
 /* Independent region raster: AppKit owns window, events and final compositing. */
+static NSImage *imageFromMaterialTile(const MocidaRegionCache *tile) {
+    CFDataRef bytes = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)tile->pixels,
+                                  (CFIndex)tile->width * tile->height * 4);
+    if (!bytes) return nil;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef bitmap = provider && colorSpace ? CGImageCreate(tile->width, tile->height,
+        8, 32, tile->width * 4, colorSpace,
+        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst),
+        provider, NULL, true, kCGRenderingIntentDefault) : NULL;
+    NSImage *image = bitmap ? [[NSImage alloc] initWithCGImage:bitmap
+        size:NSMakeSize(tile->width, tile->height)] : nil;
+    if (bitmap) CGImageRelease(bitmap);
+    if (colorSpace) CGColorSpaceRelease(colorSpace);
+    if (provider) CGDataProviderRelease(provider);
+    CFRelease(bytes);
+    return image;
+}
+
 @interface MocidaPortableRegionView : NSView
 - (instancetype)initWithView:(const UINativeView *)view control:(const UINativeControl *)control;
 @end
@@ -320,23 +339,11 @@ static BOOL appkitReducesTransparency(void) {
         NSWidth(bounds), NSHeight(bounds), self.window.backingScaleFactor,
         appkitReducesTransparency(), _light, mocida_native_region_window, &source, generation)) return;
     if (!_surface || _uploaded != _tile.revision) {
-        CFDataRef bytes = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)_tile.pixels,
-                                      (CFIndex)_tile.width * _tile.height * 4);
-        if (!bytes) return;
-        CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
-        CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGImageRef bitmap = provider && colorSpace ? CGImageCreate(_tile.width, _tile.height,
-            8, 32, _tile.width * 4, colorSpace,
-            static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst),
-            provider, NULL, true, kCGRenderingIntentDefault) : NULL;
-        if (bitmap) {
-            _surface = [[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(_tile.width, _tile.height)];
+        NSImage *image = imageFromMaterialTile(&_tile);
+        if (image) {
+            _surface = image;
             _uploaded = _tile.revision;
-            CGImageRelease(bitmap);
         }
-        if (colorSpace) CGColorSpaceRelease(colorSpace);
-        if (provider) CGDataProviderRelease(provider);
-        CFRelease(bytes);
     }
     [_surface drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
                 fraction:1 respectFlipped:YES hints:nil];
@@ -386,13 +393,40 @@ static BOOL appkitReducesTransparency(void) {
 @interface MocidaShapeView : NSView
 @property(nonatomic, strong) NSColor *fill;
 @property(nonatomic) CGFloat radius;
+@property(nonatomic) const UINativeControl *gradient;
 @end
 
-@implementation MocidaShapeView
+@implementation MocidaShapeView {
+    MocidaRegionCache _tile;
+    NSImage *_gradientImage;
+    uint64_t _uploaded;
+}
+- (void)dealloc { mocida_native_region_drop(&_tile); }
+- (BOOL)isFlipped { return YES; }
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    if (self.gradient) self.needsDisplay = YES;
+}
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 - (BOOL)wantsUpdateLayer { return NO; }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
+    const NSRect bounds = self.bounds;
+    if (self.gradient && mocida_native_gradient_tile(&_tile, self.gradient,
+            NSWidth(bounds), NSHeight(bounds), self.window.backingScaleFactor)) {
+        if (!_gradientImage || _uploaded != _tile.revision) {
+            NSImage *image = imageFromMaterialTile(&_tile);
+            if (image) {
+                _gradientImage = image;
+                _uploaded = _tile.revision;
+            }
+        }
+        if (_gradientImage) {
+            [_gradientImage drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                              fraction:1 respectFlipped:YES hints:nil];
+            return;
+        }
+    }
     const CGFloat r = fmin(self.radius, fmin(NSWidth(self.bounds), NSHeight(self.bounds)) / 2);
     [self.fill setFill];
     if (r > 0) [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:r yRadius:r] fill];
@@ -1059,6 +1093,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         MocidaShapeView *shape = [[MocidaShapeView alloc] initWithFrame:NSZeroRect];
         shape.fill = nativeColor(control->textColor);
         shape.radius = control->minimum;
+        if (control->value) shape.gradient = control;
         return shape;
     }
     case UI_NATIVE_MOUSE_AREA: {

@@ -1,0 +1,34 @@
+// Two opaque static stops, real SDL-free rounded gradient pixels.
+App() {
+    title: "Mocida - Native Gradient Lab"
+    width: 478
+    height: 409
+    background: #0f1723
+    entry: NativeGradients
+}
+
+view NativeGradients() {
+    mut takes = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 10, alignment: stretch) {
+        Text("Gradient Lab", size: 22, weight: bold)
+        HStack(alignment: center, spacing: 12) {
+            Gradient(width: 208, height: 68, radius: 18,
+                     gradientFrom: #243b7a, gradientTo: #39c0ae, gradientDir: horizontal)
+            Rectangle(width: 208, height: 68, radius: 18,
+                      gradientFrom: #d17162, gradientTo: #452a76, gradientDir: vertical)
+        }
+        HStack(alignment: center, spacing: 12) {
+            Gradient(width: 208, height: 68, radius: 18,
+                     gradientTop: #236267, gradientBottom: #e2bc80, gradientDir: diagonal)
+            Gradient(width: 208, height: 68, radius: 18,
+                     gradientFrom: #533582, gradientTo: #e6aa82, gradientDir: diagonalAlt)
+        }
+        ZStack(height: 108, alignment: center) {
+            Gradient(width: 420, height: 104, radius: 22,
+                     gradientFrom: #253a75, gradientTo: #ce8155, gradientDir: horizontal)
+            Glass(effect: "liquid-glass", width: 213, height: 74, radius: 18,
+                  refraction: 1, blur: 0, tint: #bfd5ff, tintOpacity: 0.09, pointerLight: true)
+        }
+        Button("Takes: ${takes}", onClick: { takes += 1 })
+    }
+}

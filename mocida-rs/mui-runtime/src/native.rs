@@ -725,8 +725,14 @@ impl<'a> Form<'a> {
                 let choice = self.radio_choice(el, &mut c, &mut label)?;
                 (ffi::UI_NATIVE_RADIO, Binding::Radio(choice), 32)
             }
-            "Rectangle" | "Rect" | "Box" => {
+            "Rectangle" | "Rect" | "Box" | "Gradient" => {
                 layers::rectangle(el, &mut c)?;
+                if c.value != ffi::UI_NATIVE_SHAPE_SOLID.0 as i32 && self.controls.iter()
+                    .filter(|item| item.kind == ffi::UI_NATIVE_RECTANGLE.0 as i32 && item.value != 0)
+                    .count() >= ffi::UI_NATIVE_SHAPE_GRADIENT_LIMIT.0 as usize
+                {
+                    return Err("too many native gradient shapes".into());
+                }
                 label = None;
                 (ffi::UI_NATIVE_RECTANGLE, Binding::None, 48)
             }
@@ -1039,7 +1045,7 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Gradient" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" | "RadioButton" | "Radio" => 24,
@@ -1628,6 +1634,30 @@ mod tests {
         assert_eq!(form.controls[2].height, 2);
         assert_eq!(form.controls[2].textColor, 0xff64748b);
         assert_eq!(form.controls[3].kind, ffi::UI_NATIVE_INPUT.0 as i32);
+    }
+
+    #[test]
+    fn native_gradients_support_four_static_directions_and_reject_other_styles() {
+        let source = include_str!("../../../mui/examples/native_gradients.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "NativeGradients");
+        let form = Form::prepare(&doc, &cfg).expect("native gradient fixture");
+        let modes: Vec<_> = form.controls.iter()
+            .filter(|c| c.kind == ffi::UI_NATIVE_RECTANGLE.0 as i32)
+            .map(|c| c.value).collect();
+        assert_eq!(modes, [2, 1, 3, 4, 2]);
+        assert_eq!(form.controls[1].textColor, 0xff243b7a);
+        assert_eq!(form.controls[1].maximum, 0x39c0ae);
+        for invalid in [
+            source.replace("gradientDir: horizontal", "gradientDir: radial"),
+            source.replace("gradientDir: horizontal", "gradientDir: conic"),
+            source.replace("gradientFrom: #243b7a", "gradientFrom: #243b7a, gradientMid: #ffffff"),
+            source.replace("gradientFrom: #243b7a", "gradientStart: #243b7a, gradientFrom: #ffffff"),
+            source.replace("gradientFrom: #243b7a", "gradientFrom: takes"),
+        ] {
+            let invalid = mui_syntax::parse(&invalid);
+            assert!(Form::prepare(&invalid, &cfg).is_err());
+        }
     }
 
     #[test]

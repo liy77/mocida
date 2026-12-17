@@ -57,6 +57,18 @@ enum {
     UI_NATIVE_GESTURE_MASK = (1 << UI_NATIVE_GESTURE_LEAVE) - 1
 };
 
+/* UI_NATIVE_RECTANGLE: value is a shape fill mode. Linear modes use
+ * textColor = opaque first ARGB and maximum = opaque second RGB (0xRRGGBB).
+ * Solid filling retains the original zero-value contract. */
+enum {
+    UI_NATIVE_SHAPE_SOLID = 0,
+    UI_NATIVE_SHAPE_VERTICAL,
+    UI_NATIVE_SHAPE_HORIZONTAL,
+    UI_NATIVE_SHAPE_DIAGONAL,
+    UI_NATIVE_SHAPE_DIAGONAL_ALT,
+    UI_NATIVE_SHAPE_GRADIENT_LIMIT = 16
+};
+
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
 enum {
     UI_NATIVE_TEXTAREA_WRAP = 0,

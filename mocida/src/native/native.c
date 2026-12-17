@@ -112,6 +112,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
     int dialogs = 0, regions = 0, videos = 0;
+    int gradients = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
@@ -135,7 +136,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
-            (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
+            (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32 ||
+                c->value < UI_NATIVE_SHAPE_SOLID || c->value > UI_NATIVE_SHAPE_DIAGONAL_ALT ||
+                (c->value != UI_NATIVE_SHAPE_SOLID &&
+                 (++gradients > UI_NATIVE_SHAPE_GRADIENT_LIMIT || c->maximum < 0 || c->maximum > 0xffffff)))) ||
             (c->kind == UI_NATIVE_MOUSE_AREA && ((c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK) ||
                 (c->value != 0 && c->value != UI_NATIVE_MOUSE_COORDINATES))) ||
             (video && (++videos > 1 || !c->assetPath ||

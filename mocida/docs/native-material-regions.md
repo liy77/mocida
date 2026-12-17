@@ -56,6 +56,20 @@ new process's own lens, hit target, and signal label. The label should move
 from 14,38 to 149,60 to 290,82 (allowing one point for DPI snapping).
 Releasing the pointer stops the updates.
 
+## Two-stop rounded gradients
+
+[Gradient Lab](../../mui/examples/native_gradients.mui) demonstrates
+solid-to-solid blends on both Gradient and Rectangle, including a clear
+lens over the actual gradient colors. Use two fixed opaque stops and
+gradientDir: vertical, horizontal, diagonal or diagonalAlt. The stop
+aliases gradientTop/Bottom and gradientStart/End are accepted, too.
+A native form supports up to 16 gradient shapes; unsupported radial,
+conic, multi-stop, translucent or reactive variants keep their SDL route.
+
+The paint and the optical sampler share normalized coordinates and RGB
+interpolation. Gradients reuse bounded premultiplied tiles and keep their
+rounded clipping on every native host; they do not start an animation timer.
+
 ## How the material is painted
 
 - The same [Rune mathematical port and MIT attribution](MATERIAL_OPTICS.md)
@@ -74,7 +88,7 @@ Releasing the pointer stops the updates.
 ## Scope and verification
 
 This is the top-level native form subset. Put a Glass or vibrancy region
-after solid Rectangles inside a bounded ZStack to sample their real
+after solid or two-stop linear Rectangles in a bounded ZStack to sample their real
 authored colors, as in the [layered sample](../../mui/examples/native_material_backdrop.mui).
 Samples are clipped to a region-local backdrop of at most 32 intersecting
 rectangles. Live canvases, system child widgets and 3D surfaces are not

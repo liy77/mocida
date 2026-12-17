@@ -29,36 +29,52 @@ pub(super) fn is_column(el: &Element) -> bool {
                 || style::enum_member(el, "orientation").as_deref() == Some("vertical")))
 }
 
-pub(super) fn rectangle(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), String> {
-    only(
-        el,
-        &[
-            "width",
-            "height",
-            "radius",
-            "fill",
-            "color",
-            "background",
-            "bg",
-        ],
-    )?;
-    if el.positional.is_some() {
-        return Err("native Rectangle expects named properties".into());
+fn shape_color(el: &Element, names: &[&str]) -> Result<Option<u32>, String> {
+    let mut present = names.iter().copied().filter(|name| find_prop(el, name).is_some());
+    let Some(name) = present.next() else { return Ok(None) };
+    if present.next().is_some() {
+        return Err(format!("{} uses duplicate color aliases", el.name));
     }
-    let mut colors = ["fill", "color", "background", "bg"]
-        .into_iter()
-        .filter(|p| find_prop(el, p).is_some());
-    let key = colors
-        .next()
-        .ok_or("native Rectangle needs an explicit solid fill")?;
-    if colors.next().is_some() {
-        return Err("native Rectangle expects a single fill property".into());
-    }
-    let color = style::color_prop(el, key)
+    let rgb = style::color_prop(el, name)
         .filter(|c| c.a == 255)
-        .ok_or("native Rectangle expects an opaque static color")?;
-    c.textColor = u32::from_be_bytes([255, color.r, color.g, color.b]);
+        .ok_or_else(|| format!("{} {name} requires an opaque, literal color", el.name))?;
+    Ok(Some(u32::from_be_bytes([255, rgb.r, rgb.g, rgb.b])))
+}
+
+pub(super) fn rectangle(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), String> {
+    only(el, &[
+        "width", "height", "radius", "fill", "color", "background", "bg",
+        "gradientDir", "gradientFrom", "gradientTo", "gradientTop", "gradientBottom",
+        "gradientStart", "gradientEnd",
+    ])?;
+    if el.positional.is_some() {
+        return Err("native rectangles expect named properties".into());
+    }
+    let start = shape_color(el, &["gradientFrom", "gradientTop", "gradientStart"])?;
+    let end = shape_color(el, &["gradientTo", "gradientBottom", "gradientEnd"])?;
+    let fill = shape_color(el, &["fill", "color", "background", "bg"])?;
     c.minimum = metric(el, "radius", 0, 0, 32)?;
+    if start.is_some() || end.is_some() || find_prop(el, "gradientDir").is_some() || el.name == "Gradient" {
+        let (Some(start), Some(end), None) = (start, end, fill) else {
+            return Err("native gradients need exactly two opaque stops and no solid fill".into());
+        };
+        let direction = if find_prop(el, "gradientDir").is_some() {
+            style::enum_member(el, "gradientDir").ok_or("native gradientDir must be fixed")?
+        } else {
+            "vertical".into()
+        };
+        c.value = match direction.as_str() {
+            "vertical" => ffi::UI_NATIVE_SHAPE_VERTICAL,
+            "horizontal" => ffi::UI_NATIVE_SHAPE_HORIZONTAL,
+            "diagonal" => ffi::UI_NATIVE_SHAPE_DIAGONAL,
+            "diagonalalt" => ffi::UI_NATIVE_SHAPE_DIAGONAL_ALT,
+            _ => return Err("native gradient supports vertical, horizontal, diagonal or diagonalAlt".into()),
+        }.0 as i32;
+        c.textColor = start;
+        c.maximum = (end & 0xffffff) as i32;
+    } else {
+        c.textColor = fill.ok_or("native Rectangle needs an explicit solid fill")?;
+    }
     Ok(())
 }
 
@@ -227,7 +243,7 @@ impl<'a> Form<'a> {
             let Node::Element(child) = node else {
                 return Err("native MouseArea children must be static".into());
             };
-            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box")
+            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box" | "Gradient")
                 || find_prop(child, "width").is_none()
             {
                 return Err(
@@ -327,14 +343,14 @@ impl<'a> Form<'a> {
             };
             if moving::requested(child) {
                 if interactive || saw_region || saw_text || saw_canvas {
-                    return Err("a moving Glass must be the last layer above solid rectangles".into());
+                    return Err("a moving Glass must be the last layer above authored rectangles".into());
                 }
                 self.push_moving(child, x + pad, y + pad, inner, height - 2 * pad)?;
                 interactive = true;
                 continue;
             }
             let start = self.controls.len();
-            let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box");
+            let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box" | "Gradient");
             // Native HWND/GTK stock components cannot be painted under a later shape.
             if interactive || saw_region
                 || (!rect
@@ -358,7 +374,7 @@ impl<'a> Form<'a> {
             }
             if child.name == "Glass" {
                 if saw_text || saw_canvas {
-                    return Err("native ZStack Glass samples solid rectangles, not Canvas or text".into());
+                    return Err("native ZStack Glass samples authored rectangles, not Canvas or text".into());
                 }
                 saw_region = true;
             }
@@ -367,7 +383,7 @@ impl<'a> Form<'a> {
             let h = if child.name == "MouseArea" {
                 if child.children.iter().any(|n| {
                     matches!(n, Node::Element(e)
-                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box"))
+                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box" | "Gradient"))
                 }) {
                     return Err("put ZStack shapes before its MouseArea".into());
                 }
