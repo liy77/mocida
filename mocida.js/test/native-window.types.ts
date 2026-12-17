@@ -1,0 +1,25 @@
+import { NativeWindow } from "mocida.js/native-window";
+
+const win = new NativeWindow({ title: "Typecheck", width: 300, height: 150 });
+const box = { x: 0, y: 0, width: 180, height: 32 };
+const input = win.add({ kind: "input", ...box });
+const toggle = win.add({ kind: "toggle", ...box });
+const button = win.add({ kind: "button", ...box });
+const slider = win.add({ kind: "slider", ...box });
+const text = win.add({ kind: "text", ...box });
+input.onChange((value) => value.toUpperCase());
+toggle.onChange((value) => toggle.setChecked(value));
+slider.onChange((value) => slider.setValue(value + 1));
+button.onChange(() => win.close());
+win.on("change", (event) => {
+  if (event.kind === "input") event.control.setText(event.value);
+  if (event.kind === "slider") event.control.setValue(event.value);
+});
+// @ts-expect-error Labels do not have a slider value.
+text.setValue(10);
+// @ts-expect-error A checkbox receives a boolean, not a string.
+toggle.setChecked("true");
+// @ts-expect-error Images need a real source path.
+win.add({ kind: "image", ...box });
+// @ts-expect-error Files do not expose native window pointers.
+win.on("pointer", () => {});

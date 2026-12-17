@@ -3,12 +3,12 @@
 TypeScript authoring for Mocida, with the same `App`, `Widget`, layout,
 component and event vocabulary as mocida.rs. It builds real MUI documents
 and runs them through your installed MUI host. The separate Node-API addon
-uses Mocida's shared C palette and backdrop code directly, without SDL or a
-display.
+uses Mocida's shared C palette, backdrop and optional desktop host code
+directly, without SDL.
 
 ## Build
 
-Use Node.js 22+, CMake 3.16+, a C11 compiler and the matching
+Use Node.js 22+, CMake 3.16+, the platform C11 toolchain (C++17 on Windows, Objective-C++ on macOS) and the matching
 [Node SDK headers](https://nodejs.org/download/release/). Windows also needs
 the SDK's `node.lib` for the architecture used by Node and your compiler.
 The build searches common Node SDK installations and node-gyp caches, and
@@ -120,6 +120,45 @@ To exercise real hosts as part of `npm test`, set
 as skipped tests; the in-process appearance and authoring tests still run.
 On Linux, use an existing display or run tests under Xvfb.
 
+## Own a native window in-process
+
+```ts
+import { NativeWindow } from "mocida.js/native-window";
+
+const window = new NativeWindow({ title: "Export queue", width: 360, height: 155 });
+const rect = { x: 16, y: 12, width: 328, height: 32 };
+const status = window.add({ kind: "text", ...rect, text: "Waiting for a name" });
+const name = window.add({ kind: "input", ...rect, y: 52, text: "" });
+const close = window.add({ kind: "button", ...rect, y: 92, text: "Done" });
+
+const unsubscribe = name.onChange((value) => {
+  status.setText(value.trim() ? `Ready: ${value}` : "Waiting for a name");
+});
+close.onChange(() => window.close());
+window.run();
+unsubscribe();
+```
+
+No MUI source, subprocess, or SDL library is involved. The addon uses the
+same Win32, GTK3, and AppKit host code as the native toolkit. Query the
+compiled host with `nativeWindowBackend()`; `"none"` means the build lacks a
+desktop backend. Linux needs GTK3, Pango/Fontconfig development libraries at
+build time and a working graphical session at runtime.
+
+The host owns one window during a synchronous `run()` on the Node main
+thread (no timers or promises while the window loop is active). Configure the
+control tree before running; change text or values from synchronous change
+listeners and geometry from layout listeners. The opaque JS handles remain
+readable snapshots after close, but mutations are rejected. A thrown listener
+exception closes the host first, then propagates to the caller. Input events
+deliver native text changes, not key/IME composition stages. Use
+`MuiRuntime.open()` instead if a separate async subprocess is preferable.
+
+Set `MOCIDA_TEST_IN_PROCESS_UI=win32|gtk3|appkit` to run the desktop tests for
+the expected backend. The Win32 test sends actual messages to two controls in
+a dedicated test process, verifies the displayed label and checks the
+delivered UTF-8 text. This is not an IME preedit test.
+
 ## Use the shared appearance addon
 
 ```ts
@@ -147,7 +186,7 @@ nor creates real OS translucency.
 | Surface | Available in TypeScript | Still separate in mocida.rs / the engine |
 | --- | --- | --- |
 | Document components | Every catalog name is authorable; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
-| App and window | Configuration, markup export, real host selection, subprocess lifecycle and typed SDL event replay | In-process `UIApp`/widget handles, native event listeners, imperative window mutation, borrowed pointer lifetimes, signal subscriptions |
+| App and window | Real host selection, typed SDL event replay, and in-process `NativeWindow` with typed window-owned controls and subscriptions | Full Rust `UIApp`/widget ownership, per-key input and IME composition stages, async UI integration, reactive signals |
 | Canvas and Scene3D | Real MUI `Canvas`, `TabBarCanvas`, `Scene3D`, and `Scene25D` document nodes | Direct Canvas drawing callbacks, painter contexts, shader libraries, mesh uploads, depth/picking/readback handles and native swapchains |
 | Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |
 | Strict SDL-free UI | Whatever the OS host accepts, such as supported scroll, tab and segmented forms | Full renderer on native hosts. Unsupported nodes or properties are rejected by strict native, not silently omitted. |

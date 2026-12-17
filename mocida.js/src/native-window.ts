@@ -1,0 +1,314 @@
+import { createRequire } from "node:module";
+import { isMainThread } from "node:worker_threads";
+
+export interface NativeBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type NativeBackend = "win32" | "gtk3" | "appkit" | "none";
+export type NativeBackdrop = "none" | "liquid-glass" | "liquid-metal" | "vibrancy";
+export interface NativeWindowOptions {
+  readonly title: string;
+  readonly width: number;
+  readonly height: number;
+  readonly minWidth?: number;
+  readonly minHeight?: number;
+  readonly appearance?: "light" | "dark";
+  readonly backdrop?: NativeBackdrop;
+}
+
+interface Caption { readonly text?: string }
+interface Font {
+  readonly fontSize?: number;
+  readonly fontFamily?: string;
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+}
+export type NativeControl = NativeBounds & (
+  | ({ readonly kind: "text"; readonly color?: number } & Caption & Font)
+  | ({ readonly kind: "button" | "input" } & Caption & Font)
+  | ({ readonly kind: "toggle" | "checkbox"; readonly checked?: boolean } & Caption & Font)
+  | { readonly kind: "slider" | "progress"; readonly min?: number; readonly max?: number; readonly value?: number }
+  | { readonly kind: "image"; readonly assetPath: string; readonly fit?: "contain" | "cover" | "stretch" | "intrinsic" | "center" }
+);
+type Kind = NativeControl["kind"];
+type Numeric = "slider" | "progress";
+type Checked = "checkbox" | "toggle";
+type Textual = "text" | "button" | "input" | Checked;
+type Callable = "button" | "input" | Checked | "slider";
+type ControlMutator<K extends Kind> = (K extends Textual ? { readonly text: string; setText(text: string): void } : {})
+  & (K extends Numeric ? { readonly value: number; setValue(value: number): void } : {})
+  & (K extends Checked ? { readonly checked: boolean; setChecked(checked: boolean): void } : {})
+  & (K extends Callable ? { onChange(handler: (value: ControlValue<K>) => void): () => void } : {});
+type ControlValue<K extends Kind> = K extends "input" ? string : K extends Checked ? boolean : K extends "slider" ? number : undefined;
+
+/** A window-owned control, not a raw OS pointer. Mutation is rejected after the window closes. */
+export type NativeControlHandle<K extends Kind = Kind> = {
+  readonly kind: K;
+  readonly bounds: NativeBounds;
+  setBounds(bounds: NativeBounds): void;
+} & ControlMutator<K>;
+
+export type NativeWindowEvent =
+  | { readonly kind: "button"; readonly control: NativeControlHandle<"button"> }
+  | { readonly kind: "input"; readonly control: NativeControlHandle<"input">; readonly value: string }
+  | { readonly kind: "toggle" | "checkbox"; readonly control: NativeControlHandle<Checked>; readonly value: boolean }
+  | { readonly kind: "slider"; readonly control: NativeControlHandle<"slider">; readonly value: number };
+
+type WindowEvents = {
+  layout: Readonly<{ width: number; height: number }>;
+  change: NativeWindowEvent;
+  poll: undefined;
+};
+type Listener<T> = (event: T) => void;
+
+const kinds = ["text", "button", "toggle", "slider", "input", "image", "progress", "checkbox"] as const;
+const materials = ["none", "liquid-glass", "liquid-metal", "vibrancy"] as const;
+const fits = ["contain", "cover", "stretch", "intrinsic", "center"] as const;
+type Row = [
+  kind: number, text: string, x: number, y: number, width: number, height: number,
+  value: number, min: number, max: number, size: number, bold: boolean,
+  assetPath: string, family: string, fit: number, italic: boolean, color: number,
+];
+type Edit = [index: number, text: string, value: number, x: number, y: number, w: number, h: number];
+type NativeCall = (phase: number, index: number, value: number, input: string | null) => [boolean, Edit[]];
+interface Binding {
+  windowBackend(): NativeBackend;
+  runWindow(title: string, w: number, h: number, minWidth: number, minHeight: number,
+    flags: number, material: number, controls: Row[], call: NativeCall): number;
+}
+
+const require = createRequire(import.meta.url);
+let binding: Binding | undefined;
+function addon(): Binding {
+  try { return binding ??= require("../build/native/mocida_napi.node") as Binding; }
+  catch (cause) { throw new Error("Cannot load Mocida's native addon; build it for this Node platform.", { cause }); }
+}
+export function nativeWindowBackend(): NativeBackend { return addon().windowBackend(); }
+
+function int(value: number, min: number, max: number, field: string): number {
+  if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`${field} is outside its integer range`);
+  return value;
+}
+function str(value: string, field: string): string {
+  if (typeof value !== "string" || value.includes("\0")) throw new TypeError(`${field} must be a string without NUL`);
+  if (Buffer.byteLength(value) > 65535) throw new RangeError(`${field} exceeds 65535 UTF-8 bytes`);
+  return value;
+}
+function bool(value: boolean, field: string): boolean {
+  if (typeof value !== "boolean") throw new TypeError(`${field} must be a boolean`);
+  return value;
+}
+function bounds({ x, y, width, height }: NativeBounds): [number, number, number, number] {
+  return [int(x, 0, 32767, "x"), int(y, 0, 32767, "y"), int(width, 1, 32767, "width"), int(height, 1, 32767, "height")];
+}
+function member<T>(values: readonly T[], value: T, field: string): number {
+  const index = values.indexOf(value);
+  if (index < 0) throw new TypeError(`Unknown ${field}`);
+  return index;
+}
+function emit<T>(handlers: Set<Listener<T>>, value: T) {
+  for (const handle of [...handlers]) {
+    if (!handlers.has(handle)) continue;
+    const result: unknown = handle(value);
+    if (result && (typeof result === "object" || typeof result === "function") &&
+        typeof (result as { then?: unknown }).then === "function") {
+      // Do not wait for promises inside a synchronous native dispatch.
+      void Promise.resolve(result).catch(() => {});
+      throw new TypeError("NativeWindow listeners must be synchronous");
+    }
+  }
+}
+function subscribe<T>(handlers: Set<Listener<T>>, handler: Listener<T>): () => void {
+  if (typeof handler !== "function") throw new TypeError("Expected a listener");
+  // A subscription is a registration; subscribe twice, unsubscribe independently.
+  const registration = (event: T) => handler(event);
+  handlers.add(registration);
+  return () => { handlers.delete(registration); };
+}
+
+/**
+ * Imperative SDL-free window in the current Node process. Like mocida.rs's
+ * native event loop, run() owns the UI thread until close. Node timers/promises
+ * do not advance during the loop; use synchronous OS event callbacks.
+ */
+export class NativeWindow {
+  #options: Required<NativeWindowOptions>;
+  #rows: Row[] = [];
+  #handles: NativeControlHandle[] = [];
+  #listeners: { [K in keyof WindowEvents]: Set<Listener<WindowEvents[K]>> } = {
+    layout: new Set(), change: new Set(), poll: new Set(),
+  };
+  #controlListeners: Array<Set<Listener<string | number | boolean | undefined>>> = [];
+  #state: "ready" | "running" | "closed" = "ready";
+  #phase = -1;
+  #closeRequested = false;
+  #dirty = new Set<number>();
+
+  constructor(options: NativeWindowOptions) {
+    this.#options = {
+      title: str(options.title, "title"),
+      width: int(options.width, 1, 32767, "window width"),
+      height: int(options.height, 1, 32767, "window height"),
+      minWidth: int(options.minWidth ?? 0, 0, options.width, "window minimum width"),
+      minHeight: int(options.minHeight ?? 0, 0, options.height, "window minimum height"),
+      backdrop: options.backdrop ?? "none",
+      appearance: options.appearance ?? "light",
+    };
+    member(materials, this.#options.backdrop, "backdrop");
+    member(["light", "dark"], this.#options.appearance, "appearance");
+  }
+
+  #mutable(layoutOnly = false) {
+    if (this.#state === "closed") throw new Error("NativeWindow is closed");
+    if (this.#state === "running" && this.#phase !== (layoutOnly ? 1 : 0))
+      throw new Error(layoutOnly ? "Resize controls from a layout listener" : "Mutate controls from a change listener");
+  }
+
+  add<C extends NativeControl>(control: C): NativeControlHandle<C["kind"]> {
+    if (this.#state !== "ready") throw new Error("Cannot add controls after NativeWindow starts");
+    if (this.#rows.length >= 1024) throw new RangeError("NativeWindow supports at most 1024 controls");
+    const kind = control.kind;
+    const isNumeric = kind === "slider" || kind === "progress";
+    const isChecked = kind === "checkbox" || kind === "toggle";
+    const isTextual = kinds.indexOf(kind) >= 0 && !isNumeric && kind !== "image";
+    const data = control as NativeControl & Font & Caption & { checked?: boolean; color?: number };
+    const min = isNumeric ? int(control.min ?? 0, -2147483648, 2147483647, "minimum") : 0;
+    // Bound the range span as well as its endpoints: some OS controls subtract
+    // minimum from maximum in signed 32-bit arithmetic.
+    const max = isNumeric
+      ? int(control.max ?? 100, min + 1, Math.min(min + 2147483647, 2147483647), "maximum range")
+      : isChecked || kind === "button" ? 1 : 0;
+    const row: Row = [
+      member(kinds, kind, "control kind") + 1, str(data.text ?? "", "text"),
+      ...bounds(control), isNumeric ? int(control.value ?? min, min, max, "value range")
+        : isChecked && bool(data.checked ?? false, "checked") ? 1 : 0,
+      min, max, int(data.fontSize ?? 0, 0, 512, "font size"), bool(data.bold ?? false, "bold"),
+      kind === "image" ? str(control.assetPath, "assetPath") : "", str(data.fontFamily ?? "", "fontFamily"),
+      kind === "image" ? member(fits, control.fit ?? "contain", "image fit") : 0, bool(data.italic ?? false, "italic"),
+      kind === "text" && data.color !== undefined ? int(data.color, 0, 0xffffff, "color") + 0xff000000 : 0,
+    ];
+    if (kind === "image" && !row[11]) throw new TypeError("Image requires a local asset path");
+    const index = this.#rows.length;
+    const dirty = () => { if (this.#state === "running") this.#dirty.add(index); };
+    const handlers = new Set<Listener<string | number | boolean | undefined>>();
+    const handle = Object.freeze({
+      kind,
+      get bounds() { return { x: row[2], y: row[3], width: row[4], height: row[5] }; },
+      get text() { return row[1]; },
+      get value() { return row[6]; },
+      get checked() { return row[6] === 1; },
+      setBounds: (box: NativeBounds) => {
+        this.#mutable(true);
+        [row[2], row[3], row[4], row[5]] = bounds(box);
+        dirty();
+      },
+      setText: (text: string) => {
+        this.#mutable();
+        if (!isTextual) throw new TypeError("This is not a text control");
+        row[1] = str(text, "text");
+        dirty();
+      },
+      setValue: (value: number) => {
+        this.#mutable();
+        if (!isNumeric) throw new TypeError("This is not a numeric control");
+        row[6] = int(value, min, max, "value range");
+        dirty();
+      },
+      setChecked: (checked: boolean) => {
+        this.#mutable();
+        if (!isChecked) throw new TypeError("This is not a checkable control");
+        row[6] = bool(checked, "checked") ? 1 : 0;
+        dirty();
+      },
+      onChange: (handler: Listener<string | number | boolean | undefined>) => {
+        if (this.#state === "closed") throw new Error("NativeWindow is closed");
+        if (!isChecked && kind !== "button" && kind !== "slider" && kind !== "input")
+          throw new TypeError("This control does not emit changes");
+        return subscribe(handlers, handler);
+      },
+    }) as unknown as NativeControlHandle<C["kind"]>;
+    this.#rows.push(row);
+    this.#handles.push(handle);
+    this.#controlListeners.push(handlers);
+    return handle;
+  }
+
+  on<K extends keyof WindowEvents>(event: K, handler: Listener<WindowEvents[K]>): () => void {
+    if (this.#state === "closed") throw new Error("NativeWindow is closed");
+    if (!Object.hasOwn(this.#listeners, event)) throw new TypeError("Unknown NativeWindow event");
+    return subscribe(this.#listeners[event], handler);
+  }
+
+  close(): void {
+    if (this.#state === "ready") this.#state = "closed";
+    this.#closeRequested = true;
+  }
+
+  #dispatch: NativeCall = (phase, index, value, input) => {
+    this.#phase = phase;
+    try {
+      if (this.#closeRequested) return [true, []];
+      if (phase === 2) emit(this.#listeners.poll, undefined);
+      else if (phase === 1) emit(this.#listeners.layout, Object.freeze({ width: index, height: value }));
+      else {
+        const row = this.#rows[index], control = this.#handles[index];
+        let event: NativeWindowEvent, changed: string | number | boolean | undefined;
+        switch (control.kind) {
+          case "button":
+            event = { kind: "button", control: control as NativeControlHandle<"button"> };
+            break;
+          case "input":
+            changed = row[1] = input ?? "";
+            event = { kind: "input", control: control as NativeControlHandle<"input">, value: changed };
+            break;
+          case "toggle":
+          case "checkbox":
+            changed = (row[6] = value) === 1;
+            event = { kind: control.kind, control: control as NativeControlHandle<Checked>, value: changed };
+            break;
+          case "slider":
+            changed = row[6] = value;
+            event = { kind: "slider", control: control as NativeControlHandle<"slider">, value };
+            break;
+          default: return [false, []];
+        }
+        // Native hosts read UINativeControl back after delivery, even if no listener is registered.
+        if (control.kind !== "button") this.#dirty.add(index);
+        emit(this.#controlListeners[index], changed);
+        emit(this.#listeners.change, Object.freeze(event));
+      }
+      const changes: Edit[] = [];
+      for (const id of this.#dirty) {
+        const r = this.#rows[id];
+        changes.push([id, r[1], r[6], r[2], r[3], r[4], r[5]]);
+      }
+      return [this.#closeRequested, changes];
+    } finally {
+      this.#dirty.clear();
+      this.#phase = -1;
+    }
+  };
+
+  run(options: { readonly hidden?: boolean } = {}): void {
+    if (!isMainThread) throw new Error("NativeWindow must run on the Node main thread");
+    if (this.#state !== "ready") throw new Error(`NativeWindow is ${this.#state}`);
+    if (this.#rows.length === 0) throw new TypeError("NativeWindow needs at least one control");
+    const { title, width, height, minWidth, minHeight, appearance, backdrop } = this.#options;
+    const flags = (appearance === "dark" ? 2 : 0) | (bool(options.hidden ?? false, "hidden") ? 4 : 0);
+    this.#state = "running";
+    try {
+      const status = addon().runWindow(title, width, height, minWidth, minHeight, flags,
+        member(materials, backdrop, "backdrop"), this.#rows, this.#dispatch);
+      if (status !== 1) throw new Error(status === 0 ? "Native desktop host or display is unavailable"
+        : `Native desktop host failed (${status})`);
+    } finally {
+      this.#state = "closed";
+      for (const set of Object.values(this.#listeners)) set.clear();
+      for (const set of this.#controlListeners) set.clear();
+    }
+  }
+}
