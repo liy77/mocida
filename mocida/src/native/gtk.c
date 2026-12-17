@@ -592,6 +592,10 @@ static void sync_tab_items(GtkNotebook *tabs, const UINativeContainerInfo *info)
     }
 }
 
+int mocida_native_platform_open_link(const char *url) {
+    return g_app_info_launch_default_for_uri(url, NULL, NULL);
+}
+
 static int dialog_open(const NativeGtk *host) {
     return host->dialogIndex >= 0 && host->view->controls[host->dialogIndex].value != 0;
 }
@@ -1062,6 +1066,17 @@ static void selected_tab(GtkNotebook *notebook, GtkWidget *page, guint index, gp
     dispatch(host, slot->index, c->value, NULL);
 }
 
+static gboolean activate_link(GtkLinkButton *button, gpointer data) {
+    (void)button;
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    const UINativeControl *c = &host->view->controls[slot->index];
+    if (!host->syncing && !host->closing && !host->failed && accepts_input(host, slot->index) &&
+        UINative_LinkUrlAllowed(c->assetPath))
+        dispatch(host, slot->index, 1, c->assetPath);
+    return TRUE; /* don't let GtkLinkButton open anything independently */
+}
+
 static void activated(GtkWidget *widget, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -1327,6 +1342,10 @@ static void add_control(NativeGtk *host, int index) {
     case UI_NATIVE_BUTTON:
         slot->widget = gtk_button_new_with_label("");
         signal = "clicked";
+        break;
+    case UI_NATIVE_LINK:
+        slot->widget = gtk_link_button_new_with_label(c->assetPath, label_text(c));
+        g_signal_connect(slot->widget, "activate-link", G_CALLBACK(activate_link), slot);
         break;
     case UI_NATIVE_TOGGLE:
         slot->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, UI_APPEARANCE_GAP);

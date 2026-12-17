@@ -24,6 +24,7 @@ mod dynamic_tabs;
 mod gestures;
 mod indicators;
 mod layers;
+mod links;
 mod regions;
 #[cfg(feature = "native-scene3d")]
 mod scene;
@@ -94,6 +95,7 @@ enum Binding {
     Number(String),
     Input(String),
     FileDrop(String),
+    Link(CString),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Mouse(Vec<(i32, HandlerAction)>),
@@ -740,6 +742,11 @@ impl<'a> Form<'a> {
                     stack_layout::default_text_line(c.fontSize as f32) as i32,
                 )
             }
+            "Link" | "A" | "Hyperlink" => {
+                let url = links::url(el)?;
+                c.assetPath = url.as_ptr();
+                (ffi::UI_NATIVE_LINK, Binding::Link(url), 38)
+            }
             "Button" => {
                 only(
                     el,
@@ -1039,6 +1046,14 @@ impl<'a> Form<'a> {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
+            Binding::Link(uri) => {
+                return links::activate(uri, value, text, |url| {
+                    // SAFETY: synchronous, validated activation on the main UI thread.
+                    if unsafe { ffi::UINative_OpenLink(url.as_ptr()) } != 1 {
+                        eprintln!("native Link could not open the default browser");
+                    }
+                });
+            }
             Binding::FileDrop(n) => {
                 if value != 1
                     || text.is_empty()

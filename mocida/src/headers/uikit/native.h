@@ -31,7 +31,9 @@ enum {
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
-    UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
+    UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */,
+    UI_NATIVE_LINK = 84 /* stock link; text = label, assetPath = immutable trusted URL */
+
 };
 
 /* UINativeControl.value for UI_NATIVE_GESTURE is a mask of 1 << (kind - 1).
@@ -138,7 +140,7 @@ typedef struct UINativeControl {
     int32_t value, minimum, maximum;
     int32_t fontSize; /* 0 uses the platform font */
     int32_t bold;
-    const char *assetPath; /* canonical local PNG/JPEG for UI_NATIVE_IMAGE */
+    const char *assetPath; /* canonical local PNG/JPEG for IMAGE; trusted URL for LINK */
     const char *fontFamily; /* alias declared in fonts, or an installed family */
     int32_t imageFit;
     int32_t italic;
@@ -206,6 +208,12 @@ typedef struct UINativeView {
  * Callers own the view, controls and all strings for the duration of Run;
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
+/* Accept a bounded, literal ASCII HTTP(S) URL with authority and no credentials.
+ * Native Links emit index, value=1, text=URL on actual OS activation. The
+ * caller chooses whether to open it: hosting a raw link alone opens nothing.
+ * UINative_OpenLink revalidates before invoking the OS default browser. */
+int UINative_LinkUrlAllowed(const char *url);
+int UINative_OpenLink(const char *url);
 int UINative_Run(const UINativeView *view);
 /* Tree uses the same callbacks and result codes; info has view->count entries.
  * For UI_NATIVE_TABS_DYNAMIC only, onEvent may replace that control's

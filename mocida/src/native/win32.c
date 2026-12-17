@@ -8,6 +8,10 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#ifdef _MSC_VER
+/* SysLink is a Common Controls 6 class, not an emulated push button. */
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
@@ -83,6 +87,15 @@ static wchar_t *utf16(const char *s) {
     free(p);
     return NULL;
 }
+
+int mocida_native_platform_open_link(const char *url) {
+    wchar_t *wide = utf16(url);
+    if (!wide) return 0;
+    const INT_PTR result = (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
+    free(wide);
+    return result > 32;
+}
+
 
 static char *input_text(HWND hwnd) {
     int n = GetWindowTextLengthW(hwnd);
@@ -592,6 +605,23 @@ static wchar_t *button_label(const char *s) {
     return label;
 }
 
+static wchar_t *link_caption(const char *label) {
+    /* The control's markup never contains a destination URL. Prevent labels
+     * from introducing another anchor even if updated via a raw callback. */
+    if (!label || !*label || strlen(label) > 1024 || strpbrk(label, "<>\r\n")) return NULL;
+    wchar_t *plain = utf16(label);
+    if (!plain) return NULL;
+    const size_t n = wcslen(plain);
+    wchar_t *markup = malloc((n + 8) * sizeof(wchar_t));
+    if (markup) {
+        memcpy(markup, L"<a>", 3 * sizeof(wchar_t));
+        memcpy(markup + 3, plain, n * sizeof(wchar_t));
+        memcpy(markup + 3 + n, L"</a>", 5 * sizeof(wchar_t));
+    }
+    free(plain);
+    return markup;
+}
+
 static int sync_text(NativeItem *item, const char *text, int kind) {
     const char *s = text ? text : "";
     if (item->lastText && strcmp(item->lastText, s) == 0) return 1;
@@ -607,7 +637,7 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     char *current = kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA
         ? edit_model_text(item->hwnd, kind) : NULL;
     if (!current || strcmp(current, s) != 0) {
-        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX
+        wchar_t *w = kind == UI_NATIVE_LINK ? link_caption(s) : kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX
             ? button_label(s) : kind == UI_NATIVE_TEXTAREA ? textarea_utf16(s) : utf16(s);
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
@@ -780,6 +810,9 @@ static void dispatch(NativeHost *h, HWND w, int code) {
             return;
         }
         value = 0;
+    } else if (c->kind == UI_NATIVE_LINK) {
+        if ((code != (int)NM_CLICK && code != (int)NM_RETURN) ||
+            !UINative_LinkUrlAllowed(c->assetPath)) return;
     } else if (c->kind == UI_NATIVE_MOUSE_AREA) {
         if (code < UI_NATIVE_MOUSE_CLICK || code > UI_NATIVE_MOUSE_DRAG_END) return;
         value = code;
@@ -787,7 +820,8 @@ static void dispatch(NativeHost *h, HWND w, int code) {
         return;
     }
     h->syncing = 1;
-    if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value, text)) h->done = 1;
+    if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value,
+        c->kind == UI_NATIVE_LINK ? c->assetPath : text)) h->done = 1;
     h->syncing = 0;
     if (!h->done && h->view->onEvent) {
         sync_controls(h);
@@ -1059,6 +1093,8 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         const NMHDR *header = (const NMHDR *)lp;
         if (header && header->code == (UINT)TCN_SELCHANGE)
             dispatch(h, header->hwndFrom, TCN_SELCHANGE);
+        else if (header && (header->code == NM_CLICK || header->code == NM_RETURN))
+            dispatch(h, header->hwndFrom, (int)header->code);
         return 0;
     }
     case WM_HSCROLL:
@@ -1451,6 +1487,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"BUTTON";
             style |= BS_PUSHBUTTON;
             break;
+        case UI_NATIVE_LINK:
+            name = L"SysLink";
+            style |= LWS_TRANSPARENT | LWS_NOPREFIX;
+            break;
         case UI_NATIVE_TOGGLE:
         case UI_NATIVE_CHECKBOX:
             name = L"BUTTON";
@@ -1561,7 +1601,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
-            c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP &&
+            c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_LINK &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1591,6 +1631,12 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
     INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_TAB_CLASSES };
+    for (int i = 0; i < view->count; ++i) {
+        if (view->controls[i].kind == UI_NATIVE_LINK) {
+            common.dwICC |= ICC_LINK_CLASS;
+            break;
+        }
+    }
     if (!InitCommonControlsEx(&common)) return result;
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
