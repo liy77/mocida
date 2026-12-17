@@ -30,6 +30,7 @@ test("the actual platform window draws a native Canvas from a JavaScript frame",
     frame.fillCircle(75, 45, 16, 0x2277ffff);
     frame.fillPolygon([{ x: 150, y: 0 }, { x: 180, y: 20 }, { x: 130, y: 20 }], 0x000000ff);
     frame.drawText("Café", { x: 50, y: 80, size: 22, color: 0x000000ff });
+    frame.drawText("", { x: 50, y: 105, size: 22, color: 0x000000ff });
   } });
   const deadline = Date.now() + 5000;
   win.on("poll", () => {
