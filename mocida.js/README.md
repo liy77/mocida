@@ -148,10 +148,12 @@ desktop backend. Use `kind: "tabs"` or `"segmented"` with 2 to 8 fixed items
 and an owned selection handle. Allow room for the system tab header and bezel
 (the portable test uses 64 DIPs); exact minimums depend on the host theme.
 The `"scroll"` control owns a fixed-height
-document; plain controls reference that owner using `parent` and use document
-coordinates. Keep 24 DIPs at the viewport edge for the scrollbar. This JS
-wrapper currently exposes one vertical level, not dynamic tab insertion or
-nested/two-axis scrolling. Linux needs GTK3, Pango/Fontconfig development libraries at
+document. Nest scrolls or mount controls using `parent` with document
+coordinates. The default is vertical; with `direction: "horizontal"` or
+`"both"`, supply `contentWidth` too. Keep 24 DIPs on fixed axes for a
+perpendicular scrollbar. The owned `"textarea"` control supports plain
+multiline text and an optional `wrap: false`; reads and events use LF line endings.
+Dynamic tab insertion is not exposed here. Linux needs GTK3, Pango/Fontconfig development libraries at
 build time and a working graphical session at runtime.
 
 The host owns one window during a synchronous `run()` on the Node main

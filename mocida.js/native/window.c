@@ -80,12 +80,14 @@ static int read_row(napi_env env, napi_value value, UINativeControl *c) {
     napi_value r[ROW_FIELDS];
     int32_t rect[4];
     if (!fields(env, value, ROW_FIELDS, r) ||
-        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_SEGMENTED_SYSTEM_GLASS, &c->kind) ||
+        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_TEXTAREA, &c->kind) ||
+        (c->kind > UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->kind != UI_NATIVE_TEXTAREA) ||
         !read_rect(env, r + 2, rect) ||
         !read_int(env, r[7], INT32_MIN, INT32_MAX, &c->minimum) ||
         !read_int(env, r[8], c->minimum, INT32_MAX, &c->maximum) ||
         (int64_t)c->maximum - c->minimum > INT32_MAX ||
-        !read_int(env, r[6], c->minimum, c->maximum, &c->value) ||
+        !read_int(env, r[6], c->kind == UI_NATIVE_SCROLL ? 0 : c->minimum,
+            c->kind == UI_NATIVE_SCROLL ? UI_NATIVE_SCROLL_BOTH : c->maximum, &c->value) ||
         !read_int(env, r[9], 0, 512, &c->fontSize) ||
         !read_bool(env, r[10], &c->bold) ||
         !read_int(env, r[13], UI_NATIVE_FIT_CONTAIN, UI_NATIVE_FIT_CENTER, &c->imageFit) ||
@@ -127,7 +129,10 @@ static int apply_edit(WindowBridge *bridge, napi_value edit) {
         !read_int(env, r[0], 0, bridge->view.count - 1, &index) ||
         !read_rect(env, r + 3, rect)) return 0;
     UINativeControl *c = bridge->view.controls + index;
-    if (!read_int(env, r[2], c->minimum, c->maximum, &value)) return 0;
+    if (c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_TEXTAREA) {
+        // Scroll axis and text wrapping are immutable for the host run.
+        if (!read_int(env, r[2], c->value, c->value, &value)) return 0;
+    } else if (!read_int(env, r[2], c->minimum, c->maximum, &value)) return 0;
     char *text = read_string(env, r[1]);
     if (!text) return 0;
     free((void *)c->text);

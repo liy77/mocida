@@ -27,12 +27,17 @@ interface Font {
   readonly bold?: boolean;
   readonly italic?: boolean;
 }
+type ScrollOptions = { readonly kind: "scroll"; readonly contentHeight: number } & (
+  | { readonly direction?: "vertical"; readonly contentWidth?: never }
+  | { readonly direction: "horizontal" | "both"; readonly contentWidth: number }
+);
 export type NativeControl = NativeBounds & { readonly parent?: NativeControlHandle<"scroll"> } & (
   | ({ readonly kind: "text"; readonly color?: number } & Caption & Font)
   | ({ readonly kind: "button" | "input" } & Caption & Font)
   | ({ readonly kind: "toggle" | "checkbox"; readonly checked?: boolean } & Caption & Font)
   | { readonly kind: "slider" | "progress"; readonly min?: number; readonly max?: number; readonly value?: number }
-  | { readonly kind: "scroll"; readonly contentHeight: number }
+  | ({ readonly kind: "textarea"; readonly wrap?: boolean } & Caption & Font)
+  | ScrollOptions
   | { readonly kind: "tabs"; readonly items: readonly string[]; readonly selected?: number }
   | { readonly kind: "segmented"; readonly items: readonly string[]; readonly selected?: number; readonly material?: "system-liquid-glass" }
   | { readonly kind: "image"; readonly assetPath: string; readonly fit?: "contain" | "cover" | "stretch" | "intrinsic" | "center" }
@@ -41,14 +46,15 @@ type Kind = NativeControl["kind"];
 type Numeric = "slider" | "progress";
 type Checked = "checkbox" | "toggle";
 type Selection = "tabs" | "segmented";
-type Textual = "text" | "button" | "input" | Checked;
-type Callable = "button" | "input" | Checked | "slider" | Selection;
+type Input = "input" | "textarea";
+type Textual = "text" | "button" | Input | Checked;
+type Callable = "button" | Input | Checked | "slider" | Selection;
 type ControlMutator<K extends Kind> = (K extends Textual ? { readonly text: string; setText(text: string): void } : {})
   & (K extends Numeric ? { readonly value: number; setValue(value: number): void } : {})
   & (K extends Checked ? { readonly checked: boolean; setChecked(checked: boolean): void } : {})
   & (K extends Selection ? { readonly selected: number; setSelected(selected: number): void } : {})
   & (K extends Callable ? { onChange(handler: (value: ControlValue<K>) => void): () => void } : {});
-type ControlValue<K extends Kind> = K extends "input" ? string : K extends Checked ? boolean : K extends "slider" | Selection ? number : undefined;
+type ControlValue<K extends Kind> = K extends Input ? string : K extends Checked ? boolean : K extends "slider" | Selection ? number : undefined;
 
 /** A window-owned control, not a raw OS pointer. Mutation is rejected after the window closes. */
 export type NativeControlHandle<K extends Kind = Kind> = {
@@ -59,7 +65,7 @@ export type NativeControlHandle<K extends Kind = Kind> = {
 
 export type NativeWindowEvent =
   | { readonly kind: "button"; readonly control: NativeControlHandle<"button"> }
-  | { readonly kind: "input"; readonly control: NativeControlHandle<"input">; readonly value: string }
+  | { readonly kind: Input; readonly control: NativeControlHandle<Input>; readonly value: string }
   | { readonly kind: "toggle" | "checkbox"; readonly control: NativeControlHandle<Checked>; readonly value: boolean }
   | { readonly kind: "slider"; readonly control: NativeControlHandle<"slider">; readonly value: number }
   | { readonly kind: Selection; readonly control: NativeControlHandle<Selection>; readonly value: number };
@@ -72,6 +78,9 @@ type WindowEvents = {
 type Listener<T> = (event: T) => void;
 
 const kinds = ["text", "button", "toggle", "slider", "input", "image", "progress", "checkbox", "scroll", "tabs", "segmented"] as const;
+const scrollAxes = ["horizontal", "vertical", "both"] as const;
+// UINativeControl ABI: minimum is document width for horizontally scrolling views.
+const GUTTER = 24, AXIS_X = 1, AXIS_Y = 2, UI_TEXTAREA = 32;
 const materials = ["none", "liquid-glass", "liquid-metal", "vibrancy"] as const;
 const fits = ["contain", "cover", "stretch", "intrinsic", "center"] as const;
 type Row = [
@@ -184,11 +193,11 @@ export class NativeWindow {
     const isNumeric = kind === "slider" || kind === "progress";
     const isChecked = kind === "checkbox" || kind === "toggle";
     const isSelection = kind === "tabs" || kind === "segmented";
-    const isTextual = kind === "text" || kind === "button" || kind === "input" || isChecked;
+    const isTextual = kind === "text" || kind === "button" || (kind === "input" || kind === "textarea") || isChecked;
     const parent = control.parent ? this.#ids.get(control.parent) : -1;
     if (parent === undefined) throw new TypeError("Scroll parent must be owned by this window");
-    if (parent >= 0 && (this.#handles[parent].kind !== "scroll" || isSelection || kind === "scroll"))
-      throw new TypeError("Only plain controls may be placed in a scroll parent");
+    if (parent >= 0 && (this.#handles[parent].kind !== "scroll" || isSelection))
+      throw new TypeError("Selection bars must be top-level; parent must be a scroll viewport");
     let items: readonly string[] = [];
     if (isSelection) {
       if (!Array.isArray(control.items) || control.items.length < 2 || control.items.length > 8)
@@ -204,24 +213,42 @@ export class NativeWindow {
       throw new TypeError("Unknown segmented material");
     if (systemGlass && control.height < 42) throw new RangeError("System Liquid Glass needs a 42-DIP box");
     const contentHeight = kind === "scroll" ? int(control.contentHeight, 1, 32767, "scroll content height") : 0;
-    if (kind === "scroll" && control.width <= 24) throw new RangeError("Scroll requires room for its 24-DIP gutter");
+    const axes = kind === "scroll" ? member(scrollAxes, control.direction ?? "vertical", "scroll direction") + 1 : 0;
+    const documentWidth = kind === "scroll" && (axes & AXIS_X)
+      ? int(control.contentWidth!, 1, 32767, "scroll content width") : 0;
+    const checkScroll = (r: readonly number[]) => {
+      if (((axes & AXIS_Y) !== 0 && r[2] <= GUTTER) || ((axes & AXIS_X) !== 0 && r[3] <= GUTTER))
+        throw new RangeError("Scroll requires room for its 24-DIP gutter");
+      if (axes === AXIS_X && contentHeight > r[3] - GUTTER)
+        throw new RangeError("Horizontal scroll document exceeds the fixed vertical extent");
+    };
     const box = bounds(control);
-    const checkInside = (r: readonly number[], p: number, maxWidth: number) => {
-      if (p >= 0 && (r[0] + r[2] > maxWidth - 24 ||
-          r[1] + r[3] > this.#tree[p][1])) throw new RangeError("Control is outside its scroll document");
+    if (kind === "scroll") checkScroll(box);
+    const checkInside = (r: readonly number[], p: number, viewportWidth: number) => {
+      const host = this.#rows[p];
+      const width = (host[6] & AXIS_X) ? host[7] : viewportWidth - GUTTER;
+      if (r[0] + r[2] > width || r[1] + r[3] > this.#tree[p][1])
+        throw new RangeError("Control is outside its scroll document");
     };
     if (parent >= 0) checkInside(box, parent, this.#rows[parent][4]);
+    const controlText = (text: string) => {
+      const value = str(text, "text");
+      return kind === "textarea" ? value.replace(/\r\n?/g, "\n") : value;
+    };
     const data = control as NativeControl & Font & Caption & { checked?: boolean; color?: number };
-    const min = isNumeric ? int(control.min ?? 0, -2147483648, 2147483647, "minimum") : 0;
+    const min = isNumeric ? int(control.min ?? 0, -2147483648, 2147483647, "minimum") : documentWidth;
     // Bound the range span as well as its endpoints: some OS controls subtract
     // minimum from maximum in signed 32-bit arithmetic.
     const max = isNumeric
       ? int(control.max ?? 100, min + 1, Math.min(min + 2147483647, 2147483647), "maximum range")
-      : isSelection ? items.length - 1 : isChecked || kind === "button" ? 1 : 0;
+      : isSelection ? items.length - 1 : kind === "scroll" ? documentWidth : isChecked || kind === "button" || kind === "textarea" ? 1 : 0;
     const row: Row = [
-      systemGlass ? 12 : member(kinds, kind, "control kind") + 1, str(data.text ?? "", "text"),
+      systemGlass ? 12 : kind === "textarea" ? UI_TEXTAREA : member(kinds, kind, "control kind") + 1,
+      controlText(data.text ?? ""),
       ...box, isNumeric ? int(control.value ?? min, min, max, "value range")
         : isSelection ? int(control.selected ?? 0, 0, max, "selection range")
+        : kind === "scroll" ? axes
+        : kind === "textarea" ? (bool(control.wrap ?? true, "wrap") ? 0 : 1)
         : isChecked && bool(data.checked ?? false, "checked") ? 1 : 0,
       min, max, int(data.fontSize ?? 0, 0, 512, "font size"), bool(data.bold ?? false, "bold"),
       kind === "image" ? str(control.assetPath, "assetPath") : "", str(data.fontFamily ?? "", "fontFamily"),
@@ -244,7 +271,7 @@ export class NativeWindow {
         const next = bounds(box);
         if (parent >= 0) checkInside(next, parent, this.#rows[parent][4]);
         if (kind === "scroll") {
-          if (next[2] <= 24) throw new RangeError("Scroll requires room for its 24-DIP gutter");
+          checkScroll(next);
           for (let i = index + 1; i < this.#rows.length; ++i)
             if (this.#tree[i][0] === index) checkInside(this.#rows[i].slice(2, 6) as number[], index, next[2]);
         }
@@ -255,7 +282,7 @@ export class NativeWindow {
       setText: (text: string) => {
         this.#mutable();
         if (!isTextual) throw new TypeError("This is not a text control");
-        row[1] = str(text, "text");
+        row[1] = controlText(text);
         dirty();
       },
       setValue: (value: number) => {
@@ -278,7 +305,7 @@ export class NativeWindow {
       },
       onChange: (handler: Listener<string | number | boolean | undefined>) => {
         if (this.#state === "closed") throw new Error("NativeWindow is closed");
-        if (!isChecked && !isSelection && kind !== "button" && kind !== "slider" && kind !== "input")
+        if (!isChecked && !isSelection && kind !== "button" && kind !== "slider" && kind !== "input" && kind !== "textarea")
           throw new TypeError("This control does not emit changes");
         return subscribe(handlers, handler);
       },
@@ -316,8 +343,9 @@ export class NativeWindow {
             event = { kind: "button", control: control as NativeControlHandle<"button"> };
             break;
           case "input":
+          case "textarea":
             changed = row[1] = input ?? "";
-            event = { kind: "input", control: control as NativeControlHandle<"input">, value: changed };
+            event = { kind: control.kind, control: control as NativeControlHandle<Input>, value: changed };
             break;
           case "toggle":
           case "checkbox":

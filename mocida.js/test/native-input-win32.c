@@ -24,8 +24,9 @@ int wmain(int argc, wchar_t **argv) {
         return 1;
     }
     const HWND label = GetDlgItem(host, 100), edit = GetDlgItem(host, 101),
-        button = GetDlgItem(host, 102), tab = GetDlgItem(host, 103);
-    if (!label || !edit || !button || !tab) {
+        button = GetDlgItem(host, 102), tab = GetDlgItem(host, 103),
+        notes = GetDlgItem(host, 104);
+    if (!label || !edit || !button || !tab || !notes) {
         fputs("native test controls not found\n", stderr);
         return 1;
     }
@@ -39,7 +40,12 @@ int wmain(int argc, wchar_t **argv) {
         fputs("JavaScript input listener did not update the actual HWND label\n", stderr);
         return 1;
     }
-    if (!send_owned_message(tab, WM_KEYDOWN, VK_RIGHT, 1, &result) ||
+    const wchar_t multiline[] = L"First\r\n\x6771\x4eac\x90fd\r\nLast";
+    // A multiline EDIT suppresses EN_CHANGE for WM_SETTEXT; replace its selection instead.
+    // https://learn.microsoft.com/windows/win32/controls/en-change
+    if (!send_owned_message(notes, EM_SETSEL, 0, -1, &result) ||
+        !send_owned_message(notes, EM_REPLACESEL, FALSE, (LPARAM)multiline, &result) ||
+        !send_owned_message(tab, WM_KEYDOWN, VK_RIGHT, 1, &result) ||
         !send_owned_message(button, BM_CLICK, 0, 0, &result)) return 1;
     return 0;
 }
