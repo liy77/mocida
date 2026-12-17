@@ -396,6 +396,7 @@ impl<'a> Form<'a> {
             binding,
         )?;
         self.slots[index].text = text;
+        self.slots[index].fixed_width = Some(width);
         let mut row = inset;
         for node in &el.children {
             let Node::Element(child) = node else {
@@ -994,6 +995,7 @@ view GlassOptions() {
         assert_eq!(model.controls[index].value, 0);
         assert_eq!(model.info[index + 2].parent, index as i32);
         let before = model.controls[index];
+        assert_eq!(before.width, 272);
         model.event(1, 1, "").unwrap(); // Open options
         assert_eq!(model.controls[index].value, 1);
         model.layout(cfg.width + 80, cfg.height + 30);
@@ -1001,6 +1003,16 @@ view GlassOptions() {
         assert_eq!((before.x, before.y, before.width), (after.x, after.y, after.width));
         model.event(index + 2, 1, "").unwrap(); // Close options
         assert_eq!(model.controls[index].value, 0);
+        let start = source.find("    Popup(").unwrap();
+        let end = start + source[start..].find("\n    }\n").unwrap() + "\n    }\n".len();
+        let insert = source.find("    Text(").unwrap();
+        let reordered = format!("{}{}{}{}", &source[..insert], &source[start..end],
+                                &source[insert..start], &source[end..]);
+        let reordered = mui_syntax::parse(&reordered);
+        assert!(reordered.errors.is_empty(), "{:?}", reordered.errors);
+        let reordered = Form::prepare(&reordered, &cfg).expect("first-in-source popup");
+        assert_eq!(reordered.controls[index].kind, ffi::UI_NATIVE_POPUP.0 as i32);
+        assert!(reordered.info[(index + 1)..].iter().all(|child| child.parent == index as i32));
         for replacement in ["x: 420", "radius: 12", "x: -1"] {
             let malformed = mui_syntax::parse(&source.replace("x: 124", replacement));
             assert!(Form::prepare(&malformed, &cfg).is_err(), "{replacement}");
