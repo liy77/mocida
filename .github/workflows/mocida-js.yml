@@ -66,6 +66,8 @@ jobs:
           echo "MOCIDA_TEST_IN_PROCESS_3D=vulkan" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
       - run: npm run build
+        env:
+          MOCIDA_NODE_TEST_HELPERS: ${{ runner.os == 'Windows' && '1' || '0' }}
       - name: Typecheck and test on Win32 or AppKit
         if: runner.os != 'Linux'
         run: npm test
