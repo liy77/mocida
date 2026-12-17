@@ -65,6 +65,32 @@ static inline int mocida_native_is_tabs(int32_t kind) {
 
 int mocida_native_valid_tabs(const UINativeControl *control, const UINativeContainerInfo *info);
 
+static inline int mocida_native_same_radio(const UINativeControl *a, const UINativeControl *b) {
+    return a->kind == UI_NATIVE_RADIO && b->kind == UI_NATIVE_RADIO && a->minimum == b->minimum;
+}
+
+/* Preserve the model for raw C callers as well as MUI. Callers may veto or
+ * change the group again from onEvent; restore native visuals after dispatch. */
+static inline int mocida_native_select_radio(const UINativeView *view, int index) {
+    UINativeControl *chosen = &view->controls[index];
+    if (chosen->kind != UI_NATIVE_RADIO || chosen->value || (chosen->maximum & UI_NATIVE_RADIO_DISABLED)) return 0;
+    for (int i = 0; i < view->count; ++i) {
+        UINativeControl *c = &view->controls[i];
+        if (mocida_native_same_radio(chosen, c)) c->value = i == index;
+    }
+    return 1;
+}
+
+static inline int mocida_native_step_radio(const UINativeView *view, int from, int step) {
+    const UINativeControl *origin = &view->controls[from];
+    for (int n = 1; n < view->count; ++n) {
+        const int i = (from + step * n + view->count) % view->count;
+        if (mocida_native_same_radio(origin, &view->controls[i]) && !(view->controls[i].maximum & UI_NATIVE_RADIO_DISABLED))
+            return i;
+    }
+    return from;
+}
+
 static inline int mocida_native_is_segmented(int32_t kind) {
     return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
 }
