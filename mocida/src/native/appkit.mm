@@ -3,9 +3,12 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include "platform.h"
 #include "assets_posix.h"
+#include <uikit/appearance.h>
+#include <math.h>
 #include <errno.h>
 
 static size_t read_asset_bytes(void *info, void *buffer, off_t position, size_t count) {
@@ -242,6 +245,86 @@ static NSString *nativeString(const char *text) {
 }
 @end
 
+static NSColor *nativeColor(uint32_t rgb) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+                                green:((rgb >> 8) & 255) / 255.0
+                                 blue:(rgb & 255) / 255.0 alpha:1.0];
+}
+
+/* Resolve both backing edges from the same logical frame. Never scale the
+ * width independently (that loses one pixel when adjacent edges round apart). */
+static NSRect nativeFrame(NSView *parent, NSRect logical) {
+    if (!parent.window) return logical;
+    NSRect pixels = [parent convertRectToBacking:logical];
+    CGFloat x = round(NSMinX(pixels)), y = round(NSMinY(pixels));
+    NSRect aligned = NSMakeRect(x, y, round(NSMaxX(pixels)) - x, round(NSMaxY(pixels)) - y);
+    return [parent convertRectFromBacking:aligned];
+}
+
+/* The AppKit switch still owns hit-testing, focus, accessibility and its
+ * keyboard action. The wrapper only positions its caption and track. */
+@interface MocidaToggleRow : NSView
+@property(nonatomic, readonly) NSControl *toggle;
+@property(nonatomic, readonly) NSTextField *caption;
+- (instancetype)initWithTarget:(id)target action:(SEL)action color:(NSColor *)color;
+- (void)setOn:(BOOL)on;
+- (void)setCaptionText:(NSString *)text;
+@end
+
+@implementation MocidaToggleRow
+- (instancetype)initWithTarget:(id)target action:(SEL)action color:(NSColor *)color {
+    self = [super initWithFrame:NSZeroRect];
+    if (!self) return nil;
+    _caption = [NSTextField labelWithString:@""];
+    _caption.lineBreakMode = NSLineBreakByTruncatingTail;
+    _caption.textColor = color;
+    _caption.accessibilityElement = NO;
+    if (@available(macOS 10.15, *)) {
+        NSSwitch *toggle = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+        toggle.target = target;
+        toggle.action = action;
+        _toggle = toggle;
+    } else {
+        _toggle = [NSButton checkboxWithTitle:@"" target:target action:action];
+    }
+    [self addSubview:_caption];
+    [self addSubview:_toggle];
+    return self;
+}
+
+- (NSSize)intrinsicContentSize {
+    return NSMakeSize(NSViewNoIntrinsicMetric,
+        MAX(_caption.intrinsicContentSize.height, _toggle.intrinsicContentSize.height));
+}
+
+- (void)layout {
+    [super layout];
+    const NSRect b = self.bounds;
+    const CGFloat trackWidth = MIN(b.size.width, UI_APPEARANCE_SWITCH_WIDTH);
+    const CGFloat trackHeight = MIN(b.size.height, MAX(UI_APPEARANCE_SWITCH_HEIGHT,
+                                                     _toggle.intrinsicContentSize.height));
+    const CGFloat captionHeight = MIN(b.size.height, _caption.intrinsicContentSize.height);
+    _caption.frame = nativeFrame(self, NSMakeRect(0, (b.size.height - captionHeight) / 2,
+        MAX(0, b.size.width - trackWidth - UI_APPEARANCE_GAP), captionHeight));
+    _toggle.frame = nativeFrame(self, NSMakeRect(b.size.width - trackWidth,
+        (b.size.height - trackHeight) / 2, trackWidth, trackHeight));
+}
+
+- (void)setOn:(BOOL)on {
+    const NSControlStateValue state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    if (@available(macOS 10.15, *)) {
+        ((NSSwitch *)_toggle).state = state;
+    } else {
+        ((NSButton *)_toggle).state = state;
+    }
+}
+
+- (void)setCaptionText:(NSString *)text {
+    _caption.stringValue = text;
+    _toggle.accessibilityLabel = text;
+}
+@end
+
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate>
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
 - (int)runView:(const UINativeView *)spec;
@@ -254,6 +337,8 @@ static NSString *nativeString(const char *text) {
     NSMutableDictionary<NSString *, NSImage *> *_images;
     NSMutableDictionary<NSString *, id> *_fonts;
     BOOL _highContrast;
+    BOOL _styled;
+    UIAppearancePalette _palette;
     NSMutableArray<NSString *> *_modelText;
     NSSize _lastSize;
     BOOL _syncing;
@@ -283,7 +368,10 @@ static NSString *nativeString(const char *text) {
 }
 
 - (NSFont *)fontForControl:(const UINativeControl *)c widget:(NSControl *)widget {
-    const CGFloat size = c->fontSize ? c->fontSize : (widget.font ? widget.font.pointSize : NSFont.systemFontSize);
+    const CGFloat standardSize = _styled
+        ? (c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE)
+        : (widget.font ? widget.font.pointSize : NSFont.systemFontSize);
+    const CGFloat size = c->fontSize ? c->fontSize : standardSize;
     NSString *family = nativeString(c->fontFamily);
     CGFontRef face = (__bridge CGFontRef)_fonts[family];
     if (face) {
@@ -326,17 +414,25 @@ static NSString *nativeString(const char *text) {
     case UI_NATIVE_TEXT: {
         NSTextField *label = [NSTextField labelWithString:@""];
         label.lineBreakMode = NSLineBreakByTruncatingTail;
-        uint32_t rgb = (_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u;
+        uint32_t rgb = _styled ? _palette.ink :
+            ((_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u);
         if (control->textColor && !_highContrast) rgb = control->textColor;
-        label.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
-                                             green:((rgb >> 8) & 255) / 255.0
-                                              blue:(rgb & 255) / 255.0 alpha:1.0];
+        label.textColor = nativeColor(rgb);
         return label;
     }
-    case UI_NATIVE_BUTTON:
-        return [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
-    case UI_NATIVE_TOGGLE:
-        return [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
+    case UI_NATIVE_BUTTON: {
+        NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
+        if (@available(macOS 10.12, *)) {
+            if (_styled) button.bezelColor = nativeColor(_palette.accent);
+        }
+        return button;
+    }
+    case UI_NATIVE_TOGGLE: {
+        uint32_t rgb = _styled ? _palette.ink :
+            ((_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u);
+        return [[MocidaToggleRow alloc] initWithTarget:self action:@selector(activate:)
+                                              color:nativeColor(rgb)];
+    }
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
                                                  fit:control->imageFit];
@@ -344,12 +440,27 @@ static NSString *nativeString(const char *text) {
         NSSlider *slider = [NSSlider sliderWithValue:control->value minValue:control->minimum
                                            maxValue:control->maximum target:self action:@selector(activate:)];
         slider.continuous = YES;
+        if (@available(macOS 12.0, *)) {
+            if (_styled) slider.trackFillColor = nativeColor(_palette.accent);
+        }
         return slider;
     }
     case UI_NATIVE_INPUT: {
         NSTextField *input = [[NSTextField alloc] initWithFrame:NSZeroRect];
         input.delegate = self;
         [(NSCell *)input.cell setUsesSingleLineMode:YES];
+        if (_styled) {
+            input.bezeled = NO;
+            input.bordered = NO;
+            input.drawsBackground = YES;
+            input.backgroundColor = nativeColor(_palette.surface);
+            input.textColor = nativeColor(_palette.ink);
+            input.wantsLayer = YES;
+            input.layer.backgroundColor = input.backgroundColor.CGColor;
+            input.layer.borderColor = nativeColor(_palette.border).CGColor;
+            input.layer.borderWidth = 1;
+            input.layer.cornerRadius = UI_APPEARANCE_CONTROL_RADIUS;
+        }
         return input;
     }
     default:
@@ -362,7 +473,7 @@ static NSString *nativeString(const char *text) {
     for (int i = 0; i < _spec->count; ++i) {
         const UINativeControl *c = &_spec->controls[i];
         NSView *view = _controls[i];
-        NSRect rect = NSMakeRect(c->x, c->y, c->width, c->height);
+        NSRect rect = nativeFrame(_window.contentView, NSMakeRect(c->x, c->y, c->width, c->height));
         if (!NSEqualRects(rect, view.frame)) view.frame = rect;
         if (c->kind == UI_NATIVE_IMAGE) {
             NSString *label = nativeString(c->text);
@@ -372,11 +483,19 @@ static NSString *nativeString(const char *text) {
             }
             continue;
         }
-        NSControl *widget = (NSControl *)view;
         if (c->kind == UI_NATIVE_TOGGLE) {
-            NSButton *toggle = (NSButton *)widget;
-            toggle.state = c->value ? NSControlStateValueOn : NSControlStateValueOff;
-        } else if (c->kind == UI_NATIVE_SLIDER) {
+            MocidaToggleRow *row = (MocidaToggleRow *)view;
+            [row setOn:c->value != 0];
+            NSString *text = nativeString(c->text);
+            if (![_modelText[i] isEqualToString:text]) {
+                _modelText[i] = text;
+                [row setCaptionText:text];
+            }
+            [row setNeedsLayout:YES];
+            continue;
+        }
+        NSControl *widget = (NSControl *)view;
+        if (c->kind == UI_NATIVE_SLIDER) {
             NSSlider *slider = (NSSlider *)widget;
             if (slider.minValue != c->minimum) slider.minValue = c->minimum;
             if (slider.maxValue != c->maximum) slider.maxValue = c->maximum;
@@ -388,9 +507,20 @@ static NSString *nativeString(const char *text) {
         NSString *text = nativeString(c->text);
         if ([_modelText[i] isEqualToString:text]) continue;
         _modelText[i] = text;
-        if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_TOGGLE)
-            ((NSButton *)widget).title = text;
-        else if (c->kind == UI_NATIVE_SLIDER)
+        if (c->kind == UI_NATIVE_BUTTON) {
+            NSButton *button = (NSButton *)widget;
+            button.title = text;
+            if (_styled) {
+                NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+                paragraph.alignment = NSTextAlignmentCenter;
+                paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+                button.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
+                    NSForegroundColorAttributeName: nativeColor(_palette.onAccent),
+                    NSFontAttributeName: button.font ?: [NSFont systemFontOfSize:UI_APPEARANCE_BUTTON_SIZE],
+                    NSParagraphStyleAttributeName: paragraph
+                }];
+            }
+        } else if (c->kind == UI_NATIVE_SLIDER)
             widget.accessibilityLabel = text;
         else if (![widget.stringValue isEqualToString:text])
             widget.stringValue = text;
@@ -410,6 +540,11 @@ static NSString *nativeString(const char *text) {
 - (void)windowDidResize:(NSNotification *)notification {
     (void)notification;
     [self layoutContent];
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification {
+    (void)notification;
+    if (!_closing) [self syncControls];
 }
 
 - (void)stop {
@@ -435,9 +570,12 @@ static NSString *nativeString(const char *text) {
     UINativeControl *c = &_spec->controls[index];
     int32_t value = 0;
     const char *text = NULL;
-    if (c->kind == UI_NATIVE_TOGGLE)
-        value = c->value = (((NSButton *)widget).state == NSControlStateValueOn);
-    else if (c->kind == UI_NATIVE_SLIDER)
+    if (c->kind == UI_NATIVE_TOGGLE) {
+        NSControlStateValue state;
+        if (@available(macOS 10.15, *)) state = ((NSSwitch *)widget).state;
+        else state = ((NSButton *)widget).state;
+        value = c->value = (state == NSControlStateValueOn);
+    } else if (c->kind == UI_NATIVE_SLIDER)
         value = c->value = (int32_t)widget.integerValue;
     else if (c->kind == UI_NATIVE_INPUT)
         text = widget.stringValue.UTF8String;
@@ -468,6 +606,8 @@ static NSString *nativeString(const char *text) {
     _spec = spec;
     if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    _styled = !_highContrast && !UIAppearance_UsesSystem();
+    _palette = UIAppearance_GetPalette((spec->flags & UI_NATIVE_DARK) != 0);
     _window = [[MocidaControlWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, spec->width, spec->height)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -492,12 +632,16 @@ static NSString *nativeString(const char *text) {
             [_window close];
             return UI_NATIVE_UNAVAILABLE;
         }
-        if (c->kind != UI_NATIVE_IMAGE) {
+        if (c->kind == UI_NATIVE_TOGGLE) {
+            MocidaToggleRow *row = (MocidaToggleRow *)widget;
+            row.toggle.tag = i;
+            if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
+        } else if (c->kind != UI_NATIVE_IMAGE) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
                 control.lineBreakMode = NSLineBreakByTruncatingTail;
-            if (c->kind != UI_NATIVE_SLIDER && (c->fontSize || c->bold || c->italic || c->fontFamily)) {
+            if (c->kind != UI_NATIVE_SLIDER && (_styled || c->fontSize || c->bold || c->italic || c->fontFamily)) {
                 NSFont *font = [self fontForControl:c widget:control];
                 if (!font) {
                     [_window close];

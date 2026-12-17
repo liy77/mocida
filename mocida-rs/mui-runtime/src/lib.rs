@@ -1265,6 +1265,7 @@ pub struct WindowConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
+        let paper = mocida::Theme::light().background;
         WindowConfig {
             name: None,
             id: None,
@@ -1283,7 +1284,7 @@ impl Default for WindowConfig {
             aa: None,
             render_quality: None,
             taa_blend: None,
-            background: (241, 245, 249, 255),
+            background: (paper.r as u8, paper.g as u8, paper.b as u8, 255),
             backdrop: None,
             titlebar: None,
         }
@@ -1556,11 +1557,16 @@ pub fn apply_render_config(app: &mut mocida::App, cfg: &WindowConfig) {
     }
 }
 
-/// Apply the `app { backdrop: }` setting to the active window. Call AFTER the
-/// app/window is created (`App::new`). Resolves the effect string to a material
-/// (`auto` → platform default) and enables the OS backdrop; `off`/`none`/unset
-/// leaves the window opaque. A no-op when no native compositor effect exists —
-/// the window stays opaque and any in-app `Glass` widgets still paint.
+/// True when the window can use the shared opaque material instead of the
+/// OS compositor. Use before window creation to avoid requesting unnecessary
+/// desktop transparency.
+pub fn uses_portable_backdrop(cfg: &WindowConfig, material: BackdropMaterial) -> bool {
+    cfg.background.3 == 255
+        && matches!(material, BackdropMaterial::LiquidGlass | BackdropMaterial::LiquidMetal)
+        && std::env::var_os("MOCIDA_UI_APPEARANCE").as_deref() != Some(std::ffi::OsStr::new("system"))
+}
+
+/// Apply the authored portable material or the explicit OS compositor backdrop.
 pub fn apply_backdrop(cfg: &WindowConfig) {
     let Some(spec) = cfg.backdrop.as_deref() else {
         return;
@@ -1570,6 +1576,9 @@ pub fn apply_backdrop(cfg: &WindowConfig) {
         return;
     }
     if let Some(mut w) = mocida::window::Window::active() {
+        if uses_portable_backdrop(cfg, material) && w.set_appearance_backdrop(material) {
+            return;
+        }
         // White/zero-opacity tint = let the OS pick the backdrop's own color;
         // a tinted window backdrop can be set later via the C API if needed.
         w.set_backdrop(material, Color::rgba(255, 255, 255, 0.0), 0.0);
@@ -3836,8 +3845,8 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // tell them this stack's orientation so their own fill decisions are correct.
     let saved_avail = (ctx.avail_w, ctx.avail_h);
     let saved_orient = ctx.parent_horizontal;
-    ctx.avail_w = (self_w_known.unwrap_or(ctx.avail_w) - pl - pr).max(0.0);
-    ctx.avail_h = (self_h_known.unwrap_or(ctx.avail_h) - pt - pb).max(0.0);
+    ctx.avail_w = stack_layout::inner_axis(self_w_known.unwrap_or(ctx.avail_w), pl, pr);
+    ctx.avail_h = stack_layout::inner_axis(self_h_known.unwrap_or(ctx.avail_h), pt, pb);
     ctx.parent_horizontal = layer.is_none().then_some(horizontal);
 
     // Measure each child in isolation (fresh cursor per child), dropping the
@@ -4146,8 +4155,8 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
 
     let saved_avail = (ctx.avail_w, ctx.avail_h);
     let saved_orient = ctx.parent_horizontal;
-    ctx.avail_w = (self_w_known.unwrap_or(ctx.avail_w) - pl - pr).max(0.0);
-    ctx.avail_h = (self_h_known.unwrap_or(ctx.avail_h) - pt - pb).max(0.0);
+    ctx.avail_w = stack_layout::inner_axis(self_w_known.unwrap_or(ctx.avail_w), pl, pr);
+    ctx.avail_h = stack_layout::inner_axis(self_h_known.unwrap_or(ctx.avail_h), pt, pb);
     ctx.parent_horizontal = Some(horizontal);
 
     let mut content_w: f32 = 0.0;
@@ -4231,10 +4240,11 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
 /// `Text(label, size:, color:)` → `mocida::Text`. When the label interpolates
 /// signals (`${count}`), subscribe the widget so it re-renders on change.
 fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let size = style::f32_prop(el, "size").unwrap_or(16.0);
+    let theme = mocida::Theme::global();
+    let size = stack_layout::authored_font_size(el).unwrap_or(theme.font_size_medium);
     let color = color_eval(ctx, el, "color")
         .map(to_color)
-        .unwrap_or(Color::rgb(15, 23, 42));
+        .unwrap_or(theme.on_surface);
 
     // Names this text reads that are live signals (int OR string) → reactive.
     let reads: Vec<String> = el
@@ -4275,6 +4285,8 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
             .map(|e| render_text_expr(e, ctx))
             .unwrap_or_default()
     };
+
+    let single_line = !label.contains(['\n', '\r']) && find_prop(el, "wrap").is_none();
 
     // `visibleChars:` / `typewriter:` — show only the first N unicode scalars
     // (typewriter / reveal). Prefer a bound int signal so ticks update the
@@ -4334,6 +4346,9 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     let w = dim_prop(ctx, el, "width").unwrap_or(natural_w);
     let line_h = (size * line_mul).ceil();
     let h = dim_prop(ctx, el, "height").unwrap_or_else(|| {
+        if single_line && find_prop(el, "lineHeight").is_none() {
+            return stack_layout::default_text_line(size).max(line_h);
+        }
         let lines = match wrap_mode {
             Some(WrapMode::Word) if w > 0.0 => {
                 estimate_wrapped_lines(el, size_src, size, w, letter_sp, false)
@@ -4376,7 +4391,7 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     }
     if let Some(a) = style::enum_member(el, "vAlign").and_then(|s| text_v_align(&s)) {
         text = text.v_align(a);
-    } else if ctx.parent_horizontal == Some(true) {
+    } else if single_line || ctx.parent_horizontal == Some(true) {
         text = text.v_align(mocida::text::TextVAlign::Center);
     }
     if let Some(wm) = style::enum_member(el, "wrap").and_then(|s| wrap_from(&s)) {
@@ -4674,28 +4689,21 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
         .as_ref()
         .map(|e| render_text_expr(e, ctx))
         .unwrap_or_else(|| "Button".to_string());
-    // 13 pt = the macOS control label size.
-    let size = style::f32_prop(el, "size")
-        .or_else(|| style::f32_prop(el, "fontSize"))
-        .unwrap_or(13.0);
+    let size = stack_layout::authored_font_size(el)
+        .unwrap_or(mocida::sys::UI_APPEARANCE_BUTTON_SIZE.0 as f32);
 
     let mut button = Button::new(&label, size)?;
-
-    // Fill + text colors. `background`/`bg`/`color` set the fill; `textColor`
-    // sets the label. Defaults match the previous blue button.
-    let bg = style::background(el).unwrap_or(Rgba {
-        r: 59,
-        g: 130,
-        b: 246,
-        a: 255,
+    let theme = mocida::Theme::global();
+    let authored_bg = style::background(el).map(to_color);
+    let authored_text = style::color_prop(el, "textColor").map(to_color);
+    let text_col = authored_text.unwrap_or_else(|| match authored_bg {
+        Some(bg) if bg.a >= 0.7 => mocida::Theme::for_background(bg).on_surface,
+        Some(_) => theme.on_surface,
+        None => theme.on_primary,
     });
-    let text_col = style::color_prop(el, "textColor").unwrap_or(Rgba {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 255,
-    });
-    button = button.colors(to_color(bg), to_color(text_col));
+    if authored_bg.is_some() || authored_text.is_some() {
+        button = button.colors(authored_bg.unwrap_or(theme.primary), text_col);
+    }
     // `hoverBackground:` overrides the derived hover/pressed fills (otherwise a
     // 15% white blend of `background`), e.g. a flat menu item that only lights
     // up under the pointer.
@@ -4703,14 +4711,16 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
         let st = mocida::button::ButtonStyle {
             background: to_color(hv),
             border: mocida::Color::TRANSPARENT,
-            text: to_color(text_col),
+            text: text_col,
         };
         button = button
             .state_style(mocida::button::ButtonState::Hover, st)
             .state_style(mocida::button::ButtonState::Pressed, st);
     }
 
-    button = button.radius(style::f32_prop(el, "radius").unwrap_or(8.0));
+    if let Some(radius) = style::f32_prop(el, "radius") {
+        button = button.radius(radius);
+    }
     if let Some(bw) = style::f32_prop(el, "borderWidth") {
         button = button.border_width(bw);
     }
@@ -4838,7 +4848,14 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     // `width:`/`height:` is given — those win so a button can be sized exactly.
     let (tw, th) = text_extent(&label, size);
     let bw = dim_prop(ctx, el, "width").unwrap_or((tw + 24.0).max(48.0));
-    let bh = dim_prop(ctx, el, "height").unwrap_or((th + 12.0).max(32.0));
+    let bh = dim_prop(ctx, el, "height").unwrap_or_else(|| {
+        let minimum = mocida::sys::UI_APPEARANCE_BUTTON_HEIGHT.0 as f32;
+        if label.contains(['\n', '\r']) {
+            (th + 12.0).max(minimum)
+        } else {
+            stack_layout::default_control_line(size, minimum)
+        }
+    });
     let (mut x, mut y) = place(el, layout, bw, bh);
     // `place` only honors *literal* x/y; resolve a bound/aux-var x/y (e.g. a
     // free-layout overlay positioned from signals, like the autocomplete popup)
@@ -4865,14 +4882,15 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     let initial = prop_string_value(ctx, el, "value")
         .or_else(|| prop_string_value(ctx, el, "text"))
         .unwrap_or_default();
-    let size = style::f32_prop(el, "size")
-        .or_else(|| style::f32_prop(el, "fontSize"))
-        .unwrap_or(16.0);
+    let size = stack_layout::authored_font_size(el)
+        .unwrap_or(mocida::Theme::global().font_size_medium);
     let mut tf = TextField::new(&initial, size)?;
     if let Some(ph) = prop_string_value(ctx, el, "placeholder") {
         tf = tf.placeholder(&ph)?;
     }
-    tf = tf.radius(style::f32_prop(el, "radius").unwrap_or(8.0));
+    if let Some(radius) = style::f32_prop(el, "radius") {
+        tf = tf.radius(radius);
+    }
 
     // Colors: fill (background/bg), text (textColor/color), and accents.
     if let Some(bg) = style::fill_only(el) {
@@ -5015,7 +5033,9 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     }
 
     let w = dim_prop(ctx, el, "width").unwrap_or(240.0);
-    let h = dim_prop(ctx, el, "height").unwrap_or(size + 20.0);
+    let h = dim_prop(ctx, el, "height").unwrap_or_else(|| {
+        stack_layout::default_control_line(size, mocida::sys::UI_APPEARANCE_TEXTFIELD_HEIGHT.0 as f32)
+    });
     let (x, y) = place(el, layout, w, h);
     let widget = tf.into_widget_sized(w, h)?.position(x, y);
     Ok(finish_placed(ctx, el, widget))
@@ -5894,8 +5914,11 @@ fn build_switch(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     if let Some(c) = style::enum_member(el, "cursor") {
         sw = sw.cursor(cursor_from(&c));
     }
-    let w = dim_prop(ctx, el, "width").unwrap_or(48.0);
-    let h = dim_prop(ctx, el, "height").unwrap_or(28.0);
+    let switch_w = mocida::sys::UI_APPEARANCE_SWITCH_WIDTH.0 as f32;
+    let switch_h = mocida::sys::UI_APPEARANCE_SWITCH_HEIGHT.0 as f32;
+    let caption = (el.name == "Toggle")
+        .then(|| control_caption(ctx, el))
+        .flatten();
     let sptr = sw.as_ptr();
     if let Some(signal) = binding {
         // Subscribe directly, without cloning the view environment or
@@ -5918,8 +5941,51 @@ fn build_switch(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
             mocida::sys::UISwitch_SetOn(sptr, b as i32);
         });
     }
-    let control = sw.into_widget_sized(w, h)?;
-    control_with_caption(ctx, el, control, w, h, 14.0, layout)
+    let caption_size = mocida::Theme::global().font_size_medium;
+    let Some(caption) = caption else {
+        if el.name == "Toggle" && ctx.parent_horizontal == Some(false)
+            && find_prop(el, "width").is_none()
+        {
+            // Keep bare vertical toggles compact in a stretch column. Apply
+            // cross-axis end alignment to the actual leaf so its id and
+            // input bounds stay together (no noninteractive row wrapper).
+            let row_h = dim_prop(ctx, el, "height")
+                .unwrap_or(mocida::sys::UI_APPEARANCE_TOGGLE_ROW_HEIGHT.0 as f32);
+            let track_h = switch_h.min(row_h);
+            let inset = (row_h - track_h) * 0.5;
+            let (x, y) = place(el, layout, switch_w, row_h);
+            let track = sw
+                .into_widget_sized(switch_w, track_h)?
+                .position(x, y)
+                .margin(0.0, inset, 0.0, inset)
+                .self_align(mocida::stack::StackAlign::End as i32 + 1);
+            return Ok(finish_placed(ctx, el, track));
+        }
+        let w = dim_prop(ctx, el, "width").unwrap_or(switch_w);
+        let h = dim_prop(ctx, el, "height").unwrap_or(switch_h);
+        let control = sw.into_widget_sized(w, h)?;
+        return control_with_caption(ctx, el, control, w, h, caption_size, layout);
+    };
+
+    let row_h = dim_prop(ctx, el, "height")
+        .unwrap_or(mocida::sys::UI_APPEARANCE_TOGGLE_ROW_HEIGHT.0 as f32);
+    let gap = mocida::sys::UI_APPEARANCE_GAP.0 as f32;
+    let (label, tw) = build_caption(el, &caption, caption_size, row_h)?;
+    let content = tw + gap + switch_w;
+    let available = if ctx.parent_horizontal == Some(false) {
+        ctx.avail_w
+    } else {
+        0.0
+    };
+    let row_w = dim_prop(ctx, el, "width").unwrap_or(content.max(available)).max(content);
+    let mut row = Stack::new(StackOrientation::Horizontal)?
+        .spacing(gap)
+        .align(mocida::stack::StackAlign::Center)
+        .justify(mocida::stack::StackJustify::SpaceBetween);
+    row.add(label)?;
+    row.add(sw.into_widget_sized(switch_w, switch_h.min(row_h))?)?;
+    let (x, y) = place(el, layout, row_w, row_h);
+    Ok(finish_placed(ctx, el, row.into_widget_sized(row_w, row_h)?.position(x, y)))
 }
 
 /// `Slider(min:, max:, value:, …)` — draggable value slider. Full style: track/
@@ -6004,7 +6070,7 @@ fn build_slider(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     }
 
     let w = dim_prop(ctx, el, "width").unwrap_or(200.0);
-    let h = dim_prop(ctx, el, "height").unwrap_or(24.0);
+    let h = dim_prop(ctx, el, "height").unwrap_or(mocida::sys::UI_APPEARANCE_SLIDER_HEIGHT.0 as f32);
     let (x, y) = place(el, layout, w, h);
     let widget = sl.into_widget_sized(w, h)?.position(x, y);
     Ok(finish_placed(ctx, el, widget))
@@ -10455,6 +10521,12 @@ fn build_caption(
     Ok((text.into_widget_sized(tw, box_h)?, tw))
 }
 
+fn control_caption(ctx: &Ctx, el: &Element) -> Option<String> {
+    prop_string_value(ctx, el, "label")
+        .or_else(|| el.positional.as_ref().map(|e| render_text_expr(e, ctx)))
+        .filter(|s| !s.is_empty())
+}
+
 /// Lay a control widget out with an optional caption to its right (the common
 /// checkbox/radio/switch pattern). The label comes from `label:` or the
 /// positional arg; with none, the control is returned alone. `cw`/`ch` are the
@@ -10468,10 +10540,7 @@ fn control_with_caption(
     default_label_size: f32,
     layout: &mut Layout,
 ) -> Result<Widget> {
-    let label = prop_string_value(ctx, el, "label")
-        .or_else(|| el.positional.as_ref().map(|e| render_text_expr(e, ctx)))
-        .filter(|s| !s.is_empty());
-    let Some(label) = label else {
+    let Some(label) = control_caption(ctx, el) else {
         let (x, y) = place(el, layout, cw, ch);
         return Ok(finish_placed(ctx, el, control.position(x, y)));
     };

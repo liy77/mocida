@@ -1,0 +1,38 @@
+// A single form in the shared default appearance. No widget paint overrides.
+// From mocida-rs: cargo run -p mui-dev -- ../mui/examples/appearance.mui
+App() {
+  title: "Mocida - Appearance"
+  width: 520
+  height: 590
+  minWidth: 436
+  minHeight: 590
+  entry: Appearance
+}
+
+view Appearance() {
+  mut scene = signal("Nightside")
+  mut exposure = signal(68)
+  mut grid = signal(1)
+  mut takes = signal(0)
+
+  VStack(width: Window.width, height: Window.height, padding: 28, spacing: 12, alignment: stretch) {
+    Text("MOCIDA / APPEARANCE", size: 12, weight: bold)
+    Text("Workspace settings", size: 32, weight: bold)
+    Text("Tune the preview, then save a new take.")
+    Image("assets/native-studio/orbit.png", fillMode: fit, height: 142)
+    HStack(alignment: center, spacing: 0) {
+      Text("Exposure", weight: bold, width: 172)
+      Spacer()
+      Text("${exposure}%", width: 42)
+    }
+    Slider(min: 0, max: 100, bind: exposure)
+    Text("Scene name", weight: bold)
+    TextField(value: scene, onChange: { |v| scene = v })
+    Toggle("Snap to grid", isOn: grid)
+    HStack(alignment: center, spacing: 12) {
+      Text("Takes: ${takes}", width: 158)
+      Spacer()
+      Button("Save take", onClick: { takes += 1 }, width: 128)
+    }
+  }
+}

@@ -37,6 +37,20 @@ Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Stu
 
 Native `mui-dev` watches the MUI source file, not every image or font. It checks proposed assets before reopening a supported form. A malformed source or unreadable proposed resource keeps the last good form. Compatible named signals survive a native-to-native reload. In `auto`, a structurally unsupported edit may switch to SDL; strict `native` will not switch. Existing C `UIApp` applications, game hosts and the web renderer have not been switched to OS controls.
 
+## Shared appearance and responsive layout
+
+The built-in Mocida appearance uses shared light and dark colors, control metrics, corner radii and focus colors on SDL and native forms. [Appearance](../../mui/examples/appearance.mui) exercises unstyled labels, image, slider, text field, toggle and action. [Orbit Studio](../../mui/examples/native_studio.mui) shows the same appearance with a project font. Explicit MUI styling is still possible where supported. Use `MOCIDA_UI_APPEARANCE=system` to use the native desktop look instead on supported hosts. System accessibility preferences can also select system drawing. Shared native styling repaints on demand rather than running a constant render loop. It still does additional work per styled paint; the system theme is an option if you want the OS treatment.
+
+The content area, not system title bars or text pixels, is the layout contract. Eligible stacks position controls in logical units; platform scaling maps their edges into physical pixels. [Anchors](../../mui/examples/native_anchors.mui) tests horizontal and vertical spacers, trailing and bottom anchoring, and a bottom-aligned row. The six shared leaf types are text, button, toggle, slider, single-line input and image. Styled containers, custom canvases, shaders and other unsupported widgets still need SDL. Effects and glyph rasterization are not identical across presentation backends.
+
+To compare actual mounted Win32 controls against SDL widget geometry at each fixture's initial, narrow and wide dimensions:
+
+```powershell
+py -3.14 mocida/tools/verify-ui-layout.py mocida-rs/target/release/mui-dev.exe
+```
+
+The test launches only its own hidden windows. It reads both sets of outer widget rectangles, converting Win32 physical pixels to logical client coordinates, then checks positions, sizes and anchors to within 1 logical unit. It also checks expanded/collapsed heights in the Anchors form. Pass `--scene native_anchors` to focus on anchors. This desktop test measures the current display scale without changing system settings; platform unit tests exercise additional synthetic scales. In the final run at 100% Windows DPI, Win32 and SDL matched all **124 outer control rectangles** exactly across 16 viewports and five fixtures. This does not imply pixel-identical glyphs or internal slider tracks.
+
 ## Current coverage
 
 **Native controls are not the same as an SDL-free scene renderer.** The native host asks the OS to create desktop controls. It does not translate arbitrary SDL draw calls, shaders or game scenes to a platform GPU API. The full `mui-dev` executable still links the SDL-capable toolkit, including when it chooses native controls at runtime. A strict native selection prohibits fallback; it does not remove linked libraries.
@@ -44,7 +58,7 @@ Native `mui-dev` watches the MUI source file, not every image or font. It checks
 | Feature | Native desktop host | SDL path |
 | --- | --- | --- |
 | Window, resizing, keyboard focus, single-line editing | OS window and controls, logical coordinates | SDL window and widget handling |
-| Text, button, toggle, slider, input | Five native control kinds | `UIWidget` controls with renderer-specific styling |
+| Text, button, toggle, slider, input | Real OS controls with the shared default appearance | `UIWidget` controls using the same display tokens |
 | Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
 | MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
@@ -236,6 +250,14 @@ The standalone native test and the separately linked `mui-native` must have no S
 2. Repeat with `--ui-backend sdl`. Compare behavior, not pixel identity: desktop controls follow OS metrics and focus conventions.
 3. For performance, use the same Release executable, input, display scale and idle interval. Warm both paths, alternate the order and compare multiple runs. Report the actual backend, working set and process CPU time. Hidden windows do not measure visible rendering speed.
 
+### Appearance on both hosts
+
+| Windows native (Win32) | SDL3 (Direct3D 12) |
+| --- | --- |
+| ![Default Appearance form using Win32 native controls](images/appearance/win32.png) | ![Default Appearance form using the SDL renderer](images/appearance/sdl.png) |
+
+These are the same unscaled 520 × 590 [Appearance form](../../mui/examples/appearance.mui), including the same image and toggle. The shared appearance aligns the control colors and logical positions. System and renderer typography can produce different glyph shapes, and the slider track and native hit-area insets are not pixel-identical.
+
 ### Orbit Studio on both hosts
 
 <!-- orbit-studio-comparison -->
@@ -262,7 +284,32 @@ Local test on Windows x64 26H2 (26300.10251), with SDL 3.2.10 and the Direct3D 1
 
 | Backend | Median working set | Median CPU time per ~1 s idle |
 | --- | ---: | ---: |
-| Win32 native | 22.09 MiB | 0.00 ms |
-| SDL3 (Direct3D 12) | 112.03 MiB | 54.69 ms |
+| Win32 native | 22.11 MiB | 0.00 ms |
+| SDL3 (Direct3D 12) | 111.62 MiB | 70.31 ms |
 
 After the backend reports the form is mounted, it waits two seconds, measures process CPU time over about one second, then samples the working set in MiB and stops the test process. The output shows medians. CPU counters have limited resolution, so a zero sample is not proof of zero work. Working set includes shared resident pages. Driver choice, system load and caches affect results. This does not measure FPS, first paint or visible rendering cost.
+
+### Compare rounded SDL frames
+
+| Before | Device-pixel coverage |
+| --- | --- |
+| ![Previous SDL corner and clip rasterization](images/rounded-coverage/before.png) | ![SDL local antialiasing after the change](images/rounded-coverage/after.png) |
+
+These are unscaled captures of the same 800 × 500 scene using SDL Direct3D 12 on an RTX 3060. The middle card extends beyond 512 logical units and specifies a different radius at each corner. The previous path applied an average radius there. Mean normalized coverage error across its four corner regions fell from 0.253 to 0.0012 against a subpixel reference. That metric is specific to these corners, not the whole screen.
+
+Build the C suite in Release with tests enabled (`python build.py c --tests --config release`). Run `test_rounded_frame_bench direct3d12 240 rounded.png` with the matching toolkit libraries. The optional PNG records the same 800 × 500 fixture after the measured interval; it includes fractional origins, a translucent rectangle with different radii at each corner, an oversized mixed-radius rectangle, a rounded clip and glass/metal.
+
+The program checks the actual SDL renderer and output size. It warms 48 frames, then records median and 95th-percentile elapsed frame time inside `UIWindow_Render`, including present and without VSync. This is CPU-side elapsed time with a hardware renderer, **not** a GPU timestamp or an interactive FPS guarantee. Compare at the same drawable size, renderer and physical display, alternating old/new builds; retain raw PNGs and test against the same source.
+
+<!-- rounded-frame-measurement -->
+
+On Windows x64 26H2 and an RTX 3060 with SDL 3.2.10 Direct3D 12, the same benchmark executable and SDL DLLs ran six separate launches per toolkit version. Each launch recorded 240 frames after 48 warm-up frames. The figures are the medians of the per-launch percentiles, not a pooled sample.
+
+| Release toolkit | Median run p50 | Median run p95 |
+| --- | ---: | ---: |
+| Previous | 7.00 ms | 11.28 ms |
+| Rounded coverage | 0.47 ms | 4.14 ms |
+
+Only the toolkit DLL changed. The order alternated old/new/new/old; observed aggregate CPU busy varied 38–69% during launches. These elapsed timings include present with VSync off. They are specific to this hidden rounded-shape stress case, not GPU timestamps, an FPS guarantee, or proof that every app is faster.
+
+Run `python mocida/tools/verify-rounded-frames.py before.png after.png` (requires Pillow) to check partial edge coverage against a subpixel circle reference and verify the material corners stay within their bounds. The separate `test_rounded_coverage` C suite checks 1×, 1.25× and non-square 1.25×/1.5× renderer scales, translucent shared edges, and clip state restoration. It uses SDL software by default; pass `--d3d12` for the actual Windows GPU renderer check.

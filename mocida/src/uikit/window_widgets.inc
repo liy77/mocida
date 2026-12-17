@@ -661,7 +661,13 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
             if (item->alignment) {
                 if (UIWidget_GetParent(item) != el)
                     UIWidget_SetParent(item, el);
-                RenderSingleWidget(window, item);
+                if (useRoundedClip) {
+                    // Resolve the authored world-space anchor for layout/hit
+                    // testing, but paint it only inside the rounded target.
+                    if (item->width && item->height) UIAlignment_Align(item);
+                } else {
+                    RenderSingleWidget(window, item);
+                }
                 if (s->orientation == UI_STACK_HORIZONTAL) {
                     cursorX += mL + iw + mR + gap;
                     flowEnd = SDL_max(flowEnd, cursorX - el->x - gap + mR);
@@ -750,59 +756,60 @@ static void RenderWidget_Stack(UIWindow* window, UIWidget* el,
         }
         STACK_FLUSH_ROW();
         if (useRoundedClip) {
-            const int tw = (int)ceilf(*el->width);
-            const int th = (int)ceilf(*el->height);
-            SDL_Texture* scratch = (tw > 0 && th > 0)
-                ? SDL_CreateTexture(window->sdlRenderer, SDL_PIXELFORMAT_RGBA32,
-                                    SDL_TEXTUREACCESS_TARGET, tw, th)
-                : NULL;
-            if (scratch) {
-                const SDL_BlendMode kDstIn = SDL_ComposeCustomBlendMode(
-                    SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA,
-                    SDL_BLENDOPERATION_ADD,
-                    SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_SRC_ALPHA,
-                    SDL_BLENDOPERATION_ADD);
-                SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND);
-                SDL_Texture* prevTarget = SDL_GetRenderTarget(window->sdlRenderer);
-                FlushRenderBatch(window->sdlRenderer);
-                SDL_SetRenderTarget(window->sdlRenderer, scratch);
-                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-                SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-                SDL_RenderClear(window->sdlRenderer);
-                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
+            SDL_Renderer* renderer = window->sdlRenderer;
+            const SDL_FRect local = {0.0f, 0.0f, *el->width, *el->height};
+            SDL_FPoint density;
+            int tw, th;
+            SDL_Texture* scratch = RoundClipSize(renderer, local, &tw, &th, &density)
+                ? RoundClipAcquire(renderer, tw, th) : NULL;
+            SDL_Texture* prior = SDL_GetRenderTarget(renderer);
+            SDL_Texture* finished = NULL;
+            bool painted = false;
+            FlushRenderBatch(renderer);
+            const RoundClipState priorDraw = RoundClipSave(renderer);
+            if (scratch && SDL_SetRenderTarget(renderer, scratch)) {
+                SDL_SetRenderScale(renderer, density.x, density.y);
+                SDL_SetRenderClipRect(renderer, NULL);
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+                SDL_RenderClear(renderer);
+                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
                 for (int ri = 0; ri < s->items->count; ri++) {
                     UIWidget* item = s->items->children[ri];
                     if (!item || !item->visible) continue;
                     const float ox = item->x, oy = item->y;
                     item->x = ox - el->x;
                     item->y = oy - el->y;
-                    RenderSingleWidget(window, item);
+                    // Already aligned above, now local to the clip target.
+                    // Keep the rule intact for callbacks and hit testing.
+                    RenderSingleWidgetPositioned(window, item, false);
                     item->x = ox;
                     item->y = oy;
                 }
-                SDL_Texture* mask = SDL_CreateTexture(window->sdlRenderer,
-                    SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
-                if (mask) {
-                    SDL_SetTextureBlendMode(mask, SDL_BLENDMODE_BLEND);
-                    SDL_SetRenderTarget(window->sdlRenderer, mask);
-                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-                    SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-                    SDL_RenderClear(window->sdlRenderer);
-                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-                    SDL_FRect maskRect = { 0, 0, *el->width, *el->height };
-                    const UIColor white = { 255, 255, 255, 1.0f };
-                    DrawRoundedRectFill(window->sdlRenderer, maskRect, white, maskRadius);
-                    SDL_SetRenderTarget(window->sdlRenderer, scratch);
-                    SDL_SetTextureBlendMode(mask, kDstIn);
-                    SDL_FRect full = { 0, 0, *el->width, *el->height };
-                    SDL_RenderTexture(window->sdlRenderer, mask, NULL, &full);
-                    SDL_DestroyTexture(mask);
-                }
-                SDL_SetRenderTarget(window->sdlRenderer, prevTarget);
-                SDL_FRect dst = { el->x, el->y, *el->width, *el->height };
-                SDL_RenderTexture(window->sdlRenderer, scratch, NULL, &dst);
-                SDL_DestroyTexture(scratch);
+                FlushRenderBatch(renderer);
+                painted = true;
+                finished = RoundClipFinish(renderer, scratch, local, density, maskRadius);
             }
+            SDL_SetRenderTarget(renderer, prior);
+            RoundClipRestore(renderer, priorDraw);
+            if (painted) {
+                SDL_FRect dst = {el->x, el->y, local.w, local.h};
+                if (!finished) {
+                    /* Unsupported masks may fall back to a rectangular
+                     * composite, but do not invoke existing painters twice. */
+                    if (!SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND_PREMULTIPLIED))
+                        SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureScaleMode(scratch, SDL_SCALEMODE_LINEAR);
+                }
+                SDL_RenderTexture(renderer, finished ? finished : scratch, NULL, &dst);
+            } else {
+                /* If no target was opened at all, render children directly. */
+                for (int ri = 0; ri < s->items->count; ++ri) {
+                    UIWidget* item = s->items->children[ri];
+                    if (item && item->visible) RenderSingleWidget(window, item);
+                }
+            }
+            if (finished && finished != scratch) SDL_DestroyTexture(finished);
+            if (scratch) RoundClipRelease(scratch);
         }
 #undef STACK_FLUSH_ROW
         // 0 = "use the box": only report a smaller extent when hidden items
@@ -2513,196 +2520,81 @@ static void RenderWidget_Image(UIWindow* window, UIWidget* el,
             }
             default: dst = bounds; break;
         }
-        int wantRound = (img->radius > 0.0f);
-        const int wantBorder = (img->borderWidth > 0.0f);
+        const int wantRound = img->radius > 0.0f;
+        const int wantBorder = img->borderWidth > 0.0f;
+        SDL_Renderer* renderer = window->sdlRenderer;
+        const SDL_FRect local = {0.0f, 0.0f, bounds.w, bounds.h};
+        SDL_FPoint density;
+        int tw = 0, th = 0;
+        const bool canRound = wantRound && RoundClipSize(renderer, local, &tw, &th, &density);
 
-        // Porter-Duff DST_IN: dst' = dst * src_alpha (both color + alpha).
-        // Used as an alpha-mask blend on the rounded-shape texture so
-        // pixels outside the rounded shape get zeroed out.
-        const SDL_BlendMode kDstIn = SDL_ComposeCustomBlendMode(
-            SDL_BLENDFACTOR_ZERO,            SDL_BLENDFACTOR_SRC_ALPHA,
-            SDL_BLENDOPERATION_ADD,
-            SDL_BLENDFACTOR_ZERO,            SDL_BLENDFACTOR_SRC_ALPHA,
-            SDL_BLENDOPERATION_ADD);
-
-        // DST_OUT: dst' = dst * (1 - src_alpha). Punches a hole in the
-        // outer ring so the border becomes hollow.
-        const SDL_BlendMode kDstOut = SDL_ComposeCustomBlendMode(
-            SDL_BLENDFACTOR_ZERO,            SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-            SDL_BLENDOPERATION_ADD,
-            SDL_BLENDFACTOR_ZERO,            SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-            SDL_BLENDOPERATION_ADD);
-
-        const int tw = (int)ceilf(bounds.w);
-        const int th = (int)ceilf(bounds.h);
-
-        // Cache check: the rounded composite is expensive (multiple
-        // render-target textures + target switches). Only rebuild it when
-        // a signature input changed; otherwise re-blit the cached result.
+        // Cache the device-density composite. Distinguish fractional logical
+        // sizes that round to the same allocation, as well as drawable changes.
         const int cacheValid =
-            wantRound && img->__roundedCache &&
+            canRound && img->__roundedCache &&
             img->__rcW == tw && img->__rcH == th &&
             img->__rcRadius   == img->radius &&
             img->__rcBorder   == img->borderWidth &&
             img->__rcRotation == el->rotation &&
             img->__rcFillMode == (int)img->fillMode &&
             img->__rcOp       == op &&
-            img->__rcSrc      == (void*)img->__SDL_texture;
+            img->__rcSrc      == (void*)img->__SDL_texture &&
+            SDL_GetFloatProperty(SDL_GetTextureProperties(img->__roundedCache),
+                                 "mocida.rounded.logical_width", -1.0f) == bounds.w &&
+            SDL_GetFloatProperty(SDL_GetTextureProperties(img->__roundedCache),
+                                 "mocida.rounded.logical_height", -1.0f) == bounds.h;
 
         if (cacheValid) {
-            SDL_RenderTexture(window->sdlRenderer, img->__roundedCache, NULL, &bounds);
+            IMG_RESTORE_CLIP();
+            SDL_RenderTexture(renderer, img->__roundedCache, NULL, &bounds);
+            if (wantBorder)
+                DrawRoundedRectRing(renderer, bounds, (UIColor){0, 0, 0, op},
+                                    img->radius, img->borderWidth);
             return;
         }
 
-        // Rebuild. The composite is rendered into `scratch`, which we KEEP
-        // as the per-image cache (replacing any previous one) instead of
-        // freeing it each frame.
-        SDL_Texture* scratch = (wantRound && tw > 0 && th > 0)
-            ? SDL_CreateTexture(window->sdlRenderer,
-                SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th)
+        SDL_Texture* scratch = canRound
+            ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th)
             : NULL;
-
-        if (scratch) {
-            SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND);
-            SDL_Texture* prevTarget = SDL_GetRenderTarget(window->sdlRenderer);
-
-            SDL_FRect localDst = { dst.x - bounds.x, dst.y - bounds.y, dst.w, dst.h };
-            SDL_FRect maskRect = { 0, 0, bounds.w, bounds.h };
-            const UIColor white = { 255, 255, 255, 1.0f };
+        SDL_Texture* prior = SDL_GetRenderTarget(renderer);
+        SDL_Texture* finished = NULL;
+        const RoundClipState priorDraw = RoundClipSave(renderer);
+        if (scratch && SDL_SetRenderTarget(renderer, scratch)) {
+            SDL_SetRenderScale(renderer, density.x, density.y);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+            SDL_RenderClear(renderer);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            const SDL_FRect localDst = {dst.x - bounds.x, dst.y - bounds.y, dst.w, dst.h};
 
 #if defined(MOCIDA_WEB)
-            /* GLES2: DST_IN custom blends often yield a black thumb. Build the
-               rounded plate as white first, then MODULATE the photo onto it —
-               MOD is widely supported and keeps corners transparent. */
-            SDL_SetRenderTarget(window->sdlRenderer, scratch);
-            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-            SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-            SDL_RenderClear(window->sdlRenderer);
-            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-            DrawRoundedRectFill(window->sdlRenderer, maskRect, white, img->radius);
+            /* GLES2 may not implement DST_IN. Preserve the Web plate
+             * compositing recipe, now with the same device-density corners. */
+            DrawRoundedRectFill(renderer, local, (UIColor){255,255,255,1.0f}, img->radius);
             SDL_SetTextureBlendMode(img->__SDL_texture, SDL_BLENDMODE_MOD);
-            if (useClipForOverflow) {
-                SDL_Rect clipLocal = { 0, 0, tw, th };
-                SDL_SetRenderClipRect(window->sdlRenderer, &clipLocal);
-            }
-            if (el->rotation != 0.0f) {
-                SDL_FPoint pivot = { localDst.w * 0.5f, localDst.h * 0.5f };
-                SDL_RenderTextureRotated(window->sdlRenderer, img->__SDL_texture,
-                                         NULL, &localDst,
-                                         (double)el->rotation, &pivot, SDL_FLIP_NONE);
-            } else {
-                SDL_RenderTexture(window->sdlRenderer, img->__SDL_texture, NULL, &localDst);
-            }
-            if (useClipForOverflow) {
-                SDL_SetRenderClipRect(window->sdlRenderer, NULL);
-            }
-            SDL_SetTextureBlendMode(img->__SDL_texture, SDL_BLENDMODE_BLEND);
-#else
-            // (1) Image -> scratch.
-            SDL_SetRenderTarget(window->sdlRenderer, scratch);
-            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-            SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-            SDL_RenderClear(window->sdlRenderer);
-            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-
-            if (useClipForOverflow) {
-                SDL_Rect clipLocal = { 0, 0, tw, th };
-                SDL_SetRenderClipRect(window->sdlRenderer, &clipLocal);
-            }
-            if (el->rotation != 0.0f) {
-                SDL_FPoint pivot = { localDst.w * 0.5f, localDst.h * 0.5f };
-                SDL_RenderTextureRotated(window->sdlRenderer, img->__SDL_texture,
-                                         NULL, &localDst,
-                                         (double)el->rotation, &pivot, SDL_FLIP_NONE);
-            } else {
-                SDL_RenderTexture(window->sdlRenderer, img->__SDL_texture, NULL, &localDst);
-            }
-            if (useClipForOverflow) {
-                SDL_SetRenderClipRect(window->sdlRenderer, NULL);
-            }
-
-            // (2) Rounded mask -> DST_IN (desktop GL/Metal/D3D).
-            SDL_Texture* mask = SDL_CreateTexture(window->sdlRenderer,
-                SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
-            if (mask) {
-                SDL_SetTextureBlendMode(mask, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderTarget(window->sdlRenderer, mask);
-                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-                SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-                SDL_RenderClear(window->sdlRenderer);
-                SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-
-                DrawRoundedRectFill(window->sdlRenderer, maskRect, white, img->radius);
-
-                SDL_SetRenderTarget(window->sdlRenderer, scratch);
-                SDL_SetTextureBlendMode(mask, kDstIn);
-                SDL_FRect full = { 0, 0, bounds.w, bounds.h };
-                SDL_RenderTexture(window->sdlRenderer, mask, NULL, &full);
-
-                SDL_DestroyTexture(mask);
-            }
 #endif
-
-            // (4) Border ring on top of the masked image (still in scratch).
-            if (wantBorder) {
-                const float bw = img->borderWidth;
-                SDL_Texture* ring = SDL_CreateTexture(window->sdlRenderer,
-                    SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
-                if (ring) {
-                    SDL_SetTextureBlendMode(ring, SDL_BLENDMODE_BLEND);
-                    SDL_SetRenderTarget(window->sdlRenderer, ring);
-                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-                    SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-                    SDL_RenderClear(window->sdlRenderer);
-                    SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-
-                    // Outer rounded shape filled with border colour.
-                    UIColor bc = { 0, 0, 0, op };
-                    SDL_FRect outer = { 0, 0, bounds.w, bounds.h };
-                    DrawRoundedRectFill(window->sdlRenderer, outer, bc, img->radius);
-
-                    // Inner hole.
-                    if (outer.w - 2 * bw > 0 && outer.h - 2 * bw > 0) {
-                        SDL_Texture* innerMask = SDL_CreateTexture(window->sdlRenderer,
-                            SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
-                        if (innerMask) {
-                            SDL_SetTextureBlendMode(innerMask, SDL_BLENDMODE_BLEND);
-                            SDL_SetRenderTarget(window->sdlRenderer, innerMask);
-                            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_NONE);
-                            SDL_SetRenderDrawColor(window->sdlRenderer, 0, 0, 0, 0);
-                            SDL_RenderClear(window->sdlRenderer);
-                            SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-
-                            SDL_FRect inner = {
-                                bw, bw, outer.w - 2 * bw, outer.h - 2 * bw
-                            };
-                            const float innerR = SDL_max(0.0f, img->radius - bw);
-                            const UIColor whiteOpaque = { 255, 255, 255, 1.0f };
-                            DrawRoundedRectFill(window->sdlRenderer, inner, whiteOpaque, innerR);
-
-                            SDL_SetRenderTarget(window->sdlRenderer, ring);
-                            SDL_SetTextureBlendMode(innerMask, kDstOut);
-                            SDL_FRect rectFull = { 0, 0, bounds.w, bounds.h };
-                            SDL_RenderTexture(window->sdlRenderer, innerMask, NULL, &rectFull);
-                            SDL_DestroyTexture(innerMask);
-                        }
-                    }
-
-                    // Composite the ring on top of scratch.
-                    SDL_SetRenderTarget(window->sdlRenderer, scratch);
-                    SDL_SetTextureBlendMode(ring, SDL_BLENDMODE_BLEND);
-                    SDL_FRect ringRect = { 0, 0, bounds.w, bounds.h };
-                    SDL_RenderTexture(window->sdlRenderer, ring, NULL, &ringRect);
-                    SDL_DestroyTexture(ring);
-                }
+            if (el->rotation != 0.0f) {
+                const SDL_FPoint pivot = {localDst.w * 0.5f, localDst.h * 0.5f};
+                SDL_RenderTextureRotated(renderer, img->__SDL_texture, NULL, &localDst,
+                                         (double)el->rotation, &pivot, SDL_FLIP_NONE);
+            } else {
+                SDL_RenderTexture(renderer, img->__SDL_texture, NULL, &localDst);
             }
+#if defined(MOCIDA_WEB)
+            SDL_SetTextureBlendMode(img->__SDL_texture, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureBlendMode(scratch, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(scratch, SDL_SCALEMODE_LINEAR);
+            finished = scratch;
+#else
+            finished = RoundClipFinish(renderer, scratch, local, density, img->radius);
+#endif
+        }
+        SDL_SetRenderTarget(renderer, prior);
+        RoundClipRestore(renderer, priorDraw);
+        if (scratch && scratch != finished) SDL_DestroyTexture(scratch);
 
-            // (5) Store scratch as the per-image cache and blit it. The old
-            // cache (if any) is replaced; the new one is reused next frame
-            // until a signature input changes.
-            SDL_SetRenderTarget(window->sdlRenderer, prevTarget);
+        if (finished) {
             if (img->__roundedCache) SDL_DestroyTexture(img->__roundedCache);
-            img->__roundedCache = scratch;
+            img->__roundedCache = finished;
             img->__rcW = tw; img->__rcH = th;
             img->__rcRadius   = img->radius;
             img->__rcBorder   = img->borderWidth;
@@ -2710,12 +2602,17 @@ static void RenderWidget_Image(UIWindow* window, UIWidget* el,
             img->__rcFillMode = (int)img->fillMode;
             img->__rcOp       = op;
             img->__rcSrc      = (void*)img->__SDL_texture;
-            // The scratch composite cleared the clip; restore the caller's before
-            // blitting back so the rounded image is itself clipped to the viewport.
+            const SDL_PropertiesID props = SDL_GetTextureProperties(finished);
+            SDL_SetFloatProperty(props, "mocida.rounded.logical_width", bounds.w);
+            SDL_SetFloatProperty(props, "mocida.rounded.logical_height", bounds.h);
+
             IMG_RESTORE_CLIP();
-            SDL_RenderTexture(window->sdlRenderer, img->__roundedCache, NULL, &bounds);
+            SDL_RenderTexture(renderer, finished, NULL, &bounds);
+            if (wantBorder)
+                DrawRoundedRectRing(renderer, bounds, (UIColor){0, 0, 0, op},
+                                    img->radius, img->borderWidth);
         } else {
-            // No rounded clip needed. Render image directly.
+            // No rounded composite; keep a hardware-safe ordinary image.
             // Always intersect with the caller's clip — even without
             // `useClipForOverflow` a STRETCH/SCALE image scrolled out of a Scroll
             // viewport would otherwise paint outside it (the dst rect is the image's
@@ -3391,7 +3288,19 @@ static void RenderWidget_Slider(UIWindow* window, UIWidget* el,
         // Knob: filled circle centred at the value position.
         const float knobX = el->x + W * ratio;
         const float knobY = el->y + H * 0.5f;
-        DrawCircle(window->sdlRenderer, knobX, knobY, s->knobRadius, knobC);
+        // Thin outline gives a light thumb separation from both sides
+        // of the track. Preserve authored thumb colors without a stroke.
+        const UITheme* theme = UITheme_GetGlobal();
+        const UIAppearancePalette p = UITheme_Appearance(theme);
+        if (s->knobRadius > 2.0f && UITheme_PackRGB(s->knobColor) == p.knob) {
+            const int dark = UIAppearance_DarkBackground(UITheme_PackRGB(theme->background));
+            UIColor ring = UITheme_ColorRGB(dark ? p.paper : p.border);
+            ring.a *= knobC.a;
+            DrawCircle(window->sdlRenderer, knobX, knobY, s->knobRadius, ring);
+            DrawCircle(window->sdlRenderer, knobX, knobY, s->knobRadius - 1.0f, knobC);
+        } else {
+            DrawCircle(window->sdlRenderer, knobX, knobY, s->knobRadius, knobC);
+        }
 }
 
 static void RenderWidget_ProgressBar(UIWindow* window, UIWidget* el,
@@ -3443,9 +3352,12 @@ static void RenderWidget_TextField(UIWindow* window, UIWidget* el,
         UIColor border = (tf->focused ? tf->borderColorFocused : tf->borderColor);
         border.a *= op;
 
-        DrawRoundedRectWithBorder(window->sdlRenderer, bounds,
-                                  bg, tf->radius,
-                                  (int)tf->borderWidth, border);
+        const UIAppearancePalette p = UITheme_Appearance(UITheme_GetGlobal());
+        const int styledFocus = tf->focused && tf->borderWidth == 1.0f &&
+                                UITheme_PackRGB(tf->borderColorFocused) == p.focus;
+        DrawRoundedRectWithBorder(window->sdlRenderer, bounds, bg, tf->radius,
+                                  styledFocus ? UI_APPEARANCE_FOCUS_WIDTH : (int)tf->borderWidth,
+                                  border);
 
         // Decide which string to render and which colour.
         const int   showPlaceholder = (tf->textLen == 0 && tf->placeholder);

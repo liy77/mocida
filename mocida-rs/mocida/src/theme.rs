@@ -54,6 +54,13 @@ impl Theme {
         Self::from_raw(raw)
     }
 
+    /// Matching desktop control colors for the supplied window background.
+    pub fn for_background(color: Color) -> Self {
+        let mut raw = sys::UITheme::default();
+        unsafe { sys::UITheme_FillForBackground(&mut raw, color.into_raw()) };
+        Self::from_raw(raw)
+    }
+
     /// Reads the current global theme.
     pub fn global() -> Self {
         // SAFETY: mocida guarantees the pointer is non-null and lives

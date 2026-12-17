@@ -1,16 +1,16 @@
-# Material studio: run on the SDL backend at the default 880 x 504.
+# Material studio: run on SDL at 880 x 504. Drag inside id=blur (tree above).
 wait 550
 tree
 expect "Material studio"
 expect "Blue titanium"
 expect "12 px"
-drag 627 270 810 270
+drag 627 294 810 294
 wait 240
 expect "28 px"
 click id:finish
 wait 260
 expect "Copper alloy"
-drag 800 270 497 270
+drag 800 294 497 294
 wait 240
 expect "0 px"
 resize 995 600

@@ -8,6 +8,7 @@ on:
       - "mocida/cmake/native.cmake"
       - "mocida/src/native/**"
       - "mocida/src/headers/uikit/native.h"
+      - "mocida/src/headers/uikit/appearance.h"
       - "mocida/src/headers/uikit/canvas_painter*.h"
       - "mocida/src/headers/uikit/native_canvas_win32.h"
       - "mocida/src/headers/uikit/native_scene3d*.h"
@@ -18,6 +19,9 @@ on:
       - "mocida/tests/test_native_scene3d.cpp"
       - "mocida/tests/native_scene3d_mesh.c"
       - "mocida/tests/test_material.c"
+      - "mocida/tests/test_appearance.c"
+      - "mocida/src/headers/uikit/theme.h"
+      - "mocida/src/uikit/theme.c"
       - "mocida/tests/test_native_assets.c"
       - "mocida/tests/fixtures/**"
       - "mui/examples/assets/native-studio/**"
@@ -28,6 +32,7 @@ on:
       - "mocida-rs/mui-dev/src/**"
       - "mocida-rs/mui-runtime/src/**"
       - "mui/examples/native_*.mui"
+      - "mui/examples/appearance.mui"
       - "mui/examples/materials.mui"
 
 permissions:
@@ -115,7 +120,7 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows native_studio; do
+          for sample in native_controls native_rows native_anchors native_studio appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log

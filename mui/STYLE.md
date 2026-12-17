@@ -21,6 +21,32 @@ title ribbons, horizontal gloss strips or a second heading above every
 panel. Keep actual window controls, menu actions, focus and drag behavior.
 Use type size, alignment and spacing to show what belongs together.
 
+### Shared default appearance
+
+`mui-dev` uses the shared Mocida desktop appearance on supported native hosts
+and SDL. The light/dark colors, focus strokes, control radii, font sizes and
+control dimensions come from [`uikit/appearance.h`](../mocida/src/headers/uikit/appearance.h).
+Use the defaults unless a control needs a semantically meaningful override.
+An authored window color selects the nearer SDL palette; native forms use
+the supported light and dark papers. The built-in contrast checks apply to
+those papers and surfaces; check contrast separately for authored colors. Text with a single line is centered
+in its box; wrapping and explicit alignment remain available in SDL.
+
+The styled Button, TextField and Slider use 36 logical points by default.
+A labeled Toggle puts the label first and a 40 × 24 pill at the end of its
+28-point row. Keep platform controls' native keyboard behavior, focus,
+text editing and accessibility. Glyph rasterization, IME, and window
+title controls still belong to the selected host; matching visual tokens
+do not mean pixel-identical OS rendering. Use `MOCIDA_UI_APPEARANCE=system`
+to opt out of styled native controls without forcing an SDL backend.
+
+Try the default surface from `mocida-rs`:
+
+```sh
+cargo run -p mui-dev -- ../mui/examples/appearance.mui
+cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/appearance.mui
+```
+
 ### Liquid Glass and Liquid Metal
 
 From `mocida-rs`, select `MOCIDA_UI_BACKEND=sdl` and run
@@ -50,10 +76,12 @@ view Surfaces() {
 - **Metal** (`metal`, `liquid-metal`) uses a curved reflection field with
   no capture or blur. It defaults to opaque. Tint the alloy instead of
   laying a translucent bar on top. Keep body text off highly reflective areas.
-- The native host can use the shared color recipes for its **window background**
-  via `backdrop: "liquid-glass"` or `backdrop: "liquid-metal"` in `App()`.
-  This does not imply a system compositor blur or support for arbitrary
-  SDL scene widgets in native mode. See [native UI](../mocida/docs/NATIVE_UI.md).
+- `App() { backdrop: "liquid-glass" }` or `"liquid-metal"` uses the same
+  portable **window background** in the styled native and opaque SDL paths.
+  SDL uploads a 64 × 64 tile on material/color changes and draws one textured
+  quad, not a backdrop capture or blur. These effects never sample the
+  desktop. System appearance on SDL preserves the prior compositor path.
+  Native controls do not imply support for arbitrary SDL scene widgets. See [native UI](../mocida/docs/NATIVE_UI.md).
 - Set `MOCIDA_REDUCE_TRANSPARENCY=1` at launch for solid surfaces. The
   SDL C API can also switch this live with `UIGlass_SetGlobalEnabled(0)`.
   Verify text contrast, corners, keyboard focus and input at both settings.

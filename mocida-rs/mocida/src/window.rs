@@ -111,6 +111,13 @@ impl Window {
         };
     }
 
+    /// Paint the shared Liquid Glass/Metal material behind the SDL scene.
+    /// This does not sample the desktop or change the window's alpha.
+    /// Returns false if the material/appearance mode is unsupported.
+    pub fn set_appearance_backdrop(&mut self, material: crate::BackdropMaterial) -> bool {
+        unsafe { sys::UIWindow_SetAppearanceBackdrop(self.ptr, material.raw()) != 0 }
+    }
+
     /// Enable the backdrop **companion** window — a borderless helper carrying a
     /// real DWM acrylic blur, parked directly behind this window so its acrylic
     /// shows through this window's transparent (alpha-0) holes (e.g. glass

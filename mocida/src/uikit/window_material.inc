@@ -3,49 +3,63 @@
  * A fixed tessellation bounds CPU/stack use even for a HiDPI window; the GPU
  * interpolates color and UVs. No extra mask target or custom blend required. */
 #include <uikit/material.h>
+#include "window_round_coverage.inc"
 
-enum { MATERIAL_X = 24, MATERIAL_CAP = 12, MATERIAL_Y = 2 * MATERIAL_CAP + 6 };
+enum { MATERIAL_X = 24, MATERIAL_CAP = 32, MATERIAL_Y = 2 * MATERIAL_CAP + 6,
+       MATERIAL_BOUNDARY = 2 * (MATERIAL_X + MATERIAL_Y) };
+
+static float MaterialSnap(float logical, float scale) {
+    const float p = roundf(logical * scale);
+    return (p + (p < 0.0f ? -0.001f : 0.001f)) / scale;
+}
 
 static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
                            SDL_Texture* tex, float refraction,
                            int material, UIColor color,
                            const SDL_FColor* gradient, int mode) {
-    if (!r || !(rect.w > 0.0f) || !(rect.h > 0.0f) || !(color.a > 0.0f)) return 0;
+    if (!r || !RoundValidBox(rect) || !(color.a > 0.0f)) return 0;
     const float rad = SDL_clamp(radius, 0.0f, SDL_min(rect.w, rect.h) * 0.5f);
     // SDL's software renderer turns adjacent textured quads into integer
     // blits. Snap their shared edges once to avoid one-pixel gaps between
     // rows. Keep fractional positions on hardware and untextured surfaces.
-    const char* driver = tex ? SDL_GetRendererName(r) : NULL;
-    const int snap = driver && SDL_strcmp(driver, "software") == 0;
+    const SDL_FPoint density = RoundTargetScale(r);
+    const bool software = RoundSoftware(r);
+    const bool snap = tex && software;
     const float lens = UIMaterial_Unit(refraction);
     const float alpha = UIMaterial_Unit(color.a);
-    const int curved = rad > 0.5f;
+    const bool curved = rad > 0.0f;
+    // Software SDL quantizes vertices before interpolation. A wider local
+    // fringe keeps at least a real coverage sample without blurring content.
+    const float fringe = software ? 0.9f : 0.5f;
+    const float aaX = curved ? SDL_min(fringe / density.x, rect.w * 0.25f) : 0.0f;
+    const float aaY = curved ? SDL_min(fringe / density.y, rect.h * 0.25f) : 0.0f;
     const int cols = gradient ? 1 : tex ? (lens > 0.0f ? 8 : 1)
                          : (material == UIMATERIAL_LIQUID_METAL ? MATERIAL_X : 8);
-    const int cap = rad > 48.0f ? MATERIAL_CAP : MATERIAL_CAP / 2;
+    const UIRoundShape shape = RoundShape(rect, rad, rad, rad, rad);
+    const int cap = SDL_min(MATERIAL_CAP, RoundArcSteps(shape, density));
     const int mid = rect.h <= 2.0f * rad ? 0 : (cols == 1 ? 1 : 6);
     const int rows = curved ? 2 * cap + mid : (cols == 1 ? 1 : 10);
-    SDL_Vertex vertices[(MATERIAL_X + 1) * (MATERIAL_Y + 1)];
-    int indices[MATERIAL_X * MATERIAL_Y * 6];
+    SDL_Vertex vertices[(MATERIAL_X + 1) * (MATERIAL_Y + 1) + MATERIAL_BOUNDARY];
+    SDL_FPoint outside[MATERIAL_BOUNDARY];
+    int perimeter[MATERIAL_BOUNDARY];
+    int indices[MATERIAL_X * MATERIAL_Y * 6 + 6 * MATERIAL_BOUNDARY];
     int count = 0, n = 0;
     const uint32_t tint = ((uint32_t)(color.r & 255) << 16)
                         | ((uint32_t)(color.g & 255) << 8) | (uint32_t)(color.b & 255);
 
     for (int j = 0; j <= rows; ++j) {
         float py = rect.h * (float)j / (float)rows;
-        float inset = 0.0f;
+        float inset = 0.0f, normalX = 1.0f, normalY = 0.0f;
         if (curved) {
             const int step = SDL_min(j, rows - j);
             if (step <= cap) {
-                /* 7.5 degrees on large curves, 15 on small ones. */
-                static const float arc[MATERIAL_CAP + 1] = {
-                    0.0f, 0.130526f, 0.258819f, 0.382683f, 0.5f, 0.608761f,
-                    0.707107f, 0.793353f, 0.866025f, 0.923880f, 0.965926f, 0.991445f, 1.0f
-                };
-                const int k = step * (MATERIAL_CAP / cap);
-                py = rad * (1.0f - arc[MATERIAL_CAP - k]);
-                inset = rad * (1.0f - arc[k]);
-                if (j > rows / 2) py = rect.h - py;
+                const int k = step * (ROUND_ARC_STEPS / cap);
+                const float cos = roundSin[ROUND_ARC_STEPS - k], sin = roundSin[k];
+                py = rad * (1.0f - cos);
+                inset = rad * (1.0f - sin);
+                normalX = sin;
+                normalY = -cos;
+                if (j > rows / 2) { py = rect.h - py; normalY = cos; }
             } else {
                 py = rad + (rect.h - 2.0f * rad) * (float)(j - cap) / (float)mid;
             }
@@ -56,9 +70,25 @@ static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
             const float u = UIMaterial_Unit(px / rect.w);
             SDL_Vertex* vert = &vertices[n];
             vert->position = (SDL_FPoint){ rect.x + px, rect.y + py };
+            if (curved && (j == 0 || j == rows || i == 0 || i == cols)) {
+                const float nx = i == 0 ? -normalX : i == cols ? normalX : 0.0f;
+                const float ny = j == 0 ? -1.0f : j == rows ? 1.0f : normalY;
+                const float dx = nx * aaX, dy = ny * aaY;
+                const int edge = j == 0 ? i : i == cols ? cols + j :
+                                 j == rows ? 2 * cols + rows - i :
+                                             2 * (cols + rows) - j;
+                perimeter[edge] = n;
+                outside[edge] = (SDL_FPoint){vert->position.x + dx, vert->position.y + dy};
+                if (snap) {
+                    outside[edge].x = MaterialSnap(outside[edge].x, density.x);
+                    outside[edge].y = MaterialSnap(outside[edge].y, density.y);
+                }
+                vert->position.x -= dx;
+                vert->position.y -= dy;
+            }
             if (snap) {
-                vert->position.x = SDL_roundf(vert->position.x);
-                vert->position.y = SDL_roundf(vert->position.y);
+                vert->position.x = MaterialSnap(vert->position.x, density.x);
+                vert->position.y = MaterialSnap(vert->position.y, density.y);
             }
             if (gradient) {
                 /* A linear gradient needs only the two boundary vertices per
@@ -92,6 +122,24 @@ static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
                 indices[count++] = n - 1;
             }
             ++n;
+        }
+    }
+    if (curved) {
+        const int edges = 2 * (cols + rows), first = n;
+        for (int i = 0; i < edges; ++i) {
+            const int j = i + 1 < edges ? i + 1 : 0;
+            /* Exact shared inner vertices, no double blend or uncovered seam.
+             * The same UV and lighting continue through just the alpha ramp. */
+            SDL_Vertex out = vertices[perimeter[i]];
+            out.position = outside[i];
+            out.color.a = 0.0f;
+            vertices[n++] = out;
+            indices[count++] = perimeter[i];
+            indices[count++] = first + i;
+            indices[count++] = first + j;
+            indices[count++] = perimeter[i];
+            indices[count++] = first + j;
+            indices[count++] = perimeter[j];
         }
     }
     FlushRenderBatch(r);

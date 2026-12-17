@@ -3,6 +3,7 @@
 
 #include <uikit/native.h>
 #include <uikit/material.h>
+#include <uikit/appearance.h>
 #include <stdlib.h>
 
 /* Bound pixel work before decoding. Limits apply to the native form only. */
@@ -30,13 +31,10 @@ static inline int mocida_native_reduce(void) {
 static inline uint32_t mocida_native_sample(const UINativeView *view,
                                              float u, float v, int reduce) {
     const int dark = (view->flags & UI_NATIVE_DARK) != 0;
-    const uint32_t base = dark ? 0x0f1723u : 0xf5f7fau;
-    const uint32_t tint = dark ? 0x19222du : 0xe4ebf2u;
-    if (!view->material || reduce) return base;
-    const int metal = view->material == UI_NATIVE_MATERIAL_METAL;
-    const float alpha = metal ? (dark ? 0.27f : 0.54f) : 0.86f;
-    return UIMaterial_SampleRGB(metal ? UIMATERIAL_LIQUID_METAL : UIMATERIAL_LIQUID_GLASS,
-                                u, v, tint, base, alpha, 0);
+    const uint32_t paper = UIAppearance_GetPalette(dark).paper;
+    const int material = view->material == UI_NATIVE_MATERIAL_GLASS ? UIMATERIAL_LIQUID_GLASS
+                       : view->material == UI_NATIVE_MATERIAL_METAL ? UIMATERIAL_LIQUID_METAL : 0;
+    return UIAppearance_SampleBackdrop(paper, material, u, v, reduce);
 }
 
 #ifdef __cplusplus

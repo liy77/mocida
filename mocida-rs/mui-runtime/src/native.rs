@@ -5,7 +5,8 @@
 
 use super::{
     entry_view, find_prop, is_format_call, names_read, parse_str_actions, render_display_expr,
-    signal_init_int, signal_init_str, text_value, ActionExt, Env, StrAction, WindowConfig,
+    signal_init_int, signal_init_str, stack_layout, text_value, ActionExt, Env, StackAlign, StrAction,
+    WindowConfig,
 };
 use mikasa_syntax::expr::{Expr, ExprKind, Literal, StrPart};
 use mocida::sys as ffi;
@@ -90,6 +91,7 @@ struct Slot<'a> {
     binding: Binding,
     fixed_width: Option<i32>,
     trailing: Option<i32>,
+    bottom: Option<i32>,
     text: CString,
 }
 
@@ -335,11 +337,13 @@ impl<'a> Form<'a> {
         if form.min_height > cfg.height || form.min_width > cfg.width {
             return Err("controls do not fit the native window".into());
         }
+        form.layout(cfg.width, cfg.height);
         Ok(form)
     }
 
-    // A stretch column has equal left/right insets. Resolve vertical geometry
-    // once, then resize only the flexible widths and trailing row anchors.
+    // A stretch column has equal horizontal insets. The full-window root
+    // may reserve remaining vertical space at one Spacer, pinning all
+    // following controls to the bottom. Nested columns still hug content.
     fn column(
         &mut self,
         stack: &'a Element,
@@ -368,11 +372,12 @@ impl<'a> Form<'a> {
         let pad = metric(stack, "padding", 0, 0, 16383)?;
         let gap = metric(stack, "spacing", 8, 0, 32767)?;
         let x = inset + pad;
-        let available = width - 2 * x;
-        if available <= 0 {
+        let available = stack_layout::inner_axis(width as f32, x as f32, x as f32) as i32;
+        if available == 0 {
             return Err("empty native column".into());
         }
         let mut y = top + pad;
+        let mut bottom_start = None;
         for item in &stack.children {
             if y > 32767 {
                 return Err("column too tall".into());
@@ -385,8 +390,8 @@ impl<'a> Form<'a> {
                 "HStack" => self.row(el, x, y, width)?,
                 "Spacer" => {
                     let (length, flexible) = spacer(el, "height")?;
-                    if flexible {
-                        return Err("native vertical Spacer requires a fixed height".into());
+                    if flexible && (depth != 0 || bottom_start.replace(self.controls.len()).is_some()) {
+                        return Err("only one flexible Spacer in the full-window native column".into());
                     }
                     length
                 }
@@ -401,7 +406,13 @@ impl<'a> Form<'a> {
             };
             y += height + gap;
         }
-        Ok(y - gap + pad - top)
+        let bottom = y - gap + pad;
+        if let Some(first) = bottom_start {
+            for (control, slot) in self.controls[first..].iter().zip(&mut self.slots[first..]) {
+                slot.bottom = Some(bottom - control.y);
+            }
+        }
+        Ok(bottom - top)
     }
 
     // HStack uses explicit widths so system font differences cannot make
@@ -411,15 +422,13 @@ impl<'a> Form<'a> {
         if row.positional.is_some() || row.children.is_empty() {
             return Err("empty or positional HStack".into());
         }
-        let align = style::enum_member(row, "alignment");
-        if find_prop(row, "alignment").is_some()
-            && !matches!(
-                align.as_deref(),
-                Some("center" | "top" | "bottom" | "stretch")
-            )
-        {
-            return Err("unsupported native row alignment".into());
-        }
+        let align = if find_prop(row, "alignment").is_some() {
+            style::enum_member(row, "alignment")
+                .as_deref().and_then(stack_layout::cross_keyword)
+                .ok_or("unsupported native row alignment")?
+        } else {
+            StackAlign::Center
+        };
         let pad = metric(row, "padding", 0, 0, 16383)?;
         let gap = metric(row, "spacing", 8, 0, 32767)?;
         let left = inset + pad;
@@ -460,13 +469,14 @@ impl<'a> Form<'a> {
         self.min_width = self.min_width.max(2 * left + used);
         for i in start..self.controls.len() {
             let c = &mut self.controls[i];
-            c.y += match align.as_deref() {
-                Some("top") => 0,
-                Some("bottom") => h - c.height,
-                Some("stretch") if h != c.height => {
+            c.y += match align {
+                StackAlign::Start => 0,
+                StackAlign::End => h - c.height,
+                StackAlign::Stretch if h != c.height => {
                     return Err("stretched row requires equal heights".into())
                 }
-                _ => (h - c.height) / 2,
+                StackAlign::Stretch => 0,
+                StackAlign::Center => (h - c.height) / 2,
             };
             if trailing.is_some_and(|first| i >= first) {
                 c.x += right - left - used;
@@ -523,8 +533,8 @@ impl<'a> Form<'a> {
                 if label.is_none() {
                     return Err("missing Text label".into());
                 }
-                self.assets.typography(el, &mut c, 15)?;
-                (ffi::UI_NATIVE_TEXT, Binding::None, c.fontSize + 8)
+                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
+                (ffi::UI_NATIVE_TEXT, Binding::None, stack_layout::default_text_line(c.fontSize as f32) as i32)
             }
             "Button" => {
                 only(
@@ -543,7 +553,7 @@ impl<'a> Form<'a> {
                         "fontStyle",
                     ],
                 )?;
-                self.assets.typography(el, &mut c, 0)?;
+                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_BUTTON_SIZE.0 as i32)?;
                 let h = handler(el, "onClick")?;
                 if !h.params.is_empty() || label.is_none() {
                     return Err("Button requires a label and a simple click action".into());
@@ -562,7 +572,14 @@ impl<'a> Form<'a> {
                         )
                     }
                 }
-                (ffi::UI_NATIVE_BUTTON, Binding::Click(action), 36)
+                (
+                    ffi::UI_NATIVE_BUTTON,
+                    Binding::Click(action),
+                    stack_layout::default_control_line(
+                        c.fontSize as f32,
+                        ffi::UI_APPEARANCE_BUTTON_HEIGHT.0 as f32,
+                    ) as i32,
+                )
             }
             "Toggle" | "Slider" => {
                 let toggle = el.name == "Toggle";
@@ -596,7 +613,7 @@ impl<'a> Form<'a> {
                 (
                     kind,
                     Binding::Number(name.to_owned()),
-                    if toggle { 30 } else { 36 },
+                    if toggle { ffi::UI_APPEARANCE_TOGGLE_ROW_HEIGHT.0 as i32 } else { ffi::UI_APPEARANCE_SLIDER_HEIGHT.0 as i32 },
                 )
             }
             "TextField" => {
@@ -617,7 +634,7 @@ impl<'a> Form<'a> {
                         "fontStyle",
                     ],
                 )?;
-                self.assets.typography(el, &mut c, 0)?;
+                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
                 if label.is_some() {
                     return Err("native TextField uses value:".into());
                 }
@@ -635,7 +652,14 @@ impl<'a> Form<'a> {
                 if let Some(PropValue::Expr(expr)) = find_prop(el, "value").map(|p| &p.value) {
                     label = Some(expr);
                 }
-                (ffi::UI_NATIVE_INPUT, Binding::Input(name.to_owned()), 36)
+                (
+                    ffi::UI_NATIVE_INPUT,
+                    Binding::Input(name.to_owned()),
+                    stack_layout::default_control_line(
+                        c.fontSize as f32,
+                        ffi::UI_APPEARANCE_TEXTFIELD_HEIGHT.0 as f32,
+                    ) as i32,
+                )
             }
             other => return Err(format!("unsupported native component: {other}")),
         };
@@ -673,6 +697,7 @@ impl<'a> Form<'a> {
             binding,
             fixed_width,
             trailing: None,
+            bottom: None,
             text,
         });
         self.controls.push(c);
@@ -696,14 +721,18 @@ impl<'a> Form<'a> {
         }
     }
 
-    fn layout(&mut self, width: i32) {
+    fn layout(&mut self, width: i32, height: i32) {
         for (control, slot) in self.controls.iter_mut().zip(&self.slots) {
             if let Some(right) = slot.trailing {
-                control.x = width - right;
+                control.x = (width - right).max(0);
             }
-            control.width = slot
-                .fixed_width
-                .unwrap_or_else(|| (width - 2 * control.x).max(1));
+            if let Some(bottom) = slot.bottom {
+                control.y = (height - bottom).max(0);
+            }
+            control.width = slot.fixed_width.unwrap_or_else(|| {
+                stack_layout::inner_axis(width as f32, control.x as f32, control.x as f32)
+                    .max(1.0) as i32
+            });
         }
     }
 
@@ -820,10 +849,10 @@ unsafe extern "C" fn on_event(p: *mut c_void, index: i32, value: i32, text: *con
     i32::from(session.failed)
 }
 
-unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, _height: i32) {
+unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
     let session = unsafe { &mut *p.cast::<Session<'_, '_>>() };
     if catch_unwind(AssertUnwindSafe(|| {
-        session.form.layout(width);
+        session.form.layout(width, height);
         if let Some(ready) = session.options.on_ready.take() {
             ready(compiled_backend());
         }
@@ -1008,7 +1037,7 @@ mod tests {
         form.event(7, 1, "").unwrap();
         assert_eq!(form.slots[8].text.to_str().unwrap(), "Árvore / Takes: 1");
         assert_eq!(form.env.get("snap"), Some("0"));
-        form.layout(610);
+        form.layout(610, cfg.height);
         assert_eq!(form.controls[0].width, 558);
         assert!(form
             .controls
@@ -1097,7 +1126,7 @@ mod tests {
                 form.controls[4].imageFit,
                 ffi::UI_NATIVE_FIT_CONTAIN.0 as i32
             );
-            form.layout(640);
+            form.layout(640, cfg.height);
             assert_eq!(form.controls[4].width, 640 - 56);
             form.event(11, 1, "").unwrap();
             assert_eq!(form.slots[10].text.to_str().unwrap(), "TAKES / 1");
@@ -1115,7 +1144,7 @@ mod tests {
         assert_eq!(form.controls[3].x, 24);
         assert_eq!(form.controls[3].y, form.controls[4].y + 7);
         assert_eq!(form.controls[4].x, 468 - 24 - 120);
-        form.layout(608);
+        form.layout(608, cfg.height);
         assert_eq!(form.controls[2].width, 560);
         assert_eq!(form.controls[4].x, 608 - 24 - 120);
         assert_eq!(form.controls[4].width, 120);
@@ -1126,12 +1155,62 @@ mod tests {
             ("width: 112, ", ""),
             ("width: 120", "width: 420"),
             ("Spacer(minLength: 12)", "Spacer() Spacer()"),
-            ("Spacer(height: 4)", "Spacer()"),
             ("alignment: center", "alignment: stretch"),
         ] {
             let bad = mui_syntax::parse(&SOURCE.replace(before, after));
             assert!(Form::prepare(&bad, &cfg).is_err(), "{before} -> {after}");
         }
+    }
+
+
+    #[test]
+    fn root_flex_preserves_top_bottom_and_trailing_frames_on_both_axes() {
+        let doc = mui_syntax::parse(include_str!("../../../mui/examples/native_anchors.mui"));
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "Anchors");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.controls.len(), 4);
+        assert_eq!(form.controls[0].y, 12);
+        assert_eq!(form.controls[1].y, form.controls[2].y + 12);
+        assert_eq!(form.controls[3].y + form.controls[3].height, cfg.height - 12);
+        for (width, height) in [(320, 210), (497, 321), (801, 585), (440, 235)] {
+            form.layout(width, height);
+            assert_eq!((form.controls[0].x, form.controls[0].y), (12, 12));
+            assert_eq!(form.controls[0].width, width - 24);
+            assert_eq!(form.controls[2].x + form.controls[2].width, width - 12);
+            assert_eq!(form.controls[2].height, 36);
+            assert_eq!(form.controls[3].width, width - 24);
+            assert_eq!(form.controls[3].y + form.controls[3].height, height - 12);
+        }
+        let source = include_str!("../../../mui/examples/native_anchors.mui");
+        for replacement in [
+            "Spacer()\n    Spacer(minLength: 13)",
+            "VStack(alignment: stretch) { Spacer(minLength: 13) }",
+        ] {
+            let bad = mui_syntax::parse(&source.replace("Spacer(minLength: 13)", replacement));
+            assert!(Form::prepare(&bad, &cfg).is_err());
+        }
+    }
+
+
+    #[test]
+    fn large_font_defaults_reserve_space_without_changing_explicit_heights() {
+        let source = include_str!("../../../mui/examples/native_anchors.mui")
+            .replace("size: 15, height: 24)", "fontSize: 32, weight: bold)")
+            .replace("Button(\"Bottom ${revisions}\", height: 36,", "Button(\"Bottom ${revisions}\", fontSize: 40,");
+        let doc = mui_syntax::parse(&source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "Anchors");
+        let form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.controls[0].fontSize, 32);
+        assert_eq!(form.controls[0].height, 47);
+        assert_eq!(form.controls[3].height, 62);
+        let explicit = mui_syntax::parse(&source.replace(
+            "fontSize: 32, weight: bold)",
+            "fontSize: 32, weight: bold, height: 40)",
+        ));
+        let authored = Form::prepare(&explicit, &cfg).unwrap();
+        assert_eq!(authored.controls[0].height, 40);
     }
 
     #[test]

@@ -1,0 +1,23 @@
+// Responsive native and SDL fixture: top content, trailing action, bottom bar.
+App() {
+  title: "Mocida - Anchors"
+  width: 497
+  height: 321
+  minWidth: 320
+  minHeight: 210
+  entry: Anchors
+}
+
+view Anchors() {
+  mut revisions = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 12, spacing: 10) {
+    Text("Top", size: 15, height: 24)
+    HStack(alignment: bottom, spacing: 6) {
+      Text("Left", size: 15, width: 44, height: 24)
+      Spacer(minLength: 7)
+      Button("Trailing", width: 112, height: 36, onClick: { revisions += 1 })
+    }
+    Spacer(minLength: 13)
+    Button("Bottom ${revisions}", height: 36, onClick: { revisions += 1 })
+  }
+}

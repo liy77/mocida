@@ -1377,7 +1377,7 @@ UIApp* UIApp_Create(const char* title, int width, int height) {
     // Initialize properties before creating the window, to avoid accessing uninitialized memory
     app->mainWidget = NULL;
     app->window = NULL;
-    app->backgroundColor = UI_COLOR_WHITE;
+    app->backgroundColor = UITheme_GetGlobal()->background;
     app->targetFps = 60;                       // 60 FPS by default; SetTargetFPS(app, 0) unlocks.
     app->msaaSamples = UI_QUALITY_LOW;         // analytic 1 px edge, smooth and cheap.
     app->aaMode = UI_AA_COVERAGE;              // No full-frame postfx by default.
@@ -1429,7 +1429,7 @@ UIApp* UIApp_Create(const char* title, int width, int height) {
         UI_INFO(UI_CAT_CORE, "light profile: target FPS capped to 30 (no GPU accel)");
     }
 
-    UIApp_SetBackgroundColor(app, UI_COLOR_WHITE);
+    UIApp_SetBackgroundColor(app, UITheme_GetGlobal()->background);
 
     // iOS (and any case where app.bundle wasn't in the CWD): retry from the
     // app bundle dir now that SDL is initialised and SDL_GetBasePath works.

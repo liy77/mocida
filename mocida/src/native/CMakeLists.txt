@@ -17,7 +17,9 @@ if(WIN32 AND MOCIDA_NATIVE_UI AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
-add_library(mocida_native STATIC)
+# The theme token facade is pure C and required by WindowConfig defaults
+# in the SDL-free Rust launcher. Keep it in the same standalone archive.
+add_library(mocida_native STATIC ../uikit/theme.c)
 mocida_add_native_ui(mocida_native "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # The experimental Canvas proof is deliberately not part of mocida.dll.
@@ -31,6 +33,13 @@ option(MOCIDA_BUILD_TESTS "Build native control tests" OFF)
 if(MOCIDA_BUILD_TESTS)
     enable_testing()
     if(WIN32 AND MOCIDA_NATIVE_UI AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
+        add_executable(native_win32_appearance ../../tests/native_win32_appearance.c)
+        target_link_libraries(native_win32_appearance PRIVATE mocida_native oleacc oleaut32 uuid user32 gdi32)
+        add_test(NAME native-win32-appearance COMMAND ${CMAKE_COMMAND} -E env
+            --unset=MOCIDA_UI_APPEARANCE $<TARGET_FILE:native_win32_appearance>)
+        add_test(NAME native-win32-system-appearance COMMAND ${CMAKE_COMMAND} -E env
+            MOCIDA_UI_APPEARANCE=system $<TARGET_FILE:native_win32_appearance>)
+        set_tests_properties(native-win32-appearance native-win32-system-appearance PROPERTIES TIMEOUT 20)
         add_executable(native_win32_images ../../tests/native_win32_images.c)
         target_link_libraries(native_win32_images PRIVATE mocida_native gdi32 user32)
         add_test(NAME native-win32-images COMMAND native_win32_images
@@ -53,6 +62,14 @@ if(MOCIDA_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/native-not-image.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../mui/examples/assets/native-studio/Orbitron-Medium.ttf")
     set_tests_properties(native-assets PROPERTIES TIMEOUT 30)
+    # Run the same light/dark contrast and backdrop checks without SDL.
+    add_executable(test_appearance ../../tests/test_appearance.c)
+    target_link_libraries(test_appearance PRIVATE mocida_native)
+    if(NOT WIN32)
+        target_link_libraries(test_appearance PRIVATE m)
+    endif()
+    add_test(NAME appearance COMMAND test_appearance)
+    set_tests_properties(appearance PROPERTIES TIMEOUT 10)
     add_executable(test_material ../../tests/test_material.c)
     target_link_libraries(test_material PRIVATE mocida_native)
     add_test(NAME material COMMAND test_material)

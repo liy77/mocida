@@ -564,7 +564,9 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     if cfg.backdrop.is_some() {
         use mocida::BackdropMaterial as M;
         let material = M::from_effect(cfg.backdrop.as_deref().unwrap_or("auto"));
-        let wants_transparent = if material == M::None {
+        let wants_transparent = if material == M::None
+            || mui_runtime::uses_portable_backdrop(&cfg, material)
+        {
             false
         } else if cfg!(target_os = "windows") {
             !matches!(material, M::Mica | M::MicaAlt)
@@ -576,6 +578,9 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let (br, bg_, bb, ba) = cfg.background;
+    let background = Color::rgba(br as i32, bg_ as i32, bb as i32, f32::from(ba) / 255.0);
+    mocida::Theme::for_background(background).install();
     let mut app = App::new(&cfg.title, cfg.width, cfg.height)?;
     if let Ok(requested) = std::env::var("MOCIDA_TARGET_FPS") {
         let light = unsafe { mocida::sys::UIWindow_IsLightProfile() != 0 };
@@ -589,8 +594,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let (br, bg_, bb, _ba) = cfg.background;
-    app.set_background_color(Color::rgb(br as i32, bg_ as i32, bb as i32));
+    app.set_background_color(Color::rgb(background.r, background.g, background.b));
     if let Some(name) = &cfg.name {
         mocida::bundle::set_name(name);
         let _ = app.set_name(name);

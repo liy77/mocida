@@ -24,6 +24,41 @@ pub(super) fn spacing(
     style::box_spacing_reactive(el, base, env.as_ref())
 }
 
+/// Available content along either logical axis (before backend pixel scaling).
+pub(super) fn inner_axis(extent: f32, leading: f32, trailing: f32) -> f32 {
+    (extent - leading - trailing).max(0.0)
+}
+
+/// Portable single-line height for both the SDL and native desktop forms.
+pub(super) fn default_text_line(size: f32) -> f32 {
+    let padding = mocida::sys::UI_APPEARANCE_TEXT_LINE_PADDING.0 as f32;
+    let minimum = mocida::sys::UI_APPEARANCE_TEXT_LINE_MIN.0 as f32;
+    // Scalable font ascenders and descenders do not grow by a fixed number
+    // of DIPs. Reserve a little more room for large/default headline fonts;
+    // authored heights still win, and native preflight still checks the face.
+    (size + padding).max(minimum).max((size * 1.45).ceil())
+}
+
+/// Match portable control row heights without changing an explicit height.
+pub(super) fn default_control_line(size: f32, minimum: f32) -> f32 {
+    minimum.max(default_text_line(size) + 4.0)
+}
+
+pub(super) fn authored_font_size(el: &Element) -> Option<f32> {
+    style::f32_prop(el, "size").or_else(|| style::f32_prop(el, "fontSize"))
+}
+
+/// The Swift-style parser and both desktop previews use one set of keywords.
+pub(super) fn cross_keyword(name: &str) -> Option<StackAlign> {
+    match name {
+        "center" | "middle" => Some(StackAlign::Center),
+        "end" | "trailing" | "right" | "bottom" => Some(StackAlign::End),
+        "stretch" => Some(StackAlign::Stretch),
+        "start" | "leading" | "left" | "top" => Some(StackAlign::Start),
+        _ => None,
+    }
+}
+
 /// A linear stack's alignment is independent of its own position in its
 /// parent. Keep the older `align` spelling eligible for parent-fill behavior.
 pub(super) fn cross_alignment(el: &Element) -> Option<StackAlign> {
@@ -35,14 +70,7 @@ pub(super) fn cross_alignment(el: &Element) -> Option<StackAlign> {
             None
         }
     });
-    match name.as_deref() {
-        Some("center" | "middle") => Some(StackAlign::Center),
-        Some("end" | "trailing" | "right" | "bottom") => Some(StackAlign::End),
-        Some("stretch") => Some(StackAlign::Stretch),
-        Some("start" | "leading" | "left" | "top") => Some(StackAlign::Start),
-        _ if swift => Some(StackAlign::Center),
-        _ => None,
-    }
+    name.as_deref().and_then(cross_keyword).or_else(|| swift.then_some(StackAlign::Center))
 }
 
 pub(super) fn layer_anchor(el: &Element) -> Anchor {

@@ -1,4 +1,6 @@
 #include <uikit/textfield.h>
+#include <uikit/theme.h>
+#include <uikit/material.h>
 #include <uikit/textarea.h>
 #include <uikit/text.h>
 #include <uikit/window.h>
@@ -67,7 +69,9 @@ UITextField* UITextField_Create(const char* initialText, float fontSize) {
     tf->caretPos  = initLen;
     tf->maxLength = -1;
 
-    tf->fontSize         = fontSize > 0.0f ? fontSize : 16.0f;
+    const UITheme* theme = UITheme_GetGlobal();
+    const UIAppearancePalette p = UITheme_Appearance(theme);
+    tf->fontSize = fontSize > 0.0f ? fontSize : theme->fontSizeMedium;
     // Default to the app's font (like UIText_Create) so the field renders its
     // text even when no explicit font is set — without this the glyph texture
     // is never built and typed text stays invisible.
@@ -75,22 +79,23 @@ UITextField* UITextField_Create(const char* initialText, float fontSize) {
         const char* defFont = UIGetDefaultFontPath();
         tf->fontFamily   = defFont ? _strdup(defFont) : NULL;
     }
-    tf->textColor        = (UIColor){ 15, 23, 42, 1.0f };
-    tf->placeholderColor = (UIColor){ 148, 163, 184, 1.0f };
-    tf->caretColor       = (UIColor){ 59, 130, 246, 1.0f };
-    tf->bgColor          = (UIColor){ 255, 255, 255, 1.0f };
-    tf->borderColor      = (UIColor){ 203, 213, 225, 1.0f };
-    tf->borderColorFocused = (UIColor){ 59, 130, 246, 1.0f };
+    tf->textColor        = theme->onSurface;
+    tf->placeholderColor = UITheme_ColorRGB(p.muted);
+    tf->caretColor       = theme->primary;
+    tf->bgColor          = theme->surface;
+    tf->borderColor      = theme->border;
+    tf->borderColorFocused = UITheme_ColorRGB(p.focus);
     tf->borderWidth      = 1.0f;
-    tf->radius           = 6.0f;
-    tf->paddingLeft      = 10.0f;
-    tf->paddingRight     = 10.0f;
+    tf->radius           = theme->radius;
+    tf->paddingLeft      = UI_APPEARANCE_INPUT_INSET;
+    tf->paddingRight     = UI_APPEARANCE_INPUT_INSET;
     tf->paddingTop       = 8.0f;
     tf->paddingBottom    = 8.0f;
     tf->__cachedTextLen  = -1;
     tf->selAnchor        = -1;
     tf->mouseSelecting   = 0;
-    tf->selectionColor   = (UIColor){ 191, 219, 254, 1.0f }; // soft blue
+    tf->selectionColor = UITheme_ColorRGB(UIMaterial_MixRGB(UITheme_PackRGB(theme->surface),
+                                                          UITheme_PackRGB(theme->primary), 0.23f));
     tf->__charOffsets    = NULL;
     tf->__charOffsetsLen = 0;
     tf->lastClickMs      = 0;

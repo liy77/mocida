@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "platform.h"
 #include "assets_posix.h"
+#include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
 #include <pango/pangofc-fontmap.h>
@@ -11,6 +12,8 @@ typedef struct NativeGtk NativeGtk;
 typedef struct {
     NativeGtk *host;
     GtkWidget *widget;
+    GtkWidget *switchControl;
+    GtkWidget *caption;
     char *modelText;
     cairo_surface_t *image;
     int index;
@@ -27,6 +30,8 @@ struct NativeGtk {
     GHashTable *images;
     PangoFontMap *fontMap;
     char **aliases;
+    GtkCssProvider *skin;
+    UIAppearancePalette palette;
     int width, height;
     gboolean highContrast;
     gboolean syncing;
@@ -318,8 +323,74 @@ static void release_assets(NativeGtk *host) {
     g_free(host->aliases);
 }
 
+/* Provider belongs to this form only. User themes/high contrast remain
+ * authoritative when system appearance is requested. */
+static GtkCssProvider *make_skin(const NativeGtk *host) {
+    if (host->highContrast || UIAppearance_UsesSystem()) return NULL;
+    UIAppearancePalette p = host->palette;
+    char *css = g_strdup_printf(
+        "@define-color mocida_surface #%06x; @define-color mocida_ink #%06x;"
+        "@define-color mocida_accent #%06x; @define-color mocida_on_accent #%06x;"
+        "@define-color mocida_accent_hover #%06x; @define-color mocida_accent_pressed #%06x;"
+        "@define-color mocida_border #%06x; @define-color mocida_track #%06x;"
+        "@define-color mocida_knob #%06x; @define-color mocida_focus #%06x;"
+        "@define-color mocida_off #%06x; @define-color mocida_disabled_bg #%06x;"
+        "@define-color mocida_disabled_fg #%06x;"
+        "button.mocida-native, entry.mocida-native, switch.mocida-native,"
+        "scale.mocida-native trough, scale.mocida-native slider {"
+        "background-image:none; box-shadow:none; text-shadow:none; border:none; }"
+        "button.mocida-native { min-height:0; min-width:0; padding:0 %dpx;"
+        "border-radius:%dpx; background-color:@mocida_accent; color:@mocida_on_accent; }"
+        "button.mocida-native:hover { background-color:@mocida_accent_hover; }"
+        "button.mocida-native:active { background-color:@mocida_accent_pressed; }"
+        "button.mocida-native:disabled, entry.mocida-native:disabled {"
+        "background-color:@mocida_disabled_bg; color:@mocida_disabled_fg; }"
+        "entry.mocida-native { min-height:0; min-width:0; padding:0 %dpx;"
+        "border:1px solid @mocida_border; border-radius:%dpx;"
+        "background-color:@mocida_surface; color:@mocida_ink; caret-color:@mocida_ink; }"
+        "entry.mocida-native selection { background-color:@mocida_accent; color:@mocida_on_accent; }"
+        "button.mocida-native:focus, entry.mocida-native:focus, switch.mocida-native:focus,"
+        "scale.mocida-native:focus { outline:%dpx solid @mocida_focus; outline-offset:-2px; }"
+        "scale.mocida-native { padding:0 9px; }"
+        "scale.mocida-native trough { min-height:%dpx; border-radius:2px; background-color:@mocida_track; }"
+        "scale.mocida-native highlight { background-color:@mocida_accent; border-radius:2px; }"
+        "scale.mocida-native slider { min-width:%dpx; min-height:%dpx; margin:-7px;"
+        "border-radius:99px; background-color:@mocida_knob; }"
+        "switch.mocida-native { min-width:%dpx; min-height:%dpx; padding:0;"
+        "border-radius:99px; background-color:@mocida_off; color:transparent; }"
+        "switch.mocida-native:checked { background-color:@mocida_accent; }"
+        "switch.mocida-native slider { min-width:%dpx; min-height:%dpx; margin:%dpx %dpx;"
+        "border:none; background-image:none; box-shadow:none;"
+        "border-radius:99px; background-color:@mocida_knob; }",
+        p.surface, p.ink, p.accent, p.onAccent, p.accentHover, p.accentPressed,
+        p.border, p.track, p.knob, p.focus, p.switchOff, p.disabledBackground, p.disabledText,
+        UI_APPEARANCE_INPUT_INSET, UI_APPEARANCE_CONTROL_RADIUS,
+        UI_APPEARANCE_INPUT_INSET, UI_APPEARANCE_CONTROL_RADIUS,
+        UI_APPEARANCE_FOCUS_WIDTH, UI_APPEARANCE_SLIDER_TRACK,
+        UI_APPEARANCE_SLIDER_THUMB, UI_APPEARANCE_SLIDER_THUMB,
+        UI_APPEARANCE_SWITCH_WIDTH, UI_APPEARANCE_SWITCH_HEIGHT,
+        UI_APPEARANCE_SLIDER_THUMB, UI_APPEARANCE_SLIDER_THUMB, UI_APPEARANCE_SWITCH_INSET,
+        (UI_APPEARANCE_SWITCH_WIDTH - 2 * UI_APPEARANCE_SLIDER_THUMB) / 4);
+    GtkCssProvider *provider = gtk_css_provider_new();
+    GError *error = NULL;
+    if (!gtk_css_provider_load_from_data(provider, css, -1, &error)) {
+        g_clear_error(&error);
+        g_clear_object(&provider);
+    }
+    g_free(css);
+    return provider;
+}
+
+static void apply_skin(const NativeGtk *host, GtkWidget *widget) {
+    if (!host->skin) return;
+    GtkStyleContext *style = gtk_widget_get_style_context(widget);
+    gtk_style_context_add_class(style, "mocida-native");
+    gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(host->skin),
+                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
-    GtkWidget *w = slot->widget;
+    GtkWidget *w = slot->caption ? slot->caption : slot->widget;
     if (GTK_IS_BUTTON(w)) {
         w = gtk_bin_get_child(GTK_BIN(w));
         if (GTK_IS_LABEL(w)) gtk_label_set_ellipsize(GTK_LABEL(w), PANGO_ELLIPSIZE_END);
@@ -327,8 +398,10 @@ static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     if (!GTK_IS_LABEL(w) && !GTK_IS_ENTRY(w)) return;
 
     PangoAttrList *attrs = pango_attr_list_new();
-    if (c->fontSize > 0)
-        pango_attr_list_insert(attrs, pango_attr_size_new_absolute(c->fontSize * PANGO_SCALE));
+    int size = c->fontSize;
+    if (!size && slot->host->skin)
+        size = c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE;
+    if (size > 0) pango_attr_list_insert(attrs, pango_attr_size_new_absolute(size * PANGO_SCALE));
     if (c->bold) pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
     if (c->italic) pango_attr_list_insert(attrs, pango_attr_style_new(PANGO_STYLE_ITALIC));
     const char *family = font_family(slot->host, c->fontFamily);
@@ -338,7 +411,7 @@ static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
      * Buttons and text fields retain their GTK theme's own foreground. */
     if (c->kind == UI_NATIVE_TEXT || c->kind == UI_NATIVE_TOGGLE) {
         const gboolean dark = (slot->host->view->flags & UI_NATIVE_DARK) != 0;
-        uint32_t rgb = dark ? 0xf2f5fau : 0x172130u;
+        uint32_t rgb = slot->host->skin ? slot->host->palette.ink : (dark ? 0xf2f5fau : 0x172130u);
         if (c->kind == UI_NATIVE_TEXT && c->textColor && !slot->host->highContrast)
             rgb = c->textColor;
         pango_attr_list_insert(attrs, pango_attr_foreground_new(((rgb >> 16) & 255) * 257,
@@ -375,9 +448,9 @@ static void sync_controls(NativeGtk *host) {
                 gtk_range_set_range(range, c->minimum, c->maximum);
             if (gtk_range_get_value(range) != c->value) gtk_range_set_value(range, c->value);
         } else if (c->kind == UI_NATIVE_TOGGLE) {
-            GtkToggleButton *toggle = GTK_TOGGLE_BUTTON(w);
-            if (gtk_toggle_button_get_active(toggle) != !!c->value)
-                gtk_toggle_button_set_active(toggle, !!c->value);
+            GtkSwitch *toggle = GTK_SWITCH(slot->switchControl);
+            if (gtk_switch_get_active(toggle) != !!c->value)
+                gtk_switch_set_active(toggle, !!c->value);
         }
         /* Text pointers may reference a buffer updated in place. Keep a copy
          * so unrelated callbacks don't discard unbound input or move its caret. */
@@ -385,7 +458,10 @@ static void sync_controls(NativeGtk *host) {
         if (g_strcmp0(slot->modelText, s) == 0) continue;
         g_free(slot->modelText);
         slot->modelText = g_strdup(s);
-        if (GTK_IS_LABEL(w)) gtk_label_set_text(GTK_LABEL(w), s);
+        if (slot->caption) {
+            gtk_label_set_text(GTK_LABEL(slot->caption), s);
+            atk_object_set_name(gtk_widget_get_accessible(slot->switchControl), s);
+        } else if (GTK_IS_LABEL(w)) gtk_label_set_text(GTK_LABEL(w), s);
         else if (GTK_IS_BUTTON(w)) gtk_button_set_label(GTK_BUTTON(w), s);
         else if (GTK_IS_ENTRY(w)) {
             if (strcmp(gtk_entry_get_text(GTK_ENTRY(w)), s) != 0)
@@ -444,7 +520,7 @@ static void activated(GtkWidget *widget, gpointer data) {
     int value = 0;
     const char *text = NULL;
     if (c->kind == UI_NATIVE_TOGGLE)
-        value = c->value = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget));
+        value = c->value = gtk_switch_get_active(GTK_SWITCH(widget));
     else if (c->kind == UI_NATIVE_SLIDER)
         value = c->value = (int32_t)gtk_range_get_value(GTK_RANGE(widget));
     else if (c->kind == UI_NATIVE_INPUT) text = gtk_entry_get_text(GTK_ENTRY(widget));
@@ -456,6 +532,11 @@ static void activated(GtkWidget *widget, gpointer data) {
     } else if (!host->closing) {
         sync_controls(host);
     }
+}
+
+static void activated_switch(GObject *widget, GParamSpec *property, gpointer data) {
+    (void)property;
+    activated(GTK_WIDGET(widget), data);
 }
 
 static gboolean poll_watcher(gpointer data) {
@@ -483,8 +564,20 @@ static void add_control(NativeGtk *host, int index) {
         signal = "clicked";
         break;
     case UI_NATIVE_TOGGLE:
-        slot->widget = gtk_check_button_new_with_label("");
-        signal = "toggled";
+        slot->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, UI_APPEARANCE_GAP);
+        slot->caption = gtk_label_new(NULL);
+        gtk_label_set_xalign(GTK_LABEL(slot->caption), 0);
+        gtk_label_set_ellipsize(GTK_LABEL(slot->caption), PANGO_ELLIPSIZE_END);
+        slot->switchControl = gtk_switch_new();
+        gtk_widget_set_valign(slot->caption, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(slot->switchControl, GTK_ALIGN_CENTER);
+        gtk_label_set_mnemonic_widget(GTK_LABEL(slot->caption), slot->switchControl);
+        gtk_box_pack_start(GTK_BOX(slot->widget), slot->caption, TRUE, TRUE, 0);
+        gtk_box_pack_end(GTK_BOX(slot->widget), slot->switchControl, FALSE, FALSE, 0);
+        apply_skin(host, slot->switchControl);
+        if (host->skin) gtk_widget_set_size_request(slot->switchControl,
+            UI_APPEARANCE_SWITCH_WIDTH, UI_APPEARANCE_SWITCH_HEIGHT);
+        g_signal_connect(slot->switchControl, "notify::active", G_CALLBACK(activated_switch), slot);
         break;
     case UI_NATIVE_SLIDER:
         slot->widget = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,
@@ -506,6 +599,8 @@ static void add_control(NativeGtk *host, int index) {
         break;
     }
     gtk_fixed_put(GTK_FIXED(host->fixed), slot->widget, c->x, c->y);
+    if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_SLIDER)
+        apply_skin(host, slot->widget);
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
 }
 
@@ -531,6 +626,8 @@ int mocida_native_platform_run(const UINativeView *view) {
         release_assets(&host);
         return UI_NATIVE_UNAVAILABLE;
     }
+    host.palette = UIAppearance_GetPalette((view->flags & UI_NATIVE_DARK) != 0);
+    host.skin = make_skin(&host);
     host.loop = g_main_loop_new(NULL, FALSE);
     host.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(host.window), view->title ? view->title : "");
@@ -575,6 +672,7 @@ cleanup:
     if (host.window) gtk_widget_destroy(host.window);
     for (int i = 0; i < view->count; ++i) g_free(host.slots[i].modelText);
     g_free(host.slots);
+    if (host.skin) g_object_unref(host.skin);
     cairo_surface_destroy(host.tile);
     g_main_loop_unref(host.loop);
     release_assets(&host);

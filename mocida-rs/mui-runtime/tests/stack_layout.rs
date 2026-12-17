@@ -240,3 +240,31 @@ fn inspector_build_benchmark() {
         samples[7]
     );
 }
+
+#[test]
+fn bare_vertical_toggle_retains_compact_track_and_control_id() {
+    let _ui = UI.lock().unwrap_or_else(|e| e.into_inner());
+    let (tree, _signals) = build_view(&view(
+        r#"view DefaultAppearance() {
+            mut snap = signal(1)
+            VStack(width: 240, alignment: stretch) {
+                Toggle(id: snap_track, isOn: snap)
+            }
+        }"#,
+    ))
+    .unwrap();
+    let column = stack(root(&tree));
+    let track = item(column, 0);
+    assert_eq!(size(root(&tree)), (240.0, 28.0));
+    assert_eq!(size(track), (40.0, 24.0));
+    assert_eq!(track.selfAlign, StackAlign::End as i32 + 1);
+    assert_eq!(track.marginTop, 2.0);
+    assert_eq!(track.marginBottom, 2.0);
+    // The toggle itself retains its semantic id, not a decoration wrapper.
+    unsafe {
+        let base = &*track.data.cast::<sys::UIWidgetBase>();
+        assert_eq!(std::ffi::CStr::from_ptr(base.__widget_type).to_bytes(), b"@uikit/switch");
+        assert!(!track.id.is_null());
+        assert_eq!(std::ffi::CStr::from_ptr(track.id).to_bytes(), b"snap_track");
+    }
+}

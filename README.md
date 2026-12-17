@@ -62,6 +62,8 @@ The `ui-backend=` line identifies the host. Use `--ui-backend native` to require
 
 The [Win32 Canvas painter](mocida/docs/EXPERIMENTAL_GRAPHICS.md) and [D3D12/Vulkan offscreen mesh API](mocida/src/native/scene3d/README.md) are separate, opt-in experiments. Neither replaces the SDL game renderer. There is no native Metal renderer yet.
 
+[Shared appearance and anchors](mocida/docs/NATIVE_UI.md#shared-appearance-and-responsive-layout) shows which controls share visual defaults and how to verify their positions on both hosts.
+
 ## Capabilities
 
 ### UI

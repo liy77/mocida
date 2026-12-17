@@ -11,26 +11,36 @@
 #include <string.h>
 #include "platform.h"
 #include "win32_assets.h"
+#include "win32_appearance.h"
+#include <uikit/appearance.h>
 
 enum { FIRST_ID = 100, TILE = 64, WATCH_TIMER = 1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
+
+typedef struct NativeHost NativeHost;
 
 typedef struct {
     HWND hwnd;
     HFONT font;
     char *lastText;
+    wchar_t *label;
+    NativeHost *host;
+    int index, hover, fontPx;
 } NativeItem;
 
-typedef struct {
+struct NativeHost {
     const UINativeView *view;
     HWND window;
     UINT dpi;
     NativeItem *items;
     NativeAssets *assets;
-    int ready, syncing, failed, done, highContrast;
+    MocidaWinPaint *paint;
+    UIAppearancePalette palette;
+    HBRUSH editBrush, disabledBrush;
+    int ready, syncing, failed, done, highContrast, solidBackdrop;
     BITMAPINFO bitmap;
     uint32_t tile[TILE * TILE];
-} NativeHost;
+};
 
 static wchar_t *utf16(const char *s) {
     if (!s) s = "";
@@ -74,6 +84,7 @@ static void refresh_tile(NativeHost *h) {
     h->highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
                       (contrast.dwFlags & HCF_HIGHCONTRASTON);
     const int reduced = mocida_native_reduce();
+    h->solidBackdrop = !h->view->material || reduced;
     BITMAPINFOHEADER *b = &h->bitmap.bmiHeader;
     b->biSize = sizeof(*b);
     b->biWidth = TILE;
@@ -92,23 +103,37 @@ static void refresh_tile(NativeHost *h) {
     DwmSetWindowAttribute(h->window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
 }
 
-static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
-    RECT area;
-    GetClientRect(h->window, &area);
+static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
+    RECT parent;
+    GetClientRect(h->window, &parent);
+    OffsetRect(&parent, origin.x, origin.y);
     if (h->highContrast) {
-        if (child) GetClientRect(child, &area);
-        FillRect(dc, &area, GetSysColorBrush(COLOR_WINDOW));
+        FillRect(dc, &parent, GetSysColorBrush(COLOR_WINDOW));
         return;
     }
-    POINT origin = {0, 0};
-    if (child) MapWindowPoints(h->window, child, &origin, 1);
+    if (h->solidBackdrop) {
+        COLORREF before = SetDCBrushColor(dc, mocida_win_color(h->tile[0]));
+        FillRect(dc, &parent, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc, before);
+        return;
+    }
     int saved = SaveDC(dc);
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, NULL);
-    StretchDIBits(dc, origin.x, origin.y, area.right, area.bottom,
+    if (saved) {
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, NULL);
+    }
+    StretchDIBits(dc, origin.x, origin.y, parent.right - parent.left, parent.bottom - parent.top,
                   0, 0, TILE, TILE, h->tile, &h->bitmap, DIB_RGB_COLORS, SRCCOPY);
     if (saved) RestoreDC(dc, saved);
 }
+
+static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+    POINT origin = {0, 0};
+    if (child) MapWindowPoints(h->window, child, &origin, 1);
+    paint_backdrop_at(h, dc, origin);
+}
+
+#include "win32_controls.inc"
 
 static int font_matches(HFONT font, const wchar_t *expected) {
     HDC dc = CreateCompatibleDC(NULL);
@@ -124,7 +149,9 @@ static int font_matches(HFONT font, const wchar_t *expected) {
 
 static HFONT control_font(NativeAssets *assets, int index, const UINativeControl *c, UINT dpi) {
     const wchar_t *family = c->fontFamily ? mocida_win_family(assets, index) : L"Segoe UI";
-    HFONT font = CreateFontW(-MulDiv(c->fontSize ? c->fontSize : 15, (int)dpi, 96), 0, 0, 0,
+    const int size = c->fontSize ? c->fontSize :
+        (c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE);
+    HFONT font = CreateFontW(-MulDiv(size, (int)dpi, 96), 0, 0, 0,
                              c->bold ? FW_BOLD : FW_NORMAL, c->italic != 0, 0, 0, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH | FF_DONTCARE, family);
@@ -164,8 +191,21 @@ static int update_fonts(NativeHost *h) {
         if (item->font) DeleteObject(item->font);
         item->font = font;
         if (c->kind == UI_NATIVE_INPUT) {
-            int space = pixels(h, 7);
+            int space = styled(h) ? 0 : pixels(h, 7);
+            item->fontPx = pixels(h, c->fontSize ? c->fontSize : UI_APPEARANCE_LABEL_SIZE) + pixels(h, 3);
+            HDC dc = GetDC(item->hwnd);
+            if (dc) {
+                HGDIOBJ previous = SelectObject(dc, font);
+                TEXTMETRICW metrics;
+                if (previous && previous != HGDI_ERROR) {
+                    if (GetTextMetricsW(dc, &metrics)) item->fontPx = metrics.tmHeight;
+                    SelectObject(dc, previous);
+                }
+                ReleaseDC(item->hwnd, dc);
+            }
             SendMessageW(item->hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(space, space));
+            SetWindowPos(item->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
     return 1;
@@ -180,8 +220,9 @@ static void layout(NativeHost *h) {
                           MulDiv(bounds.bottom, 96, h->dpi));
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
-        SetWindowPos(h->items[i].hwnd, NULL, pixels(h, c->x), pixels(h, c->y),
-                     pixels(h, c->width), pixels(h, c->height),
+        const int x = pixels(h, c->x), y = pixels(h, c->y);
+        SetWindowPos(h->items[i].hwnd, NULL, x, y,
+                     pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
     }
     RedrawWindow(h->window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -212,6 +253,11 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     char *copy = (char *)malloc(strlen(s) + 1);
     if (!copy) return 0;
     memcpy(copy, s, strlen(s) + 1);
+    wchar_t *label = NULL;
+    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE) {
+        label = utf16(s);
+        if (!label) { free(copy); return 0; }
+    }
     /* Sending WM_SETTEXT on every edit would reset caret, IME and undo. */
     char *current = kind == UI_NATIVE_INPUT ? input_text(item->hwnd) : NULL;
     if (!current || strcmp(current, s) != 0) {
@@ -219,6 +265,7 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
         if (!ok) {
+            free(label);
             free(copy);
             free(current);
             return 0;
@@ -227,6 +274,8 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     free(current);
     free(item->lastText);
     item->lastText = copy;
+    free(item->label);
+    item->label = label;
     return 1;
 }
 
@@ -307,7 +356,8 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->ready && wp != SIZE_MINIMIZED) layout(h);
         return 0;
     case WM_DPICHANGED: {
-        h->dpi = LOWORD(wp);
+        UINT dpi = LOWORD(wp);
+        if (dpi) h->dpi = dpi;
         if (h->ready && !update_fonts(h)) h->failed = 1;
         const RECT *r = (const RECT *)lp;
         SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
@@ -325,8 +375,10 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         if (h->ready) {
+            int before = styled(h);
             refresh_tile(h);
-            RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            if (before != styled(h) && !update_fonts(h)) h->failed = 1;
+            RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
         }
         break;
     case WM_ERASEBKGND:
@@ -353,20 +405,30 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (!mocida_win_draw_image(h->assets, (int)index, draw->hDC, &draw->rcItem, h->dpi)) h->failed = 1;
         return TRUE;
     }
+    case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         if (h->highContrast) break;
+        HWND child = (HWND)lp;
         HDC dc = (HDC)wp;
-        paint_backdrop(h, dc, (HWND)lp);
-        SetBkMode(dc, TRANSPARENT);
-        COLORREF textColor = h->view->flags & UI_NATIVE_DARK ? RGB(241, 245, 251) : RGB(23, 37, 59);
-        int index = GetDlgCtrlID((HWND)lp) - FIRST_ID;
-        if (index >= 0 && index < h->view->count && h->items[index].hwnd == (HWND)lp) {
-            uint32_t rgb = h->view->controls[index].textColor;
-            if (rgb) textColor = RGB(rgb >> 16, rgb >> 8, rgb);
+        int index = GetDlgCtrlID(child) - FIRST_ID;
+        if (index >= 0 && index < h->view->count && h->items[index].hwnd == child) {
+            const UINativeControl *c = &h->view->controls[index];
+            if (c->kind == UI_NATIVE_INPUT && styled(h)) {
+                BOOL enabled = IsWindowEnabled(child);
+                SetBkMode(dc, OPAQUE);
+                SetBkColor(dc, mocida_win_color(enabled ? h->palette.surface : h->palette.disabledBackground));
+                SetTextColor(dc, mocida_win_color(enabled ? h->palette.ink : h->palette.disabledText));
+                return (LRESULT)(enabled ? h->editBrush : h->disabledBrush);
+            }
+            if (c->kind == UI_NATIVE_INPUT) break; /* true OS colors in system mode */
+            if (msg == WM_CTLCOLOREDIT) break;
+            paint_backdrop(h, dc, child);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, mocida_win_color(c->textColor ? c->textColor : h->palette.ink));
+            return (LRESULT)GetStockObject(NULL_BRUSH);
         }
-        SetTextColor(dc, textColor);
-        return (LRESULT)GetStockObject(NULL_BRUSH);
+        break;
     }
     case WM_CLOSE:
     case WM_DESTROY:
@@ -418,7 +480,17 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         HWND w = CreateWindowExW(ex, name, L"", style, 0, 0, 1, 1, h->window,
                                  (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
         if (!w) return 0;
-        h->items[i].hwnd = w;
+        NativeItem *item = &h->items[i];
+        item->hwnd = w;
+        item->host = h;
+        item->index = i;
+        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+            !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
+            /* Continue fully native using the stock paints. Earlier
+             * subclasses also stop painting when the atlas is gone. */
+            mocida_win_paint_destroy(h->paint);
+            h->paint = NULL;
+        }
         if (c->kind == UI_NATIVE_SLIDER) {
             SendMessageW(w, TBM_SETRANGEMIN, FALSE, c->minimum);
             SendMessageW(w, TBM_SETRANGEMAX, TRUE, c->maximum);
@@ -444,6 +516,12 @@ int mocida_native_platform_run(const UINativeView *view) {
     if (!RegisterClassExW(&wc)) return result;
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     h.view = view;
+    h.palette = UIAppearance_GetPalette(view->flags & UI_NATIVE_DARK);
+    if (!UIAppearance_UsesSystem()) {
+        h.editBrush = CreateSolidBrush(mocida_win_color(h.palette.surface));
+        h.disabledBrush = CreateSolidBrush(mocida_win_color(h.palette.disabledBackground));
+        if (h.editBrush && h.disabledBrush) h.paint = mocida_win_paint_create();
+    }
     h.dpi = GetDpiForSystem();
     if (!h.dpi) h.dpi = 96;
     h.items = (NativeItem *)calloc((size_t)view->count, sizeof(NativeItem));
@@ -510,9 +588,13 @@ cleanup:
         for (int i = 0; i < view->count; ++i) {
             if (h.items[i].font) DeleteObject(h.items[i].font);
             free(h.items[i].lastText);
+            free(h.items[i].label);
         }
     }
     mocida_win_drop_assets(h.assets);
+    mocida_win_paint_destroy(h.paint);
+    if (h.editBrush) DeleteObject(h.editBrush);
+    if (h.disabledBrush) DeleteObject(h.disabledBrush);
     free(h.items);
     free(title);
     if (previous) SetThreadDpiAwarenessContext(previous);

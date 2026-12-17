@@ -1,4 +1,5 @@
 #include <uikit/controls.h>
+#include <uikit/theme.h>
 #include <uikit/stack.h>
 #include <uikit/glass.h>
 #include <uikit/container.h>
@@ -104,11 +105,13 @@ UISlider* UISlider_Create(float minV, float maxV, float initialValue) {
     s->minValue   = minV;
     s->maxValue   = maxV;
     s->value      = initialValue;
-    s->trackColor = (UIColor){ 226, 232, 240, 1.0f };
-    s->fillColor  = (UIColor){ 59, 130, 246, 1.0f };
-    s->knobColor  = (UIColor){ 255, 255, 255, 1.0f };
-    s->trackHeight= 6.0f;
-    s->knobRadius = 10.0f;
+    const UITheme* theme = UITheme_GetGlobal();
+    const UIAppearancePalette p = UITheme_Appearance(theme);
+    s->trackColor = UITheme_ColorRGB(p.track);
+    s->fillColor  = theme->primary;
+    s->knobColor  = UITheme_ColorRGB(p.knob);
+    s->trackHeight= UI_APPEARANCE_SLIDER_TRACK;
+    s->knobRadius = UI_APPEARANCE_SLIDER_THUMB * 0.5f;
     s->cursor     = UI_CURSOR_POINTER;
     return s;
 }
@@ -307,12 +310,14 @@ UISwitch* UISwitch_Create(int initialOn) {
     sw->__widget_type = UI_WIDGET_SWITCH;
     sw->on            = initialOn ? 1 : 0;
     sw->_phase        = sw->on ? 1.0f : 0.0f;
-    sw->offColor      = (UIColor){ 203, 213, 225, 1.0f };
-    sw->onColor       = (UIColor){ 34, 197, 94, 1.0f };
-    sw->knobColor     = (UIColor){ 255, 255, 255, 1.0f };
+    const UITheme* theme = UITheme_GetGlobal();
+    const UIAppearancePalette p = UITheme_Appearance(theme);
+    sw->offColor      = UITheme_ColorRGB(p.switchOff);
+    sw->onColor       = theme->primary;
+    sw->knobColor     = UITheme_ColorRGB(p.knob);
     sw->borderColor   = (UIColor){ 0, 0, 0, 0.0f };
     sw->borderWidth   = 0.0f;
-    sw->knobMargin    = 3.0f;
+    sw->knobMargin    = UI_APPEARANCE_SWITCH_INSET;
     sw->animMs        = 140;
     sw->cursor        = UI_CURSOR_POINTER;
     return sw;
