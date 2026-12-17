@@ -1,0 +1,29 @@
+// Static fixed cells built from stock native widgets, not a simulated list.
+App() {
+  title: "Mocida - Project collection"
+  width: 464
+  height: 428
+  entry: Collection
+}
+
+view Collection() {
+  mut opened = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Project collection", size: 22, weight: bold)
+    Grid(columns: 2, width: 416, gap: 8, cellHeight: 44) {
+      Button("Overview", width: 185, height: 36, onClick: { opened += 1 })
+      Button("Settings", width: 185, height: 36, onClick: { opened += 1 })
+    }
+    ListView(width: 416, height: 90, itemHeight: 42) {
+      Button("Open sample", width: 340, height: 36, onClick: { opened += 1 })
+      Text("Browse reference", width: 340, height: 36)
+      Button("Open archive", width: 340, height: 36, onClick: { opened += 1 })
+    }
+    GridView(columns: 2, width: 416, height: 90, cellWidth: 164, cellHeight: 46) {
+      Button("Assets", width: 148, height: 36, onClick: { opened += 1 })
+      Button("Scenes", width: 148, height: 36, onClick: { opened += 1 })
+      Button("Library", width: 148, height: 36, onClick: { opened += 1 })
+    }
+    Text("Opened: ${opened}")
+  }
+}
