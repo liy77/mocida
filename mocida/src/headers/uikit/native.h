@@ -24,7 +24,9 @@ enum {
     UI_NATIVE_SEGMENTED_SYSTEM_GLASS, /* AppKit 26 glass; stock segmented elsewhere */
     UI_NATIVE_TEXTAREA = 32, /* multiline plain text, LF-delimited UTF-8 */
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
-    UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */
+    UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
+    UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
+    UI_NATIVE_MOUSE_AREA           /* transparent top-level target; primary click = 1 */
 };
 
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
@@ -77,7 +79,7 @@ typedef struct UINativeControl {
     const char *fontFamily; /* alias declared in fonts, or an installed family */
     int32_t imageFit;
     int32_t italic;
-    uint32_t textColor; /* UI_NATIVE_TEXT only: 0 = theme; otherwise 0xFFRRGGBB */
+    uint32_t textColor; /* text: 0 = theme; rectangle: opaque 0xFFRRGGBB */
 } UINativeControl;
 
 /* Optional immutable sidecar for each control, including top-level controls.
@@ -116,7 +118,8 @@ typedef struct UINativeView {
     void *userData;
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
      * text (also TextArea, with LF line endings; valid during this call only),
-     * tabs/segments = zero-based index.
+     * tabs/segments = zero-based index,
+     * mouse area primary click = 1 (press and release within bounds).
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);

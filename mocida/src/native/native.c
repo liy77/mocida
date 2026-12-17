@@ -92,7 +92,8 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int isSurface = surface && i == surface->index;
-        if ((!isSurface && c->kind != UI_NATIVE_TEXTAREA &&
+        const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA;
+        if ((!layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
@@ -100,7 +101,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && (c->kind != UI_NATIVE_TEXT || (c->textColor >> 24) != 255)) ||
+            (c->textColor && ((c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
+                              (c->textColor >> 24) != 255)) ||
+            (layer && info && info[i].parent != -1) ||
+            (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
             (c->kind == UI_NATIVE_IMAGE &&
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
