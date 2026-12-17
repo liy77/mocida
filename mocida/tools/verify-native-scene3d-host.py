@@ -4,8 +4,11 @@ import argparse
 import os
 import pathlib
 import re
+import shutil
+import struct
 import subprocess
 import tempfile
+import zlib
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -23,6 +26,54 @@ def run(runner, path):
     )
 
 
+def rgba_png(w, h, alpha):
+    """Fixture writer; only native launcher decoding is under test."""
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data)))
+    row = b"\x00" + bytes((25, 175, 225, alpha)) * w
+    header = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
+
+
+def verify_texture(runner, required):
+    scene = SOURCE.with_name("native_scene3d_albedo.mui")
+    result = run(runner, scene)
+    out = result.stdout + result.stderr
+    print(out, end="")
+    if result.returncode or not all(re.search(pattern, out) for pattern in required):
+        raise SystemExit("the native launcher did not submit the textured scene")
+
+    with tempfile.TemporaryDirectory(prefix="mocida-native-albedo-") as tmp:
+        root = pathlib.Path(tmp)
+        (root / "assets").mkdir()
+        model = root / "assets" / "native_scene3d_uv.obj"
+        image = root / "assets" / "native_scene3d_tiles.png"
+        probe = root / scene.name
+        shutil.copyfile(scene, probe)
+        shutil.copyfile(scene.parent / "assets" / model.name, model)
+        model_text = model.read_text(encoding="utf-8")
+
+        def reject(reason):
+            result = run(runner, probe)
+            out = result.stdout + result.stderr
+            if result.returncode != 1 or reason not in out or "ui-backend=" in out:
+                raise SystemExit(f"expected {reason}: {out}")
+
+        image.write_bytes(rgba_png(2, 2, 96))
+        reject("cannot contain animation or transparency")
+        image.write_bytes(rgba_png(513, 1, 255))
+        reject("within 1..=512 pixels")
+        image.write_bytes(rgba_png(2, 2, 255))
+        model.write_text(model_text.replace("1/1 ", "1/19 ", 1), encoding="utf-8")
+        reject("valid OBJ UV index")
+        model.write_text(model_text, encoding="utf-8")
+        probe.write_text(scene.read_text(encoding="utf-8").replace(
+            "assets/native_scene3d_tiles.png", "../outside.png"), encoding="utf-8")
+        reject("document-relative png")
+
+
 def verify():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=pathlib.Path, help="feature-enabled mui-native executable")
@@ -30,6 +81,7 @@ def verify():
     parser.add_argument('--camera', action='store_true', help='require signal-driven camera redraw')
     parser.add_argument('--model', action='store_true', help='require a local OBJ in the native form')
     parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
+    parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -70,11 +122,13 @@ def verify():
             out = rejected.stdout + rejected.stderr
             if rejected.returncode != 1 or "document-relative obj" not in out or "ui-backend=" in out:
                 raise SystemExit(f"expected an out-of-project mesh path to fail preflight: {out}")
+    if args.texture:
+        verify_texture(runner, required)
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
         ('shader: "unlit"', 'shader: "hd2d"', "needs mode"),
-        ('z: -250', 'z: -250, albedo: "albedo.png"', "unsupported or duplicate property albedo"),
+        ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
         ('#3062f4', '#3062f47f', "must be an opaque hex color"),
     )
     with tempfile.TemporaryDirectory(prefix="mocida-native-scene-") as tmp:

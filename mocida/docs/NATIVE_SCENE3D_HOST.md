@@ -29,8 +29,15 @@ Wayland subsurface, and Vulkan with 4× MSAA on Mesa llvmpipe. Weston 14's
 private headless desktop provided the screenshot; this is not a physical
 display/driver measurement or an offscreen renderer image.
 
-The backend deliberately does **not** accept textures, GLB/glTF, OBJ materials, lights,
-shadows, sprites, simulation, blending, overlapping UI, camera capture, or
+Textured OBJ geometry may author one shared `albedo: "assets/example.png"`
+per scene (8-bit opaque RGB/RGBA, max 512×512 and 2 MiB; every corner needs a
+valid normalized UV). Color-only meshes still work in the same GPU batch.
+Assets are decoded once before mount, kept local to the document, and uploaded
+with the mesh. Texture addressing follows the existing OBJ handedness.
+
+The backend does **not** accept arbitrary texture formats, multiple albedo
+images, GLB/glTF, MTL, lighting, shadows, sprites, simulation, blending,
+overlapping UI, camera capture, or
 custom shaders. These remain on SDL; explicit native mode must reject them
 rather than quietly dropping scene content. This experimental subset does
 not establish pixel parity with the SDL renderer.
@@ -92,7 +99,9 @@ Add `--camera` to check an additional GPU submission after a native button
 changes an authored camera angle, or `--model` to exercise a local OBJ and
 reject an attempted parent-directory reference. OBJ files are document-relative,
 limited to 2 MiB each, and use the authored opaque MUI color (no external
-materials). See `native_scene3d_model.mui`. On Wayland, run the camera example
+materials). Use `--texture` for the albedo variation and the alpha,
+pixel-size, UV and path-rejection checks. See `native_scene3d_model.mui`
+and `native_scene3d_albedo.mui`. On Wayland, run the camera example
 as a visible window: the hidden probe submits only once, as an unmapped parent
 does not advance compositor frame callbacks. Visible redraws wait for the
 child's frame callback and are submitted after the GTK parent paint.
