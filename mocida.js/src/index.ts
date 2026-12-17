@@ -20,3 +20,4 @@ export { call, keyword, ref, template,
 export { MuiRuntime, RuntimeError, type UiBackend, type ActualBackend, type RunOptions, type RuntimeOptions,
   type RunResult, type Session, type ScriptStep, type Selector, type Point, type Target } from "./runtime.js";
 export * from "./native-window.js";
+export * from "./native-scene3d.js";
