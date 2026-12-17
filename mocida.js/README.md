@@ -144,7 +144,12 @@ unsubscribe();
 No MUI source, subprocess, or SDL library is involved. The addon uses the
 same Win32, GTK3, and AppKit host code as the native toolkit. Query the
 compiled host with `nativeWindowBackend()`; `"none"` means the build lacks a
-desktop backend. Linux needs GTK3, Pango/Fontconfig development libraries at
+desktop backend. Use `kind: "tabs"` or `"segmented"` with 2 to 8 fixed items
+and an owned selection handle. The `"scroll"` control owns a fixed-height
+document; plain controls reference that owner using `parent` and use document
+coordinates. Keep 24 DIPs at the viewport edge for the scrollbar. This JS
+wrapper currently exposes one vertical level, not dynamic tab insertion or
+nested/two-axis scrolling. Linux needs GTK3, Pango/Fontconfig development libraries at
 build time and a working graphical session at runtime.
 
 The host owns one window during a synchronous `run()` on the Node main
@@ -157,7 +162,7 @@ deliver native text changes, not key/IME composition stages. Use
 `MuiRuntime.open()` instead if a separate async subprocess is preferable.
 
 Set `MOCIDA_TEST_IN_PROCESS_UI=win32|gtk3|appkit` to run the desktop tests for
-the expected backend. The Win32 test sends actual messages to two controls in
+the expected backend. The Win32 test sends actual input and keyboard messages to controls in
 a dedicated test process, verifies the displayed label and checks the
 delivered UTF-8 text. This is not an IME preedit test.
 

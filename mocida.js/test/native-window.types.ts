@@ -23,3 +23,12 @@ toggle.setChecked("true");
 win.add({ kind: "image", ...box });
 // @ts-expect-error Files do not expose native window pointers.
 win.on("pointer", () => {});
+
+const tabs = win.add({ kind: "tabs", ...box, items: ["A", "B"] });
+tabs.onChange((selected) => tabs.setSelected(selected));
+const scroll = win.add({ kind: "scroll", ...box, contentHeight: 500 });
+win.add({ kind: "text", ...box, width: 130, parent: scroll });
+// @ts-expect-error Only a scroll container can own a control.
+win.add({ kind: "text", ...box, parent: tabs });
+// @ts-expect-error Native tab selection is an index.
+tabs.setSelected("two");
