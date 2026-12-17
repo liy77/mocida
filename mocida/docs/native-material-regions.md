@@ -44,6 +44,18 @@ the stage; reversing after hitting an edge moves the lens immediately.
 Unrelated mouse handlers still receive their previous coordinate-free
 payload by default.
 
+After building the standalone Windows launcher, verify the authored fixture
+without a visible window or desktop-wide input:
+
+~~~powershell
+pwsh -NoProfile -File mocida/tools/check-native-moving-glass.ps1 -Executable ./build/mui-native/native/mui-native.exe
+~~~
+
+Pass the path of your standalone executable. The test uses only the
+new process's own lens, hit target, and signal label. The label should move
+from 14,38 to 149,60 to 290,82 (allowing one point for DPI snapping).
+Releasing the pointer stops the updates.
+
 ## How the material is painted
 
 - The same [Rune mathematical port and MIT attribution](MATERIAL_OPTICS.md)
