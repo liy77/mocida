@@ -460,7 +460,13 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (BOOL)isOpaque { return YES; }
 @end
 
-@interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTabViewDelegate>
+@interface MocidaTextArea : NSTextView
+@property(nonatomic) int32_t mocidaIndex;
+@end
+@implementation MocidaTextArea
+@end
+
+@interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTabViewDelegate>
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
 - (void)stop;
 - (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
@@ -636,6 +642,33 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         }
         return slider;
     }
+    case UI_NATIVE_TEXTAREA: {
+        const BOOL wrap = c->value == UI_NATIVE_TEXTAREA_WRAP;
+        const NSRect box = NSMakeRect(0, 0, c->width, c->height);
+        NSScrollView *area = [[NSScrollView alloc] initWithFrame:box];
+        area.borderType = NSBezelBorder;
+        area.hasVerticalScroller = YES;
+        area.hasHorizontalScroller = !wrap;
+        area.autohidesScrollers = YES;
+        MocidaTextArea *input = [[MocidaTextArea alloc] initWithFrame:box];
+        input.mocidaIndex = index;
+        input.richText = NO;
+        input.importsGraphics = NO;
+        input.allowsUndo = YES;
+        input.automaticQuoteSubstitutionEnabled = NO;
+        input.automaticDashSubstitutionEnabled = NO;
+        input.automaticTextReplacementEnabled = NO;
+        input.verticallyResizable = YES;
+        input.horizontallyResizable = !wrap;
+        input.autoresizingMask = wrap ? NSViewWidthSizable : NSViewNotSizable;
+        input.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        input.textContainer.containerSize = NSMakeSize(wrap ? c->width : CGFLOAT_MAX, CGFLOAT_MAX);
+        input.textContainer.widthTracksTextView = wrap;
+        input.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
+        input.delegate = self;
+        area.documentView = input;
+        return area;
+    }
     case UI_NATIVE_INPUT: {
         NSTextField *input = [[NSTextField alloc] initWithFrame:NSZeroRect];
         input.delegate = self;
@@ -732,6 +765,15 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
                 [row setCaptionText:text];
             }
             [row setNeedsLayout:YES];
+            continue;
+        }
+        if (c->kind == UI_NATIVE_TEXTAREA) {
+            MocidaTextArea *input = (MocidaTextArea *)((NSScrollView *)view).documentView;
+            NSString *text = nativeString(c->text);
+            if (![_modelText[i] isEqualToString:text]) {
+                _modelText[i] = text;
+                if (![input.string isEqualToString:text]) input.string = text;
+            }
             continue;
         }
         NSControl *widget = (NSControl *)view;
@@ -883,6 +925,17 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     [self dispatchIndex:index value:value text:text];
 }
 
+- (void)textDidChange:(NSNotification *)notification {
+    if (_closing || _syncing || ![notification.object isKindOfClass:MocidaTextArea.class]) return;
+    MocidaTextArea *input = (MocidaTextArea *)notification.object;
+    NSString *text = input.string;
+    if ([text containsString:@"\r"]) {
+        text = [[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
+            stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    }
+    [self dispatchIndex:input.mocidaIndex value:0 text:text.UTF8String];
+}
+
 - (void)controlTextDidChange:(NSNotification *)notification {
     [self activate:(NSTextField *)notification.object];
 }
@@ -938,7 +991,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
-                   c->kind != UI_NATIVE_SURFACE) {
+                   c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

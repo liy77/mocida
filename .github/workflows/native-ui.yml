@@ -316,7 +316,7 @@ jobs:
           export VK_ICD_FILENAMES="${icds[0]}"
           runner=build/mui-native/native/mui-native
           xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
-          xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" --camera --host gtk3
+          xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" --camera --model --host gtk3
 
   metal-offscreen:
     name: Metal / offscreen and AppKit presentation (no SDL)

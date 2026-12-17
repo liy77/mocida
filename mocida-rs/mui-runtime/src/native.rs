@@ -341,10 +341,13 @@ impl<'a> Form<'a> {
             } else {
                 signal_init_str(e, &form.env).ok_or_else(|| format!("unsupported signal {name}"))?
             };
-            if initial.contains(['\n', '\r', '\0']) {
-                return Err(format!("{name} needs a single-line value"));
+            if initial.contains('\0') {
+                return Err(format!("{name} contains a NUL"));
             }
-            form.env.vars.insert(name.clone(), initial);
+            form.env.vars.insert(
+                name.clone(),
+                initial.replace("\r\n", "\n").replace('\r', "\n"),
+            );
         }
         if stack.name != "VStack"
             || stack.positional.is_some()
@@ -355,6 +358,7 @@ impl<'a> Form<'a> {
             return Err("expected a full-window VStack with alignment: stretch".into());
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
+        form.check_text_signals()?;
         form.min_height = form.min_height.max(needed);
         if form.controls.is_empty() {
             return Err("native forms require a control".into());
@@ -364,6 +368,39 @@ impl<'a> Form<'a> {
         }
         form.layout(cfg.width, cfg.height);
         Ok(form)
+    }
+
+    fn multiline_signals(&self) -> HashSet<&str> {
+        self.slots
+            .iter()
+            .zip(&self.controls)
+            .filter_map(|(slot, control)| match &slot.binding {
+                Binding::Input(name) if control.kind == ffi::UI_NATIVE_TEXTAREA.0 as i32 => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn check_text_signals(&self) -> Result<(), String> {
+        let multiline = self.multiline_signals();
+        for (name, value) in &self.env.vars {
+            if value.contains('\n') && !multiline.contains(name.as_str()) {
+                return Err(format!("{name} needs a single-line value"));
+            }
+        }
+        for (slot, control) in self.slots.iter().zip(&self.controls) {
+            if control.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32
+                && slot
+                    .depends_on
+                    .iter()
+                    .any(|n| multiline.contains(n.as_str()))
+            {
+                return Err("native TextArea signals cannot drive single-line controls".into());
+            }
+        }
+        Ok(())
     }
 
     // A stretch column has equal horizontal insets. The full-window root
@@ -693,6 +730,38 @@ impl<'a> Form<'a> {
                 self.checkbox(el, &mut c, &mut label)?,
                 24,
             ),
+            "TextArea" => {
+                only(el, &["width", "height", "value", "onChange", "wrap"])?;
+                if label.is_some() {
+                    return Err("native TextArea uses value:".into());
+                }
+                let name = ident(el, "value")?;
+                let h = handler(el, "onChange")?;
+                if self.integers.contains(name)
+                    || self.env.get(name).is_none()
+                    || h.params.len() != 1
+                    || !matches!(parse_str_actions(h).as_slice(), [StrAction::TwoWay { name: signal }] if signal == name)
+                {
+                    return Err(
+                        "native TextArea needs a string signal and a two-way onChange".into(),
+                    );
+                }
+                c.value = match style::enum_member(el, "wrap").as_deref() {
+                    None if find_prop(el, "wrap").is_none() => ffi::UI_NATIVE_TEXTAREA_WRAP,
+                    Some("word") => ffi::UI_NATIVE_TEXTAREA_WRAP,
+                    Some("none") => ffi::UI_NATIVE_TEXTAREA_NOWRAP,
+                    _ => return Err("native TextArea wrap must be the literal word or none".into()),
+                }
+                .0 as i32;
+                if let Some(PropValue::Expr(expr)) = find_prop(el, "value").map(|p| &p.value) {
+                    label = Some(expr);
+                }
+                (
+                    ffi::UI_NATIVE_TEXTAREA,
+                    Binding::Input(name.to_owned()),
+                    124,
+                )
+            }
             "TextField" => {
                 only(
                     el,
@@ -748,6 +817,7 @@ impl<'a> Form<'a> {
             "Checkbox" => 24,
             "Text" => c.fontSize + 2,
             "Toggle" => 28,
+            "TextArea" => 56,
             _ => 36.max(c.fontSize + 10),
         };
         c.height = metric(
@@ -846,6 +916,7 @@ impl<'a> Form<'a> {
         for (name, value) in &state.values {
             if self.env.get(name).is_none()
                 || state.numbers.contains(name) != self.integers.contains(name)
+                || (value.contains('\n') && !self.multiline_signals().contains(name.as_str()))
             {
                 continue;
             }
@@ -1240,6 +1311,32 @@ mod tests {
             .controls
             .iter()
             .all(|c| c.x >= 0 && c.y + c.height <= cfg.height));
+    }
+
+    #[test]
+    fn textarea_binds_multiline_state_and_mirrors_edits() {
+        let src = include_str!("../../../mui/examples/native_textarea.mui");
+        let doc = mui_syntax::parse(src);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "Scratchpad");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.slots[1].text.to_str().unwrap(), "Project notes\nCafé");
+        assert_eq!(form.controls[1].value, 0);
+        assert_eq!(form.controls[3].value, 1);
+        form.event(1, 0, "linha 1\nlinha 2 🚀").unwrap();
+        assert_eq!(form.env.get("notes"), Some("linha 1\nlinha 2 🚀"));
+        assert_eq!(form.slots[3].text.to_str().unwrap(), "linha 1\nlinha 2 🚀");
+
+        for replacement in [
+            "TextField(value: notes, onChange: { |v| notes = v })",
+            "Text(\"${notes}\")",
+            "TextArea(value: notes, onChange: { |v| notes = v }, lineNumbers: true)",
+        ] {
+            let source = src.replace("Text(\"Unwrapped preview\")", replacement);
+            let doc = mui_syntax::parse(&source);
+            assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+            assert!(Form::prepare(&doc, &crate::window_config(&doc, "Scratchpad")).is_err());
+        }
     }
 
     #[test]

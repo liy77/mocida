@@ -76,6 +76,7 @@ export const nativeSubsetNames = Object.freeze([
   "Spacer",
   "TabBar",
   "Text",
+  "TextArea",
   "TextField",
   "Toggle",
   "VStack"

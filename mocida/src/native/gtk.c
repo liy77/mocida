@@ -19,6 +19,7 @@ typedef struct {
     GtkWidget *switchControl;
     GtkWidget *caption;
     GtkWidget *document; /* for a real GtkScrolledWindow */
+    GtkTextView *textArea;
     GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
@@ -453,6 +454,12 @@ static GtkWidget *slot_parent(const NativeGtk *host, int index) {
     return parent < 0 ? host->fixed : host->slots[parent].document;
 }
 
+static char *buffer_text(GtkTextBuffer *buffer) {
+    GtkTextIter begin, end;
+    gtk_text_buffer_get_bounds(buffer, &begin, &end);
+    return gtk_text_buffer_get_text(buffer, &begin, &end, TRUE);
+}
+
 static void sync_controls(NativeGtk *host) {
     host->syncing = TRUE;
     for (int i = 0; i < host->view->count; ++i) {
@@ -519,6 +526,11 @@ static void sync_controls(NativeGtk *host) {
         else if (GTK_IS_ENTRY(w)) {
             if (strcmp(gtk_entry_get_text(GTK_ENTRY(w)), s) != 0)
                 gtk_entry_set_text(GTK_ENTRY(w), s);
+        } else if (slot->textArea) {
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(slot->textArea);
+            char *previous = buffer_text(buffer);
+            if (strcmp(previous, s) != 0) gtk_text_buffer_set_text(buffer, s, -1);
+            g_free(previous);
         } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE ||
                    c->kind == UI_NATIVE_PROGRESS) {
             atk_object_set_name(gtk_widget_get_accessible(w), s);
@@ -691,6 +703,25 @@ static void activated(GtkWidget *widget, gpointer data) {
     dispatch(host, slot->index, value, text);
 }
 
+static void text_area_edited(GtkTextBuffer *buffer, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (host->syncing || host->closing) return;
+    char *text = buffer_text(buffer);
+    /* Normalize line endings for a string pasted from a different OS. */
+    char *out = text;
+    for (const char *in = text; *in; ++in) {
+        if (*in == '\r') {
+            if (in[1] != '\n') *out++ = '\n';
+        } else {
+            *out++ = *in;
+        }
+    }
+    *out = 0;
+    dispatch(host, slot->index, 0, text);
+    g_free(text);
+}
+
 static void activated_switch(GObject *widget, GParamSpec *property, gpointer data) {
     (void)property;
     activated(GTK_WIDGET(widget), data);
@@ -748,6 +779,22 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_TEXTAREA: {
+        slot->widget = gtk_scrolled_window_new(NULL, NULL);
+        const gboolean wrap = c->value == UI_NATIVE_TEXTAREA_WRAP;
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(slot->widget),
+            wrap ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(slot->widget), GTK_SHADOW_IN);
+        slot->textArea = GTK_TEXT_VIEW(gtk_text_view_new());
+        gtk_text_view_set_wrap_mode(slot->textArea, wrap ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
+        gtk_text_view_set_accepts_tab(slot->textArea, FALSE);
+        gtk_text_view_set_left_margin(slot->textArea, 6);
+        gtk_text_view_set_right_margin(slot->textArea, 6);
+        gtk_container_add(GTK_CONTAINER(slot->widget), GTK_WIDGET(slot->textArea));
+        g_signal_connect(gtk_text_view_get_buffer(slot->textArea), "changed",
+                         G_CALLBACK(text_area_edited), slot);
+        break;
+    }
     case UI_NATIVE_SCROLL: {
         slot->widget = gtk_scrolled_window_new(NULL, NULL);
         GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(slot->widget);

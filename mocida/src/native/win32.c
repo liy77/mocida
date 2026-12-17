@@ -75,6 +75,41 @@ static char *input_text(HWND hwnd) {
     return text;
 }
 
+/* Stock EDIT expects CRLF while the model uses LF on every platform. */
+static wchar_t *textarea_utf16(const char *text) {
+    wchar_t *lf = utf16(text);
+    if (!lf || !wcschr(lf, L'\n')) return lf;
+    const size_t n = wcslen(lf);
+    if (n > (SIZE_MAX / sizeof(wchar_t) - 1) / 2) { free(lf); return NULL; }
+    wchar_t *crlf = (wchar_t *)malloc((2 * n + 1) * sizeof(wchar_t));
+    if (crlf) {
+        wchar_t *out = crlf;
+        for (const wchar_t *in = lf; *in; ++in) {
+            if (*in == L'\n') *out++ = L'\r';
+            *out++ = *in;
+        }
+        *out = 0;
+    }
+    free(lf);
+    return crlf;
+}
+
+static char *edit_model_text(HWND w, int kind) {
+    char *text = input_text(w);
+    if (text && kind == UI_NATIVE_TEXTAREA) {
+        char *out = text;
+        for (const char *in = text; *in; ++in) {
+            if (*in == '\r') {
+                if (in[1] != '\n') *out++ = '\n';
+            } else {
+                *out++ = *in;
+            }
+        }
+        *out = 0;
+    }
+    return text;
+}
+
 static int pixels(const NativeHost *h, int value) {
     return MulDiv(value, (int)h->dpi, 96);
 }
@@ -376,9 +411,11 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
         if (!label) { free(copy); return 0; }
     }
     /* Sending WM_SETTEXT on every edit would reset caret, IME and undo. */
-    char *current = kind == UI_NATIVE_INPUT ? input_text(item->hwnd) : NULL;
+    char *current = kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA
+        ? edit_model_text(item->hwnd, kind) : NULL;
     if (!current || strcmp(current, s) != 0) {
-        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX ? button_label(s) : utf16(s);
+        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX
+            ? button_label(s) : kind == UI_NATIVE_TEXTAREA ? textarea_utf16(s) : utf16(s);
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
         if (!ok) {
@@ -476,8 +513,8 @@ static void dispatch(NativeHost *h, HWND w, int code) {
         value = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
         if (value < 0 || value >= h->info[index].itemCount || value == c->value) return;
         c->value = value;
-    } else if (c->kind == UI_NATIVE_INPUT && code == EN_CHANGE) {
-        text = input_text(w);
+    } else if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && code == EN_CHANGE) {
+        text = edit_model_text(w, c->kind);
         if (!text) {
             h->failed = 1;
             return;
@@ -600,9 +637,11 @@ static NativeItem *find_viewport(NativeHost *h, HWND window) {
     if (!h->info) return NULL;
     while (window && window != h->window) {
         const int index = GetDlgCtrlID(window) - FIRST_ID;
-        if (index >= 0 && index < h->view->count && h->items[index].hwnd == window &&
-            h->view->controls[index].kind == UI_NATIVE_SCROLL)
-            return &h->items[index];
+        if (index >= 0 && index < h->view->count && h->items[index].hwnd == window) {
+            const int kind = h->view->controls[index].kind;
+            if (kind == UI_NATIVE_TEXTAREA) return NULL; /* Keep the editor's own scrollbar. */
+            if (kind == UI_NATIVE_SCROLL) return &h->items[index];
+        }
         window = GetAncestor(window, GA_PARENT);
     }
     return NULL;
@@ -897,6 +936,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             style |= ES_AUTOHSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+        case UI_NATIVE_TEXTAREA:
+            name = L"EDIT";
+            style |= ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL;
+            if (c->value == UI_NATIVE_TEXTAREA_NOWRAP) style |= ES_AUTOHSCROLL | WS_HSCROLL;
+            ex = WS_EX_CLIENTEDGE;
+            break;
         case UI_NATIVE_SCROLL:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
@@ -935,7 +980,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
-            c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
+            c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS && c->kind != UI_NATIVE_TEXTAREA &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
