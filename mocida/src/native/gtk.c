@@ -607,8 +607,9 @@ static int dialog_open(const NativeGtk *host) {
 }
 
 static int accepts_input(const NativeGtk *host, int index) {
-    return host->dialogIndex < 0 ||
-           (host->tree[index].parent == host->dialogIndex) == dialog_open(host);
+    return (host->dialogIndex < 0 ||
+            (host->tree[index].parent == host->dialogIndex) == dialog_open(host)) &&
+           mocida_native_popup_child_visible(host->view, host->tree, index);
 }
 
 static void stop_gesture_timer(GtkSlot *slot);
@@ -649,13 +650,20 @@ static void sync_controls(NativeGtk *host) {
             gtk_widget_set_size_request(w, c->width, c->height);
             /* The viewport expands the document to its available width.
              * Keep its minimum smaller when persistent scrollbars use space. */
-            if (slot->document)
+            if (slot->document && c->kind == UI_NATIVE_SCROLL)
                 gtk_widget_set_size_request(slot->document, mocida_native_scroll_document_width(c),
                                             host->tree[i].contentHeight);
             slot->w = c->width;
             slot->h = c->height;
         }
 
+        if (c->kind == UI_NATIVE_POPUP) {
+            if (gtk_widget_get_visible(w) != !!c->value) {
+                gtk_widget_set_visible(w, !!c->value);
+                if (c->value && gtk_widget_get_window(w)) gdk_window_raise(gtk_widget_get_window(w));
+            }
+            continue;
+        }
         if (c->kind == UI_NATIVE_CANVAS) {
             gtk_widget_queue_draw(w);
             continue;
@@ -1435,6 +1443,28 @@ static gboolean add_control(NativeGtk *host, int index) {
         g_signal_connect(slot->widget, "realize", G_CALLBACK(gesture_cursor), NULL);
         g_signal_connect(slot->widget, "event", G_CALLBACK(gesture_pointer), slot);
         break;
+    case UI_NATIVE_POPUP: {
+        slot->widget = gtk_event_box_new();
+        GtkStyleContext *style = gtk_widget_get_style_context(slot->widget);
+        GtkCssProvider *provider = gtk_css_provider_new();
+        const UIAppearancePalette palette = UIAppearance_GetPalette((host->view->flags & UI_NATIVE_DARK) != 0);
+        char css[96];
+        if (high_contrast() || UIAppearance_UsesSystem())
+            g_snprintf(css, sizeof(css), "eventbox { background-color: @theme_bg_color; }");
+        else
+            g_snprintf(css, sizeof(css), "eventbox { background-color: #%06x; }",
+                       (unsigned)(palette.surface & 0xffffff));
+        gtk_css_provider_load_from_data(provider, css, -1, NULL);
+        gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        g_object_unref(provider);
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(slot->widget), TRUE);
+        gtk_widget_set_no_show_all(slot->widget, TRUE);
+        atk_object_set_name(gtk_widget_get_accessible(slot->widget), label_text(c));
+        slot->document = gtk_fixed_new();
+        if (host->fontMap) gtk_widget_set_font_map(slot->document, host->fontMap);
+        gtk_container_add(GTK_CONTAINER(slot->widget), slot->document);
+        break;
+    }
     case UI_NATIVE_DIALOG: {
         slot->widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
         GtkWindow *dialog = GTK_WINDOW(slot->widget);
@@ -1689,6 +1719,9 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (!add_control(&host, i)) goto cleanup;
     sync_controls(&host);
     gtk_widget_show_all(overlay);
+    for (int i = 0; i < host.view->count; ++i)
+        if (host.view->controls[i].kind == UI_NATIVE_POPUP)
+            gtk_widget_show_all(host.slots[i].document);
     if (host.dialogIndex >= 0) gtk_widget_show_all(host.slots[host.dialogIndex].document);
     if (!controls_fit(&host)) goto cleanup;
 #ifdef MOCIDA_GTK_SURFACE

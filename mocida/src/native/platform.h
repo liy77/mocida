@@ -110,4 +110,11 @@ int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 #ifdef __cplusplus
 }
 #endif
+static inline int mocida_native_popup_child_visible(const UINativeView *view,
+                                                    const UINativeContainerInfo *tree, int index) {
+    const int parent = tree ? tree[index].parent : -1;
+    return parent < 0 || view->controls[parent].kind != UI_NATIVE_POPUP ||
+        view->controls[parent].value != 0;
+}
+
 #endif

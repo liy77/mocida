@@ -887,6 +887,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 @end
 
+@interface MocidaPopupView : NSView
+@end
+@implementation MocidaPopupView
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTabViewDelegate>
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text;
 - (BOOL)acceptsInput:(int32_t)index;
@@ -1152,6 +1158,15 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         };
         return view;
     }
+    case UI_NATIVE_POPUP: {
+        MocidaPopupView *card = [[MocidaPopupView alloc] initWithFrame:NSZeroRect];
+        card.wantsLayer = YES;
+        card.layer.masksToBounds = YES;
+        card.layer.backgroundColor = (_styled ? nativeColor(_palette.surface) : NSColor.windowBackgroundColor).CGColor;
+        card.accessibilityLabel = nativeString(control->text);
+        card.hidden = !control->value;
+        return card;
+    }
     case UI_NATIVE_DIALOG: {
         const NSRect rect = NSMakeRect(0, 0, control->width, control->height);
         _dialog = [[MocidaDialogPanel alloc]
@@ -1221,6 +1236,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     const int parent = _tree ? _tree[index].parent : -1;
     if (parent < 0) return _window.contentView;
     if (parent == _dialogIndex) return _dialog.contentView;
+    if (_spec->controls[parent].kind == UI_NATIVE_POPUP) return _controls[parent];
     return ((NSScrollView *)_controls[parent]).documentView;
 }
 
@@ -1229,7 +1245,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 
 - (BOOL)acceptsInput:(int32_t)index {
-    return _dialogIndex < 0 || (_tree[index].parent == _dialogIndex) == [self dialogOpen];
+    return (_dialogIndex < 0 || (_tree[index].parent == _dialogIndex) == [self dialogOpen]) &&
+        mocida_native_popup_child_visible(_spec, _tree, index);
 }
 
 - (void)positionModal {
@@ -1271,6 +1288,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             continue;
         }
         NSRect rect = nativeFrame([self parentForControl:i], NSMakeRect(c->x, c->y, c->width, c->height));
+        if (c->kind == UI_NATIVE_POPUP) {
+            if (!NSEqualRects(rect, view.frame)) view.frame = rect;
+            view.hidden = !c->value;
+            continue;
+        }
         if (c->kind == UI_NATIVE_MATERIAL_REGION) {
             if (!NSEqualRects(rect, view.frame)) view.frame = rect;
             view.needsDisplay = YES;
@@ -1650,7 +1672,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
                    c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
                    c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_GESTURE &&
-                   c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW) {
+                   c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_POPUP) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
@@ -1687,8 +1709,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             if (spec->flags & UI_NATIVE_PROBE)
                 fprintf(stderr, "Mocida AppKit surface %d: %s\n", i, plate.materialName);
         }
-        if (control->kind != UI_NATIVE_DIALOG)
+        if (control->kind != UI_NATIVE_DIALOG && control->kind != UI_NATIVE_POPUP)
             [[self parentForControl:i] addSubview:child];
+    }
+    for (int i = 0; i < spec->count; ++i) {
+        if (spec->controls[i].kind == UI_NATIVE_POPUP)
+            [_window.contentView addSubview:_controls[i] positioned:NSWindowAbove relativeTo:nil];
     }
     _window.autorecalculatesKeyViewLoop = YES;
 

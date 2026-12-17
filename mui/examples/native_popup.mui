@@ -1,0 +1,22 @@
+// A native popup is floating but non-modal; background controls still work.
+App() {
+  title: "Mocida - Native popup"
+  width: 460
+  height: 325
+  entry: PopupForm
+}
+
+view PopupForm() {
+  mut settingsVisible = signal(false)
+  mut saved = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Quick actions", size: 22, weight: bold)
+    Button("Open options", onClick: { settingsVisible = true })
+    Button("Background action", onClick: { saved += 1 })
+    Text("Background hits: ${saved}")
+    Popup(x: 124, y: 108, width: 272, height: 132, padding: 16, gap: 9, visible: settingsVisible) {
+      Text("Options", width: 200, size: 18)
+      Button("Close options", width: 200, onClick: { settingsVisible = false })
+    }
+  }
+}
