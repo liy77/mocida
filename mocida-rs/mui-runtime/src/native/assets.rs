@@ -121,6 +121,14 @@ impl Assets {
         Ok(())
     }
 
+    #[cfg(feature = "native-scene3d")]
+    pub(super) fn resolve_obj(&self, src: &str, limit: u64) -> Result<PathBuf, String> {
+        Self::supported(src, &["obj"])?;
+        let dir = self.root.as_ref().ok_or("OBJ assets require a document directory")?;
+        let base = dir.canonicalize().map_err(|_| "cannot open document directory")?;
+        Self::resolve(&base, src, limit)
+    }
+
     fn resolve(base: &Path, src: &str, limit: u64) -> Result<PathBuf, String> {
         let file = base
             .join(src)

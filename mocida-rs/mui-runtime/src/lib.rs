@@ -6405,6 +6405,10 @@ fn mesh3d_load_obj(path: &str) -> Option<(Vec<f32>, Vec<u32>, Vec<f32>)> {
             return None;
         }
     };
+    mesh3d_parse_obj(&text)
+}
+
+fn mesh3d_parse_obj(text: &str) -> Option<(Vec<f32>, Vec<u32>, Vec<f32>)> {
     let mut src_pos: Vec<[f32; 3]> = Vec::new();
     let mut src_uv: Vec<[f32; 2]> = Vec::new();
     let mut positions: Vec<f32> = Vec::new();

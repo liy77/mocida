@@ -419,7 +419,7 @@ impl<'a> Form<'a> {
                     if self.scene.is_some() {
                         return Err("native forms support one Scene3D viewport".into());
                     }
-                    let (scene, camera) = scene::Scene::parse(el, self.controls.len(), &self.integers, &self.env)?;
+                    let (scene, camera) = scene::Scene::parse(el, self.controls.len(), &self.integers, &self.env, &self.assets)?;
                     let viewport_width = metric(el, "width", available, 1, available)?;
                     let height = metric(el, "height", 240, 1, 4096)?;
                     let index = self.container(
