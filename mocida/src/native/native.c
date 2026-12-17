@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "material_region.h"
 #include <string.h>
 
 /* The only public native entry points are always available, including
@@ -88,22 +89,25 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
-    int dialogs = 0;
+    int dialogs = 0, regions = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
+        const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
         const int canvas = c->kind == UI_NATIVE_CANVAS;
         if (canvas != !!(canvases && canvases[i].paint)) return 0;
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
-        if ((!layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA &&
+        if ((!region && !layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
+            (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
+                        !mocida_native_valid_region(c) || (info && info[i].parent != -1))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && ((c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
+            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
             (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||

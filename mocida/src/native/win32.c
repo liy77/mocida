@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "platform.h"
+#include "material_region.h"
 #include "win32_assets.h"
 #include "win32_appearance.h"
 #include <uikit/appearance.h>
@@ -23,6 +24,16 @@ static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX
 
 typedef struct NativeHost NativeHost;
 
+typedef struct {
+    MocidaRegionCache tile;
+    UIMaterialPointer light;
+    HBITMAP bitmap;
+    void *bgra;
+    uint64_t uploaded;
+    int width, height;
+    int dragging, tracking;
+} WinRegion;
+
 typedef struct NativeItem {
     HWND hwnd;
     HWND *segments;
@@ -31,6 +42,7 @@ typedef struct NativeItem {
     char *lastText;
     wchar_t *label;
     NativeHost *host;
+    WinRegion *region;
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected;
     struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
@@ -202,6 +214,143 @@ static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
     paint_backdrop_at(h, dc, origin);
 }
 
+static void drop_region(WinRegion *part) {
+    if (!part) return;
+    if (part->bitmap) DeleteObject(part->bitmap);
+    mocida_native_region_drop(&part->tile);
+    free(part);
+}
+
+static void paint_region(NativeItem *item, HWND window, HDC dc) {
+    NativeHost *h = item->host;
+    WinRegion *part = item->region;
+    const UINativeControl *c = &h->view->controls[item->index];
+    RECT client, rect;
+    GetClientRect(h->window, &client);
+    GetClientRect(window, &rect);
+    if (client.right < 1 || client.bottom < 1 || rect.right < 1 || rect.bottom < 1) return;
+    paint_backdrop(h, dc, window);
+    const float scale = h->dpi / 96.f;
+    MocidaRegionWindowSource source = {h->view, client.right / scale, client.bottom / scale};
+    const uint64_t generation = ((uint64_t)(uint32_t)client.right << 32) | (uint32_t)client.bottom;
+    const int reduced = h->highContrast || mocida_native_reduce();
+    if (!mocida_native_region_tile(&part->tile, c, h->view, (float)c->x, (float)c->y,
+        rect.right / scale, rect.bottom / scale, scale, reduced, part->light,
+        mocida_native_region_window, &source, generation)) return;
+    /* High contrast uses the user's actual system window color. No visual
+     * information is conveyed only by this decoration. */
+    if (h->highContrast) return;
+    const MocidaRegionCache *tile = &part->tile;
+    if (!part->bitmap || part->width != tile->width || part->height != tile->height) {
+        if (part->bitmap) DeleteObject(part->bitmap);
+        BITMAPINFO info = {0};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = tile->width;
+        info.bmiHeader.biHeight = -tile->height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        part->bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &part->bgra, NULL, 0);
+        if (!part->bitmap) return;
+        part->width = tile->width;
+        part->height = tile->height;
+        part->uploaded = 0;
+    }
+    if (part->uploaded != tile->revision) {
+        /* Synchronize outstanding GDI reads of the DIB before overwriting a
+         * cached pose. Mouse motion, not a timer, invalidates this upload. */
+        GdiFlush();
+        memcpy(part->bgra, tile->pixels, (size_t)tile->width * tile->height * 4u);
+        part->uploaded = tile->revision;
+    }
+    HDC bitmap = CreateCompatibleDC(dc);
+    if (!bitmap) return;
+    HGDIOBJ old = SelectObject(bitmap, part->bitmap);
+    if (old && old != HGDI_ERROR) {
+        const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        AlphaBlend(dc, 0, 0, rect.right, rect.bottom, bitmap, 0, 0, tile->width, tile->height, blend);
+        SelectObject(bitmap, old);
+    }
+    DeleteDC(bitmap);
+}
+
+static void region_motion(NativeItem *item, HWND w, LPARAM lp, float strength) {
+    const UINativeControl *c = &item->host->view->controls[item->index];
+    if (!c->bold) return;
+    RECT box;
+    GetClientRect(w, &box);
+    if (box.right < 1 || box.bottom < 1) return;
+    const float u = (float)GET_X_LPARAM(lp) / box.right;
+    const float v = (float)GET_Y_LPARAM(lp) / box.bottom;
+    if (strength < 1.0f && !mocida_native_region_hit(c, u * c->width, v * c->height))
+        strength = 0.f;
+    if (mocida_native_region_light(&item->region->light, u, v, strength))
+        InvalidateRect(w, NULL, FALSE);
+}
+
+static LRESULT CALLBACK region_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR token, DWORD_PTR ref) {
+    NativeItem *item = (NativeItem *)ref;
+    WinRegion *part = item->region;
+    const UINativeControl *c = &item->host->view->controls[item->index];
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(window, &paint);
+        paint_region(item, window, dc);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        paint_region(item, window, (HDC)wp);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_NCHITTEST: {
+        if (!c->bold || item->host->highContrast || mocida_native_reduce()) return HTTRANSPARENT;
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(window, &p);
+        const float inverse = 96.f / item->host->dpi;
+        return mocida_native_region_hit(c, p.x * inverse, p.y * inverse) ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_MOUSEMOVE:
+        if (!part->tracking) {
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+            part->tracking = TrackMouseEvent(&track) != 0;
+        }
+        region_motion(item, window, lp, part->dragging ? 1.f : .75f);
+        return 0;
+    case WM_MOUSELEAVE:
+        part->tracking = 0;
+        if (!part->dragging) region_motion(item, window, 0, 0.f);
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (c->bold) {
+            part->dragging = 1;
+            SetCapture(window);
+            region_motion(item, window, lp, 1.f);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        part->dragging = 0;
+        if (GetCapture() == window) ReleaseCapture();
+        region_motion(item, window, lp, .75f);
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (part->dragging) {
+            part->dragging = 0;
+            region_motion(item, window, 0, 0.f);
+        }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(window, region_proc, token);
+        break;
+    }
+    return DefSubclassProc(window, msg, wp, lp);
+}
+
 #include "win32_controls.inc"
 
 static int font_matches(HFONT font, const wchar_t *expected) {
@@ -254,7 +403,8 @@ static int update_fonts(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
-            c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG) continue;
+            c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
+            c->kind == UI_NATIVE_MATERIAL_REGION) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -545,7 +695,8 @@ static void sync_controls(NativeHost *h) {
             continue;
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
-            c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA) continue;
+            c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
+            c->kind == UI_NATIVE_MATERIAL_REGION) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -1124,6 +1275,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
             ex = WS_EX_TRANSPARENT;
             break;
+        case UI_NATIVE_MATERIAL_REGION:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE;
+            break;
         case UI_NATIVE_IMAGE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_OWNERDRAW;
@@ -1215,6 +1370,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (!SetWindowSubclass(w, mouse_area_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
             SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        if (c->kind == UI_NATIVE_MATERIAL_REGION) {
+            item->region = (WinRegion *)calloc(1, sizeof(WinRegion));
+            if (!item->region || !SetWindowSubclass(w, region_proc, (UINT_PTR)4, (DWORD_PTR)item)) return 0;
+        }
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
@@ -1223,7 +1382,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
-            c->kind != UI_NATIVE_CANVAS &&
+            c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1366,6 +1525,7 @@ cleanup:
             free(h.items[i].label);
             free(h.items[i].segments);
             UIWin32Canvas_Destroy(h.items[i].canvas);
+            drop_region(h.items[i].region);
         }
     }
     mocida_win_drop_assets(h.assets);

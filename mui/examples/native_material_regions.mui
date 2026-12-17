@@ -1,0 +1,28 @@
+// Full native window with independent interactive material regions.
+App() {
+    title: "Mocida Material Regions"
+    width: 488
+    height: 422
+    background: #0f1723
+    backdrop: "portable-vibrancy"
+    entry: MaterialRegions
+}
+view MaterialRegions() {
+    mut count = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 10, alignment: stretch) {
+        Text("Material Regions", size: 22, bold: true)
+        Text("Cross each swatch to move its reflected studio light.")
+        HStack(alignment: center, spacing: 10) {
+            Glass(effect: "liquid-metal", metalPreset: "chrome", pointerLight: true, width: 102, height: 88, radius: 20)
+            Glass(effect: "liquid-metal", metalPreset: "gold", pointerLight: true, width: 102, height: 88, radius: 20)
+            Glass(effect: "liquid-metal", metalPreset: "gunmetal", pointerLight: true, width: 102, height: 88, radius: 20)
+            Glass(effect: "liquid-metal", metalPreset: "rose", pointerLight: true, width: 102, height: 88, radius: 20)
+        }
+        Text("Chrome                  Gold                  Gunmetal                  Rose")
+        HStack(alignment: center, spacing: 12) {
+            Glass(effect: "liquid", pointerLight: true, width: 212, height: 94, radius: 24, blur: 0, refraction: 1, tint: #b9d4ff, tintOpacity: 0.12)
+            Glass(effect: "vibrancy-sidebar", pointerLight: true, width: 212, height: 94, radius: 24, tint: #a5b9fd)
+        }
+        Button("Takes: ${count}", onClick: { count += 1 })
+    }
+}

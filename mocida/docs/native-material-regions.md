@@ -1,0 +1,65 @@
+# Native material regions
+
+The SDL-free host can mount simple, independent rectangular material regions
+on Win32, GTK3 and AppKit. The window, controls and event loop are still
+provided by the platform. Material pixels are sampled only from an authored
+app backdrop; the native host never captures the desktop or another app.
+
+```mui
+Glass(effect: "liquid",
+      radius: 24, blur: 0, refraction: 1,
+      tint: #c0d9ff, tintOpacity: 0.12,
+      pointerLight: true, width: 180, height: 100)
+Glass(effect: "liquid-metal", metalPreset: "gunmetal",
+      radius: 20, pointerLight: true, width: 140, height: 90)
+Glass(effect: "vibrancy-sidebar", tint: #a5b9fd,
+      radius: 20, pointerLight: true, width: 180, height: 100)
+```
+
+Run the full [sample](../../mui/examples/native_material_regions.mui) using
+the standalone native launcher:
+
+```sh
+mui-native mui/examples/native_material_regions.mui
+mui-native --native-probe mui/examples/native_material_regions.mui
+```
+
+Hover and press-drag inside a swatch to change its glint. Releasing the
+pointer returns to the hover pose; leaving restores the original pose.
+This moves the reflection, not the swatch. These are non-focusable
+decorations; keyboard focus stays with the regular native controls.
+`MOCIDA_REDUCE_TRANSPARENCY=1` gives an opaque, non-interactive plate.
+AppKit also honors the workspace's accessibility options, and Win32
+retains the system high-contrast window surface.
+
+## How the material is painted
+
+- The same [Rune mathematical port and MIT attribution](MATERIAL_OPTICS.md)
+  used by SDL supplies the Chrome, Gold, Gunmetal and Rose optics. One cached
+  tile uses at most 384 pixels on either side and 98,304 pixels total.
+  Pointer positions are quantized; an unchanged frame requires no resampling.
+- A clear portable lens preserves detail in the center and refracts
+  the rounded rim. Frost adds bounded in-app backdrop sampling. Portable
+  vibrancy mixes that sampled color with the shared legible palette.
+- The native C bootstrap uses `UINative_InitMaterialRegion`. Only the tagged
+  paint slots change; control geometry and the previous control ABI do not.
+  Paints use premultiplied alpha, DPI-aware geometry and the receiving host.
+- The material tile is rendered on the CPU, then composed by the host. No
+  new GPU path or general desktop-compositor performance claim is made.
+
+## Scope and verification
+
+This is the top-level native form subset. A native `Glass` region currently
+samples the window-authored paper/backdrop, **not** arbitrary overlapping
+operating-system child controls or 3D pixels. Layout containers inside
+`Glass`, float or live signal geometry, unsupported material options, and
+full Surface Lab assembly still use SDL (or fail strict native preflight).
+The Apple-only `NSGlassEffectView` opt-in remains independent; the portable
+lens is not Apple's compositor.
+
+The C suite includes exact Rune point samples for each alloy, transparent
+rounded corners, 6,720 unchanged clear-center stripe samples with a changing
+rim, tile cache key and pixel budget checks. A separate Win32 test submits
+mouse messages to the actual hidden host and samples its rendered GDI child
+pixels. GTK compiles and exercises the core C suite under WSL; physical Mac
+visual validation remains separate.

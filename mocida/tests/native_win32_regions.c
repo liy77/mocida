@@ -1,0 +1,139 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <uikit/native.h>
+#include <uikit/appearance.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { BOX_W = 108, BOX_H = 72, BOXES = 6 };
+typedef struct {
+    int reduced;
+    int passed;
+    int polls;
+} Probe;
+
+static uint32_t rgb_at(const uint32_t *pixels, int x, int y, int width) {
+    return pixels[y * width + x] & 0xffffffu;
+}
+
+static int capture(HWND child, uint32_t *out) {
+    RECT r = {0};
+    if (!child || !GetClientRect(child, &r) || r.right < 1 || r.bottom < 1) return 0;
+    /* Test exactly the real child view's native paint path, without showing
+     * a window, reading any desktop pixels or stealing the pointer. */
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return 0;
+    BITMAPINFO format = {0};
+    format.bmiHeader.biSize = sizeof(format.bmiHeader);
+    format.bmiHeader.biWidth = r.right;
+    format.bmiHeader.biHeight = -r.bottom;
+    format.bmiHeader.biPlanes = 1;
+    format.bmiHeader.biBitCount = 32;
+    format.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &format, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ old = bitmap ? SelectObject(dc, bitmap) : NULL;
+    int ok = old && old != HGDI_ERROR;
+    if (ok) {
+        SendMessageW(child, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT);
+        GdiFlush();
+        for (int y = 0; y < BOX_H; ++y)
+            for (int x = 0; x < BOX_W; ++x)
+                out[y * BOX_W + x] = rgb_at(bits, x * r.right / BOX_W, y * r.bottom / BOX_H, r.right);
+        SelectObject(dc, old);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    DeleteDC(dc);
+    return ok;
+}
+
+#define VERIFY(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; } } while (0)
+
+static int poll(void *user) {
+    Probe *probe = user;
+    ++probe->polls;
+    HWND window = FindWindowW(L"Mocida.Native.Controls.v1", L"Mocida Win32 regional material probe");
+    DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    VERIFY(window && pid == GetCurrentProcessId());
+    uint32_t first[BOX_W * BOX_H];
+    uint32_t after[BOX_W * BOX_H];
+    uint32_t sample[BOXES];
+    const uint32_t paper = UIAppearance_GetPalette(1).paper;
+    for (int i = 0; i < BOXES; ++i) {
+        HWND child = GetDlgItem(window, 100 + i);
+        VERIFY(capture(child, first));
+        sample[i] = rgb_at(first, BOX_W / 2, BOX_H / 2, BOX_W);
+        if (probe->reduced) VERIFY(sample[i] == paper);
+        else VERIFY(sample[i] != first[0]); /* actual clipped rounded corner */
+    }
+    if (!probe->reduced) {
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < i; ++j) VERIFY(sample[i] != sample[j]);
+        }
+    }
+    HWND child = GetDlgItem(window, 100);
+    RECT receiver = {0};
+    VERIFY(GetClientRect(child, &receiver));
+    VERIFY(capture(child, first));
+    const LPARAM start = MAKELPARAM(receiver.right / 3, receiver.bottom / 3);
+    const LPARAM finish = MAKELPARAM(3 * receiver.right / 4, 3 * receiver.bottom / 4);
+    SendMessageW(child, WM_MOUSEMOVE, 0, start);
+    VERIFY(capture(child, after));
+    int hover = 0, drag = 0;
+    for (int i = 0; i < BOX_W * BOX_H; ++i) hover += first[i] != after[i];
+    SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, start);
+    SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, finish);
+    VERIFY(capture(child, after));
+    for (int i = 0; i < BOX_W * BOX_H; ++i) drag += first[i] != after[i];
+    SendMessageW(child, WM_LBUTTONUP, 0, finish);
+    SendMessageW(child, WM_MOUSELEAVE, 0, 0);
+    VERIFY(capture(child, after));
+    for (int i = 0; i < BOX_W * BOX_H; ++i) VERIFY(first[i] == after[i]);
+    VERIFY(probe->reduced ? hover == 0 && drag == 0 : hover > 1000 && drag > 1000);
+    printf("Win32 native region: four distinct alloys=%d; hover changes %d / drag changes %d of %d pixels; reduced=%d\n",
+        !probe->reduced, hover, drag, BOX_W * BOX_H, probe->reduced);
+    probe->passed = 1;
+    return 1;
+}
+
+int main(void) {
+    Probe probe = {0};
+    char reduce[4] = {0};
+    probe.reduced = GetEnvironmentVariableA("MOCIDA_REDUCE_TRANSPARENCY", reduce, sizeof(reduce)) == 1 &&
+                    reduce[0] == '1';
+    UINativeControl regions[BOXES] = {0};
+    for (int i = 0; i < BOXES; ++i) {
+        UINativeRegionStyle style = {0};
+        style.material = i < 4 ? UI_NATIVE_MATERIAL_METAL : i == 4 ? UI_NATIVE_MATERIAL_GLASS : UI_NATIVE_MATERIAL_VIBRANCY;
+        style.alloy = i < 4 ? i : 0;
+        style.radius = 21;
+        style.refraction = i == 4 ? 1.f : 0.f;
+        style.opacity = i >= 4 ? .72f : 1.f;
+        style.pointerLight = 1;
+        regions[i].x = 10 + (i % 3) * (BOX_W + 8);
+        regions[i].y = 10 + (i / 3) * (BOX_H + 8);
+        regions[i].width = BOX_W;
+        regions[i].height = BOX_H;
+        if (!UINative_InitMaterialRegion(&regions[i], &style)) return EXIT_FAILURE;
+    }
+    UINativeView view = {0};
+    view.title = "Mocida Win32 regional material probe";
+    view.flags = UI_NATIVE_HIDDEN | UI_NATIVE_DARK;
+    view.material = UI_NATIVE_MATERIAL_VIBRANCY;
+    view.width = 366;
+    view.height = 180;
+    view.count = BOXES;
+    view.controls = regions;
+    view.onPoll = poll;
+    view.userData = &probe;
+    const int result = UINative_Run(&view);
+    if (result != UI_NATIVE_COMPLETE || probe.polls != 1 || !probe.passed) {
+        fprintf(stderr, "region probe failed: result=%d polls=%d passed=%d\n", result, probe.polls, probe.passed);
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
