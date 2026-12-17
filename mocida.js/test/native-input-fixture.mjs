@@ -1,0 +1,20 @@
+import { NativeWindow } from "mocida.js";
+import assert from "node:assert/strict";
+
+const win = new NativeWindow({ title: process.argv[2], width: 320, height: 200 });
+const bounds = { x: 12, y: 12, width: 260, height: 32 };
+const label = win.add({ kind: "text", ...bounds, text: "Initial label" });
+const input = win.add({ kind: "input", ...bounds, y: 48, text: "Initial edit" });
+const button = win.add({ kind: "button", ...bounds, y: 96, text: "Apply" });
+const trace = [];
+input.onChange((text) => {
+  trace.push(["input", text]);
+  label.setText("Echo " + text);
+});
+button.onChange(() => { trace.push(["click"]); win.close(); });
+const fallback = Date.now() + 12000;
+win.on("poll", () => { if (Date.now() > fallback) throw new Error("Input fixture timed out"); });
+win.run({ hidden: true });
+assert.equal(input.text, "Café 東京都");
+assert.equal(label.text, "Echo Café 東京都");
+process.stdout.write(JSON.stringify(trace));

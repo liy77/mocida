@@ -135,6 +135,8 @@ static napi_value tile(napi_env env, napi_callback_info info) {
     return result;
 }
 
+napi_status mocida_js_window_exports(napi_env env, napi_value exports);
+
 NAPI_MODULE_INIT() {
     const napi_property_descriptor methods[] = {
         { "palette", NULL, get_palette, NULL, NULL, NULL, napi_default, NULL },
@@ -143,5 +145,6 @@ NAPI_MODULE_INIT() {
     };
     if (napi_define_properties(env, exports, sizeof(methods) / sizeof(*methods), methods) != napi_ok)
         return node_error(env);
+    if (mocida_js_window_exports(env, exports) != napi_ok) return node_error(env);
     return exports;
 }

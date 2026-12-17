@@ -4,12 +4,15 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# Compile only the portable core recipes, not the GUI, SDL, or Rust crates.
+# Compile the shared desktop host and recipes, without SDL or Rust.
 set(NODE_INCLUDE_DIR "" CACHE PATH "Directory containing node_api.h")
 if(NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
     message(FATAL_ERROR "Set NODE_INCLUDE_DIR to your Node SDK include/node directory")
 endif()
-add_library(mocida_napi MODULE native/appearance.c)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../mocida/src/native" desktop-native)
+add_library(mocida_napi MODULE native/appearance.c native/window.c)
+target_link_libraries(mocida_napi PRIVATE mocida_native)
 target_compile_features(mocida_napi PRIVATE c_std_11)
 target_compile_definitions(mocida_napi PRIVATE NAPI_VERSION=8)
 target_include_directories(mocida_napi PRIVATE "${NODE_INCLUDE_DIR}"

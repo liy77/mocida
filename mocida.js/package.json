@@ -2,7 +2,7 @@
   "name": "mocida.js",
   "version": "0.1.0",
   "private": true,
-  "description": "TypeScript document and appearance bindings for Mocida",
+  "description": "TypeScript document, native window, and appearance bindings for Mocida",
   "license": "UNLICENSED",
   "type": "module",
   "engines": { "node": ">=22" },
@@ -26,6 +26,7 @@
     "./canvas": { "types": "./dist/canvas.d.ts", "import": "./dist/canvas.js" },
     "./scene3d": { "types": "./dist/scene3d.d.ts", "import": "./dist/scene3d.js" },
     "./runtime": { "types": "./dist/runtime.d.ts", "import": "./dist/runtime.js" },
+    "./native-window": { "types": "./dist/native-window.d.ts", "import": "./dist/native-window.js" },
     "./catalog": { "types": "./dist/catalog.generated.d.ts", "import": "./dist/catalog.generated.js" }
   },
   "files": [
@@ -39,7 +40,7 @@
     "build:ts": "node scripts/generate-catalog.mjs --check && tsc --project tsconfig.json",
     "gen:catalog": "node scripts/generate-catalog.mjs",
     "build:native": "node scripts/build-native.mjs",
-    "test": "tsc --noEmit --strict --target ES2022 --module NodeNext test/types.ts test/document.types.ts && node --test test/*.test.mjs"
+    "test": "tsc --noEmit --strict --target ES2022 --module NodeNext test/types.ts test/document.types.ts test/native-window.types.ts && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "22.18.0",
