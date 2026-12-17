@@ -123,6 +123,96 @@ static int poll(void *user) {
     return 1;
 }
 
+typedef struct {
+    UINativeControl *controls;
+    int previousX, previousY, x, y, presses, moves, releases, phase, passed, invalid;
+    GtkWidget *lens, *mouse, *window;
+} MovingProbe;
+
+static int move_lens(void *data, int32_t index, int32_t event, const char *text) {
+    MovingProbe *p = data;
+    int x, y;
+    if (index != 3 || !text || sscanf(text, "%d,%d", &x, &y) != 2) {
+        p->invalid = 1;
+        return 1;
+    }
+    if (event == UI_NATIVE_MOUSE_PRESS) {
+        p->previousX = x;
+        p->previousY = y;
+        ++p->presses;
+    } else if (event == UI_NATIVE_MOUSE_DRAG) {
+        p->x = CLAMP(p->x + x - p->previousX, 12, 170);
+        p->y = CLAMP(p->y + y - p->previousY, 16, 82);
+        p->previousX = x;
+        p->previousY = y;
+        p->controls[2].x = p->controls[3].x = p->x;
+        p->controls[2].y = p->controls[3].y = p->y;
+        ++p->moves;
+    } else if (event == UI_NATIVE_MOUSE_DRAG_END) ++p->releases;
+    return 0;
+}
+
+static int moving_poll(void *data) {
+    MovingProbe *p = data;
+    uint32_t pixels[W * H] = {0};
+    if (p->phase == 0) {
+        GList *windows = gtk_window_list_toplevels();
+        for (GList *item = windows; item; item = item->next) {
+            GtkWidget *w = item->data;
+            if (!g_strcmp0(gtk_window_get_title(GTK_WINDOW(w)), "Mocida GTK moving glass"))
+                p->window = w;
+        }
+        g_list_free(windows);
+        VERIFY(p->window && gtk_widget_get_mapped(p->window));
+        Probe found = {0};
+        collect(p->window, &found);
+        VERIFY(found.count == 2);
+        p->lens = found.boxes[0];
+        p->mouse = found.boxes[1];
+        draw(p->lens, pixels);
+        VERIFY(pixels[W * (H / 2) + W / 2] == 0xff24528cu);
+        input(p->mouse, GDK_BUTTON_PRESS, W / 2, H / 2, 0);
+        input(p->mouse, GDK_MOTION_NOTIFY, W / 2 + 120, H / 2 + 8, GDK_BUTTON1_MASK);
+        VERIFY(p->moves == 1 && p->presses == 1 && !p->invalid);
+        VERIFY(p->x == 140 && p->y == 36);
+    } else if (p->phase == 1) {
+        draw(p->lens, pixels);
+        VERIFY(pixels[W * (H / 2) + W / 2] == 0xffc1774bu);
+        input(p->mouse, GDK_MOTION_NOTIFY, W / 2 + 500, H / 2 + 500, GDK_BUTTON1_MASK);
+        VERIFY(p->x == 170 && p->y == 82 && p->moves == 2);
+    } else {
+        int x = 0, y = 0;
+        VERIFY(gtk_widget_translate_coordinates(p->lens, p->window, 0, 0, &x, &y));
+        VERIFY(x == 170 && y == 82);
+        input(p->mouse, GDK_BUTTON_RELEASE, W / 2, H / 2, GDK_BUTTON1_MASK);
+        VERIFY(p->releases == 1);
+        puts("GTK moving Glass: blue to amber, same view, clipped to 170,82, one release");
+        p->passed = 1;
+        return 1;
+    }
+    ++p->phase;
+    return 0;
+}
+
+static int test_moving_lens(void) {
+    UINativeControl items[] = {
+        {.kind=UI_NATIVE_RECTANGLE, .x=12,.y=16,.width=115,.height=140,.textColor=0xff24528cu},
+        {.kind=UI_NATIVE_RECTANGLE, .x=130,.y=16,.width=160,.height=140,.textColor=0xffc1774bu},
+        {.x=20,.y=28,.width=W,.height=H},
+        {.kind=UI_NATIVE_MOUSE_AREA,.x=20,.y=28,.width=W,.height=H,
+         .value=UI_NATIVE_MOUSE_COORDINATES,
+         .maximum=(1<<UI_NATIVE_MOUSE_PRESS)|(1<<UI_NATIVE_MOUSE_DRAG)|(1<<UI_NATIVE_MOUSE_DRAG_END)},
+    };
+    UINativeRegionStyle style = {UI_NATIVE_MATERIAL_GLASS, 0, 18, 0, 0, 1, 0, 0};
+    VERIFY(UINative_InitMaterialRegion(&items[2], &style));
+    MovingProbe p = {.controls=items,.x=20,.y=28};
+    UINativeView view = {.title="Mocida GTK moving glass",.width=306,.height=182,
+       .count=4,.controls=items,.flags=UI_NATIVE_DARK,.onEvent=move_lens,
+       .onPoll=moving_poll,.userData=&p};
+    VERIFY(UINative_Run(&view) == UI_NATIVE_COMPLETE && p.passed);
+    return 0;
+}
+
 int main(void) {
     if (!gtk_init_check(NULL, NULL))
         return getenv("MOCIDA_EXPECT_BACKEND") ? EXIT_FAILURE : 77;
@@ -166,5 +256,6 @@ int main(void) {
         fprintf(stderr, "region probe failed: result=%d passed=%d\n", result, probe.passed);
         return EXIT_FAILURE;
     }
+    if (!probe.reduced && test_moving_lens()) return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

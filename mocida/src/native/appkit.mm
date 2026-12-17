@@ -415,8 +415,9 @@ static BOOL appkitReducesTransparency(void) {
 @end
 
 @interface MocidaMouseTarget : NSView
-@property(nonatomic, copy) void (^notify)(int32_t);
+@property(nonatomic, copy) void (^notify)(int32_t, const char *);
 @property(nonatomic) unsigned eventsMask;
+@property(nonatomic) BOOL sendsCoordinates;
 - (void)cancelPointer;
 @end
 
@@ -435,36 +436,41 @@ static BOOL appkitReducesTransparency(void) {
     [self addTrackingArea:_tracking];
 }
 
-- (void)sendEvents:(unsigned)events {
+- (void)sendEvents:(unsigned)events point:(NSPoint)windowPoint {
     events &= self.eventsMask;
+    if (!events) return;
+    NSPoint root = self.sendsCoordinates
+        ? [self.window.contentView convertPoint:windowPoint fromView:nil] : NSZeroPoint;
+    char data[MOCIDA_MOUSE_PAYLOAD_BYTES];
+    const char *payload = mocida_mouse_payload(self.sendsCoordinates, (float)root.x, (float)root.y, data);
     for (int e = UI_NATIVE_MOUSE_CLICK; e <= UI_NATIVE_MOUSE_DRAG_END; ++e)
-        if ((events & (1u << e)) && self.notify) self.notify(e);
+        if ((events & (1u << e)) && self.notify) self.notify(e, payload);
 }
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     if (NSPointInRect(p, self.bounds))
-        [self sendEvents:mocida_mouse_press(&_pointer, (float)p.x, (float)p.y)];
+        [self sendEvents:mocida_mouse_press(&_pointer, (float)p.x, (float)p.y) point:event.locationInWindow];
 }
 
 - (void)mouseUp:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    [self sendEvents:mocida_mouse_release(&_pointer, NSPointInRect(p, self.bounds))];
+    [self sendEvents:mocida_mouse_release(&_pointer, NSPointInRect(p, self.bounds)) point:event.locationInWindow];
 }
 
 - (void)mouseMoved:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     [self sendEvents:mocida_mouse_motion(&_pointer, (float)p.x, (float)p.y,
-                                         NSPointInRect(p, self.bounds), self.eventsMask)];
+                                         NSPointInRect(p, self.bounds), self.eventsMask) point:event.locationInWindow];
 }
 
 - (void)cancelPointer {
-    [self sendEvents:mocida_mouse_hover(&_pointer, 0) | mocida_mouse_release(&_pointer, 0)];
+    [self sendEvents:mocida_mouse_hover(&_pointer, 0) | mocida_mouse_release(&_pointer, 0) point:NSZeroPoint];
 }
 
 - (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
-- (void)mouseEntered:(NSEvent *)event { (void)event; [self sendEvents:mocida_mouse_hover(&_pointer, 1)]; }
-- (void)mouseExited:(NSEvent *)event { (void)event; [self sendEvents:mocida_mouse_hover(&_pointer, 0)]; }
+- (void)mouseEntered:(NSEvent *)event { [self sendEvents:mocida_mouse_hover(&_pointer, 1) point:event.locationInWindow]; }
+- (void)mouseExited:(NSEvent *)event { [self sendEvents:mocida_mouse_hover(&_pointer, 0) point:event.locationInWindow]; }
 @end
 
 @interface MocidaScrollDocument : NSView
@@ -1018,7 +1024,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         MocidaMouseTarget *area = [[MocidaMouseTarget alloc] initWithFrame:NSZeroRect];
         __weak MocidaControlHost *host = self;
         area.eventsMask = mocida_mouse_mask(control);
-        area.notify = ^(int32_t event) { [host dispatchIndex:index value:event text:NULL]; };
+        area.sendsCoordinates = control->value == UI_NATIVE_MOUSE_COORDINATES;
+        area.notify = ^(int32_t event, const char *payload) { [host dispatchIndex:index value:event text:payload]; };
         return area;
     }
     case UI_NATIVE_MATERIAL_REGION:

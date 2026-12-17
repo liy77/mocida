@@ -47,6 +47,7 @@ typedef struct NativeItem {
     char *lastText;
     wchar_t *label;
     NativeHost *host;
+    RECT placedBounds; /* last logical model frame, not scrolled device pixels */
     WinRegion *region;
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected;
     struct NativeItem *firstChild, *nextSibling;
@@ -68,7 +69,7 @@ struct NativeHost {
     UIAppearancePalette palette;
     HBRUSH editBrush, disabledBrush;
     int ready, syncing, failed, done, highContrast, solidBackdrop, hasShapes;
-    int dialogIndex, dialogActive;
+    int dialogIndex, dialogActive, hasMouseCoordinates;
     HWND modalFocus;
     BITMAPINFO bitmap;
     uint32_t tile[TILE * TILE];
@@ -447,6 +448,7 @@ static int scroll_enabled(NativeItem *item, int axis) {
 
 static void place(NativeHost *h, int index, int scrollX, int scrollY) {
     const UINativeControl *c = &h->view->controls[index];
+    h->items[index].placedBounds = (RECT){c->x, c->y, c->width, c->height};
     const int x = pixels(h, c->x), y = pixels(h, c->y);
     if (c->kind == UI_NATIVE_DIALOG) {
         POINT origin = {x, y};
@@ -754,7 +756,20 @@ static void sync_controls(NativeHost *h) {
     h->syncing = 0;
 }
 
-static void dispatch(NativeHost *h, HWND w, int code) {
+static int moving_frame_changed(const NativeHost *h) {
+    if (!h->hasMouseCoordinates) return 0;
+    for (int i = 0; i < h->view->count; ++i) {
+        const UINativeControl *c = &h->view->controls[i];
+        if (c->kind != UI_NATIVE_MATERIAL_REGION &&
+            (c->kind != UI_NATIVE_MOUSE_AREA || c->value != UI_NATIVE_MOUSE_COORDINATES)) continue;
+        const RECT *placed = &h->items[i].placedBounds;
+        if (c->x != placed->left || c->y != placed->top ||
+            c->width != placed->right || c->height != placed->bottom) return 1;
+    }
+    return 0;
+}
+
+static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer) {
     if (!h->ready || h->syncing || h->done || h->failed || !w) return;
     int index = GetDlgCtrlID(w) - FIRST_ID;
     if (index < 0 || index >= h->view->count || h->items[index].hwnd != w) return;
@@ -787,13 +802,18 @@ static void dispatch(NativeHost *h, HWND w, int code) {
         return;
     }
     h->syncing = 1;
-    if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value, text)) h->done = 1;
+    if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value, pointer ? pointer : text)) h->done = 1;
     h->syncing = 0;
     if (!h->done && h->view->onEvent) {
         sync_controls(h);
-        if (!h->failed && !resize_surface(h)) h->failed = 1;
+        if (!h->failed && moving_frame_changed(h)) layout(h);
+        else if (!h->failed && !resize_surface(h)) h->failed = 1;
     }
     free(text);
+}
+
+static void dispatch(NativeHost *h, HWND w, int code) {
+    dispatch_event(h, w, code, NULL);
 }
 
 static void select_segment(NativeItem *item, int value, int keyboard) {
@@ -1197,11 +1217,18 @@ static LRESULT CALLBACK dialog_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
-static void mouse_notify(NativeItem *item, unsigned events) {
-    const UINativeControl *control = &item->host->view->controls[item->index];
+static void mouse_notify(NativeItem *item, unsigned events, POINT local) {
+    NativeHost *h = item->host;
+    const UINativeControl *control = &h->view->controls[item->index];
     events &= mocida_mouse_mask(control);
+    if (!events) return;
+    const int coordinates = control->value == UI_NATIVE_MOUSE_COORDINATES;
+    if (coordinates) MapWindowPoints(item->hwnd, h->window, &local, 1);
+    const float dip = 96.f / (float)h->dpi;
+    char data[MOCIDA_MOUSE_PAYLOAD_BYTES];
+    const char *payload = mocida_mouse_payload(coordinates, local.x * dip, local.y * dip, data);
     for (int event = UI_NATIVE_MOUSE_CLICK; event <= UI_NATIVE_MOUSE_DRAG_END; ++event)
-        if (events & (1u << event)) dispatch(item->host, item->hwnd, event);
+        if (events & (1u << event)) dispatch_event(h, item->hwnd, event, payload);
 }
 
 static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
@@ -1214,7 +1241,7 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     case WM_LBUTTONDOWN:
         SetCapture(w);
         if (GetCapture() == w)
-            mouse_notify(item, mocida_mouse_press(&item->pointer, pt.x * scale, pt.y * scale));
+            mouse_notify(item, mocida_mouse_press(&item->pointer, pt.x * scale, pt.y * scale), pt);
         return 0;
     case WM_MOUSEMOVE: {
         RECT bounds;
@@ -1227,11 +1254,11 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, w, 0};
             TrackMouseEvent(&track);
         }
-        mouse_notify(item, mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask));
+        mouse_notify(item, mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask), pt);
         return 0;
     }
     case WM_MOUSELEAVE:
-        mouse_notify(item, mocida_mouse_hover(&item->pointer, 0));
+        mouse_notify(item, mocida_mouse_hover(&item->pointer, 0), pt);
         return 0;
     case WM_LBUTTONUP:
         if (GetCapture() == w) {
@@ -1239,11 +1266,11 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             GetClientRect(w, &bounds);
             const unsigned events = mocida_mouse_release(&item->pointer, PtInRect(&bounds, pt));
             ReleaseCapture();
-            mouse_notify(item, events);
+            mouse_notify(item, events, pt);
         }
         return 0;
     case WM_CAPTURECHANGED:
-        mouse_notify(item, mocida_mouse_release(&item->pointer, 0));
+        mouse_notify(item, mocida_mouse_release(&item->pointer, 0), pt);
         return 0;
     case WM_CANCELMODE:
         if (GetCapture() == w) ReleaseCapture();
@@ -1545,6 +1572,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
                 return 0;
         }
         if (c->kind == UI_NATIVE_MOUSE_AREA) {
+            h->hasMouseCoordinates |= c->value == UI_NATIVE_MOUSE_COORDINATES;
             if (!SetWindowSubclass(w, mouse_area_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
             SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }

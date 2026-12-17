@@ -24,6 +24,7 @@ mod dynamic_tabs;
 mod gestures;
 mod indicators;
 mod layers;
+mod moving;
 mod regions;
 #[cfg(feature = "native-scene3d")]
 mod albedo;
@@ -131,6 +132,9 @@ struct Form<'a> {
     integers: HashSet<String>,
     min_width: i32,
     min_height: i32,
+    client_width: i32,
+    client_height: i32,
+    moving: Vec<moving::MovingLayer>,
     material: i32,
     dark: bool,
     assets: Assets,
@@ -322,6 +326,9 @@ impl<'a> Form<'a> {
             integers: HashSet::new(),
             min_width: cfg.min_width,
             min_height: cfg.min_height,
+            client_width: cfg.width,
+            client_height: cfg.height,
+            moving: Vec::new(),
             material,
             dark,
             assets: Assets::new(doc, base)?,
@@ -1034,6 +1041,8 @@ impl<'a> Form<'a> {
     }
 
     fn layout(&mut self, width: i32, height: i32) {
+        self.client_width = width;
+        self.client_height = height;
         for (i, (control, slot)) in self.controls.iter_mut().zip(&self.slots).enumerate() {
             if self.info[i].parent >= 0 {
                 continue;
@@ -1057,9 +1066,22 @@ impl<'a> Form<'a> {
         for layer in &self.layers {
             layer.layout(&mut self.controls, width);
         }
+        self.layout_moving();
     }
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
+        if let Some(layer) = self.moving.iter().find(|layer| layer.target == index) {
+            let outputs = layer.event(value, text, self)?;
+            if let Some(outputs) = outputs {
+                for (name, value) in outputs {
+                    let value = value.to_string();
+                    if self.env.get(&name) != Some(value.as_str()) {
+                        self.update(name, value)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let (name, next) = match &self.slots.get(index).ok_or("invalid index")?.binding {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
@@ -1149,6 +1171,9 @@ impl<'a> Form<'a> {
 
     fn update(&mut self, name: String, next: String) -> Result<(), &'static str> {
         self.env.vars.insert(name.clone(), next);
+        if self.moving.iter().any(|layer| layer.reads(&name)) {
+            self.layout_moving();
+        }
         #[cfg(feature = "native-scene3d")]
         if let Some(camera) = &self.camera {
             camera.update(&name, &self.env);

@@ -1246,12 +1246,20 @@ static gboolean draw_rectangle(GtkWidget *widget, cairo_t *cr, gpointer data) {
     return FALSE;
 }
 
-static void mouse_notify(GtkSlot *slot, unsigned events) {
+static void mouse_notify(GtkSlot *slot, unsigned events, double x, double y) {
     NativeGtk *host = slot->host;
-    events &= mocida_mouse_mask(&host->view->controls[slot->index]);
+    const UINativeControl *c = &host->view->controls[slot->index];
+    events &= mocida_mouse_mask(c);
+    if (!events) return;
+    const int coordinates = c->value == UI_NATIVE_MOUSE_COORDINATES;
+    int left = 0, top = 0;
+    if (coordinates)
+        gtk_widget_translate_coordinates(slot->widget, host->fixed, 0, 0, &left, &top);
+    char data[MOCIDA_MOUSE_PAYLOAD_BYTES];
+    const char *payload = mocida_mouse_payload(coordinates, (float)(x + left), (float)(y + top), data);
     for (int e = UI_NATIVE_MOUSE_CLICK; e <= UI_NATIVE_MOUSE_DRAG_END; ++e)
         if ((events & (1u << e)) && !host->closing && !host->syncing &&
-            accepts_input(host, slot->index)) dispatch(host, slot->index, e, NULL);
+            accepts_input(host, slot->index)) dispatch(host, slot->index, e, payload);
 }
 
 static gboolean mouse_area_press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
@@ -1259,7 +1267,7 @@ static gboolean mouse_area_press(GtkWidget *widget, GdkEventButton *event, gpoin
     GtkSlot *slot = data;
     if (event->button != 1) return FALSE;
     if (event->type == GDK_BUTTON_PRESS && accepts_input(slot->host, slot->index))
-        mouse_notify(slot, mocida_mouse_press(&slot->pointer, (float)event->x, (float)event->y));
+        mouse_notify(slot, mocida_mouse_press(&slot->pointer, (float)event->x, (float)event->y), event->x, event->y);
     return TRUE;
 }
 
@@ -1267,7 +1275,7 @@ static gboolean mouse_area_cancel(GtkWidget *widget, GdkEventGrabBroken *event, 
     (void)widget;
     (void)event;
     GtkSlot *slot = data;
-    mouse_notify(slot, mocida_mouse_release(&slot->pointer, 0));
+    mouse_notify(slot, mocida_mouse_release(&slot->pointer, 0), 0, 0);
     return FALSE;
 }
 
@@ -1279,7 +1287,7 @@ static int mouse_inside(GtkWidget *widget, double x, double y) {
 static gboolean mouse_area_release(GtkWidget *widget, GdkEventButton *event, gpointer data) {
     GtkSlot *slot = data;
     if (event->button != 1) return FALSE;
-    mouse_notify(slot, mocida_mouse_release(&slot->pointer, mouse_inside(widget, event->x, event->y)));
+    mouse_notify(slot, mocida_mouse_release(&slot->pointer, mouse_inside(widget, event->x, event->y)), event->x, event->y);
     return TRUE;
 }
 
@@ -1287,7 +1295,7 @@ static gboolean mouse_area_motion(GtkWidget *widget, GdkEventMotion *event, gpoi
     GtkSlot *slot = data;
     const unsigned mask = mocida_mouse_mask(&slot->host->view->controls[slot->index]);
     mouse_notify(slot, mocida_mouse_motion(&slot->pointer, (float)event->x, (float)event->y,
-                                           mouse_inside(widget, event->x, event->y), mask));
+                                           mouse_inside(widget, event->x, event->y), mask), event->x, event->y);
     return TRUE;
 }
 
@@ -1295,7 +1303,7 @@ static gboolean mouse_area_crossing(GtkWidget *widget, GdkEventCrossing *event, 
     (void)widget;
     GtkSlot *slot = data;
     if (event->detail != GDK_NOTIFY_INFERIOR)
-        mouse_notify(slot, mocida_mouse_hover(&slot->pointer, event->type == GDK_ENTER_NOTIFY));
+        mouse_notify(slot, mocida_mouse_hover(&slot->pointer, event->type == GDK_ENTER_NOTIFY), event->x, event->y);
     return FALSE;
 }
 

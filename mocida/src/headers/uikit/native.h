@@ -58,7 +58,11 @@ enum {
     UI_NATIVE_TEXTAREA_NOWRAP
 };
 
-/* MouseArea onEvent receives one of these values (no text). Build maximum
+/* MouseArea onEvent receives one of these values. The legacy value=0
+ * passes no text. Set value=UI_NATIVE_MOUSE_COORDINATES to receive a "x,y"
+ * payload: rounded logical coordinates in the root client at the time of
+ * the original event, independent of moving controls or capture. Coordinates
+ * on a synthetic capture-loss event are unspecified. Build maximum
  * with 1u << event, or zero for the legacy click-only contract. Drag begins
  * after 4 logical points of movement and replaces click; end also reports
  * capture loss. Hover tracks the surface itself, not child controls. */
@@ -74,6 +78,7 @@ enum {
     UI_NATIVE_MOUSE_EVENTS_MASK = 0x1fe,
     UI_NATIVE_MOUSE_DRAG_MASK = 0x1c0
 };
+enum { UI_NATIVE_MOUSE_COORDINATES = 1 };
 
 enum {
     UI_NATIVE_FIT_CONTAIN = 0,

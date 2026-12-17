@@ -325,6 +325,14 @@ impl<'a> Form<'a> {
             let Node::Element(child) = node else {
                 return Err("dynamic native ZStack content requires SDL".into());
             };
+            if moving::requested(child) {
+                if interactive || saw_region || saw_text || saw_canvas {
+                    return Err("a moving Glass must be the last layer above solid rectangles".into());
+                }
+                self.push_moving(child, x + pad, y + pad, inner, height - 2 * pad)?;
+                interactive = true;
+                continue;
+            }
             let start = self.controls.len();
             let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box");
             // Native HWND/GTK stock components cannot be painted under a later shape.
@@ -407,6 +415,33 @@ impl<'a> Form<'a> {
 mod tests {
     use super::*;
     const EXAMPLE: &str = include_str!("../../../../mui/examples/native_layers.mui");
+
+    #[test]
+    fn moving_glass_updates_authored_position_and_clamps_on_drag_without_click() {
+        let src = include_str!("../../../../mui/examples/native_moving_glass.mui");
+        let doc = mui_syntax::parse(src);
+        let cfg = crate::window_config(&doc, "MovingGlass");
+        let mut form = Form::prepare(&doc, &cfg).expect("moving lens should preflight");
+        let mouse = form.controls.iter().position(|c| c.kind == ffi::UI_NATIVE_MOUSE_AREA.0 as i32).unwrap();
+        let start = form.controls[mouse];
+        assert_eq!(form.controls[mouse-1].kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+        assert_eq!(start.x, 24 + 14);
+        assert_eq!(form.controls[mouse-1].x, start.x);
+        form.event(mouse, ffi::UI_NATIVE_MOUSE_PRESS.0 as i32, "88,115").unwrap();
+        form.event(mouse, ffi::UI_NATIVE_MOUSE_DRAG.0 as i32, "140,130").unwrap();
+        assert_eq!(form.controls[mouse].x, start.x + 52);
+        assert_eq!(form.controls[mouse-1].y, start.y + 15);
+        assert_eq!(form.env.get("lensX"), Some("66"));
+        form.event(mouse, ffi::UI_NATIVE_MOUSE_DRAG.0 as i32, "999,999").unwrap();
+        assert_eq!(form.controls[mouse].x + start.width, cfg.width - 24);
+        assert_eq!(form.controls[mouse].y, start.y - 38 + 160 - start.height);
+        form.event(mouse, ffi::UI_NATIVE_MOUSE_DRAG.0 as i32, "998,998").unwrap();
+        assert_eq!(form.controls[mouse].x + start.width, cfg.width - 25);
+        form.event(mouse, ffi::UI_NATIVE_MOUSE_DRAG_END.0 as i32, "998,998").unwrap();
+        assert!(form.event(mouse, ffi::UI_NATIVE_MOUSE_DRAG.0 as i32, "11,22").is_ok());
+        assert_eq!(form.controls[mouse].x + start.width, cfg.width - 25);
+        assert_eq!(form.env.get("takes"), Some("0"));
+    }
 
     #[test]
     fn native_layer_geometry_and_action_survive_resize() {
