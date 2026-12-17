@@ -22,6 +22,13 @@ changing camera signals redraws without uploading the same geometry again.
 Supported hardware MSAA is selected from 4×, 2×, then 1×.
 There is no continuously running renderer for a static viewport.
 
+![Real 480×360 Mocida form: three Vulkan meshes in a dark viewport, with GTK text and button below](images/native-scene3d/gtk-wayland.png)
+
+This is a compositor capture of `native_scene3d.mui` using GTK 3, a direct
+Wayland subsurface, and Vulkan with 4× MSAA on Mesa llvmpipe. Weston 14's
+private headless desktop provided the screenshot; this is not a physical
+display/driver measurement or an offscreen renderer image.
+
 The backend deliberately does **not** accept textures, GLB/glTF, OBJ materials, lights,
 shadows, sprites, simulation, blending, overlapping UI, camera capture, or
 custom shaders. These remain on SDL; explicit native mode must reject them
