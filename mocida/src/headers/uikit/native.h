@@ -29,6 +29,9 @@ enum {
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_FILE_DROP, /* native local file drop, see onEvent text contract */
     UI_NATIVE_VIDEO = 37, /* optional local-only movie, see file/flags slots below */
+    UI_NATIVE_WEBVIEW = 38, /* optional stock browser; text = literal web URL */
+    /* top-level only; onEvent value = 1 after main-page load, borrowed title if ready;
+     * value = -1 means asynchronous Windows browser initialization failed. */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
@@ -209,6 +212,7 @@ typedef struct UINativeView {
      * MouseArea = UI_NATIVE_MOUSE_* code masked by control.maximum.
      * file drop = 1 with a borrowed absolute UTF-8 path. A drop can deliver one
      * callback per file (maximum 128). The host does not open dropped files.
+     * WebView finished loading = 1 with a borrowed page title (may be NULL).
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
@@ -225,6 +229,8 @@ typedef struct UINativeView {
  * Callers own the view, controls and all strings for the duration of Run;
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
+/* 1 when the native browser was built and its platform runtime is available. */
+int UINative_WebViewAvailable(void);
 int UINative_Run(const UINativeView *view);
 /* Tree uses the same callbacks and result codes; info has view->count entries.
  * For UI_NATIVE_TABS_DYNAMIC only, onEvent may replace that control's

@@ -6,6 +6,9 @@
 #import <QuartzCore/QuartzCore.h>
 #include "appkit_glass.h"
 #import "video/appkit.h"
+#ifdef MOCIDA_NATIVE_WEBVIEW_APPKIT
+#include "webview_appkit.h"
+#endif
 
 #include "platform.h"
 #include "mouse_events.h"
@@ -1063,6 +1066,16 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         };
         return view;
     }
+#ifdef MOCIDA_NATIVE_WEBVIEW_APPKIT
+    case UI_NATIVE_WEBVIEW: {
+        __weak MocidaControlHost *weak = self;
+        return mocida_appkit_webview_create(control->text, ^(const char *title) {
+            MocidaControlHost *host = weak;
+            if (host && !(host->_spec->flags & UI_NATIVE_PROBE) && !host->_syncing && !host->_closing)
+                [host dispatchIndex:index value:1 text:title];
+        });
+    }
+#endif
     case UI_NATIVE_GESTURE: {
         MocidaGestureView *view = [[MocidaGestureView alloc] initWithControl:control];
         __weak MocidaControlHost *weak = self;
@@ -1300,7 +1313,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             ((MocidaFileDropView *)view).prompt.stringValue = label.length ? label : @"Drop files here";
             continue;
         }
-        if (c->kind == UI_NATIVE_GESTURE) continue;
+        if (c->kind == UI_NATIVE_GESTURE || c->kind == UI_NATIVE_WEBVIEW) continue;
         NSControl *widget = (NSControl *)view;
         if (mocida_native_is_segmented(c->kind)) {
             NSSegmentedControl *segments = (NSSegmentedControl *)widget;
@@ -1556,7 +1569,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
                    c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
                    c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_GESTURE &&
-                   c->kind != UI_NATIVE_FILE_DROP) {
+                   c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

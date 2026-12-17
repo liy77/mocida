@@ -13,6 +13,9 @@
 #ifdef MOCIDA_NATIVE_GTK_VIDEO
 #include "video/gtk.h"
 #endif
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+#include "webview_gtk.h"
+#endif
 #ifdef MOCIDA_NATIVE_SURFACE_X11
 #include <gdk/gdkx.h>
 #endif
@@ -1220,6 +1223,14 @@ static void dropped_files(GtkWidget *widget, GdkDragContext *drag, gint x, gint 
     }
     gtk_drag_finish(drag, accepted, FALSE, time); /* never move or delete a source file */
 }
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+static void webview_ready(void *data, int value, const char *text) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (!(host->view->flags & UI_NATIVE_PROBE) && !host->syncing && !host->closing)
+        dispatch(host, slot->index, value, text);
+}
+#endif
 
 static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
     (void)widget;
@@ -1389,6 +1400,11 @@ static gboolean add_control(NativeGtk *host, int index) {
         g_signal_connect(slot->widget, "drag-data-received", G_CALLBACK(dropped_files), slot);
         break;
     }
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+    case UI_NATIVE_WEBVIEW:
+        slot->widget = mocida_gtk_webview_create(c->text, webview_ready, slot);
+        break;
+#endif
     case UI_NATIVE_GESTURE:
         slot->widget = gtk_drawing_area_new();
         slot->gesture = g_new0(MocidaGesture, 1);

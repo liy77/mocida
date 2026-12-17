@@ -160,6 +160,23 @@ fn only(el: &Element, supported: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn native_web_url(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    if url.len() > 16384 || rest.bytes().any(|c| c <= 0x20 || c == 0x7f || c == b'\\') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@')
+}
+
 fn spacer(el: &Element, axis: &str) -> Result<(i32, bool), String> {
     only(el, &[axis, "minLength"])?;
     if el.positional.is_some() || !el.children.is_empty() {
@@ -385,11 +402,12 @@ impl<'a> Form<'a> {
         form.check_text_signals()?;
         if form.controls.iter().enumerate().any(|(i, c)| {
             (c.kind == ffi::UI_NATIVE_GESTURE.0 as i32
-                || c.kind == ffi::UI_NATIVE_FILE_DROP.0 as i32)
+                || c.kind == ffi::UI_NATIVE_FILE_DROP.0 as i32
+                || c.kind == ffi::UI_NATIVE_WEBVIEW.0 as i32)
                 && form.info[i].parent >= 0
         }) {
             return Err(
-                "native pointer/drop surfaces must be outside scroll and dialog content".into(),
+                "native gesture, drop and web surfaces must be outside scroll and dialog content".into(),
             );
         }
         form.min_height = form.min_height.max(needed);
@@ -896,6 +914,29 @@ impl<'a> Form<'a> {
                 }
                 (ffi::UI_NATIVE_FILE_DROP, Binding::FileDrop(name), 120)
             }
+            "WebView" | "Webview" => {
+                only(el, &["width", "height", "url", "src"])?;
+                for key in ["url", "src"] {
+                    if let Some(prop) = find_prop(el, key) {
+                        match &prop.value {
+                            PropValue::Expr(expr) if label.is_none() => label = Some(expr),
+                            _ => return Err("native WebView needs one literal URL".into()),
+                        }
+                    }
+                }
+                if let Some(expr) = label {
+                    if !matches!(&expr.kind, ExprKind::Literal(Literal::Str(value))
+                        if value.parts.iter().all(|p| matches!(p, StrPart::Lit(_))))
+                        || !native_web_url(&render_label(expr, &self.env))
+                    {
+                        return Err(
+                            "native WebView only accepts literal HTTP(S) URLs or about:blank"
+                                .into(),
+                        );
+                    }
+                }
+                (ffi::UI_NATIVE_WEBVIEW, Binding::None, 400)
+            }
             "GestureArea" | "TapGesture" | "SpatialTapGesture" | "LongPressGesture"
             | "DragGesture" | "SwipeGesture" => (
                 ffi::UI_NATIVE_GESTURE,
@@ -1010,7 +1051,13 @@ impl<'a> Form<'a> {
         }
         let value = label
             .map(|e| render_label(e, &self.env))
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if c.kind == ffi::UI_NATIVE_WEBVIEW.0 as i32 {
+                    "about:blank".to_owned()
+                } else {
+                    String::new()
+                }
+            });
         if c.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32 && value.contains(['\n', '\r']) {
             return Err("native labels must be single-line".into());
         }
@@ -1127,7 +1174,11 @@ impl<'a> Form<'a> {
                     return Ok(());
                 };
                 let name = action.name();
-                let old = self.env.get(name).and_then(|s| s.parse::<i32>().ok()).ok_or("invalid state")?;
+                let old = self
+                    .env
+                    .get(name)
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .ok_or("invalid state")?;
                 (name.to_owned(), action.apply(old).to_string())
             }
             Binding::Click(a)
@@ -1413,6 +1464,16 @@ pub unsafe fn try_run(
         Ok(form) => form,
         Err(reason) => return Ok(Outcome::Unsupported(reason)),
     };
+    if form
+        .controls
+        .iter()
+        .any(|c| c.kind == ffi::UI_NATIVE_WEBVIEW.0 as i32)
+        && unsafe { ffi::UINative_WebViewAvailable() } != 1
+    {
+        return Ok(Outcome::Unsupported(
+            "optional native WebView is not available".into(),
+        ));
+    }
     if let Some(seed) = options.seed {
         form.restore(seed)?;
     }
@@ -1548,7 +1609,10 @@ mod tests {
         let cfg = crate::window_config(&doc, "MaterialBackdrop");
         let form = Form::prepare(&doc, &cfg).expect("valid Rectangle + Glass overlay");
         assert_eq!(form.controls[2].kind, ffi::UI_NATIVE_RECTANGLE.0 as i32);
-        assert_eq!(form.controls[6].kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+        assert_eq!(
+            form.controls[6].kind,
+            ffi::UI_NATIVE_MATERIAL_REGION.0 as i32
+        );
         assert!(form.controls[6].x > form.controls[2].x);
         let invalid = source.replace(
             "Rectangle(width: 112, height: 96, radius: 14, fill: #4165a2)",
@@ -1700,6 +1764,30 @@ mod tests {
             format!("Last path: {path}")
         );
         assert!(form.event(1, 0, path).is_err());
+    }
+
+    #[test]
+    fn webview_accepts_literal_web_urls_without_contacting_them_during_preflight() {
+        let src = include_str!("../../../mui/examples/native_webview.mui");
+        for (url, valid) in [
+            ("about:blank", true),
+            ("https://example.test/news?lang=pt", true),
+            ("http://127.0.0.1:3000/", true),
+            ("file:///etc/passwd", false),
+            ("javascript:alert(1)", false),
+            ("https://user:pass@example.test", false),
+            ("https:///relative", false),
+        ] {
+            let document = src.replace("about:blank", url);
+            let doc = mui_syntax::parse(&document);
+            let cfg = crate::window_config(&doc, "BrowserPreview");
+            let result = Form::prepare(&doc, &cfg);
+            assert_eq!(result.is_ok(), valid, "URL policy {url}");
+            if let Ok(form) = result {
+                assert_eq!(form.controls[1].kind, ffi::UI_NATIVE_WEBVIEW.0 as i32);
+                assert_eq!(form.slots[1].text.to_str().unwrap(), url);
+            }
+        }
     }
 
     #[test]
