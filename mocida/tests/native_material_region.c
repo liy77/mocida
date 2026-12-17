@@ -73,6 +73,29 @@ int main(void) {
     CHECK(tile.width * tile.height <= 98304);
     mocida_native_region_drop(&tile);
     CHECK(tile.pixels == NULL);
+    /* The renderer hashes only relevant authored geometry and color. */
+    UINativeControl authored[3] = {
+        {.kind = UI_NATIVE_RECTANGLE, .x = 20, .y = 10, .width = 110, .height = 70, .textColor = 0xff24528cu},
+        {.kind = UI_NATIVE_RECTANGLE, .x = 33, .y = 15, .width = 12, .height = 60, .textColor = 0xfff5c577u},
+        {.x = 30, .y = 20, .width = 80, .height = 60},
+    };
+    style = (UINativeRegionStyle){UI_NATIVE_MATERIAL_GLASS, 0, 14, 0, 0, 1, 0, 0};
+    CHECK(UINative_InitMaterialRegion(&authored[2], &style));
+    view.controls = authored;
+    view.count = 3;
+    MocidaRegionWindowSource backdrop;
+    CHECK(mocida_native_valid_region_underlay(&view, 2));
+    uint64_t key = mocida_native_region_window_source(&backdrop, &view, 2, 200, 130);
+    CHECK(backdrop.shapeCount == 2);
+    CHECK(mocida_native_region_window(&backdrop, 40, 40) == 0xf5c577u);
+    CHECK(mocida_native_region_window(&backdrop, 50, 40) == 0x24528cu);
+    authored[1].textColor = 0xffabc0ddu;
+    CHECK(key != mocida_native_region_window_source(&backdrop, &view, 2, 200, 130));
+    CHECK(mocida_native_region_window(&backdrop, 40, 40) == 0xabc0ddu);
+    const UINativeControl glass = authored[2];
+    authored[2] = authored[1];
+    authored[1] = glass;
+    CHECK(!mocida_native_valid_region_underlay(&view, 1));
     printf("clear glass keeps 6720 center pixels, warps %d rim pixels; four Rune presets and cached pointer verified\n", rimChanges);
     return 0;
 }

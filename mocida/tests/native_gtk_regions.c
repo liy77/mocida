@@ -5,10 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { W = 108, H = 72, COUNT = 6 };
+enum { W = 108, H = 72, COUNT = 6, SHAPES = 2 };
 typedef struct {
     GtkWidget *boxes[COUNT];
     int count, passed, reduced;
+    UINativeControl *glass;
 } Probe;
 
 static void collect(GtkWidget *widget, gpointer user) {
@@ -82,6 +83,25 @@ static int poll(void *user) {
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < i; ++j) VERIFY(colors[i] != colors[j]);
     }
+    GtkWidget *lens = probe->boxes[4];
+    draw(lens, first);
+    probe->glass->italic = 0;
+    draw(lens, next);
+    int rim = 0;
+    for (int y = 23; y < 49; ++y) {
+        for (int x = 0; x < W; ++x) {
+            if (x >= 20 && x < W - 20) VERIFY(first[y * W + x] == next[y * W + x]);
+            else rim += first[y * W + x] != next[y * W + x];
+        }
+    }
+    if (probe->reduced) VERIFY(rim == 0);
+    else {
+        VERIFY(rim > 10);
+        VERIFY(colors[4] == 0xff24528cu);
+    }
+    probe->glass->italic = 255;
+    printf("GTK authored Glass rim changes %d pixels; center preserved\n", rim);
+
     GtkWidget *box = probe->boxes[0];
     draw(box, first);
     input(box, GDK_MOTION_NOTIFY, 28, 23, 0);
@@ -108,20 +128,28 @@ int main(void) {
         return getenv("MOCIDA_EXPECT_BACKEND") ? EXIT_FAILURE : 77;
     Probe probe = {0};
     probe.reduced = !g_strcmp0(g_getenv("MOCIDA_REDUCE_TRANSPARENCY"), "1");
-    UINativeControl items[COUNT] = {0};
+    UINativeControl items[COUNT + SHAPES] = {0};
+    UINativeControl *regions = items + SHAPES;
+    probe.glass = &regions[4];
+    items[0] = (UINativeControl){
+        .kind = UI_NATIVE_RECTANGLE, .x = 126, .y = 90, .width = W, .height = H, .textColor = 0xff24528cu,
+    };
+    items[1] = (UINativeControl){
+        .kind = UI_NATIVE_RECTANGLE, .x = 129, .y = 90, .width = 5, .height = H, .textColor = 0xfff5c577u,
+    };
     for (int i = 0; i < COUNT; ++i) {
         UINativeRegionStyle style = {0};
         style.material = i < 4 ? UI_NATIVE_MATERIAL_METAL : i == 4 ? UI_NATIVE_MATERIAL_GLASS : UI_NATIVE_MATERIAL_VIBRANCY;
         style.alloy = i < 4 ? i : 0;
         style.radius = 21;
         style.refraction = i == 4 ? 1.f : 0.f;
-        style.opacity = i >= 4 ? .72f : 1.f;
+        style.opacity = i == 4 ? 0.f : i == 5 ? .72f : 1.f;
         style.pointerLight = 1;
-        items[i].x = 10 + (i % 3) * (W + 8);
-        items[i].y = 10 + (i / 3) * (H + 8);
-        items[i].width = W;
-        items[i].height = H;
-        if (!UINative_InitMaterialRegion(&items[i], &style)) return EXIT_FAILURE;
+        regions[i].x = 10 + (i % 3) * (W + 8);
+        regions[i].y = 10 + (i / 3) * (H + 8);
+        regions[i].width = W;
+        regions[i].height = H;
+        if (!UINative_InitMaterialRegion(&regions[i], &style)) return EXIT_FAILURE;
     }
     UINativeView view = {0};
     view.title = "Mocida GTK material region probe";
@@ -129,7 +157,7 @@ int main(void) {
     view.material = UI_NATIVE_MATERIAL_VIBRANCY;
     view.width = 366;
     view.height = 180;
-    view.count = COUNT;
+    view.count = COUNT + SHAPES;
     view.controls = items;
     view.onPoll = poll;
     view.userData = &probe;

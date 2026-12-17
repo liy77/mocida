@@ -8,11 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { BOX_W = 108, BOX_H = 72, BOXES = 6 };
+enum { BOX_W = 108, BOX_H = 72, BOXES = 6, SHAPES = 2 };
 typedef struct {
     int reduced;
     int passed;
     int polls;
+    UINativeControl *glass;
 } Probe;
 
 static uint32_t rgb_at(const uint32_t *pixels, int x, int y, int width) {
@@ -64,18 +65,40 @@ static int poll(void *user) {
     uint32_t sample[BOXES];
     const uint32_t paper = UIAppearance_GetPalette(1).paper;
     for (int i = 0; i < BOXES; ++i) {
-        HWND child = GetDlgItem(window, 100 + i);
+        HWND child = GetDlgItem(window, 100 + SHAPES + i);
         VERIFY(capture(child, first));
         sample[i] = rgb_at(first, BOX_W / 2, BOX_H / 2, BOX_W);
         if (probe->reduced) VERIFY(sample[i] == paper);
-        else VERIFY(sample[i] != first[0]); /* actual clipped rounded corner */
+        else if (i != 4) VERIFY(sample[i] != first[0]); /* actual clipped rounded corner */
     }
     if (!probe->reduced) {
         for (int i = 0; i < 4; ++i) {
             for (int j = 0; j < i; ++j) VERIFY(sample[i] != sample[j]);
         }
     }
-    HWND child = GetDlgItem(window, 100);
+    /* Compare the real glass HWND against itself with refraction disabled:
+     * transparent center retains the chart, while its authored vertical
+     * bar is actually bent near the rim. */
+    HWND lens = GetDlgItem(window, 100 + SHAPES + 4);
+    VERIFY(capture(lens, first));
+    probe->glass->italic = 0;
+    VERIFY(capture(lens, after));
+    int rim = 0;
+    for (int y = 23; y < 49; ++y) {
+        for (int x = 0; x < BOX_W; ++x) {
+            if (x >= 20 && x < BOX_W - 20) VERIFY(first[y * BOX_W + x] == after[y * BOX_W + x]);
+            else rim += first[y * BOX_W + x] != after[y * BOX_W + x];
+        }
+    }
+    if (probe->reduced) VERIFY(rim == 0);
+    else {
+        VERIFY(rim > 10);
+        VERIFY(sample[4] == 0x24528cu);
+    }
+    probe->glass->italic = 255;
+    printf("Win32 authored Glass rim changes %d pixels; center preserved\n", rim);
+
+    HWND child = GetDlgItem(window, 100 + SHAPES);
     RECT receiver = {0};
     VERIFY(GetClientRect(child, &receiver));
     VERIFY(capture(child, first));
@@ -105,14 +128,24 @@ int main(void) {
     char reduce[4] = {0};
     probe.reduced = GetEnvironmentVariableA("MOCIDA_REDUCE_TRANSPARENCY", reduce, sizeof(reduce)) == 1 &&
                     reduce[0] == '1';
-    UINativeControl regions[BOXES] = {0};
+    UINativeControl items[BOXES + SHAPES] = {0};
+    UINativeControl *regions = items + SHAPES;
+    probe.glass = &regions[4];
+    items[0] = (UINativeControl){
+        .kind = UI_NATIVE_RECTANGLE, .x = 126, .y = 90, .width = BOX_W,
+        .height = BOX_H, .textColor = 0xff24528cu,
+    };
+    items[1] = (UINativeControl){
+        .kind = UI_NATIVE_RECTANGLE, .x = 129, .y = 90, .width = 5,
+        .height = BOX_H, .textColor = 0xfff5c577u,
+    };
     for (int i = 0; i < BOXES; ++i) {
         UINativeRegionStyle style = {0};
         style.material = i < 4 ? UI_NATIVE_MATERIAL_METAL : i == 4 ? UI_NATIVE_MATERIAL_GLASS : UI_NATIVE_MATERIAL_VIBRANCY;
         style.alloy = i < 4 ? i : 0;
         style.radius = 21;
         style.refraction = i == 4 ? 1.f : 0.f;
-        style.opacity = i >= 4 ? .72f : 1.f;
+        style.opacity = i == 4 ? 0.f : i == 5 ? .72f : 1.f;
         style.pointerLight = 1;
         regions[i].x = 10 + (i % 3) * (BOX_W + 8);
         regions[i].y = 10 + (i / 3) * (BOX_H + 8);
@@ -126,8 +159,8 @@ int main(void) {
     view.material = UI_NATIVE_MATERIAL_VIBRANCY;
     view.width = 366;
     view.height = 180;
-    view.count = BOXES;
-    view.controls = regions;
+    view.count = BOXES + SHAPES;
+    view.controls = items;
     view.onPoll = poll;
     view.userData = &probe;
     const int result = UINative_Run(&view);

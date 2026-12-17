@@ -88,10 +88,11 @@ static gboolean draw_region(GtkWidget *widget, cairo_t *cr, gpointer data) {
     const int height = gtk_widget_get_allocated_height(widget);
     const int parentW = gtk_widget_get_allocated_width(host->fixed);
     const int parentH = gtk_widget_get_allocated_height(host->fixed);
-    MocidaRegionWindowSource source = { host->view, (float)parentW, (float)parentH };
-    const uint64_t generation = ((uint64_t)(uint32_t)parentW << 32) | (uint32_t)parentH;
-    if (width < 1 || height < 1 || parentW < 1 || parentH < 1 ||
-        !mocida_native_region_tile(&region->tile, c, host->view, (float)c->x, (float)c->y,
+    if (width < 1 || height < 1 || parentW < 1 || parentH < 1) return FALSE;
+    MocidaRegionWindowSource source;
+    const uint64_t generation = mocida_native_region_window_source(&source, host->view, slot->index,
+        (float)parentW, (float)parentH);
+    if (!mocida_native_region_tile(&region->tile, c, host->view, (float)c->x, (float)c->y,
             (float)width, (float)height, (float)gtk_widget_get_scale_factor(widget),
             mocida_native_reduce() || high_contrast(), region->light,
             mocida_native_region_window, &source, generation)) return FALSE;

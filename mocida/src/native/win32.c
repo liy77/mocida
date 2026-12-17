@@ -235,8 +235,9 @@ static void paint_region(NativeItem *item, HWND window, HDC dc) {
     if (client.right < 1 || client.bottom < 1 || rect.right < 1 || rect.bottom < 1) return;
     paint_backdrop(h, dc, window);
     const float scale = h->dpi / 96.f;
-    MocidaRegionWindowSource source = {h->view, client.right / scale, client.bottom / scale};
-    const uint64_t generation = ((uint64_t)(uint32_t)client.right << 32) | (uint32_t)client.bottom;
+    MocidaRegionWindowSource source;
+    const uint64_t generation = mocida_native_region_window_source(&source, h->view, item->index,
+        client.right / scale, client.bottom / scale);
     const int reduced = h->highContrast || mocida_native_reduce();
     if (!mocida_native_region_tile(&part->tile, c, h->view, (float)c->x, (float)c->y,
         rect.right / scale, rect.bottom / scale, scale, reduced, part->light,

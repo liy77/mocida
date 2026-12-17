@@ -199,7 +199,7 @@ jobs:
             --profile native -p mui-dev --features standalone-native --bin mui-native
           runner=./build/mui-native/native/mui-native
           python3 mocida/tools/check-native-artifact.py "$runner" --backend appkit
-          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_dynamic_tabs native_nested_scroll native_textarea native_grids_and_lists native_dialog native_gestures native_segmented native_system_glass native_material_regions appearance; do
+          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_dynamic_tabs native_nested_scroll native_textarea native_grids_and_lists native_dialog native_gestures native_segmented native_system_glass native_material_regions native_material_backdrop appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
