@@ -54,7 +54,7 @@ def check(executable, backend, pe_inspector):
         env.pop(name, None)
     # C host activation gives a real button event. This deliberately doesn't
     # claim keyboard, pointer, pixel, GPU or actual game-service coverage.
-    for name in ("native_controls", "native_scroll_tabs", "native_studio", "native_field_settings"):
+    for name in ("native_controls", "native_scroll_tabs", "native_nested_scroll", "native_studio", "native_field_settings"):
         output = run([str(executable), "--native-probe", f"mui/examples/{name}.mui"], env=env)
         if f"mui-native: ui-backend={backend}\n" not in output:
             raise RuntimeError(f"{name}: expected {backend} backend")

@@ -1,6 +1,5 @@
-//! The first native tree subset is deliberately small: a vertical viewport
-//! wraps regular fixed-width controls; a TabBar renders static selections,
-//! not page content or the dynamic Canvas tab strip.
+//! Clipped, fixed-document native scroll viewports and stock index bars.
+//! A TabBar renders static selections, not page content or the dynamic Canvas tab strip.
 
 use super::*;
 use std::ptr;
@@ -115,6 +114,18 @@ impl<'a> Form<'a> {
         y: i32,
         width: i32,
     ) -> Result<i32, String> {
+        self.scroll_at(el, x, y, width, -1, 0)
+    }
+
+    fn scroll_at(
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        width: i32,
+        parent: i32,
+        depth: u8,
+    ) -> Result<i32, String> {
         only(
             el,
             &[
@@ -126,19 +137,27 @@ impl<'a> Form<'a> {
                 "scrollbar",
             ],
         )?;
-        if el.positional.is_some()
+        if depth >= 8
+            || el.positional.is_some()
             || el.children.is_empty()
             || literal_flag(el, "dragScroll") != Some(false)
             || (find_prop(el, "scrollbar").is_some() && literal_flag(el, "scrollbar") != Some(true))
-            || (find_prop(el, "direction").is_some()
-                && style::enum_member(el, "direction").as_deref() != Some("vertical"))
             || find_prop(el, "width").is_none()
             || find_prop(el, "height").is_none()
         {
-            return Err("native Scroll needs explicit dimensions, vertical scrolling, a scrollbar and dragScroll: false".into());
+            return Err("native Scroll needs explicit dimensions, at most eight nested levels, a scrollbar and dragScroll: false".into());
         }
+        let axes = match style::enum_member(el, "direction").as_deref() {
+            None if find_prop(el, "direction").is_none() => ffi::UI_NATIVE_SCROLL_VERTICAL,
+            Some("vertical") => ffi::UI_NATIVE_SCROLL_VERTICAL,
+            Some("horizontal") => ffi::UI_NATIVE_SCROLL_HORIZONTAL,
+            Some("both") => ffi::UI_NATIVE_SCROLL_BOTH,
+            _ => return Err("native Scroll direction must be vertical, horizontal or both".into()),
+        };
+        let horizontal = axes.0 & ffi::UI_NATIVE_SCROLL_HORIZONTAL.0 != 0;
+        let vertical = axes.0 & ffi::UI_NATIVE_SCROLL_VERTICAL.0 != 0;
         let gutter = ffi::UI_NATIVE_SCROLL_GUTTER.0 as i32;
-        let authored = metric(el, "width", 0, gutter + 1, width)?;
+        let authored = metric(el, "width", 0, if vertical { gutter + 1 } else { 1 }, width)?;
         let height = metric(el, "height", 0, 36, 32767)?;
         let gap = metric(el, "gap", 8, 0, 32767)?;
         let index = self.container(
@@ -146,35 +165,66 @@ impl<'a> Form<'a> {
                 kind: ffi::UI_NATIVE_SCROLL.0 as i32,
                 x,
                 y,
-                width,
+                width: if parent < 0 { width } else { authored },
                 height,
+                value: axes.0 as i32,
                 ..ffi::UINativeControl::default()
             },
-            root_item(),
+            ffi::UINativeContainerInfo {
+                parent,
+                ..root_item()
+            },
             Binding::None,
         )?;
+        let content_limit = if horizontal { 32767 } else { authored - gutter };
         let mut top = 0i32;
         let mut widest = 0;
         for node in &el.children {
             let Node::Element(child) = node else {
                 return Err("native Scroll content must be static controls".into());
             };
-            if find_prop(child, "width").is_none() || !child.children.is_empty() {
-                return Err(
-                    "native Scroll children need fixed widths and no nested containers".into(),
-                );
-            }
-            let leaf = self.controls.len();
-            let child_height = self.push(child, 0, top, authored - gutter)?;
-            widest = widest.max(self.controls[leaf].width);
-            self.info[leaf].parent = index as i32;
+            let child_index = self.controls.len();
+            let child_height = match child.name.as_str() {
+                "Scroll" => {
+                    self.scroll_at(child, 0, top, content_limit, index as i32, depth + 1)?
+                }
+                _ if find_prop(child, "width").is_none() || !child.children.is_empty() => {
+                    return Err(
+                        "native Scroll children need fixed widths; only Scroll may nest".into(),
+                    );
+                }
+                _ => {
+                    let height = self.push(child, 0, top, content_limit)?;
+                    self.info[child_index].parent = index as i32;
+                    height
+                }
+            };
+            widest = widest.max(self.controls[child_index].width);
             top += child_height + gap;
             if top - gap > 32767 {
                 return Err("native Scroll document is too tall".into());
             }
         }
-        self.info[index].contentHeight = top - gap;
-        self.min_width = self.min_width.max(2 * x + widest + gutter);
+        let document_height = top - gap;
+        if !vertical && document_height > height - gutter {
+            return Err("horizontal-only native Scroll children exceed its fixed height".into());
+        }
+        self.info[index].contentHeight = document_height;
+        if horizontal {
+            self.controls[index].minimum = widest;
+        }
+        if parent < 0 {
+            let required = if horizontal {
+                if vertical {
+                    gutter + 1
+                } else {
+                    1
+                }
+            } else {
+                widest + gutter
+            };
+            self.min_width = self.min_width.max(2 * x + required);
+        }
         Ok(height)
     }
 
@@ -523,6 +573,41 @@ view GlassOptions() {
                 Form::prepare(&unusable, &crate::window_config(&unusable, "GlassOptions")).is_err()
             );
         }
+    }
+
+    #[test]
+    fn nested_scroll_keeps_local_document_geometry_on_resize() {
+        let doc = mui_syntax::parse(include_str!(
+            "../../../../mui/examples/native_nested_scroll.mui"
+        ));
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "WorkspaceBrowser");
+        let mut model = Form::prepare(&doc, &cfg).unwrap();
+        let scrolls: Vec<_> = model
+            .controls
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (c.kind == ffi::UI_NATIVE_SCROLL.0 as i32).then_some(i))
+            .collect();
+        let [outer, inner, gallery]: [usize; 3] = scrolls.try_into().unwrap();
+        assert_eq!(model.info[inner].parent, outer as i32);
+        let c = &model.controls[inner];
+        assert_eq!(
+            (c.x, c.y, c.width, c.height, c.minimum),
+            (0, 46, 344, 100, 532)
+        );
+        assert_eq!(model.info[inner].contentHeight, 136);
+        let archive = inner + 3;
+        assert_eq!(model.info[archive].parent, inner as i32);
+        assert_eq!(model.controls[archive].y, 100);
+        assert_eq!(model.controls[gallery].minimum, 684);
+        assert_eq!(model.info[gallery].contentHeight, 36);
+        model.layout(630, 450);
+        assert_eq!(model.controls[outer].width, 582);
+        assert_eq!(model.controls[inner].width, 344);
+        assert_eq!(model.controls[archive].width, 532);
+        model.event(archive, 1, "").unwrap();
+        assert_eq!(model.slots.last().unwrap().text.to_bytes(), b"Opened: 1");
     }
 
     #[test]
