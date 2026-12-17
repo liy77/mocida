@@ -17,6 +17,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 mod assets;
+mod canvases;
+pub use canvases::{remove_canvas_painter, set_canvas_painter, CanvasPainter};
 mod containers;
 mod dynamic_tabs;
 mod indicators;
@@ -116,6 +118,7 @@ struct Form<'a> {
     tab_labels: Vec<containers::TabLabels>,
     dynamic_tabs: Vec<dynamic_tabs::DynamicTabs>,
     layers: Vec<layers::LayerFrame>,
+    canvases: Vec<canvases::Entry>,
     has_tree: bool,
     env: Env,
     integers: HashSet<String>,
@@ -306,6 +309,7 @@ impl<'a> Form<'a> {
             tab_labels: Vec::new(),
             dynamic_tabs: Vec::new(),
             layers: Vec::new(),
+            canvases: Vec::new(),
             has_tree: false,
             env: Env::default(),
             integers: HashSet::new(),
@@ -392,7 +396,8 @@ impl<'a> Form<'a> {
     fn check_text_signals(&self) -> Result<(), String> {
         let multiline = self.multiline_signals();
         for (name, value) in &self.env.vars {
-            if value.contains('\n') && !multiline.contains(name.as_str()) {
+            if value.contains('\n') && !multiline.contains(name.as_str())
+                && !self.canvases.iter().any(|c| c.reads_rows(name)) {
                 return Err(format!("{name} needs a single-line value"));
             }
         }
@@ -401,9 +406,10 @@ impl<'a> Form<'a> {
                 && slot
                     .depends_on
                     .iter()
-                    .any(|n| multiline.contains(n.as_str()))
+                    .any(|n| multiline.contains(n.as_str())
+                        || self.canvases.iter().any(|c| c.reads_rows(n)))
             {
-                return Err("native TextArea signals cannot drive single-line controls".into());
+                return Err("native multiline signals cannot drive single-line controls".into());
             }
         }
         Ok(())
@@ -625,6 +631,12 @@ impl<'a> Form<'a> {
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
+            "Canvas" | "TabBarCanvas" => {
+                self.push_canvas(el)?;
+                label = None;
+                let default = if el.name == "Canvas" && find_prop(el, "id").is_some() { 300 } else { 35 };
+                (ffi::UI_NATIVE_CANVAS, Binding::None, default)
+            }
             "Rectangle" | "Rect" | "Box" => {
                 layers::rectangle(el, &mut c)?;
                 label = None;
@@ -842,7 +854,7 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
-            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" => 1,
+            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" | "Canvas" | "TabBarCanvas" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
             "Text" => c.fontSize + 2,
@@ -864,12 +876,11 @@ impl<'a> Form<'a> {
         if depends_on.iter().any(|n| self.env.get(n).is_none()) {
             return Err("unresolved native label".into());
         }
-        let text = CString::new(
-            label
-                .map(|e| render_label(e, &self.env))
-                .unwrap_or_default(),
-        )
-        .map_err(|_| "NUL in label")?;
+        let value = label.map(|e| render_label(e, &self.env)).unwrap_or_default();
+        if c.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32 && value.contains(['\n', '\r']) {
+            return Err("native labels must be single-line".into());
+        }
+        let text = CString::new(value).map_err(|_| "NUL in label")?;
         c.text = text.as_ptr();
         self.slots.push(Slot {
             label,
@@ -954,7 +965,8 @@ impl<'a> Form<'a> {
         for (name, value) in &state.values {
             if self.env.get(name).is_none()
                 || state.numbers.contains(name) != self.integers.contains(name)
-                || (value.contains('\n') && !self.multiline_signals().contains(name.as_str()))
+                || (value.contains('\n') && !self.multiline_signals().contains(name.as_str())
+                    && !self.canvases.iter().any(|c| c.reads_rows(name)))
             {
                 continue;
             }
@@ -1037,10 +1049,16 @@ impl<'a> Form<'a> {
             }
             if slot.depends_on.contains(&name) {
                 let expr = slot.label.ok_or("missing label")?;
-                slot.text =
-                    CString::new(render_label(expr, &self.env)).map_err(|_| "NUL in label")?;
+                let text = render_label(expr, &self.env);
+                if c.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32 && text.contains(['\n', '\r']) {
+                    return Err("native labels must be single-line");
+                }
+                slot.text = CString::new(text).map_err(|_| "NUL in label")?;
                 c.text = slot.text.as_ptr();
             }
+        }
+        for entry in &self.canvases {
+            entry.update(&name, &self.env)?;
         }
         Ok(())
     }
@@ -1159,9 +1177,10 @@ pub unsafe fn check_reload(
         return Ok(());
     }
     let view = form.view(cfg);
+    let canvases = form.canvas_bindings();
     #[cfg(feature = "native-scene3d")]
     if let Some(scene) = form.scene.as_mut() {
-        return if scene.check_assets(&view, &form.info) == 1 {
+        return if scene.check_assets(&view, &form.info, canvases.as_deref()) == 1 {
             Ok(())
         } else {
             Err("cannot decode the proposed native scene form assets".into())
@@ -1170,7 +1189,9 @@ pub unsafe fn check_reload(
     // SAFETY: caller provides the UI thread. All borrowed allocations stay
     // live; this synchronous operation does not dispatch view callbacks.
     let valid = unsafe {
-        if form.has_tree {
+        if let Some(canvases) = canvases.as_ref() {
+            ffi::UINative_CheckCanvasTreeAssets(&view, form.info.as_ptr(), canvases.as_ptr())
+        } else if form.has_tree {
             ffi::UINative_CheckTreeAssets(&view, form.info.as_ptr())
         } else {
             ffi::UINative_CheckAssets(&view)
@@ -1183,7 +1204,7 @@ pub unsafe fn check_reload(
 }
 
 /// Run an eligible form without opening an SDL window. Native presentation
-/// is conservative: scene, canvas, unsupported styling or behavior return
+/// is conservative: unsupported scenes, SDL-owned canvases, styles and behavior return
 /// an explicit reason, never a partially functional approximation.
 ///
 /// # Safety
@@ -1237,8 +1258,11 @@ pub unsafe fn try_run(
     // alive until this synchronous call exits. No callback resizes controls.
     #[cfg(feature = "native-scene3d")]
     let mut scene = session.form.scene.take();
+    let canvases = session.form.canvas_bindings();
     let run_controls = |has_tree: bool, info: *const ffi::UINativeContainerInfo| unsafe {
-        if has_tree {
+        if let Some(canvases) = canvases.as_ref() {
+            ffi::UINative_RunCanvasTree(&view, info, canvases.as_ptr())
+        } else if has_tree {
             ffi::UINative_RunTree(&view, info)
         } else {
             ffi::UINative_Run(&view)
@@ -1246,7 +1270,7 @@ pub unsafe fn try_run(
     };
     #[cfg(feature = "native-scene3d")]
     let result = if let Some(renderer) = scene.as_mut() {
-        renderer.run(&view, &session.form.info, session.options.probe)
+        renderer.run(&view, &session.form.info, canvases.as_deref(), session.options.probe)
     } else {
         run_controls(session.form.has_tree, session.form.info.as_ptr())
     };

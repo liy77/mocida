@@ -161,14 +161,6 @@ typedef struct UINativeCanvasBinding {
 
 int UINative_RunCanvasTree(const UINativeView *view, const UINativeContainerInfo *info,
                            const UINativeCanvasBinding *canvases);
-/* A GPU surface and one or more disjoint painted Canvas slots in one view. */
-int UINative_RunCanvasSurfaceTree(const UINativeView *view, const UINativeContainerInfo *info,
-                                  const UINativeSurface *surface,
-                                  const UINativeCanvasBinding *canvases);
-int UINative_CheckCanvasSurfaceTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
-                                          const UINativeSurface *surface,
-                                          const UINativeCanvasBinding *canvases);
-
 /* UI thread only. Validate and decode a proposed view's assets without
  * opening a window or invoking callbacks. May be called inside onPoll.
  * Returns 1 if assets are usable now; 0 on invalid input or failure.
