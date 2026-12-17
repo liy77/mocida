@@ -21,11 +21,12 @@ mod canvases;
 pub use canvases::{remove_canvas_painter, set_canvas_painter, CanvasPainter};
 mod containers;
 mod dynamic_tabs;
+mod gestures;
 mod indicators;
-#[cfg(feature = "native-scene3d")]
-mod scene;
 mod layers;
 mod regions;
+#[cfg(feature = "native-scene3d")]
+mod scene;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
@@ -92,6 +93,7 @@ enum Binding {
     None,
     Number(String),
     Input(String),
+    Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Progress(String, f32),
     Check {
@@ -370,6 +372,14 @@ impl<'a> Form<'a> {
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
         form.check_text_signals()?;
+        if form
+            .controls
+            .iter()
+            .enumerate()
+            .any(|(i, c)| c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 && form.info[i].parent >= 0)
+        {
+            return Err("native gesture surfaces must be outside scroll and dialog content".into());
+        }
         form.min_height = form.min_height.max(needed);
         if form.controls.is_empty() {
             return Err("native forms require a control".into());
@@ -397,18 +407,18 @@ impl<'a> Form<'a> {
     fn check_text_signals(&self) -> Result<(), String> {
         let multiline = self.multiline_signals();
         for (name, value) in &self.env.vars {
-            if value.contains('\n') && !multiline.contains(name.as_str())
-                && !self.canvases.iter().any(|c| c.reads_rows(name)) {
+            if value.contains('\n')
+                && !multiline.contains(name.as_str())
+                && !self.canvases.iter().any(|c| c.reads_rows(name))
+            {
                 return Err(format!("{name} needs a single-line value"));
             }
         }
         for (slot, control) in self.slots.iter().zip(&self.controls) {
             if control.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32
-                && slot
-                    .depends_on
-                    .iter()
-                    .any(|n| multiline.contains(n.as_str())
-                        || self.canvases.iter().any(|c| c.reads_rows(n)))
+                && slot.depends_on.iter().any(|n| {
+                    multiline.contains(n.as_str()) || self.canvases.iter().any(|c| c.reads_rows(n))
+                })
             {
                 return Err("native multiline signals cannot drive single-line controls".into());
             }
@@ -440,10 +450,21 @@ impl<'a> Form<'a> {
         if depth == 0 {
             only(
                 stack,
-                &["padding", "spacing", "alignment", "align", "width", "height", "orientation"],
+                &[
+                    "padding",
+                    "spacing",
+                    "alignment",
+                    "align",
+                    "width",
+                    "height",
+                    "orientation",
+                ],
             )?;
         } else {
-            only(stack, &["padding", "spacing", "alignment", "align", "orientation"])?;
+            only(
+                stack,
+                &["padding", "spacing", "alignment", "align", "orientation"],
+            )?;
         }
         let pad = metric(stack, "padding", 0, 0, 16383)?;
         let gap = metric(stack, "spacing", 8, 0, 32767)?;
@@ -468,7 +489,9 @@ impl<'a> Form<'a> {
                 }
                 _ if layers::is_column(el) => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
-                "Stack" if style::enum_member(el, "orientation").as_deref() == Some("horizontal") => {
+                "Stack"
+                    if style::enum_member(el, "orientation").as_deref() == Some("horizontal") =>
+                {
                     self.row(el, x, y, width)?
                 }
                 "ZStack" => self.push_layers(el, x, y, available)?,
@@ -480,13 +503,22 @@ impl<'a> Form<'a> {
                     if self.scene.is_some() {
                         return Err("native forms support one Scene3D viewport".into());
                     }
-                    let (scene, camera) = scene::Scene::parse(el, self.controls.len(), &self.integers, &self.env, &self.assets)?;
+                    let (scene, camera) = scene::Scene::parse(
+                        el,
+                        self.controls.len(),
+                        &self.integers,
+                        &self.env,
+                        &self.assets,
+                    )?;
                     let viewport_width = metric(el, "width", available, 1, available)?;
                     let height = metric(el, "height", 240, 1, 4096)?;
                     let index = self.container(
                         ffi::UINativeControl {
                             kind: scene::CONTROL,
-                            x, y, width: viewport_width, height,
+                            x,
+                            y,
+                            width: viewport_width,
+                            height,
                             ..ffi::UINativeControl::default()
                         },
                         containers::root_item(),
@@ -539,7 +571,10 @@ impl<'a> Form<'a> {
     // HStack uses explicit widths so system font differences cannot make
     // siblings overlap. One flexible Spacer may anchor a group to the right.
     fn row(&mut self, row: &'a Element, inset: i32, top: i32, width: i32) -> Result<i32, String> {
-        only(row, &["padding", "spacing", "alignment", "align", "orientation"])?;
+        only(
+            row,
+            &["padding", "spacing", "alignment", "align", "orientation"],
+        )?;
         if !layers::valid_stack_style(row) {
             return Err("invalid native row style".into());
         }
@@ -635,7 +670,11 @@ impl<'a> Form<'a> {
             "Canvas" | "TabBarCanvas" => {
                 self.push_canvas(el)?;
                 label = None;
-                let default = if el.name == "Canvas" && find_prop(el, "id").is_some() { 300 } else { 35 };
+                let default = if el.name == "Canvas" && find_prop(el, "id").is_some() {
+                    300
+                } else {
+                    35
+                };
                 (ffi::UI_NATIVE_CANVAS, Binding::None, default)
             }
             "Rectangle" | "Rect" | "Box" => {
@@ -649,7 +688,9 @@ impl<'a> Form<'a> {
                 (ffi::UI_NATIVE_MOUSE_AREA, Binding::Click(action), 44)
             }
             "Glass" => {
-                let count = self.controls.iter()
+                let count = self
+                    .controls
+                    .iter()
                     .filter(|control| control.kind == ffi::UI_NATIVE_MATERIAL_REGION.0 as i32)
                     .count();
                 if count >= ffi::UI_NATIVE_MATERIAL_REGION_LIMIT.0 as usize {
@@ -786,6 +827,12 @@ impl<'a> Form<'a> {
                 self.checkbox(el, &mut c, &mut label)?,
                 24,
             ),
+            "GestureArea" | "TapGesture" | "SpatialTapGesture" | "LongPressGesture"
+            | "DragGesture" | "SwipeGesture" => (
+                ffi::UI_NATIVE_GESTURE,
+                gestures::mount(self, el, &mut c)?,
+                56,
+            ),
             "TextArea" => {
                 only(el, &["width", "height", "value", "onChange", "wrap"])?;
                 if label.is_some() {
@@ -868,7 +915,9 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
-            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" | "Canvas" | "TabBarCanvas" | "Glass" => 1,
+            _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
+            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
             "Text" => c.fontSize + 2,
@@ -890,7 +939,9 @@ impl<'a> Form<'a> {
         if depends_on.iter().any(|n| self.env.get(n).is_none()) {
             return Err("unresolved native label".into());
         }
-        let value = label.map(|e| render_label(e, &self.env)).unwrap_or_default();
+        let value = label
+            .map(|e| render_label(e, &self.env))
+            .unwrap_or_default();
         if c.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32 && value.contains(['\n', '\r']) {
             return Err("native labels must be single-line".into());
         }
@@ -958,6 +1009,24 @@ impl<'a> Form<'a> {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
+            Binding::Gesture(binding) => {
+                let update = binding.update(value, text)?;
+                for (name, value) in update.outputs.into_iter().flatten() {
+                    let value = value.to_string();
+                    if self.env.get(&name) != Some(value.as_str()) {
+                        self.update(name, value)?;
+                    }
+                }
+                if let Some(action) = update.action {
+                    let old = self
+                        .env
+                        .get(action.name())
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .ok_or("invalid gesture action")?;
+                    self.update(action.name().to_owned(), action.apply(old).to_string())?;
+                }
+                return Ok(());
+            }
             Binding::Number(n) => (n.clone(), value.to_string()),
             Binding::Click(a)
             | Binding::Check {
@@ -979,7 +1048,8 @@ impl<'a> Form<'a> {
         for (name, value) in &state.values {
             if self.env.get(name).is_none()
                 || state.numbers.contains(name) != self.integers.contains(name)
-                || (value.contains('\n') && !self.multiline_signals().contains(name.as_str())
+                || (value.contains('\n')
+                    && !self.multiline_signals().contains(name.as_str())
                     && !self.canvases.iter().any(|c| c.reads_rows(name)))
             {
                 continue;
@@ -1284,7 +1354,12 @@ pub unsafe fn try_run(
     };
     #[cfg(feature = "native-scene3d")]
     let result = if let Some(renderer) = scene.as_mut() {
-        renderer.run(&view, &session.form.info, canvases.as_deref(), session.options.probe)
+        renderer.run(
+            &view,
+            &session.form.info,
+            canvases.as_deref(),
+            session.options.probe,
+        )
     } else {
         run_controls(session.form.has_tree, session.form.info.as_ptr())
     };
@@ -1361,7 +1436,10 @@ mod tests {
             assert_eq!(slot.imageFit, i as i32);
             assert_eq!(slot.bold, 1);
         }
-        assert_eq!(form.controls[7].kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+        assert_eq!(
+            form.controls[7].kind,
+            ffi::UI_NATIVE_MATERIAL_REGION.0 as i32
+        );
         assert_ne!(form.controls[7].value, form.controls[8].value);
         form.event(9, 1, "").unwrap();
         assert_eq!(form.slots[9].text.to_str().unwrap(), "Takes: 1");
@@ -1452,6 +1530,21 @@ mod tests {
             assert!(doc.errors.is_empty(), "{:?}", doc.errors);
             assert!(Form::prepare(&doc, &crate::window_config(&doc, "Scratchpad")).is_err());
         }
+    }
+
+    #[test]
+    fn native_gesture_routes_only_authored_actions_and_pointer_payload() {
+        let src = include_str!("../../../mui/examples/native_gestures.mui");
+        let doc = mui_syntax::parse(src);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut model = Form::prepare(&doc, &crate::window_config(&doc, "PointerLab")).unwrap();
+        model.event(2, 1, "48,115,0,0,0").unwrap();
+        assert_eq!(model.slots[3].text.to_bytes(), b"Taps: 1 at 48, 115");
+        model.event(5, 5, "110,285,62,-13,0").unwrap();
+        model.event(5, 6, "110,285,62,-13,0").unwrap();
+        assert_eq!(model.slots[6].text.to_bytes(), b"Drags: 1; delta 62, -13");
+        assert!(model.event(5, 6, "bad payload").is_err());
+        assert!(model.event(5, 2, "110,285,62,-13,0").is_err());
     }
 
     #[test]

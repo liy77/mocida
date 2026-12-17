@@ -26,10 +26,29 @@ enum {
     UI_NATIVE_TEXTAREA = 32, /* multiline plain text, LF-delimited UTF-8 */
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
+    UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level target; primary click = 1 */
     UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
+};
+
+/* UINativeControl.value for UI_NATIVE_GESTURE is a mask of 1 << (kind - 1).
+ * minimum is hold time in ms and maximum is the minimum drag distance in DIPs.
+ * onEvent receives the event kind as value and borrowed UTF-8 "x,y,dx,dy,dir":
+ * window-relative pointer location, total translation from press, and swipe
+ * direction (0 for other events; 1 left, 2 right, 3 up, 4 down). */
+enum {
+    UI_NATIVE_TAP = 1,
+    UI_NATIVE_DOUBLE_TAP,
+    UI_NATIVE_LONG_PRESS,
+    UI_NATIVE_DRAG_START,
+    UI_NATIVE_DRAG_CHANGE,
+    UI_NATIVE_DRAG_END,
+    UI_NATIVE_SWIPE,
+    UI_NATIVE_GESTURE_ENTER,
+    UI_NATIVE_GESTURE_LEAVE,
+    UI_NATIVE_GESTURE_MASK = (1 << UI_NATIVE_GESTURE_LEAVE) - 1
 };
 
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
