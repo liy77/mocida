@@ -19,6 +19,7 @@ use std::path::Path;
 mod assets;
 mod containers;
 mod indicators;
+mod layers;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
@@ -110,6 +111,7 @@ struct Form<'a> {
     slots: Vec<Slot<'a>>,
     info: Vec<ffi::UINativeContainerInfo>,
     tab_labels: Vec<containers::TabLabels>,
+    layers: Vec<layers::LayerFrame>,
     has_tree: bool,
     env: Env,
     integers: HashSet<String>,
@@ -294,6 +296,7 @@ impl<'a> Form<'a> {
             slots: Vec::new(),
             info: Vec::new(),
             tab_labels: Vec::new(),
+            layers: Vec::new(),
             has_tree: false,
             env: Env::default(),
             integers: HashSet::new(),
@@ -336,9 +339,9 @@ impl<'a> Form<'a> {
             }
             form.env.vars.insert(name.clone(), initial);
         }
-        if stack.name != "VStack"
+        if !layers::is_column(stack)
             || stack.positional.is_some()
-            || style::enum_member(stack, "alignment").as_deref() != Some("stretch")
+            || layers::alignment(stack).as_deref() != Some("stretch")
             || !window_metric(stack, "width")
             || !window_metric(stack, "height")
         {
@@ -368,9 +371,10 @@ impl<'a> Form<'a> {
         depth: u8,
     ) -> Result<i32, String> {
         if depth >= 8
+            || !layers::valid_stack_style(stack)
             || stack.children.is_empty()
             || stack.positional.is_some()
-            || style::enum_member(stack, "alignment").as_deref() != Some("stretch")
+            || layers::alignment(stack).as_deref() != Some("stretch")
         {
             return Err(
                 "native columns require non-empty stretch VStacks, at most eight levels".into(),
@@ -379,10 +383,10 @@ impl<'a> Form<'a> {
         if depth == 0 {
             only(
                 stack,
-                &["padding", "spacing", "alignment", "width", "height"],
+                &["padding", "spacing", "alignment", "align", "width", "height", "orientation"],
             )?;
         } else {
-            only(stack, &["padding", "spacing", "alignment"])?;
+            only(stack, &["padding", "spacing", "alignment", "align", "orientation"])?;
         }
         let pad = metric(stack, "padding", 0, 0, 16383)?;
         let gap = metric(stack, "spacing", 8, 0, 32767)?;
@@ -401,8 +405,13 @@ impl<'a> Form<'a> {
                 return Err("dynamic or conditional layout requires SDL".into());
             };
             let height = match el.name.as_str() {
-                "VStack" => self.column(el, x, y, width, depth + 1)?,
+                _ if layers::is_column(el) => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
+                "Stack" if style::enum_member(el, "orientation").as_deref() == Some("horizontal") => {
+                    self.row(el, x, y, width)?
+                }
+                "ZStack" => self.push_layers(el, x, y, available)?,
+                "MouseArea" => self.push_mouse_area(el, x, y, available)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
                 "TabBar" | "SegmentedControl" | "Segmented" => {
                     self.push_index_bar(el, x, y, available)?
@@ -443,12 +452,15 @@ impl<'a> Form<'a> {
     // HStack uses explicit widths so system font differences cannot make
     // siblings overlap. One flexible Spacer may anchor a group to the right.
     fn row(&mut self, row: &'a Element, inset: i32, top: i32, width: i32) -> Result<i32, String> {
-        only(row, &["padding", "spacing", "alignment"])?;
+        only(row, &["padding", "spacing", "alignment", "align", "orientation"])?;
+        if !layers::valid_stack_style(row) {
+            return Err("invalid native row style".into());
+        }
         if row.positional.is_some() || row.children.is_empty() {
             return Err("empty or positional HStack".into());
         }
-        let align = if find_prop(row, "alignment").is_some() {
-            style::enum_member(row, "alignment")
+        let align = if find_prop(row, "alignment").is_some() || find_prop(row, "align").is_some() {
+            layers::alignment(row)
                 .as_deref()
                 .and_then(stack_layout::cross_keyword)
                 .ok_or("unsupported native row alignment")?
@@ -533,6 +545,16 @@ impl<'a> Form<'a> {
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
+            "Rectangle" | "Rect" | "Box" => {
+                layers::rectangle(el, &mut c)?;
+                label = None;
+                (ffi::UI_NATIVE_RECTANGLE, Binding::None, 48)
+            }
+            "MouseArea" => {
+                let action = self.mouse_click(el)?;
+                label = None;
+                (ffi::UI_NATIVE_MOUSE_AREA, Binding::Click(action), 44)
+            }
             "Image" => {
                 only(el, &["width", "height", "src", "source", "fillMode"])?;
                 self.assets.image(el, &mut c, self.controls.len())?;
@@ -708,7 +730,7 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
-            "Image" => 1,
+            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
             "Text" => c.fontSize + 2,
@@ -782,6 +804,9 @@ impl<'a> Form<'a> {
                 stack_layout::inner_axis(width as f32, control.x as f32, control.x as f32).max(1.0)
                     as i32
             });
+        }
+        for layer in &self.layers {
+            layer.layout(&mut self.controls, width);
         }
     }
 
