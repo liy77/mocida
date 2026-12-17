@@ -126,6 +126,7 @@ static int poll(void *user) {
 typedef struct {
     UINativeControl *controls;
     int previousX, previousY, x, y, presses, moves, releases, phase, passed, invalid;
+    int layoutPolls;
     GtkWidget *lens, *mouse, *window;
 } MovingProbe;
 
@@ -152,6 +153,25 @@ static int move_lens(void *data, int32_t index, int32_t event, const char *text)
     return 0;
 }
 
+/* GtkFixed moves its child on a future allocation. Compositors can
+ * throttle that allocation while the rest of the suite opens/closes
+ * other windows, and GtkWindow coordinates may also include GTK chrome.
+ * Wait for the real frame relative to the fixed layout that owns it. */
+static int settled_lens_frame(MovingProbe *p, int expectedX, int expectedY) {
+    GtkWidget *fixed = gtk_widget_get_parent(p->lens);
+    int x = -1, y = -1;
+    const gboolean positioned = GTK_IS_FIXED(fixed) &&
+        gtk_widget_translate_coordinates(p->lens, fixed, 0, 0, &x, &y);
+    if (positioned && x == expectedX && y == expectedY) {
+        p->layoutPolls = 0;
+        return 1;
+    }
+    if (++p->layoutPolls < 10) return 0;
+    fprintf(stderr, "GTK lens allocation did not settle: actual %d,%d; expected %d,%d\n",
+            x, y, expectedX, expectedY);
+    return -1;
+}
+
 static int moving_poll(void *data) {
     MovingProbe *p = data;
     uint32_t pixels[W * H] = {0};
@@ -176,14 +196,15 @@ static int moving_poll(void *data) {
         VERIFY(p->moves == 1 && p->presses == 1 && !p->invalid);
         VERIFY(p->x == 140 && p->y == 36);
     } else if (p->phase == 1) {
+        const int settled = settled_lens_frame(p, 140, 36);
+        if (settled != 1) return settled < 0;
         draw(p->lens, pixels);
         VERIFY(pixels[W * (H / 2) + W / 2] == 0xffc1774bu);
         input(p->mouse, GDK_MOTION_NOTIFY, W / 2 + 500, H / 2 + 500, GDK_BUTTON1_MASK);
         VERIFY(p->x == 170 && p->y == 82 && p->moves == 2);
     } else {
-        int x = 0, y = 0;
-        VERIFY(gtk_widget_translate_coordinates(p->lens, p->window, 0, 0, &x, &y));
-        VERIFY(x == 170 && y == 82);
+        const int settled = settled_lens_frame(p, 170, 82);
+        if (settled != 1) return settled < 0;
         input(p->mouse, GDK_BUTTON_RELEASE, W / 2, H / 2, GDK_BUTTON1_MASK);
         VERIFY(p->releases == 1);
         puts("GTK moving Glass: blue to amber, same view, clipped to 170,82, one release");
