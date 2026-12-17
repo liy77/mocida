@@ -1,0 +1,31 @@
+// Standard OS scrollbars, with a nested two-axis viewport and a horizontal gallery.
+App() {
+  title: "Mocida - Workspace browser"
+  width: 500
+  height: 450
+  minWidth: 500
+  minHeight: 450
+  entry: WorkspaceBrowser
+}
+
+view WorkspaceBrowser() {
+  mut opened = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Workspace browser", size: 23, weight: bold)
+    Scroll(width: 452, height: 172, dragScroll: false) {
+      Text("Recently opened", width: 382, height: 38)
+      Scroll(width: 344, height: 100, direction: both, dragScroll: false) {
+        Text("Pinned sources", width: 532, height: 42)
+        Text("Shared resources", width: 532, height: 42)
+        Button("Open archive", width: 532, height: 36, onClick: { opened += 1 })
+      }
+      Text("More projects", width: 382, height: 60)
+      Button("Open project", width: 382, height: 36, onClick: { opened += 1 })
+    }
+    Text("Resource gallery")
+    Scroll(width: 452, height: 66, direction: horizontal, dragScroll: false) {
+      Button("Open library", width: 684, height: 36, onClick: { opened += 1 })
+    }
+    Text("Opened: ${opened}")
+  }
+}
