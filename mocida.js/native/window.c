@@ -11,6 +11,7 @@ typedef struct {
     napi_value callback;
     napi_value exception; /* escaped into run_window's callback handle scope */
     UINativeView view;
+    UINativeContainerInfo *tree;
     int failed, closing;
 } WindowBridge;
 
@@ -79,7 +80,7 @@ static int read_row(napi_env env, napi_value value, UINativeControl *c) {
     napi_value r[ROW_FIELDS];
     int32_t rect[4];
     if (!fields(env, value, ROW_FIELDS, r) ||
-        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_CHECKBOX, &c->kind) ||
+        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_SEGMENTED_SYSTEM_GLASS, &c->kind) ||
         !read_rect(env, r + 2, rect) ||
         !read_int(env, r[7], INT32_MIN, INT32_MAX, &c->minimum) ||
         !read_int(env, r[8], c->minimum, INT32_MAX, &c->maximum) ||
@@ -96,6 +97,25 @@ static int read_row(napi_env env, napi_value value, UINativeControl *c) {
     if (!family) return 0;
     if (*family) c->fontFamily = family;
     else free(family);
+    return 1;
+}
+
+static int read_tree_row(napi_env env, napi_value row, int32_t index, UINativeContainerInfo *entry) {
+    napi_value r[3], value;
+    uint32_t items;
+    if (!fields(env, row, 3, r) ||
+        !read_int(env, r[0], -1, index - 1, &entry->parent) ||
+        !read_int(env, r[1], 0, 32767, &entry->contentHeight) ||
+        !array_length(env, r[2], &items) || items > UI_NATIVE_TABS_MAX)
+        return 0;
+    if (!items) return 1;
+    const char **labels = calloc(items, sizeof(*labels));
+    if (!labels) return 0;
+    entry->items = labels;
+    entry->itemCount = (int32_t)items;
+    for (uint32_t i = 0; i < items; ++i)
+        if (napi_get_element(env, r[2], i, &value) != napi_ok ||
+            !(labels[i] = read_string(env, value))) return 0;
     return 1;
 }
 
@@ -171,7 +191,16 @@ static int poll(void *data) {
     return dispatch(data, 2, 0, 0, NULL);
 }
 
-static void release_view(UINativeView *view) {
+static void release_view(WindowBridge *bridge) {
+    UINativeView *view = &bridge->view;
+    if (bridge->tree) {
+        for (int32_t i = 0; i < view->count; ++i) {
+            const UINativeContainerInfo *entry = &bridge->tree[i];
+            for (int32_t j = 0; j < entry->itemCount; ++j) free((void *)entry->items[j]);
+            free((void *)entry->items);
+        }
+        free(bridge->tree);
+    }
     if (view->controls) {
         for (int32_t i = 0; i < view->count; ++i) {
             free((void *)view->controls[i].text);
@@ -187,11 +216,12 @@ static napi_value run_window(napi_env env, napi_callback_info info) {
     WindowBridge bridge = {0};
     bridge.env = env;
     UINativeView *view = &bridge.view;
-    napi_value args[9], row, result;
-    size_t argc = 9;
+    napi_value args[10], row, sidecar, result;
+    size_t argc = 10;
     uint32_t count;
+    uint32_t tree_count;
     napi_valuetype callback_type;
-    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 9 ||
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 10 ||
         !read_int(env, args[1], 1, 32767, &view->width) || !read_int(env, args[2], 1, 32767, &view->height) ||
         !read_int(env, args[3], 0, view->width, &view->minWidth) ||
         !read_int(env, args[4], 0, view->height, &view->minHeight) ||
@@ -199,31 +229,35 @@ static napi_value run_window(napi_env env, napi_callback_info info) {
         (view->flags & ~(UI_NATIVE_DARK | UI_NATIVE_HIDDEN)) ||
         !read_int(env, args[6], UI_NATIVE_MATERIAL_NONE, UI_NATIVE_MATERIAL_VIBRANCY, &view->material) ||
         !array_length(env, args[7], &count) || count == 0 || count > LIMIT_CONTROLS ||
-        napi_typeof(env, args[8], &callback_type) != napi_ok || callback_type != napi_function)
+        (!array_length(env, args[8], &tree_count) || tree_count != count) ||
+        napi_typeof(env, args[9], &callback_type) != napi_ok || callback_type != napi_function)
         return argument_error(env, "Invalid native window options");
     view->title = read_string(env, args[0]);
     if (!view->title) return argument_error(env, "Invalid native window title");
 
     view->count = (int32_t)count;
     view->controls = calloc(count, sizeof(*view->controls));
-    if (!view->controls) {
-        release_view(view);
+    bridge.tree = calloc(count, sizeof(*bridge.tree));
+    if (!view->controls || !bridge.tree) {
+        release_view(&bridge);
         napi_throw_error(env, NULL, "Could not allocate native controls");
         return NULL;
     }
     for (uint32_t i = 0; i < count; ++i) {
-        if (napi_get_element(env, args[7], i, &row) != napi_ok || !read_row(env, row, view->controls + i)) {
-            release_view(view);
+        if (napi_get_element(env, args[7], i, &row) != napi_ok || !read_row(env, row, view->controls + i) ||
+            napi_get_element(env, args[8], i, &sidecar) != napi_ok ||
+            !read_tree_row(env, sidecar, (int32_t)i, bridge.tree + i)) {
+            release_view(&bridge);
             return argument_error(env, "Invalid native widget");
         }
     }
-    bridge.callback = args[8];
+    bridge.callback = args[9];
     view->userData = &bridge;
     view->onEvent = event;
     view->onLayout = layout;
     view->onPoll = poll;
-    const int status = UINative_Run(view);
-    release_view(view);
+    const int status = UINative_RunTree(view, bridge.tree);
+    release_view(&bridge);
     if (bridge.exception) {
         napi_throw(env, bridge.exception);
         return NULL;

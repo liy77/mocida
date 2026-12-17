@@ -26,11 +26,12 @@ do {
         $edit = [MocidaTestWindow]::GetDlgItem($hwnd, 101)
         $button = [MocidaTestWindow]::GetDlgItem($hwnd, 102)
         $label = [MocidaTestWindow]::GetDlgItem($hwnd, 100)
-        if ($edit -ne [IntPtr]::Zero -and $button -ne [IntPtr]::Zero -and $label -ne [IntPtr]::Zero) { break }
+        $tabs = [MocidaTestWindow]::GetDlgItem($hwnd, 103)
+        if ($edit -ne [IntPtr]::Zero -and $button -ne [IntPtr]::Zero -and $label -ne [IntPtr]::Zero -and $tabs -ne [IntPtr]::Zero) { break }
     }
     Start-Sleep -Milliseconds 35
 } while ([DateTime]::UtcNow -lt $deadline)
-if (!$edit -or !$button -or !$label) { throw "Native fixture controls not found" }
+if (!$edit -or !$button -or !$label -or !$tabs) { throw "Native fixture controls not found" }
 $reply = [UIntPtr]::Zero
 $typed = [string]::Concat("Caf", [char]0x00E9, " ", [char]0x6771, [char]0x4EAC, [char]0x90FD)
 if ([MocidaTestWindow]::SendMessageTimeout($edit, 0x000c, [UIntPtr]::Zero, $typed, 2, 2000, [ref]$reply) -eq [IntPtr]::Zero) {
@@ -40,6 +41,10 @@ $rendered = [Text.StringBuilder]::new(256)
 if ([MocidaTestWindow]::ReadMessage($label, 0x000d, ([UIntPtr]::new([uint32]256)), $rendered, 2, 2000, [ref]$reply) -eq [IntPtr]::Zero -or
     $rendered.ToString() -cne "Echo $typed") {
     throw "JavaScript input listener did not update the actual native label"
+}
+# WM_KEYDOWN, VK_RIGHT on the real native tab control.
+if ([MocidaTestWindow]::SendMessageTimeout($tabs, 0x0100, ([UIntPtr]::new([uint32]0x27)), $null, 2, 2000, [ref]$reply) -eq [IntPtr]::Zero) {
+    throw "Native tabs did not accept the right-arrow key"
 }
 if ([MocidaTestWindow]::SendMessageTimeout($button, 0x00f5, [UIntPtr]::Zero, $null, 2, 2000, [ref]$reply) -eq [IntPtr]::Zero) {
     throw "Native button did not accept BM_CLICK"

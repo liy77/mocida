@@ -105,6 +105,39 @@ test("Win32 delivers real control events, mutating the owned native window witho
   });
   try {
     const [report] = await Promise.all([reports, drive]);
-    assert.deepEqual(JSON.parse(report), [["input", "Café 東京都"], ["click"]]);
+    assert.deepEqual(JSON.parse(report), [["input", "Café 東京都"], ["tab", 1], ["click"]]);
   } finally { if (fixture.exitCode === null) fixture.kill(); }
+});
+
+test("native-owned static tabs, segmented choices and scroll parents validate their lifetime", () => {
+  const win = new NativeWindow(options);
+  const tabs = win.add({ kind: "tabs", ...rect, items: ["Read", "Write"], selected: 1 });
+  const segmented = win.add({ kind: "segmented", ...rect, y: 55, items: ["Draft", "Ship"] });
+  const scroll = win.add({ kind: "scroll", ...rect, y: 95, contentHeight: 500 });
+  win.add({ kind: "text", parent: scroll, ...rect, width: 200, y: 440, text: "Bottom of the list" });
+  assert.equal(tabs.selected, 1);
+  tabs.setSelected(0);
+  assert.equal(tabs.selected, 0);
+  assert.throws(() => segmented.setSelected(2), /range/i);
+  assert.throws(() => win.add({ kind: "segmented", ...rect, items: ["One\nline", "Two"] }), /single-line/);
+  assert.throws(() => win.add({ kind: "button", parent: scroll, ...rect, y: 480 }), /outside/);
+  const foreign = new NativeWindow(options);
+  assert.throws(() => foreign.add({ kind: "button", parent: scroll, ...rect }), /owned/);
+});
+
+test("strict native windows mount tabs, segmented and scroll children in-process", {
+  skip: !expected, timeout: 5000,
+}, () => {
+  const win = new NativeWindow({ title: "Owned native controls", width: 320, height: 260 });
+  win.add({ kind: "tabs", ...rect, items: ["Queue", "Reports"] });
+  win.add({ kind: "segmented", ...rect, y: 58, height: 42,
+    material: "system-liquid-glass", items: ["Light", "Dark"], selected: 1 });
+  const scroll = win.add({ kind: "scroll", ...rect, y: 112, width: 280, height: 125,
+    contentHeight: 500 });
+  win.add({ kind: "text", parent: scroll, ...rect, width: 180, text: "First row" });
+  win.add({ kind: "text", parent: scroll, ...rect, width: 180, y: 460, text: "Offscreen row" });
+  let ticks = 0;
+  win.on("poll", () => { ticks++; win.close(); });
+  win.run({ hidden: true });
+  assert.equal(ticks, 1);
 });
