@@ -42,3 +42,25 @@ and observes changes after the end of the first autoplay cycle.
 The test media was generated solely for Mocida; no third-party video
 or audio is included. The source ball is GStreamer's built-in
 `videotestsrc`; its quiet audio is a synthesised tone. The demo is muted.
+
+## macOS AppKit
+
+For self-contained MP4, M4V and MOV video, AppKit uses Apple's
+[AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer)
+inside the native form. It keeps native compositing and playback timing
+rather than reading back every frame. The preflight decodes one frame,
+rejects externally referenced or protected tracks, and has a two-second
+wait limit. AppKit supplies playback and codec support; GStreamer is not
+needed on macOS.
+
+```sh
+cmake -S mocida/src/native -B build/native -DMOCIDA_BUILD_TESTS=ON
+cmake --build build/native
+ctest --test-dir build/native -V -R '^native-appkit-video-decode$'
+./build/native/native_appkit_video "$PWD/mui/examples/assets/native-video/bounce.mp4" --visible
+```
+
+Run the last command on a Mac with a WindowServer display. It checks a
+real ready-for-display AVPlayerLayer, moving playback time and looping;
+the decode test does not claim visible playback. The AppKit route is
+experimental until a macOS build and window check have been verified.
