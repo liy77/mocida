@@ -536,13 +536,19 @@ fn triangulate(face: &[Corner], source: &[[f32; 3]]) -> Result<Vec<[usize; 3]>, 
     if normal[drop_axis].abs() <= eps {
         return Err("native OBJ polygon has zero area or inconsistent winding".into());
     }
-    let length = dot(normal, normal).sqrt();
-    let flatness = (scale * 1e-4).max(edge_eps);
-    if world
-        .iter()
-        .any(|&p| dot(normal, p).abs() / length > flatness)
-    {
-        return Err("native OBJ polygon is nonplanar; triangulate it in the exporter".into());
+    if n > 4 {
+        // Exported meshes often retain slightly warped quads: split them
+        // along the deterministic projected diagonal, preserving all XYZ.
+        // Larger warped n-gons have ambiguous surfaces; require the exporter
+        // to triangulate those. All polygons still face the projection guards.
+        let length = dot(normal, normal).sqrt();
+        let flatness = (scale * 1e-4).max(edge_eps);
+        if world
+            .iter()
+            .any(|&p| dot(normal, p).abs() / length > flatness)
+        {
+            return Err("native OBJ polygon is nonplanar; triangulate it in the exporter".into());
+        }
     }
     let points = world
         .iter()
@@ -682,11 +688,29 @@ mod tests {
     }
 
     #[test]
+    fn warped_quads_keep_xyz_winding_and_reject_projected_crossings() {
+        let quad = "v 0 0 0\nv 3 0 0\nv 3 3 1\nv 0 3 0\n";
+        let mesh = parse(&format!("{quad}f 1 2 3 4")).unwrap();
+        assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(
+            mesh.positions,
+            [0., 0., 0., 3., 0., 0., 3., 3., 1., 0., 3., 0.]
+        );
+        let reverse = parse(&format!("{quad}f 4 3 2 1")).unwrap();
+        assert!(reverse
+            .indices
+            .chunks_exact(3)
+            .all(|t| signed_area(&reverse, t) < 0.));
+        let twisted = "v 0 0 0\nv 3 2 .1\nv 0 2 .2\nv 2 0 .5\nf 1 2 3 4";
+        assert!(parse(twisted).unwrap_err().contains("intersects itself"));
+    }
+
+    #[test]
     fn rejects_invalid_faces_geometry_and_unsupported_surface_records() {
         let geometry = "v 0 0 0\nv 3 2 0\nv 0 2 0\nv 2 0 0\n";
         let crossing = parse(&format!("{geometry}f 1 2 3 4")).unwrap_err();
         assert!(crossing.contains("intersects itself"), "{crossing}");
-        let nonplanar = "v 0 0 0\nv 3 0 0\nv 3 3 0\nv 0 3 2\nf 1 2 3 4";
+        let nonplanar = "v 0 0 0\nv 3 0 0\nv 3 3 0\nv 1 3 2\nv 0 2 0\nf 1 2 3 4 5";
         assert!(parse(nonplanar).unwrap_err().contains("nonplanar"));
         for (obj, expected) in [
             ("v NaN 0 0", "finite numbers"),
