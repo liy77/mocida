@@ -5,6 +5,7 @@
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #include "appkit_glass.h"
+#import "video/appkit.h"
 
 #include "platform.h"
 #include "mouse_events.h"
@@ -857,6 +858,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
     NSMutableDictionary<NSString *, NSImage *> *_images;
+    AVURLAsset *_videoAsset;
     NSMutableDictionary<NSString *, id> *_fonts;
     BOOL _highContrast;
     BOOL _styled;
@@ -878,6 +880,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     uint64_t pixelsLeft = MOCIDA_IMAGE_TOTAL_PIXELS;
     for (int i = 0; i < _spec->count; ++i) {
         const UINativeControl *control = &_spec->controls[i];
+        if (control->kind == UI_NATIVE_VIDEO) {
+            _videoAsset = mocida_appkit_video_asset(control->assetPath);
+            if (!_videoAsset) return NO;
+            continue;
+        }
         if (control->kind != UI_NATIVE_IMAGE) continue;
         if (!_images) _images = [NSMutableDictionary dictionary];
         NSString *key = nativeString(control->assetPath);
@@ -1030,6 +1037,9 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     }
     case UI_NATIVE_MATERIAL_REGION:
         return [[MocidaPortableRegionView alloc] initWithView:_spec control:control];
+    case UI_NATIVE_VIDEO:
+        return mocida_appkit_video_new(_videoAsset, control,
+            !(_spec->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)));
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
                                                  fit:control->imageFit];
@@ -1540,7 +1550,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             MocidaToggleRow *row = (MocidaToggleRow *)widget;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
-        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
+        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_VIDEO && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_MATERIAL_REGION &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&

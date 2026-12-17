@@ -222,7 +222,8 @@ fn main() {
             println!("cargo:rerun-if-changed={}", dir.join(archive).display());
         }
         if target.contains("darwin") {
-            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore"] {
+            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore",
+                              "AVFoundation", "CoreMedia", "CoreVideo"] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             println!("cargo:rustc-link-lib=objc");

@@ -19,12 +19,13 @@ function(mocida_add_native_ui target dir)
         target_link_libraries(${target} PRIVATE user32 gdi32 comctl32 dwmapi windowscodecs ole32 msimg32 dwrite shell32 d2d1)
         message(STATUS "Mocida: native controls via Win32")
     elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        target_sources(${target} PRIVATE "${dir}/appkit.mm" "${dir}/canvas/appkit.mm")
-        set_source_files_properties("${dir}/appkit.mm" "${dir}/canvas/appkit.mm" PROPERTIES
+        target_sources(${target} PRIVATE "${dir}/appkit.mm" "${dir}/canvas/appkit.mm" "${dir}/video/appkit.mm")
+        set_source_files_properties("${dir}/appkit.mm" "${dir}/canvas/appkit.mm" "${dir}/video/appkit.mm" PROPERTIES
             COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
         target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_APPKIT=1)
         target_link_libraries(${target} PRIVATE "-framework Cocoa" "-framework CoreFoundation"
-            "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO" "-framework QuartzCore")
+            "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO" "-framework QuartzCore"
+            "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo")
         message(STATUS "Mocida: native controls via AppKit")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_package(PkgConfig QUIET)
