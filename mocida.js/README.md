@@ -181,13 +181,49 @@ the solid paper color. Rendering is synchronous; use a worker for large
 tiles in a responsive Node program. The addon neither captures the desktop
 nor creates real OS translucency.
 
+## Render an indexed 3D mesh in-process (experimental)
+
+The normal build does not load a 3D driver. Set `MOCIDA_NODE_SCENE` before
+`npm run build` to one backend: `d3d12` on Windows, `vulkan` on Windows or
+Linux (SDK including `glslc`), or `metal` on macOS. Call
+`nativeScene3DBackend()` to check what was compiled. There is no SDL/software
+fallback in this API: the selected GPU API finds its own adapter and device.
+
+```ts
+import { NativeScene3D } from "mocida.js/scene3d";
+
+const scene = new NativeScene3D();
+try {
+  scene.upload({
+    // x, y, z, linear r, g, b, u, v
+    vertices: Float32Array.of(-1, 1, -3, 1, 0, 0, 0, 1, 1, 1, -3, 1, 0, 0, 1, 1, 0, -1, -3, 1, 0, 0, 0.5, 0),
+    indices: Uint32Array.of(0, 1, 2),
+  });
+  if (scene.supportsSamples(4)) scene.setSamples(4);
+  const rgba = scene.render({
+    width: 320, height: 200,
+    camera: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, verticalFov: 60, nearZ: 0.2, farZ: 30 },
+  });
+  console.log(scene.adapter, rgba.length);
+} finally {
+  scene.close();
+}
+```
+
+Changes to the source arrays after upload don't change the stored mesh.
+`render()` waits for synchronous readback and returns new, tightly packed
+RGBA8 bytes. This is the experimental opaque indexed mesh API, not
+`Scene3D` presentation in a window, the full material renderer, or a
+frame-pacing benchmark. Set `MOCIDA_TEST_IN_PROCESS_3D` to the selected
+backend to enable the GPU pixel test.
+
 ## What is and isn't at Rust parity
 
 | Surface | Available in TypeScript | Still separate in mocida.rs / the engine |
 | --- | --- | --- |
 | Document components | Every catalog name is authorable; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
 | App and window | Real host selection, typed SDL event replay, and in-process `NativeWindow` with typed window-owned controls and subscriptions | Full Rust `UIApp`/widget ownership, per-key input and IME composition stages, async UI integration, reactive signals |
-| Canvas and Scene3D | Real MUI `Canvas`, `TabBarCanvas`, `Scene3D`, and `Scene25D` document nodes | Direct Canvas drawing callbacks, painter contexts, shader libraries, mesh uploads, depth/picking/readback handles and native swapchains |
+| Canvas and Scene3D | Real MUI graphics document nodes and opt-in native indexed mesh uploads, texture, camera, MSAA and owned readback | Direct Canvas drawing callbacks, painter contexts, shader libraries, picking and native swapchain integration |
 | Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |
 | Strict SDL-free UI | Whatever the OS host accepts, such as supported scroll, tab and segmented forms | Full renderer on native hosts. Unsupported nodes or properties are rejected by strict native, not silently omitted. |
 

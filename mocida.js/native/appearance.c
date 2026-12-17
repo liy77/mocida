@@ -137,6 +137,9 @@ static napi_value tile(napi_env env, napi_callback_info info) {
 
 napi_status mocida_js_window_exports(napi_env env, napi_value exports);
 
+#if defined(MOCIDA_NODE_SCENE_KIND)
+napi_status mocida_js_scene_exports(napi_env env, napi_value exports);
+#endif
 NAPI_MODULE_INIT() {
     const napi_property_descriptor methods[] = {
         { "palette", NULL, get_palette, NULL, NULL, NULL, napi_default, NULL },
@@ -146,5 +149,8 @@ NAPI_MODULE_INIT() {
     if (napi_define_properties(env, exports, sizeof(methods) / sizeof(*methods), methods) != napi_ok)
         return node_error(env);
     if (mocida_js_window_exports(env, exports) != napi_ok) return node_error(env);
+#if defined(MOCIDA_NODE_SCENE_KIND)
+    if (mocida_js_scene_exports(env, exports) != napi_ok) return node_error(env);
+#endif
     return exports;
 }
