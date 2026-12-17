@@ -49,9 +49,12 @@ retains the system high-contrast window surface.
 
 ## Scope and verification
 
-This is the top-level native form subset. A native `Glass` region currently
-samples the window-authored paper/backdrop, **not** arbitrary overlapping
-operating-system child controls or 3D pixels. Layout containers inside
+This is the top-level native form subset. Put a Glass or vibrancy region
+after solid Rectangles inside a bounded ZStack to sample their real
+authored colors, as in the [layered sample](../../mui/examples/native_material_backdrop.mui).
+Samples are clipped to a region-local backdrop of at most 32 intersecting
+rectangles. Live canvases, system child widgets and 3D surfaces are not
+sampled. Layout containers inside
 `Glass`, float or live signal geometry, unsupported material options, and
 full Surface Lab assembly still use SDL (or fail strict native preflight).
 The Apple-only `NSGlassEffectView` opt-in remains independent; the portable
@@ -59,7 +62,10 @@ lens is not Apple's compositor.
 
 The C suite includes exact Rune point samples for each alloy, transparent
 rounded corners, 6,720 unchanged clear-center stripe samples with a changing
-rim, tile cache key and pixel budget checks. A separate Win32 test submits
-mouse messages to the actual hidden host and samples its rendered GDI child
-pixels. GTK compiles and exercises the core C suite under WSL; physical Mac
+rim, tile cache key and pixel budget checks. Native Win32 and GTK tests
+deliver pointer events through the real controls and compare their painted
+pixels. In the matched 108 × 72 test with two authored rectangles, enabling
+refraction changed 182 rim pixels on each host while preserving the sampled
+center exactly. Reduced transparency disabled both refraction and pointer
+changes. The GTK run used WSL with a private Weston compositor. Physical Mac
 visual validation remains separate.

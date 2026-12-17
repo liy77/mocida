@@ -1,0 +1,33 @@
+// Solid authored layers are sampled by real native glass or vibrancy.
+App() {
+    title: "Mocida - Material Backdrop"
+    width: 490
+    height: 418
+    background: #0f1723
+    backdrop: "portable-vibrancy"
+    entry: MaterialBackdrop
+}
+
+view MaterialBackdrop() {
+    mut takes = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 10, alignment: stretch) {
+        Text("Material Backdrop", size: 22, weight: bold)
+        Text("Move across the lens to follow the curved edge.")
+        ZStack(height: 124, alignment: center) {
+            Rectangle(width: 430, height: 116, radius: 24, fill: #253a5c)
+            Rectangle(width: 294, height: 106, radius: 18, fill: #e49b63)
+            Rectangle(width: 206, height: 84, radius: 16, fill: #7bc1b2)
+            Rectangle(width: 112, height: 96, radius: 14, fill: #4165a2)
+            Glass(effect: "liquid-glass", width: 228, height: 92, radius: 22,
+                  refraction: 1, blur: 0, tint: #b3d6ff, tintOpacity: 0.08, pointerLight: true)
+        }
+        ZStack(height: 94, alignment: center) {
+            Rectangle(width: 430, height: 88, radius: 21, fill: #2a3650)
+            Rectangle(width: 288, height: 72, radius: 17, fill: #764b7e)
+            Rectangle(width: 130, height: 76, radius: 13, fill: #4165a2)
+            Glass(effect: "vibrancy-sidebar", width: 248, height: 76, radius: 20,
+                  tint: #a6c9ed, tintOpacity: 0.52, pointerLight: true)
+        }
+        Button("Takes: ${takes}", onClick: { takes += 1 })
+    }
+}

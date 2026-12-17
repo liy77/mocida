@@ -47,10 +47,64 @@ int mocida_native_valid_region(const UINativeControl *c) {
         (!c->textColor || c->textColor >> 24 == 255) && !c->fontFamily && !c->assetPath;
 }
 
-uint32_t mocida_native_region_window(void *source, float x, float y) {
-    const MocidaRegionWindowSource *w = (MocidaRegionWindowSource *)source;
-    return mocida_native_sample(w->view, UIMaterial_Unit(x / w->width),
-        UIMaterial_Unit(y / w->height), 0);
+static int intersects(const UINativeControl *first, const UINativeControl *second, float pad) {
+    const float ax = (float)first->x, ay = (float)first->y;
+    const float bx = (float)second->x, by = (float)second->y;
+    return ax + first->width + pad > bx && ax - pad < bx + second->width &&
+           ay + first->height + pad > by && ay - pad < by + second->height;
+}
+
+static float region_padding(const UINativeControl *region) {
+    if (region->value == UI_NATIVE_MATERIAL_GLASS) return region->maximum / 16.f + 1.f;
+    if (region->value == UI_NATIVE_MATERIAL_VIBRANCY) return 5.f;
+    return 0.f;
+}
+
+int mocida_native_valid_region_underlay(const UINativeView *view, int index) {
+    const UINativeControl *region = &view->controls[index];
+    const float pad = region_padding(region);
+    int count = 0;
+    for (int i = 0; i < view->count; ++i) {
+        const UINativeControl *shape = &view->controls[i];
+        if (shape->kind != UI_NATIVE_RECTANGLE) continue;
+        if (i > index && intersects(region, shape, 0.f)) return 0;
+        if (i < index && intersects(region, shape, pad) && ++count > MOCIDA_REGION_MAX_SHAPES) return 0;
+    }
+    return 1;
+}
+
+static uint64_t region_hash(uint64_t key, uint32_t word) {
+    return (key ^ word) * UINT64_C(1099511628211);
+}
+
+uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
+        const UINativeView *view, int index, float width, float height) {
+    source->view = view;
+    source->width = width;
+    source->height = height;
+    source->shapeCount = 0;
+    uint64_t key = UINT64_C(14695981039346656037);
+    key = region_hash(key, (uint32_t)(width * 4.f));
+    key = region_hash(key, (uint32_t)(height * 4.f));
+    key = region_hash(key, (uint32_t)view->material);
+    key = region_hash(key, (uint32_t)view->flags);
+    const UINativeControl *region = &view->controls[index];
+    if (region->value == UI_NATIVE_MATERIAL_METAL) return key; /* no backdrop samples */
+    const float pad = region_padding(region);
+    for (int i = 0; i < index && source->shapeCount < MOCIDA_REGION_MAX_SHAPES; ++i) {
+        const UINativeControl *c = &view->controls[i];
+        if (c->kind != UI_NATIVE_RECTANGLE || !intersects(region, c, pad)) continue;
+        source->shapes[source->shapeCount++] = (MocidaRegionShape){
+            (float)c->x, (float)c->y, (float)c->width, (float)c->height,
+            fminf((float)c->minimum, fminf(c->width, c->height) * 0.5f), c->textColor & 0xffffffu};
+        key = region_hash(key, (uint32_t)c->x);
+        key = region_hash(key, (uint32_t)c->y);
+        key = region_hash(key, (uint32_t)c->width);
+        key = region_hash(key, (uint32_t)c->height);
+        key = region_hash(key, (uint32_t)c->minimum);
+        key = region_hash(key, c->textColor);
+    }
+    return key;
 }
 
 static int unit_byte(float x) {
@@ -90,6 +144,23 @@ static float rounded_depth(float x, float y, float width, float height, float ra
     }
     *ny = copysignf(1.f, dy);
     return rad - qy;
+}
+
+uint32_t mocida_native_region_window(void *source, float x, float y) {
+    const MocidaRegionWindowSource *w = (const MocidaRegionWindowSource *)source;
+    uint32_t rgb = mocida_native_sample(w->view, UIMaterial_Unit(x / w->width),
+        UIMaterial_Unit(y / w->height), 0);
+    for (int i = 0; i < w->shapeCount; ++i) {
+        const MocidaRegionShape *shape = &w->shapes[i];
+        const float px = x - shape->x, py = y - shape->y;
+        if (px < -0.5f || px > shape->width + 0.5f || py < -0.5f || py > shape->height + 0.5f)
+            continue;
+        float nx, ny;
+        const float coverage = rounded_depth(px, py, shape->width, shape->height, shape->radius, &nx, &ny) + 0.5f;
+        if (coverage >= 1.f) rgb = shape->rgb;
+        else if (coverage > 0.f) rgb = UIMaterial_MixRGB(rgb, shape->rgb, coverage);
+    }
+    return rgb;
 }
 
 int mocida_native_region_hit(const UINativeControl *c, float x, float y) {
