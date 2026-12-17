@@ -97,7 +97,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         if (canvas != !!(canvases && canvases[i].paint)) return 0;
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
-        if ((!region && !layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA &&
+        if ((!region && !layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
@@ -116,6 +116,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if (c->kind == UI_NATIVE_GESTURE &&
+            (c->value <= 0 || (c->value & ~UI_NATIVE_GESTURE_MASK) ||
+             c->minimum < 50 || c->minimum > 10000 || c->maximum < 1 || c->maximum > 128 ||
+             (info && info[i].parent != -1))) return 0;
         if (c->kind == UI_NATIVE_TEXTAREA &&
             ((c->value != UI_NATIVE_TEXTAREA_WRAP && c->value != UI_NATIVE_TEXTAREA_NOWRAP) ||
              (c->text && strchr(c->text, '\r')))) return 0;

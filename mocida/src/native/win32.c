@@ -12,6 +12,7 @@
 #include <string.h>
 #include "platform.h"
 #include "material_region.h"
+#include "gesture_input.h"
 #include "win32_assets.h"
 #include "win32_appearance.h"
 #include <uikit/appearance.h>
@@ -38,6 +39,7 @@ typedef struct NativeItem {
     HWND hwnd;
     HWND *segments;
     UIWin32Canvas *canvas;
+    MocidaGesture *gesture;
     HFONT font;
     char *lastText;
     wchar_t *label;
@@ -404,7 +406,7 @@ static int update_fonts(NativeHost *h) {
         NativeItem *item = &h->items[i];
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
-            c->kind == UI_NATIVE_MATERIAL_REGION) continue;
+            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -666,6 +668,13 @@ static void sync_modal(NativeHost *h) {
     if (active && !h->dialogActive) {
         h->modalFocus = GetFocus();
         h->dialogActive = 1;
+        for (int i = 0; i < h->view->count; ++i) {
+            NativeItem *item = &h->items[i];
+            if (!item->gesture || !item->gesture->pressed) continue;
+            KillTimer(item->hwnd, 2);
+            mocida_gesture_cancel(item->gesture);
+            if (GetCapture() == item->hwnd) ReleaseCapture();
+        }
         EnableWindow(h->window, FALSE);
     } else if (!active && h->dialogActive) {
         ShowWindow(dialog, SW_HIDE);
@@ -696,7 +705,7 @@ static void sync_controls(NativeHost *h) {
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
-            c->kind == UI_NATIVE_MATERIAL_REGION) continue;
+            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -1249,6 +1258,76 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+static void gesture_event(void *context, int kind, const char *text) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *h = item->host;
+    if (!h->ready || h->syncing || h->done || h->failed || h->dialogActive || !h->view->onEvent)
+        return;
+    h->syncing = 1;
+    if (h->view->onEvent(h->view->userData, item->index, kind, text)) h->done = 1;
+    h->syncing = 0;
+    if (!h->done) sync_controls(h);
+}
+
+static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                     UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *h = item->host;
+    MocidaGesture *g = item->gesture;
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE) {
+        if (!h->ready || h->dialogActive) return 0;
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        RECT r;
+        GetClientRect(w, &r);
+        const BOOL inside = PtInRect(&r, pt);
+        MapWindowPoints(w, h->window, &pt, 1);
+        const int x = MulDiv(pt.x, 96, h->dpi), y = MulDiv(pt.y, 96, h->dpi);
+        const uint64_t now = GetTickCount64();
+        if (msg == WM_LBUTTONDOWN) {
+            if (!inside) return 0;
+            SetCapture(w);
+            mocida_gesture_down(g, x, y, now);
+            if (mocida_gesture_has(g, UI_NATIVE_LONG_PRESS)) SetTimer(w, 2, (UINT)g->longMs, NULL);
+        } else if (msg == WM_LBUTTONUP) {
+            mocida_gesture_up(g, x, y, inside, now, gesture_event, item);
+            KillTimer(w, 2);
+            if (GetCapture() == w) ReleaseCapture();
+        } else {
+            if (inside && !g->hovered) {
+                TRACKMOUSEEVENT tm = { sizeof(tm), TME_LEAVE, w, 0 };
+                TrackMouseEvent(&tm);
+            }
+            mocida_gesture_move(g, x, y, inside, now, gesture_event, item);
+        }
+        return 0;
+    }
+    switch (msg) {
+    case WM_MOUSELEAVE:
+        mocida_gesture_enter(g, 0, gesture_event, item);
+        return 0;
+    case WM_TIMER:
+        if (wp == 2) {
+            KillTimer(w, 2);
+            mocida_gesture_hold(g, GetTickCount64(), gesture_event, item);
+            return 0;
+        }
+        break;
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        KillTimer(w, 2);
+        mocida_gesture_cancel(g);
+        break;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32649))); /* IDC_HAND */
+        return TRUE;
+    case WM_NCDESTROY:
+        KillTimer(w, 2);
+        RemoveWindowSubclass(w, gesture_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -1315,6 +1394,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (c->value == UI_NATIVE_TEXTAREA_NOWRAP) style |= ES_AUTOHSCROLL | WS_HSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+        case UI_NATIVE_GESTURE:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
+            break;
         case UI_NATIVE_DIALOG:
             name = L"STATIC";
             style = DIALOG_STYLE;
@@ -1357,6 +1440,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (c->kind == UI_NATIVE_GESTURE) {
+            item->gesture = (MocidaGesture *)calloc(1, sizeof(*item->gesture));
+            if (!item->gesture) return 0;
+            mocida_gesture_init(item->gesture, c);
+            if (!SetWindowSubclass(w, gesture_proc, (UINT_PTR)4, (DWORD_PTR)item)) return 0;
+        }
         if (parent >= 0) {
             item->nextSibling = h->items[parent].firstChild;
             h->items[parent].firstChild = item;
@@ -1382,7 +1471,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
-            c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
+            c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION && c->kind != UI_NATIVE_GESTURE &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1526,6 +1615,7 @@ cleanup:
             free(h.items[i].segments);
             UIWin32Canvas_Destroy(h.items[i].canvas);
             drop_region(h.items[i].region);
+            free(h.items[i].gesture);
         }
     }
     mocida_win_drop_assets(h.assets);

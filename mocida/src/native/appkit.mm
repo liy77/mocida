@@ -9,6 +9,7 @@
 #include "platform.h"
 #include "canvas/painter.h"
 #include "material_region.h"
+#include "gesture_input.h"
 #include "assets_posix.h"
 #include <uikit/appearance.h>
 #include <math.h>
@@ -629,6 +630,107 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (BOOL)isOpaque { return YES; }
 @end
 
+@interface MocidaGestureView : NSView
+@property(nonatomic, copy) void (^gestureEvent)(int, const char *);
+- (instancetype)initWithControl:(const UINativeControl *)control;
+- (void)cancelGesture;
+@end
+
+static void appkit_gesture_event(void *context, int kind, const char *text) {
+    MocidaGestureView *view = (__bridge MocidaGestureView *)context;
+    if (view.gestureEvent) view.gestureEvent(kind, text);
+}
+
+@implementation MocidaGestureView {
+    MocidaGesture _gesture;
+    const UINativeControl *_control;
+    NSTimer *_holdTimer;
+    NSTrackingArea *_tracking;
+}
+
+- (instancetype)initWithControl:(const UINativeControl *)control {
+    self = [super initWithFrame:NSZeroRect];
+    if (self) {
+        _control = control;
+        mocida_gesture_init(&_gesture, control);
+    }
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (void)cancelGesture {
+    [_holdTimer invalidate];
+    _holdTimer = nil;
+    mocida_gesture_cancel(&_gesture);
+}
+
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    if (!window) [self cancelGesture];
+    [super viewWillMoveToWindow:window];
+}
+
+- (void)updateTrackingAreas {
+    if (_tracking) [self removeTrackingArea:_tracking];
+    _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:_tracking];
+    [super updateTrackingAreas];
+}
+
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!NSPointInRect(pt, self.bounds)) return;
+    [self cancelGesture];
+    const uint64_t now = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000);
+    mocida_gesture_down(&_gesture, _control->x + (int)pt.x, _control->y + (int)pt.y, now);
+    if (!mocida_gesture_has(&_gesture, UI_NATIVE_LONG_PRESS)) return;
+    __weak MocidaGestureView *weak = self;
+    _holdTimer = [NSTimer timerWithTimeInterval:_gesture.longMs / 1000.0 repeats:NO
+        block:^(NSTimer *timer) {
+            (void)timer;
+            MocidaGestureView *view = weak;
+            if (!view) return;
+            view->_holdTimer = nil;
+            const uint64_t due = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000);
+            mocida_gesture_hold(&view->_gesture, due, appkit_gesture_event, (__bridge void *)view);
+        }];
+    [NSRunLoop.currentRunLoop addTimer:_holdTimer forMode:NSModalPanelRunLoopMode];
+    [NSRunLoop.currentRunLoop addTimer:_holdTimer forMode:NSDefaultRunLoopMode];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    const uint64_t now = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000);
+    mocida_gesture_move(&_gesture, _control->x + (int)pt.x, _control->y + (int)pt.y,
+        NSPointInRect(pt, self.bounds), now, appkit_gesture_event, (__bridge void *)self);
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    [_holdTimer invalidate];
+    _holdTimer = nil;
+    const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    const uint64_t now = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000);
+    mocida_gesture_up(&_gesture, _control->x + (int)pt.x, _control->y + (int)pt.y,
+        NSPointInRect(pt, self.bounds), now, appkit_gesture_event, (__bridge void *)self);
+}
+
+- (void)hover:(NSEvent *)event inside:(BOOL)inside {
+    const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    const uint64_t now = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000);
+    mocida_gesture_sample(&_gesture, _control->x + (int)pt.x, _control->y + (int)pt.y, now);
+    mocida_gesture_enter(&_gesture, inside, appkit_gesture_event, (__bridge void *)self);
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self hover:event inside:YES]; }
+- (void)mouseExited:(NSEvent *)event { [self hover:event inside:NO]; }
+@end
+
 @interface MocidaDialogPanel : NSPanel
 @end
 @implementation MocidaDialogPanel
@@ -847,6 +949,16 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (_styled) slider.trackFillColor = nativeColor(_palette.accent);
         }
         return slider;
+    }
+    case UI_NATIVE_GESTURE: {
+        MocidaGestureView *view = [[MocidaGestureView alloc] initWithControl:control];
+        __weak MocidaControlHost *weak = self;
+        view.gestureEvent = ^(int kind, const char *text) {
+            MocidaControlHost *host = weak;
+            if (host && !host->_syncing && !host->_closing)
+                [host dispatchIndex:index value:kind text:text];
+        };
+        return view;
     }
     case UI_NATIVE_DIALOG: {
         const NSRect rect = NSMakeRect(0, 0, control->width, control->height);
@@ -1070,6 +1182,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             }
             continue;
         }
+        if (c->kind == UI_NATIVE_GESTURE) continue;
         NSControl *widget = (NSControl *)view;
         if (mocida_native_is_segmented(c->kind)) {
             NSSegmentedControl *segments = (NSSegmentedControl *)widget;
@@ -1176,6 +1289,12 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     (void)notification;
     [self syncModal];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    for (NSView *view in _controls)
+        if ([view isKindOfClass:MocidaGestureView.class]) [(MocidaGestureView *)view cancelGesture];
 }
 
 - (void)windowDidMove:(NSNotification *)notification {
@@ -1314,7 +1433,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
                    c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
-                   c->kind != UI_NATIVE_CANVAS) {
+                   c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_GESTURE) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

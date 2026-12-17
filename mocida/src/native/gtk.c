@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "platform.h"
 #include "material_region.h"
+#include "gesture_input.h"
 #include "assets_posix.h"
 #include "canvas/painter.h"
 #include <uikit/appearance.h>
@@ -34,6 +35,8 @@ typedef struct {
     GtkWidget *caption;
     GtkWidget *document; /* for a real GtkScrolledWindow */
     GtkTextView *textArea;
+    MocidaGesture *gesture;
+    guint gestureTimer;
     GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
@@ -593,11 +596,22 @@ static int accepts_input(const NativeGtk *host, int index) {
            (host->tree[index].parent == host->dialogIndex) == dialog_open(host);
 }
 
+static void stop_gesture_timer(GtkSlot *slot);
+
 static void sync_modal(NativeGtk *host) {
     if (host->dialogIndex < 0) return;
     GtkWidget *dialog = host->slots[host->dialogIndex].widget;
     if (dialog_open(host) && gtk_widget_get_visible(host->window)) {
-        if (!gtk_widget_get_visible(dialog)) gtk_window_present(GTK_WINDOW(dialog));
+        if (!gtk_widget_get_visible(dialog)) {
+            for (int i = 0; i < host->view->count; ++i) {
+                GtkSlot *slot = &host->slots[i];
+                if (!slot->gesture || !slot->gesture->pressed) continue;
+                stop_gesture_timer(slot);
+                mocida_gesture_cancel(slot->gesture);
+                if (gtk_widget_has_grab(slot->widget)) gtk_grab_remove(slot->widget);
+            }
+            gtk_window_present(GTK_WINDOW(dialog));
+        }
     } else if (gtk_widget_get_visible(dialog)) {
         gtk_widget_hide(dialog);
     }
@@ -1079,6 +1093,86 @@ static void text_area_edited(GtkTextBuffer *buffer, gpointer data) {
     g_free(text);
 }
 
+static void gesture_event(void *context, int kind, const char *text) {
+    GtkSlot *slot = context;
+    NativeGtk *host = slot->host;
+    if (!host->syncing && !host->closing && accepts_input(host, slot->index))
+        dispatch(host, slot->index, kind, text);
+}
+
+static void stop_gesture_timer(GtkSlot *slot) {
+    if (slot->gestureTimer) g_source_remove(slot->gestureTimer);
+    slot->gestureTimer = 0;
+}
+
+static gboolean gesture_timeout(gpointer data) {
+    GtkSlot *slot = data;
+    slot->gestureTimer = 0;
+    mocida_gesture_hold(slot->gesture, (uint64_t)(g_get_monotonic_time() / 1000), gesture_event, slot);
+    return G_SOURCE_REMOVE;
+}
+
+static void gesture_cursor(GtkWidget *widget, gpointer data) {
+    (void)data;
+    GdkWindow *w = gtk_widget_get_window(widget);
+    if (!w) return;
+    GdkCursor *cursor = gdk_cursor_new_from_name(gdk_window_get_display(w), "pointer");
+    if (cursor) {
+        gdk_window_set_cursor(w, cursor);
+        g_object_unref(cursor);
+    }
+}
+
+static gboolean gesture_pointer(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    MocidaGesture *gesture = slot->gesture;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index)) return FALSE;
+    if (event->type == GDK_GRAB_BROKEN) {
+        stop_gesture_timer(slot);
+        mocida_gesture_cancel(gesture);
+        if (gtk_widget_has_grab(widget)) gtk_grab_remove(widget);
+        return FALSE;
+    }
+    if (event->type == GDK_2BUTTON_PRESS || event->type == GDK_3BUTTON_PRESS) return TRUE;
+    if (event->type != GDK_BUTTON_PRESS && event->type != GDK_BUTTON_RELEASE &&
+        event->type != GDK_MOTION_NOTIFY && event->type != GDK_ENTER_NOTIFY &&
+        event->type != GDK_LEAVE_NOTIFY) return FALSE;
+    double localX, localY;
+    if (!gdk_event_get_coords(event, &localX, &localY)) return FALSE;
+    const UINativeControl *c = &host->view->controls[slot->index];
+    const int x = c->x + (int)localX, y = c->y + (int)localY;
+    const int inside = localX >= 0 && localY >= 0 && localX < c->width && localY < c->height;
+    const uint64_t now = (uint64_t)(g_get_monotonic_time() / 1000);
+    switch (event->type) {
+    case GDK_BUTTON_PRESS:
+        if (event->button.button != 1 || !inside) return FALSE;
+        gtk_grab_add(widget);
+        mocida_gesture_down(gesture, x, y, now);
+        stop_gesture_timer(slot);
+        if (mocida_gesture_has(gesture, UI_NATIVE_LONG_PRESS))
+            slot->gestureTimer = g_timeout_add((guint)gesture->longMs, gesture_timeout, slot);
+        break;
+    case GDK_BUTTON_RELEASE:
+        if (event->button.button != 1) return FALSE;
+        stop_gesture_timer(slot);
+        mocida_gesture_up(gesture, x, y, inside, now, gesture_event, slot);
+        if (gtk_widget_has_grab(widget)) gtk_grab_remove(widget);
+        break;
+    case GDK_ENTER_NOTIFY:
+    case GDK_LEAVE_NOTIFY:
+        mocida_gesture_sample(gesture, x, y, now);
+        mocida_gesture_enter(gesture, event->type == GDK_ENTER_NOTIFY, gesture_event, slot);
+        break;
+    case GDK_MOTION_NOTIFY:
+        mocida_gesture_move(gesture, x, y, inside, now, gesture_event, slot);
+        break;
+    default:
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void activated_switch(GObject *widget, GParamSpec *property, gpointer data) {
     (void)property;
     activated(GTK_WIDGET(widget), data);
@@ -1201,6 +1295,15 @@ static void add_control(NativeGtk *host, int index) {
         slot->widget = gtk_entry_new();
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
+        break;
+    case UI_NATIVE_GESTURE:
+        slot->widget = gtk_drawing_area_new();
+        slot->gesture = g_new0(MocidaGesture, 1);
+        mocida_gesture_init(slot->gesture, c);
+        gtk_widget_add_events(slot->widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+            GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+        g_signal_connect(slot->widget, "realize", G_CALLBACK(gesture_cursor), NULL);
+        g_signal_connect(slot->widget, "event", G_CALLBACK(gesture_pointer), slot);
         break;
     case UI_NATIVE_DIALOG: {
         slot->widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -1461,6 +1564,8 @@ cleanup:
             mocida_native_region_drop(&host.slots[i].region->tile);
             g_free(host.slots[i].region);
         }
+        stop_gesture_timer(&host.slots[i]);
+        g_free(host.slots[i].gesture);
     }
     g_free(host.slots);
     if (host.skin) g_object_unref(host.skin);
