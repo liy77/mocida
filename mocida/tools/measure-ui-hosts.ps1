@@ -2,7 +2,7 @@
 param(
     [string]$MuiDev = "$PSScriptRoot/../../mocida-rs/target/release/mui-dev.exe",
     [ValidateRange(1, 20)][int]$Rounds = 3,
-    [ValidateSet("Studio", "Controls")][string]$Fixture = "Studio"
+    [ValidateSet("Studio", "Controls", "FieldSettings")][string]$Fixture = "Studio"
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'This comparison requires Windows.' }
@@ -10,7 +10,11 @@ $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $exe = (Resolve-Path -LiteralPath $MuiDev).Path
 if ([IO.Path]::GetFileName($exe) -ne 'mui-dev.exe') { throw 'Expected mui-dev.exe.' }
 $work = Join-Path $root 'mui/examples'
-$sample = if ($Fixture -eq 'Studio') { 'native_studio.mui' } else { 'native_controls.mui' }
+$sample = switch ($Fixture) {
+    'Studio' { 'native_studio.mui' }
+    'Controls' { 'native_controls.mui' }
+    'FieldSettings' { 'native_field_settings.mui' }
+}
 $inputs = @($exe, (Join-Path $work $sample))
 if ($Fixture -eq 'Studio') {
     foreach ($asset in 'orbit.png', 'Orbitron-Medium.ttf') {
@@ -35,7 +39,7 @@ function Measure-HostRun([string]$mode) {
     }
     $info.EnvironmentVariables['MOCIDA_WINDOW_HIDDEN'] = '1'
     $info.EnvironmentVariables['MOCIDA_NO_CONSOLE'] = '1'
-    if ($mode -eq 'sdl') { $info.EnvironmentVariables['MOCIDA_UI_BACKEND'] = 'sdl' }
+    $info.EnvironmentVariables['MOCIDA_UI_BACKEND'] = if ($mode -eq 'sdl') { 'sdl' } else { 'native' }
 
     Write-Verbose "Sampling $mode"
     $child = [Diagnostics.Process]::Start($info)
