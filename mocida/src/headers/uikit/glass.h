@@ -41,7 +41,8 @@ typedef enum {
     UI_BACKDROP_VIBRANCY_POPOVER,  /**< NSVisualEffectMaterialPopover. */
     UI_BACKDROP_VIBRANCY_HUD,      /**< NSVisualEffectMaterialHUDWindow. */
     UI_BACKDROP_KDE_BLUR_REGION,   /**< KWin per-region blur. */
-    UI_BACKDROP_LIQUID_METAL = UIMATERIAL_LIQUID_METAL /**< In-app reflective alloy. */
+    UI_BACKDROP_LIQUID_METAL = UIMATERIAL_LIQUID_METAL, /**< In-app reflective alloy. */
+    UI_BACKDROP_PORTABLE_VIBRANCY = UIMATERIAL_VIBRANCY /**< Authored in-app adaptive tint. */
 } UIBackdropMaterial;
 
 /** Per-effect tunable knobs, as a bitmask (UIBackdropMaterial_SupportedProps). */
@@ -113,6 +114,9 @@ typedef struct {
     UIChildren* items;         /**< Owned items. Destroyed with the glass. */
 
     int freeLayout;            /**< 1 = absolute-position children. */
+    int pointerLight;          /**< Opt-in portable lighting, no extra input callbacks. */
+    int lightCaptured;         /**< Internal visual drag state. */
+    UIMaterialPointer light;   /**< Internal panel-local input sample. */
 } UIGlass;
 
 /* ---- material helpers (pure logic; cross-platform, in glass.c) ---- */
@@ -134,6 +138,7 @@ int UIBackdropMaterial_IsWindowWide(UIBackdropMaterial m);
 /* ---- widget API (mirrors UIStack) ---- */
 
 UIGlass* UIGlass_Create(UIBackdropMaterial material);
+UIGlass* UIGlass_SetPointerLight(UIGlass* g, int enabled);
 UIGlass* UIGlass_SetRadius      (UIGlass* g, float radius);
 UIGlass* UIGlass_SetTint        (UIGlass* g, UIColor tint);
 UIGlass* UIGlass_SetTintOpacity (UIGlass* g, float opacity);

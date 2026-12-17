@@ -15,6 +15,7 @@ typedef struct {
     GtkWidget *switchControl;
     GtkWidget *caption;
     GtkWidget *document; /* for a real GtkScrolledWindow */
+    GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
     int index;
@@ -359,6 +360,14 @@ static GtkCssProvider *make_skin(const NativeGtk *host) {
         "background-image:none; background-color:@mocida_accent; border-color:@mocida_accent; }"
         "progressbar.mocida-native trough, progressbar.mocida-native progress {"
         "min-width:0; min-height:4px; border:none; border-radius:2px; background-image:none; }"
+        "radiobutton.mocida-segment { border:1px solid @mocida_border; padding:0 8px;"
+        "color:@mocida_ink; background-color:@mocida_surface; }"
+        "radiobutton.mocida-segment:first-child { border-radius:10px 0 0 10px; }"
+        "radiobutton.mocida-segment:last-child { border-radius:0 10px 10px 0; }"
+        "radiobutton.mocida-segment:checked { background-color:@mocida_accent; color:@mocida_on_accent; }"
+        "radiobutton.mocida-segment:focus { outline:2px solid @mocida_focus; outline-offset:-2px; }"
+        "radiobutton.mocida-segment radio { min-width:0; min-height:0; margin:0; padding:0;"
+        "border:none; opacity:0; -gtk-icon-source:none; }"
         "progressbar.mocida-native trough { background-color:@mocida_track; }"
         "progressbar.mocida-native progress { background-color:@mocida_accent; }"
         "scale.mocida-native { padding:0 9px; }"
@@ -461,7 +470,11 @@ static void sync_controls(NativeGtk *host) {
             slot->h = c->height;
         }
 
-        if (c->kind == UI_NATIVE_TABS) {
+        if (c->kind == UI_NATIVE_SEGMENTED) {
+            const int index = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
+            if (!gtk_toggle_button_get_active(slot->segments[index]))
+                gtk_toggle_button_set_active(slot->segments[index], TRUE);
+        } else if (c->kind == UI_NATIVE_TABS) {
             GtkNotebook *tabs = GTK_NOTEBOOK(w);
             const int page = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
             if (gtk_notebook_get_current_page(tabs) != page) gtk_notebook_set_current_page(tabs, page);
@@ -552,6 +565,21 @@ static void dispatch(NativeGtk *host, int index, int value, const char *text) {
         request_close(host);
     else if (!host->closing)
         sync_controls(host);
+}
+
+static void selected_segment(GtkToggleButton *button, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (host->syncing || host->closing || !gtk_toggle_button_get_active(button)) return;
+    UINativeControl *control = &host->view->controls[slot->index];
+    for (int i = 0; i < host->tree[slot->index].itemCount; ++i) {
+        if (slot->segments[i] != button) continue;
+        if (control->value != i) {
+            control->value = i;
+            dispatch(host, slot->index, i, NULL);
+        }
+        return;
+    }
 }
 
 static void selected_tab(GtkNotebook *notebook, GtkWidget *page, guint index, gpointer data) {
@@ -654,6 +682,29 @@ static void add_control(NativeGtk *host, int index) {
         gtk_container_add(GTK_CONTAINER(scroll), slot->document);
         gtk_container_set_focus_vadjustment(GTK_CONTAINER(slot->document),
                                             gtk_scrolled_window_get_vadjustment(scroll));
+        break;
+    }
+    case UI_NATIVE_SEGMENTED: {
+        slot->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_box_set_homogeneous(GTK_BOX(slot->widget), TRUE);
+        atk_object_set_role(gtk_widget_get_accessible(slot->widget), ATK_ROLE_GROUPING);
+        GtkRadioButton *first = NULL;
+        slot->segments = g_new(GtkToggleButton *, host->tree[index].itemCount);
+        for (int j = 0; j < host->tree[index].itemCount; ++j) {
+            GtkWidget *radio = gtk_radio_button_new_with_label_from_widget(first, host->tree[index].items[j]);
+            if (!first) first = GTK_RADIO_BUTTON(radio);
+            /* Keep GTK's radio focus/arrow semantics, even when skin hides the mark. */
+            GtkWidget *name = gtk_bin_get_child(GTK_BIN(radio));
+            gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+            if (host->skin) {
+                gtk_style_context_add_class(gtk_widget_get_style_context(radio), "mocida-segment");
+                gtk_widget_set_halign(name, GTK_ALIGN_CENTER);
+                apply_skin(host, radio);
+            }
+            slot->segments[j] = GTK_TOGGLE_BUTTON(radio);
+            gtk_box_pack_start(GTK_BOX(slot->widget), radio, TRUE, TRUE, 0);
+            g_signal_connect(radio, "toggled", G_CALLBACK(selected_segment), slot);
+        }
         break;
     }
     case UI_NATIVE_TABS: {
@@ -764,7 +815,10 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     }
 cleanup:
     if (host.window) gtk_widget_destroy(host.window);
-    for (int i = 0; i < view->count; ++i) g_free(host.slots[i].modelText);
+    for (int i = 0; i < view->count; ++i) {
+        g_free(host.slots[i].modelText);
+        g_free(host.slots[i].segments);
+    }
     g_free(host.slots);
     if (host.skin) g_object_unref(host.skin);
     cairo_surface_destroy(host.tile);

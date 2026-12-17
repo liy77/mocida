@@ -1,0 +1,23 @@
+// One MUI signal drives a three-option, single-selection control on either host.
+App() {
+  title: "Mocida - Preview mode"
+  width: 480
+  height: 280
+  minWidth: 400
+  minHeight: 260
+  entry: PreviewMode
+}
+
+view PreviewMode() {
+  mut mode = signal(1)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Preview mode", size: 24, weight: bold)
+    SegmentedControl(selected: mode) {
+      Segment("Draft")
+      Segment("Review")
+      Segment("Delivery")
+    }
+    Text("Mode: ${mode}")
+    Button("Reset mode", onClick: { mode = 0 })
+  }
+}

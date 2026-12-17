@@ -12,13 +12,15 @@
 #include <stdexcept>
 #include <string>
 
+struct MocidaPresentationCounts { uint32_t acquired, callbacks, zeroTimestamps, timestamped; };
+
 @interface MocidaPresentProbeLayer : CAMetalLayer {
     std::atomic<uint64_t> _shown;
-    std::atomic<uint32_t> _acquired, _callbacks, _timestamped;
+    std::atomic<uint32_t> _acquired, _callbacks, _zeroTimestamps, _timestamped;
 }
 @property(nonatomic) BOOL observesPresentation;
 - (BOOL)showedWidth:(uint32_t)width height:(uint32_t)height;
-- (void)reportCounters;
+- (MocidaPresentationCounts)counters;
 @end
 
 @implementation MocidaPresentProbeLayer
@@ -27,6 +29,7 @@
         _shown.store(0);
         _acquired.store(0);
         _callbacks.store(0);
+        _zeroTimestamps.store(0);
         _timestamped.store(0);
     }
     return self;
@@ -34,9 +37,9 @@
 - (BOOL)showedWidth:(uint32_t)width height:(uint32_t)height {
     return _shown.load(std::memory_order_relaxed) == ((uint64_t(width) << 32) | height);
 }
-- (void)reportCounters {
-    std::fprintf(stderr, "Metal callbacks: drawable=%u handler=%u positive timestamp=%u\n",
-                 _acquired.load(), _callbacks.load(), _timestamped.load());
+- (MocidaPresentationCounts)counters {
+    const auto callbacks = _callbacks.load(std::memory_order_acquire);
+    return {_acquired.load(), callbacks, _zeroTimestamps.load(), _timestamped.load()};
 }
 - (id<CAMetalDrawable>)nextDrawable {
     auto drawable = [super nextDrawable];
@@ -48,12 +51,15 @@
             [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
                 MocidaPresentProbeLayer* layer = observer;
                 if (!layer) return;
-                layer->_callbacks.fetch_add(1, std::memory_order_relaxed);
                 // A zero timestamp means the frame wasn't displayed.
-                if (shown.presentedTime > 0) {
+                const auto timestamp = shown.presentedTime;
+                if (timestamp > 0) {
                     layer->_timestamped.fetch_add(1, std::memory_order_relaxed);
                     layer->_shown.store(size, std::memory_order_relaxed);
+                } else if (timestamp == 0) {
+                    layer->_zeroTimestamps.fetch_add(1, std::memory_order_relaxed);
                 }
+                layer->_callbacks.fetch_add(1, std::memory_order_acq_rel);
             }];
         }
     }
@@ -86,6 +92,7 @@ using namespace mocida3d_test;
 using Context = std::unique_ptr<UINative3D, decltype(&UINative3D_Destroy)>;
 
 struct NoMetalDevice {};
+struct NoVerifiedVirtualScanout {};
 struct Size { uint32_t width, height; };
 enum class Phase { initial, resized, retire, reopened };
 
@@ -144,6 +151,16 @@ class Viewport {
         return status;
     }
 
+    bool hostedVirtualCandidate(Size size) const {
+        const char* allow = std::getenv("MOCIDA_ALLOW_UNVERIFIED_VIRTUAL_DISPLAY");
+        const auto drawable = layer.drawableSize;
+        return allow && !std::strcmp(allow, "1") && phase == Phase::initial &&
+            !std::strcmp(UINative3D_Adapter(target.get()), "Apple Paravirtual device") &&
+            !NSApp.active && window.visible && (window.occlusionState & NSWindowOcclusionStateVisible) &&
+            view.window == window && size.width && size.height &&
+            drawable.width == size.width && drawable.height == size.height && submitted > 0;
+    }
+
     void reportTimeout(Size size) {
         const auto drawable = layer.drawableSize;
         std::fprintf(stderr, "Metal viewport phase=%d active=%d visible=%d occlusion=%lu attached=%d "
@@ -151,8 +168,21 @@ class Viewport {
                      int(phase), int(NSApp.active), int(window.visible), (unsigned long)window.occlusionState,
                      int(view.window == window), size.width, size.height, drawable.width, drawable.height,
                      submitted, skipped);
-        [layer reportCounters];
-        throw std::runtime_error("No CAMetalDrawable presentedTime after seven seconds");
+        const auto counts = [layer counters];
+        std::fprintf(stderr, "Metal callbacks: drawable=%u handler=%u zero timestamp=%u positive timestamp=%u\n",
+                     counts.acquired, counts.callbacks, counts.zeroTimestamps, counts.timestamped);
+        // Hosted exception only for the observed virtual adapter, an attached
+        // visible window in an inactive app, matching dimensions and proof
+        // that every submission's callback reports zero. A successful GPU
+        // submission is never counted as a displayed frame.
+        if (hostedVirtualCandidate(size) &&
+            counts.acquired == submitted && counts.callbacks == submitted &&
+            counts.zeroTimestamps == submitted && !counts.timestamped) {
+            auto mesh = cube.texturedView();
+            check(UINative3D_Upload(target.get(), &mesh), "Checking pending GPU errors before reporting scanout");
+            throw NoVerifiedVirtualScanout{};
+        }
+        throw std::runtime_error("No CAMetalDrawable presentedTime within the viewport deadline");
     }
 
 public:
@@ -223,7 +253,18 @@ public:
             return true;
         }
 
-        if (now - phaseStart > 7) reportTimeout(size);
+        const bool expectedExtent = size.width && size.height &&
+            (phase == Phase::initial || differentExtent(size, initial)) &&
+            (phase != Phase::reopened || differentExtent(size, resized));
+        if (now - phaseStart > 7 &&
+            (phase == Phase::retire || !expectedExtent || ![layer showedWidth:size.width height:size.height])) {
+            // Stop submitting briefly so the final callback(s) can settle.
+            // Never classify outstanding responses as zero timestamps.
+            const auto counts = [layer counters];
+            if (now - phaseStart < 8.5 && hostedVirtualCandidate(size) && counts.callbacks < submitted)
+                return true;
+            reportTimeout(size);
+        }
         if (phase == Phase::retire) {
             if (submit(cubeEye, size) == UI_NATIVE_3D_PRESENT_SUBMITTED) {
                 // Destroy with a just-submitted frame. The new extent is
@@ -234,9 +275,7 @@ public:
             }
             return true;
         }
-        if (phase != Phase::initial && !differentExtent(size, initial)) return true;
-        if (phase == Phase::reopened && !differentExtent(size, resized)) return true;
-        if (!size.width || !size.height) return true;
+        if (!expectedExtent) return true;
         submit(cubeEye, size);
         if (![layer showedWidth:size.width height:size.height]) return true;
         std::printf("Metal presented: %ux%u backing pixels, %ux MSAA\n",
@@ -293,6 +332,9 @@ int run(bool preview) {
             try {
                 if (session->tick()) return;
                 result = 0;
+            } catch (const NoVerifiedVirtualScanout&) {
+                std::fprintf(stderr, "Metal viewport: hosted virtual scanout unverified\n");
+                result = 77;
             } catch (const NoMetalDevice&) {
                 // A missing device on startup may skip; losing it mid-test
                 // must fail instead of appearing to validate a presentation.

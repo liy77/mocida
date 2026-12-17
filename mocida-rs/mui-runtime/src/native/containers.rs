@@ -5,6 +5,10 @@
 use super::*;
 use std::ptr;
 
+pub(super) fn is_index_bar(kind: i32) -> bool {
+    kind == ffi::UI_NATIVE_TABS.0 as i32 || kind == ffi::UI_NATIVE_SEGMENTED.0 as i32
+}
+
 pub(super) fn root_item() -> ffi::UINativeContainerInfo {
     ffi::UINativeContainerInfo {
         parent: -1,
@@ -52,7 +56,7 @@ fn literal_flag(el: &Element, prop: &str) -> Option<bool> {
 fn label_expr(item: &Element) -> Result<&Expr, String> {
     only(item, &["title", "label"])?;
     if !item.children.is_empty() {
-        return Err("native TabBar labels cannot contain page content".into());
+        return Err("native selection labels cannot contain page content".into());
     }
     let props = ["title", "label"]
         .into_iter()
@@ -60,18 +64,18 @@ fn label_expr(item: &Element) -> Result<&Expr, String> {
     let mut value = item.positional.as_ref();
     for prop in props {
         if value.is_some() {
-            return Err("native TabItem requires exactly one title".into());
+            return Err("native selection item requires exactly one title".into());
         }
         value = match &prop.value {
             PropValue::Expr(expr) => Some(expr),
-            _ => return Err("native TabItem title must be a string".into()),
+            _ => return Err("native selection item title must be a string".into()),
         };
     }
-    let label = value.ok_or("native TabItem requires a title")?;
+    let label = value.ok_or("native selection item requires a title")?;
     if !matches!(&label.kind, ExprKind::Literal(Literal::Str(template))
         if template.parts.iter().all(|p| matches!(p, StrPart::Lit(_))))
     {
-        return Err("native TabItem requires a static title".into());
+        return Err("native selection item requires a static title".into());
     }
     Ok(label)
 }
@@ -172,7 +176,7 @@ impl<'a> Form<'a> {
         Ok(height)
     }
 
-    pub(super) fn push_tabbar(
+    pub(super) fn push_index_bar(
         &mut self,
         el: &'a Element,
         x: i32,
@@ -181,30 +185,38 @@ impl<'a> Form<'a> {
     ) -> Result<i32, String> {
         only(el, &["height", "selected", "onChange"])?;
         let count = el.children.len();
+        let tabs = el.name == "TabBar";
+        let component = el.name.as_str();
         if el.positional.is_some()
             || !(ffi::UI_NATIVE_TABS_MIN.0 as usize..=ffi::UI_NATIVE_TABS_MAX.0 as usize)
                 .contains(&count)
         {
-            return Err("native TabBar needs two to eight static TabItem labels".into());
+            return Err(format!(
+                "native {component} needs two to eight static labels"
+            ));
         }
         let name = ident(el, "selected")?;
         if !self.integers.contains(name) {
-            return Err("native TabBar selected needs a declared integer signal".into());
+            return Err(format!(
+                "native {component} selected needs a declared integer signal"
+            ));
         }
         if find_prop(el, "onChange").is_some() {
             let h = handler(el, "onChange")?;
             if h.params.len() != 1
                 || !matches!(parse_str_actions(h).as_slice(), [StrAction::TwoWay { name: n }] if n == name)
             {
-                return Err("native TabBar onChange can only assign its selected signal".into());
+                return Err(format!(
+                    "native {component} onChange can only assign its selected signal"
+                ));
             }
         }
         let value = self
             .env
             .get(name)
             .and_then(|s| s.parse::<i32>().ok())
-            .ok_or("native TabBar selected needs an integer value")?;
-        // UITabBar_Create starts at zero; its setter ignores invalid
+            .ok_or_else(|| format!("native {component} selected needs an integer value"))?;
+        // Both SDL selection bars start at zero; its setter ignores invalid
         // indices without changing the backing MUI signal.
         let value = if (0..count as i32).contains(&value) {
             value
@@ -214,26 +226,44 @@ impl<'a> Form<'a> {
         let mut titles = Vec::with_capacity(count);
         for node in &el.children {
             let Node::Element(item) = node else {
-                return Err("native TabBar choices must be literal TabItems".into());
+                return Err(format!("native {component} choices must be literal items"));
             };
-            if !matches!(item.name.as_str(), "TabItem" | "Tab" | "Item") {
-                return Err("native TabBar does not support pages or arbitrary children".into());
+            let valid = if tabs {
+                matches!(item.name.as_str(), "TabItem" | "Tab" | "Item")
+            } else {
+                matches!(item.name.as_str(), "Segment" | "SegmentItem" | "Item")
+            };
+            if !valid {
+                return Err(format!(
+                    "native {component} does not support pages or arbitrary children"
+                ));
             }
             let title = render_label(label_expr(item)?, &self.env);
             if title.is_empty() || title.len() > 256 || title.contains(['\r', '\n', '\0']) {
-                return Err("native TabItem title must be a nonempty single line".into());
+                return Err("native selection item title must be a nonempty single line".into());
             }
             titles.push(CString::new(title).map_err(|_| "NUL in tab title")?);
         }
         let labels = TabLabels::new(titles);
         let minimum_width = count as i32 * 48;
         if width < minimum_width {
-            return Err("native TabBar does not fit the window".into());
+            return Err(format!("native {component} does not fit the window"));
         }
-        let height = metric(el, "height", 56, 40, 32767)?;
+        let height = metric(
+            el,
+            "height",
+            if tabs { 56 } else { 36 },
+            if tabs { 40 } else { 30 },
+            32767,
+        )?;
         self.container(
             ffi::UINativeControl {
-                kind: ffi::UI_NATIVE_TABS.0 as i32,
+                kind: if tabs {
+                    ffi::UI_NATIVE_TABS
+                } else {
+                    ffi::UI_NATIVE_SEGMENTED
+                }
+                .0 as i32,
                 x,
                 y,
                 width,
@@ -354,6 +384,58 @@ view Selection() {
         assert_eq!([model.controls[0].value, model.controls[1].value], [1, 2]);
         model.event(0, 0, "").unwrap();
         assert_eq!([model.controls[0].value, model.controls[1].value], [0, 0]);
+    }
+
+    #[test]
+    fn segmented_aliases_share_selection_but_keep_a_distinct_native_kind() {
+        let source = r#"
+App() {
+  width: 400
+  height: 240
+  entry: Segments
+}
+view Segments() {
+  mut mode = signal(1)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 16) {
+    SegmentedControl(selected: mode, onChange: { |v| mode = v }) {
+      Segment("Overview")
+      SegmentItem(title: "Assets")
+      Item(label: "History")
+    }
+    Text("Mode: ${mode}")
+  }
+}
+"#;
+        for name in ["SegmentedControl", "Segmented"] {
+            let src = source.replace("SegmentedControl", name);
+            let doc = mui_syntax::parse(&src);
+            let cfg = crate::window_config(&doc, "Segments");
+            let mut model = Form::prepare(&doc, &cfg).unwrap();
+            assert_eq!(model.controls[0].kind, ffi::UI_NATIVE_SEGMENTED.0 as i32);
+            assert_eq!(model.controls[0].height, 36);
+            assert_eq!(model.controls[0].value, 1);
+            assert_eq!(model.info[0].itemCount, 3);
+            model.event(0, 2, "").unwrap();
+            assert_eq!(model.env.get("mode"), Some("2"));
+            assert_eq!(model.slots[1].text.to_str().unwrap(), "Mode: 2");
+            model.update("mode".into(), "3".into()).unwrap();
+            assert_eq!(model.controls[0].value, 2);
+            assert_eq!(model.slots[1].text.to_str().unwrap(), "Mode: 3");
+        }
+        for (before, after) in [
+            (
+                "Segment(\"Overview\")",
+                "Segment(\"Overview\", symbol: \"O\")",
+            ),
+            ("Segment(\"Overview\")", "Segment(\"${mode}\")"),
+            ("mode = v", "mode = 0"),
+        ] {
+            let src = source.replace(before, after);
+            assert_ne!(src, source);
+            let doc = mui_syntax::parse(&src);
+            assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+            assert!(Form::prepare(&doc, &crate::window_config(&doc, "Segments")).is_err());
+        }
     }
 
     #[test]

@@ -1,0 +1,21 @@
+# All three real segment hit targets and signal updates, plus retained state.
+wait 350
+expect "Preview mode"
+expect type:segmented
+expect "Mode: 1"
+click 356 91
+wait 160
+expect "Mode: 2"
+resize 640 360
+wait 240
+expect "Mode: 2"
+click 100 91
+wait 160
+expect "Mode: 0"
+click 314 91
+wait 160
+expect "Mode: 1"
+click "Reset mode"
+wait 160
+expect "Mode: 0"
+quit

@@ -26,7 +26,7 @@
     { "handler": "build_checkbox", "category": "control", "components": [ "Checkbox" ], "native_subset": [ "Checkbox" ], "limits": "Plain label, boolean or integer-signal state and narrow callbacks; stock drawing differs." },
     { "handler": "build_radio", "category": "control", "components": [ "RadioButton", "Radio" ], "native_subset": [], "limits": "" },
     { "handler": "build_switch", "category": "control", "components": [ "Switch", "Toggle" ], "native_subset": [ "Toggle" ], "limits": "Integer signal isOn; no SDL styling or Switch alias." },
-    { "handler": "build_segmented", "category": "navigation", "components": [ "SegmentedControl", "Segmented" ], "native_subset": [], "limits": "" },
+    { "handler": "build_segmented", "category": "navigation", "components": [ "SegmentedControl", "Segmented" ], "native_subset": [ "SegmentedControl", "Segmented" ], "limits": "Static plain-text radio group with two to eight options and an integer selected signal; authored styles, glyphs and icon options remain SDL." },
     { "handler": "build_tabbar", "category": "navigation", "components": [ "TabBar" ], "native_subset": [ "TabBar" ], "limits": "Static plain-text selection strip; not pages, Canvas tabs, icon/symbol tabs, or full callback/style support." },
     { "handler": "build_navbar", "category": "navigation", "components": [ "NavBar", "NavigationBar" ], "native_subset": [], "limits": "" },
     { "handler": "build_slider", "category": "control", "components": [ "Slider" ], "native_subset": [ "Slider" ], "limits": "Finite integer range and direct signal; SDL float/visual surface is broader." },

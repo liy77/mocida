@@ -19,7 +19,8 @@ enum {
     UI_NATIVE_PROGRESS, /* determinate and read-only; min/max fixed for each run */
     UI_NATIVE_CHECKBOX, /* 0/1, native check action */
     UI_NATIVE_SCROLL,   /* vertical native viewport with direct children */
-    UI_NATIVE_TABS      /* static labels, native single-selection tab bar */
+    UI_NATIVE_TABS,     /* static labels, native single-selection tab bar */
+    UI_NATIVE_SEGMENTED /* static labels, native single-selection radio group */
 };
 
 enum {
@@ -51,7 +52,8 @@ enum {
 enum {
     UI_NATIVE_MATERIAL_NONE = 0,
     UI_NATIVE_MATERIAL_GLASS,
-    UI_NATIVE_MATERIAL_METAL
+    UI_NATIVE_MATERIAL_METAL,
+    UI_NATIVE_MATERIAL_VIBRANCY
 };
 
 typedef struct UINativeControl {
@@ -73,7 +75,7 @@ typedef struct UINativeControl {
  * coordinates are relative to its document, not the window. Containers cannot
  * nest. Reserve UI_NATIVE_SCROLL_GUTTER DIPs at the right of a document for the
  * system scrollbar. The document starts at (0,0) and its height is fixed for
- * the run. Tab labels are nonempty single-line UTF-8 and immutable. */
+ * the run. Tab and segmented labels are nonempty single-line UTF-8 and immutable. */
 enum {
     UI_NATIVE_SCROLL_GUTTER = 24,
     UI_NATIVE_TABS_MIN = 2,
@@ -83,8 +85,8 @@ enum {
 typedef struct UINativeContainerInfo {
     int32_t parent;           /* -1 = top level */
     int32_t contentHeight;    /* scroll only; 0 elsewhere */
-    const char *const *items; /* tabs only; NULL elsewhere */
-    int32_t itemCount;        /* tabs only; 0 elsewhere */
+    const char *const *items; /* tabs/segments only; NULL elsewhere */
+    int32_t itemCount;        /* tabs/segments only; 0 elsewhere */
 } UINativeContainerInfo;
 
 typedef struct UINativeView {
@@ -95,7 +97,7 @@ typedef struct UINativeView {
     int32_t count;
     void *userData;
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
-     * text (valid during this call only), tabs = zero-based selected index.
+     * text (valid during this call only), tabs/segments = zero-based index.
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);

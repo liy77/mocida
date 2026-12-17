@@ -517,7 +517,8 @@ static void SyncTextSupersample(UIWindow* window, float density) {
 
 static void PaintAppearanceBackdrop(UIWindow* window, int width, int height) {
     if (!window->appearanceBackdrop || window->backdropNative || !UIGlass_GetGlobalEnabled()
-        || window->backgroundColor.a < 0.999f || width <= 0 || height <= 0) return;
+        || (window->appearanceBackdrop != UI_BACKDROP_PORTABLE_VIBRANCY &&
+            window->backgroundColor.a < 0.999f) || width <= 0 || height <= 0) return;
     const uint32_t paper = UITheme_PackRGB(window->backgroundColor);
     if (!window->__appearanceTile || window->__appearanceTilePaper != paper) {
         enum { TILE = 64 };
@@ -683,7 +684,8 @@ int UIWindow_Render(UIWindow* window) {
     
     // Configure blending and clear buffer.
     SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-    const Uint8 clearA = (Uint8)SDL_clamp((int)(window->backgroundColor.a * 255), 0, 255);
+    const Uint8 clearA = window->appearanceBackdrop == UI_BACKDROP_PORTABLE_VIBRANCY ? 255 :
+        (Uint8)SDL_clamp((int)(window->backgroundColor.a * 255), 0, 255);
     // Premultiplied-correct transparent clear. When the window is
     // transparent (a native backdrop zeroed backgroundColor.a so the
     // OS vibrancy / liquid glass shows through), the clear MUST be
@@ -1427,7 +1429,13 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
 
 int UIWindow_SetAppearanceBackdrop(UIWindow* window, UIBackdropMaterial material) {
     if (!window) return 0;
-    if (material != UI_BACKDROP_NONE) {
+    if (material == UI_BACKDROP_PORTABLE_VIBRANCY) {
+        /* Even the system-control style does not turn this explicit in-app
+         * material into an OS request. Detach an old native effect if needed. */
+        if (window->backdropNative)
+            UIWindow_SetBackdrop(window, UI_BACKDROP_NONE, UI_COLOR_TRANSPARENT, 0.0f);
+        window->backdrop = UI_BACKDROP_NONE;
+    } else if (material != UI_BACKDROP_NONE) {
         if (window->backdropNative || UIAppearance_UsesSystem() ||
             (material != UI_BACKDROP_LIQUID_GLASS && material != UI_BACKDROP_LIQUID_METAL))
             return 0;
@@ -1444,6 +1452,10 @@ int UIWindow_SetAppearanceBackdrop(UIWindow* window, UIBackdropMaterial material
 void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
                           UIColor tint, float tintOpacity) {
     if (!window) return;
+    if (material == UI_BACKDROP_PORTABLE_VIBRANCY) {
+        UIWindow_SetAppearanceBackdrop(window, material);
+        return;
+    }
 
     UIWindow_SetAppearanceBackdrop(window, UI_BACKDROP_NONE);
 

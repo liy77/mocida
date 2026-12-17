@@ -9,6 +9,11 @@
 
 #define UIMATERIAL_LIQUID_GLASS 7
 #define UIMATERIAL_LIQUID_METAL 14
+#define UIMATERIAL_VIBRANCY 15
+
+typedef struct UIMaterialPointer {
+    float u, v, strength;
+} UIMaterialPointer;
 
 static inline float UIMaterial_Unit(float x) {
     return !(x > 0.0f) ? 0.0f : (x < 1.0f ? x : 1.0f);
@@ -66,4 +71,29 @@ static inline uint32_t UIMaterial_SampleRGB(int material, float u, float v,
     return UIMaterial_MixRGB(backdrop, UIMaterial_SurfaceRGB(material, u, v, tint), tintOpacity);
 }
 
+/* Original analytic reflection. Position is pointer-normalized and the
+ * strength comes from input state, not a timer. The alloy has two offset
+ * curved narrow ridges; glass keeps one broader, softer pool. */
+static inline uint32_t UIMaterial_SurfacePointerRGB(int material, float u, float v, uint32_t tint,
+                                                    const UIMaterialPointer* light) {
+    const uint32_t surface = UIMaterial_SurfaceRGB(material, u, v, tint);
+    if (!light || !(light->strength > 0.0f)) return surface;
+    const float x = UIMaterial_Unit(u) - UIMaterial_Unit(light->u);
+    const float y = UIMaterial_Unit(v) - UIMaterial_Unit(light->v);
+    const float s = UIMaterial_Unit(light->strength);
+    if (material == UIMATERIAL_LIQUID_METAL) {
+        const float bend = x + 0.66f * y + 0.72f * y * y;
+        const float profile = UIMaterial_Glint(y * 2.30f);
+        const float key = UIMaterial_Glint(bend * 6.15f) * profile;
+        const float edge = UIMaterial_Glint((bend - 0.17f) * 9.5f) * profile;
+        const float fold = UIMaterial_Glint((bend + 0.17f) * 5.4f) * profile;
+        const uint32_t sculpt = UIMaterial_MixRGB(surface, 0x161e2fu, 0.52f * fold * s);
+        return UIMaterial_MixRGB(sculpt, 0xf8fdffu, (0.86f * key + 0.39f * edge) * s);
+    }
+    if (material == UIMATERIAL_LIQUID_GLASS) {
+        const float soft = UIMaterial_Glint(x * 2.55f) * UIMaterial_Glint(y * 2.75f);
+        return UIMaterial_MixRGB(surface, 0xe6fcffu, 0.76f * soft * s);
+    }
+    return surface;
+}
 #endif /* UIKIT_MATERIAL_H */

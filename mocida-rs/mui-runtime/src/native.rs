@@ -281,6 +281,7 @@ impl<'a> Form<'a> {
             "off" | "none" => ffi::UI_NATIVE_MATERIAL_NONE,
             "liquid-glass" | "liquidglass" | "liquid" => ffi::UI_NATIVE_MATERIAL_GLASS,
             "liquid-metal" | "liquidmetal" | "metal" => ffi::UI_NATIVE_MATERIAL_METAL,
+            "portable-vibrancy" => ffi::UI_NATIVE_MATERIAL_VIBRANCY,
             other => return Err(format!("unsupported native backdrop {other}")),
         }
         .0 as i32;
@@ -403,7 +404,9 @@ impl<'a> Form<'a> {
                 "VStack" => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
-                "TabBar" => self.push_tabbar(el, x, y, available)?,
+                "TabBar" | "SegmentedControl" | "Segmented" => {
+                    self.push_index_bar(el, x, y, available)?
+                }
                 "Spacer" => {
                     let (length, flexible) = spacer(el, "height")?;
                     if flexible
@@ -819,7 +822,7 @@ impl<'a> Form<'a> {
                     .zip(&self.controls)
                     .any(|(slot, control)| {
                         matches!(&slot.binding, Binding::Number(binding) if binding == name)
-                            && control.kind != ffi::UI_NATIVE_TABS.0 as i32
+                            && !containers::is_index_bar(control.kind)
                             && !(control.minimum..=control.maximum).contains(&n)
                     })
                 {
@@ -840,7 +843,7 @@ impl<'a> Form<'a> {
                     .get(&name)
                     .and_then(|s| s.parse::<i32>().ok())
                     .ok_or("invalid state")?;
-                if c.kind == ffi::UI_NATIVE_TABS.0 as i32 {
+                if containers::is_index_bar(c.kind) {
                     if (c.minimum..=c.maximum).contains(&n) {
                         c.value = n;
                     }

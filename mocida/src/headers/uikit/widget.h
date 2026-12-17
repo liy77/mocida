@@ -549,6 +549,8 @@ UIWidget* UIWidget_SetGridSpan(UIWidget* widget, int colSpan, int rowSpan);
 
 /** Recompute generic hovered/pressed from a hit-test walk (called from input). */
 void UIWidget_DispatchPointerState(void* children, float x, float y, int buttonsDown);
+/* Visual-only material tracker. 0 move, 1 left-down, 2 left-up, 3 cancel. */
+void UIWidget_DispatchMaterialPointer(void* children, float x, float y, int phase);
 
 float UIWidget_ClampWidth(UIWidget* widget, float w);
 float UIWidget_ClampHeight(UIWidget* widget, float h);

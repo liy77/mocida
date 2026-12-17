@@ -131,7 +131,7 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs appearance; do
+          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_segmented appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
@@ -234,11 +234,14 @@ jobs:
         shell: bash
         env:
           MOCIDA_REQUIRE_MSAA: "1"
+          MOCIDA_ALLOW_UNVERIFIED_VIRTUAL_DISPLAY: "1"
         run: |
           set -euo pipefail
           (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-metal-present$') | tee build/scene3d-metal/present.log
           if grep -Eq 'Metal: no system default device|Metal viewport: no WindowServer screen' build/scene3d-metal/present.log; then
             echo '::notice::Metal compiled. No GPU/display available: AppKit presentation not validated.'
+          elif grep -Fq 'Metal viewport: hosted virtual scanout unverified' build/scene3d-metal/present.log; then
+            echo '::notice::Metal drew and received zero-timestamp callbacks on the hosted virtual display. No independently verified window scanout.'
           else
             test "$(grep -c 'Metal presented:' build/scene3d-metal/present.log)" -eq 3
           fi

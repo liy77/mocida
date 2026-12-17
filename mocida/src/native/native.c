@@ -58,7 +58,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
         v->minWidth < 0 || v->minWidth > v->width ||
         v->minHeight < 0 || v->minHeight > v->height ||
         (v->flags & ~(UI_NATIVE_DARK | UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)) ||
-        v->material < UI_NATIVE_MATERIAL_NONE || v->material > UI_NATIVE_MATERIAL_METAL ||
+        v->material < UI_NATIVE_MATERIAL_NONE || v->material > UI_NATIVE_MATERIAL_VIBRANCY ||
         v->fontCount < 0 || v->fontCount > MOCIDA_FONT_COUNT_MAX || (v->fontCount && !v->fonts) ||
         !valid_utf8(v->title))
         return 0;
@@ -72,7 +72,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
     }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > (info ? UI_NATIVE_TABS : UI_NATIVE_CHECKBOX) ||
+        if (c->kind < UI_NATIVE_TEXT || c->kind > (info ? UI_NATIVE_SEGMENTED : UI_NATIVE_CHECKBOX) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
@@ -91,7 +91,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
                     c->width <= UI_NATIVE_SCROLL_GUTTER ||
                     m->contentHeight <= 0 || m->contentHeight > 32767)
                     return 0;
-            } else if (c->kind == UI_NATIVE_TABS) {
+            } else if (c->kind == UI_NATIVE_TABS || c->kind == UI_NATIVE_SEGMENTED) {
                 if (m->parent != -1 || m->contentHeight || !m->items ||
                     m->itemCount < UI_NATIVE_TABS_MIN || m->itemCount > UI_NATIVE_TABS_MAX ||
                     c->minimum != 0 || c->maximum != m->itemCount - 1 ||

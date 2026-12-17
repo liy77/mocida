@@ -1,6 +1,6 @@
 //! Exercise the real parser, C material IDs and live bindings without a window.
 use mocida::{sys, BackdropMaterial as Material};
-use mui_runtime::build_view;
+use mui_runtime::{build_view, uses_portable_backdrop, WindowConfig};
 
 #[test]
 fn surface_names_live_blur_and_reduced_transparency() {
@@ -12,17 +12,25 @@ fn surface_names_live_blur_and_reduced_transparency() {
     }
     assert_eq!(Material::from_raw(13), Material::KdeBlurRegion);
     assert_eq!(Material::from_raw(14), Material::LiquidMetal);
-    assert_eq!(Material::from_raw(15), Material::Auto);
+    assert_eq!(Material::from_raw(15), Material::PortableVibrancy);
+    assert_eq!(Material::from_raw(16), Material::Auto);
+    assert_eq!(Material::from_effect("portable-vibrancy"), Material::PortableVibrancy);
+    assert_eq!(Material::from_effect("vibrancy"), Material::VibrancySidebar);
+    let alpha = WindowConfig { background: (15, 23, 35, 80), ..WindowConfig::default() };
+    assert!(uses_portable_backdrop(&alpha, Material::PortableVibrancy));
+    assert!(!uses_portable_backdrop(&alpha, Material::LiquidGlass));
+    assert!(!uses_portable_backdrop(&alpha, Material::VibrancySidebar));
     let doc = mui_syntax::parse(
         r#"view Materials() {
             mut amount = signal(14)
             Glass(effect: "liquid", width: 80, height: 40, blur: amount, refraction: 0, noise: 0) {}
-            Glass(effect: "liquid-metal", width: 80, height: 40) {}
+            Glass(effect: "liquid-metal", width: 80, height: 40, pointerLight: true) {}
+            Glass(effect: "portable-vibrancy", width: 80, height: 40) {}
         }"#,
     );
     assert!(doc.errors.is_empty(), "{:?}", doc.errors);
     let (tree, signals) = build_view(&doc.views[0]).expect("material tree");
-    assert_eq!(tree.len(), 2);
+    assert_eq!(tree.len(), 3);
     // SAFETY: the tree owns both widgets for this scope; the fixture fixes
     // their types and addresses. Read fields afresh after each mutation.
     unsafe {
@@ -35,6 +43,10 @@ fn surface_names_live_blur_and_reduced_transparency() {
         assert_eq!((*lens).blurPx, 14.0);
         assert_eq!((*alloy).material.0, 14);
         assert_eq!((*alloy).blurPx, 0.0);
+        assert_eq!((*lens).pointerLight, 0);
+        assert_eq!((*alloy).pointerLight, 1);
+        let portable = (**root.add(2)).data.cast::<sys::UIGlass>();
+        assert_eq!((*portable).material.0, 15);
         signals.set_int("amount", 22);
         assert_eq!((*lens).blurPx, 22.0);
         signals.set_int("amount", -1);

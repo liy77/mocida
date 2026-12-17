@@ -173,8 +173,12 @@ from `mocida/src/native/scene3d` to exercise real presentation. The probe
 requires three nonzero `CAMetalDrawable` presentation timestamps: before
 resize, at the new backing size with MSAA, and after reusing the layer with
 an independent context. A genuine absence of Metal
-or a WindowServer screen is reported as a skip, not a displayed frame. This
-does not measure interactive FPS or validate a physical Mac configuration.
+or a WindowServer screen is reported as a skip, not a displayed frame.
+The hosted Apple Paravirtual run returned zero in all 165 presentation
+timestamps despite matching drawable extents (the probe window was visible
+but inactive). CI can report that specific state as skipped, not as
+validated window scanout. The local probe remains strict: no zero
+timestamp is counted as a displayed frame. This is not an FPS test.
 Presenters still draw opaque meshes only; they are not the full SDL scene
 renderer or a native port of a particular game.
 

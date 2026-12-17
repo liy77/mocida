@@ -95,9 +95,10 @@ typedef struct UIWindow {
 void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
                           UIColor tint, float tintOpacity);
 
-/** Paint portable Liquid Glass/Metal behind the scene without capturing
- * anything or changing the window alpha. NONE clears it. Returns 0 for
- * unsupported effects, an active OS backdrop or appearance=system. */
+/** Paint an in-app material without capturing desktop pixels. NONE clears it.
+ * Liquid Glass/Metal reject active OS backdrops and system appearance.
+ * Explicit Portable Vibrancy instead detaches an active OS backdrop and
+ * paints opaque authored RGB, including under system or reduced appearance. */
 int UIWindow_SetAppearanceBackdrop(UIWindow* window, UIBackdropMaterial material);
 
 /**

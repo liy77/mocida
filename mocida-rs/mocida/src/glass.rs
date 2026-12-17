@@ -70,6 +70,8 @@ pub enum BackdropMaterial {
     KdeBlurRegion = 13,
     /// Portable alloy with broad studio reflections. No backdrop capture.
     LiquidMetal = 14,
+    /// Portable authored-background vibrancy; no OS compositor required.
+    PortableVibrancy = 15,
 }
 
 impl BackdropMaterial {
@@ -111,6 +113,7 @@ impl BackdropMaterial {
             12 => Self::VibrancyHud,
             13 => Self::KdeBlurRegion,
             14 => Self::LiquidMetal,
+            15 => Self::PortableVibrancy,
             _ => Self::Auto,
         }
     }
@@ -166,6 +169,12 @@ impl Glass {
             return Err(Error::Null("UIGlass_Create"));
         }
         Ok(Self { ptr, moved: false })
+    }
+
+    /// Follow local pointer motion and captured left-button drags with portable lighting.
+    pub fn pointer_light(self, enabled: bool) -> Self {
+        unsafe { sys::UIGlass_SetPointerLight(self.ptr, i32::from(enabled)) };
+        self
     }
 
     /// Corner radius of the glass fill.

@@ -63,8 +63,25 @@ static inline int UIAppearance_DarkBackground(uint32_t rgb) {
 
 /* Same portable wallpaper recipe behind native controls and the SDL scene.
  * It never samples desktop pixels or makes the window transparent. */
+static inline uint32_t UIAppearance_SampleVibrancy(uint32_t paper, uint32_t tint,
+                                                   float u, float v, int reduced) {
+    if (reduced) return paper & 0xffffffu;
+    const int dark = UIAppearance_DarkBackground(paper);
+    const UIAppearancePalette p = UIAppearance_GetPalette(dark);
+    /* Bound tint and a restrained light pool so existing palette ink keeps
+       contrast even when the author supplied a very bright or dark tint. */
+    const uint32_t neutral = UIMaterial_MixRGB(p.surface, paper, 0.12f);
+    const uint32_t accented = UIMaterial_MixRGB(neutral, tint, dark ? 0.17f : 0.16f);
+    const float pool = UIMaterial_Glint((UIMaterial_Unit(u) - 0.31f) * 1.35f)
+                     * UIMaterial_Glint((UIMaterial_Unit(v) - 0.22f) * 1.68f);
+    return UIMaterial_MixRGB(accented, dark ? 0x455875u : 0xfafdffu, pool * 0.22f);
+}
+
 static inline uint32_t UIAppearance_SampleBackdrop(uint32_t paper, int material,
                                                     float u, float v, int reduced) {
+    if (material == UIMATERIAL_VIBRANCY)
+        return UIAppearance_SampleVibrancy(paper, UIAppearance_GetPalette(
+            UIAppearance_DarkBackground(paper)).materialTint, u, v, reduced);
     if (reduced || (material != UIMATERIAL_LIQUID_GLASS && material != UIMATERIAL_LIQUID_METAL))
         return paper & 0xffffffu;
     const int dark = UIAppearance_DarkBackground(paper);

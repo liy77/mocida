@@ -1,0 +1,26 @@
+{
+  "name": "mocida.js",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The first SDL-free TypeScript binding for Mocida's shared desktop appearance",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "files": [
+    "dist/",
+    "build/native/mocida_napi.node",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "npm run build:native && tsc --project tsconfig.json",
+    "build:native": "node scripts/build-native.mjs",
+    "test": "tsc --noEmit --strict --target ES2022 --module NodeNext test/types.ts && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -16,6 +16,8 @@ const PROGRESS: &str = "mui/examples/native_progress.mui";
 const PROGRESS_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_progress.smoke";
 const SCROLL_TABS: &str = "mui/examples/native_scroll_tabs.mui";
 const SCROLL_TABS_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_scroll_tabs.smoke";
+const SEGMENTED: &str = "mui/examples/native_segmented.mui";
+const SEGMENTED_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_segmented.smoke";
 const MATERIALS: &str = "mui/examples/materials.mui";
 const STACKS: &str = "mui/examples/swift_stacks.mui";
 const SCRIPT: &str = "mocida-rs/mui-runtime/tests/swift_stacks.smoke";
@@ -62,7 +64,7 @@ fn native_probe_strict_failures_and_sdl_automation() {
         "linux" => "gtk3",
         _ => unreachable!(),
     };
-    for file in [FORM, ROWS, STUDIO, PROGRESS, SCROLL_TABS] {
+    for file in [FORM, ROWS, STUDIO, PROGRESS, SCROLL_TABS, SEGMENTED] {
         let log = launch(
             &["--ui-backend", "native", "--native-probe", file],
             "sdl",
@@ -93,6 +95,7 @@ fn native_probe_strict_failures_and_sdl_automation() {
         ("sdl", STUDIO, STUDIO_SCRIPT),
         ("sdl", PROGRESS, PROGRESS_SCRIPT),
         ("sdl", SCROLL_TABS, SCROLL_TABS_SCRIPT),
+        ("sdl", SEGMENTED, SEGMENTED_SCRIPT),
     ] {
         let log = launch(
             &["--ui-backend", selection, file],

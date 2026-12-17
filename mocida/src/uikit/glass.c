@@ -45,6 +45,7 @@ UIBackdropMaterial UIBackdrop_FromString(const char* effect) {
     // and still use effect: for the broader material picker.
     if (!strcmp(buf, "method-liquid") ||
         !strcmp(buf, "method-liquid-glass")) return UI_BACKDROP_LIQUID_GLASS;
+    if (!strcmp(buf, "portable-vibrancy")) return UI_BACKDROP_PORTABLE_VIBRANCY;
     // Bare "vibrancy" / "frost" aliases — useful on web where the in-app
     // simulation is the only path and authors want a short token.
     if (!strcmp(buf, "vibrancy") ||
@@ -180,6 +181,20 @@ UIGlass* UIGlass_Create(UIBackdropMaterial material) {
     return g;
 }
 
+static unsigned g_pointerLitGlass;
+int UIGlass__HasPointerLight(void) { return g_pointerLitGlass != 0; }
+UIGlass* UIGlass_SetPointerLight(UIGlass* g, int enabled) {
+    if (g) {
+        if (enabled && !g->pointerLight) ++g_pointerLitGlass;
+        if (!enabled && g->pointerLight) --g_pointerLitGlass;
+        g->pointerLight = enabled != 0;
+        if (!enabled) {
+            g->lightCaptured = 0;
+            g->light.strength = 0.0f;
+        }
+    }
+    return g;
+}
 UIGlass* UIGlass_SetRadius(UIGlass* g, float radius) {
     if (g) g->radius = radius;
     return g;
@@ -284,6 +299,7 @@ void UIGlass_GetContentSize(UIGlass* g, float* outW, float* outH) {
 
 void UIGlass_Destroy(UIGlass* g) {
     if (!g) return;
+    if (g->pointerLight) --g_pointerLitGlass;
     if (g->items) UIChildren_Destroy(g->items);
     free(g);
 }

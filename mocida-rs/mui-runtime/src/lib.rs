@@ -1561,6 +1561,11 @@ pub fn apply_render_config(app: &mut mocida::App, cfg: &WindowConfig) {
 /// OS compositor. Use before window creation to avoid requesting unnecessary
 /// desktop transparency.
 pub fn uses_portable_backdrop(cfg: &WindowConfig, material: BackdropMaterial) -> bool {
+    // An explicit portable choice never asks the OS for a transparent window.
+    // Treat its authored RGB as opaque paper; reduced transparency uses solid paper.
+    if material == BackdropMaterial::PortableVibrancy {
+        return true;
+    }
     cfg.background.3 == 255
         && matches!(material, BackdropMaterial::LiquidGlass | BackdropMaterial::LiquidMetal)
         && std::env::var_os("MOCIDA_UI_APPEARANCE").as_deref() != Some(std::ffi::OsStr::new("system"))
@@ -1576,8 +1581,10 @@ pub fn apply_backdrop(cfg: &WindowConfig) {
         return;
     }
     if let Some(mut w) = mocida::window::Window::active() {
-        if uses_portable_backdrop(cfg, material) && w.set_appearance_backdrop(material) {
-            return;
+        if uses_portable_backdrop(cfg, material) {
+            if w.set_appearance_backdrop(material) || material == BackdropMaterial::PortableVibrancy {
+                return;
+            }
         }
         // White/zero-opacity tint = let the OS pick the backdrop's own color;
         // a tinted window backdrop can be set later via the C API if needed.
@@ -4043,6 +4050,9 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     }
 
     let mut glass = Glass::new(material)?;
+    if prop_bool(el, "pointerLight").unwrap_or(false) {
+        glass = glass.pointer_light(true);
+    }
     if let Some(r) = style::f32_prop(el, "radius") {
         glass = glass.radius(r);
     }

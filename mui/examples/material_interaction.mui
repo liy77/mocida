@@ -1,0 +1,48 @@
+// Pointer-driven surfaces, full SDL renderer (including Windows Direct3D 12).
+// MouseArea moves the cards through live position signals; Glass supplies the light.
+App() {
+  title: "Mocida - Material optics"
+  width: 880
+  height: 504
+  minWidth: 880
+  minHeight: 504
+  background: #131c29
+  backdrop: "portable-vibrancy"
+  entry: MaterialOptics
+}
+
+view MaterialOptics() {
+  mut metalX = signal(72)
+  mut metalY = signal(130)
+  mut glassX = signal(424)
+  mut glassY = signal(160)
+  Stack(freeLayout: true, width: 880, height: 504) {
+    Text("Material optics", x: 49, y: 39, size: 28, weight: bold, color: #f1f5fb)
+    Text("Move the light. Drag either surface across the pattern.", x: 50, y: 80, size: 15, color: #abbdd5)
+    Rectangle(x: 39, y: 114, width: 800, height: 277, radius: 27,
+              gradientFrom: #29354d, gradientMid: #19293e, gradientTo: #101829, gradientDir: diagonal)
+    Rectangle(x: 132, y: 128, width: 202, height: 202, radius: 101,
+              gradientFrom: #526ec0, gradientTo: #1a2843, gradientDir: diagonal)
+    Rectangle(x: 374, y: 160, width: 190, height: 190, radius: 95,
+              gradientFrom: #24a798, gradientTo: #254f73, gradientDir: diagonal)
+    Rectangle(x: 555, y: 127, width: 161, height: 161, radius: 80,
+              gradientFrom: #c8765f, gradientTo: #53385e, gradientDir: diagonal)
+    Rectangle(x: 618, y: 282, width: 151, height: 60, radius: 28,
+              gradientFrom: #273b6a, gradientTo: #6d779f, gradientDir: diagonal)
+    Glass(id: metalOptic, x: metalX, y: metalY, width: 270, height: 152, radius: 41,
+          effect: "liquid-metal", tint: #8cabc7, pointerLight: true) {}
+    MouseArea(x: metalX, y: metalY, width: 270, height: 152, dragXSignal: "metalX",
+              dragYSignal: "metalY", propagatingEvents: true) {}
+    Glass(id: glassOptic, x: glassX, y: glassY, width: 270, height: 152, radius: 41,
+          effect: "liquid-glass", tint: #4f8398, tintOpacity: 0.56,
+          blur: 8, refraction: 0.7, noise: 0.0, pointerLight: true) {}
+    MouseArea(x: glassX, y: glassY, width: 270, height: 152, dragXSignal: "glassX",
+              dragYSignal: "glassY", propagatingEvents: true) {}
+    Glass(x: 43, y: 409, width: 794, height: 58, radius: 16,
+          effect: "portable-vibrancy", tint: #7fa5d7, freeLayout: true) {
+      Text("Liquid Metal", x: 18, y: 17, size: 17, weight: bold, color: #f1f5fb)
+      Text("Liquid Glass", x: 306, y: 17, size: 17, weight: bold, color: #f1f5fb)
+      Text("Portable Vibrancy", x: 556, y: 17, size: 17, weight: bold, color: #f1f5fb)
+    }
+  }
+}

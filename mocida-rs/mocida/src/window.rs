@@ -111,9 +111,9 @@ impl Window {
         };
     }
 
-    /// Paint the shared Liquid Glass/Metal material behind the SDL scene.
-    /// This does not sample the desktop or change the window's alpha.
-    /// Returns false if the material/appearance mode is unsupported.
+    /// Paint the shared material behind the SDL scene, without sampling the desktop.
+    /// Explicit portable Vibrancy treats the background RGB as opaque paper,
+    /// even with system control styling. Returns false for unsupported modes.
     pub fn set_appearance_backdrop(&mut self, material: crate::BackdropMaterial) -> bool {
         unsafe { sys::UIWindow_SetAppearanceBackdrop(self.ptr, material.raw()) != 0 }
     }

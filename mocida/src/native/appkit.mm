@@ -494,6 +494,18 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         scroll.documentView = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
         return scroll;
     }
+    case UI_NATIVE_SEGMENTED: {
+        NSSegmentedControl *segments = [[NSSegmentedControl alloc] initWithFrame:NSZeroRect];
+        segments.segmentCount = _tree[index].itemCount;
+        segments.trackingMode = NSSegmentSwitchTrackingSelectOne;
+        if (@available(macOS 10.13, *))
+            segments.segmentDistribution = NSSegmentDistributionFillEqually;
+        for (int j = 0; j < _tree[index].itemCount; ++j)
+            [segments setLabel:nativeString(_tree[index].items[j]) forSegment:j];
+        segments.target = self;
+        segments.action = @selector(activate:);
+        return segments;
+    }
     case UI_NATIVE_TABS: {
         NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tabs.tabViewType = NSTopTabsBezelBorder;
@@ -614,6 +626,12 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             continue;
         }
         NSControl *widget = (NSControl *)view;
+        if (c->kind == UI_NATIVE_SEGMENTED) {
+            NSSegmentedControl *segments = (NSSegmentedControl *)widget;
+            if (c->value >= 0 && c->value < segments.segmentCount && segments.selectedSegment != c->value)
+                segments.selectedSegment = c->value;
+            continue;
+        }
         if (c->kind == UI_NATIVE_CHECKBOX)
             ((NSButton *)widget).state = c->value ? NSControlStateValueOn : NSControlStateValueOff;
         if (c->kind == UI_NATIVE_SLIDER) {
@@ -716,6 +734,11 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         if (@available(macOS 10.15, *)) state = ((NSSwitch *)widget).state;
         else state = ((NSButton *)widget).state;
         value = c->value = (state == NSControlStateValueOn);
+    } else if (c->kind == UI_NATIVE_SEGMENTED) {
+        NSSegmentedControl *segments = (NSSegmentedControl *)widget;
+        const NSInteger selected = segments.selectedSegment;
+        if (selected < 0 || selected >= segments.segmentCount || c->value == selected) return;
+        value = c->value = (int32_t)selected;
     } else if (c->kind == UI_NATIVE_CHECKBOX) {
         value = c->value = (((NSButton *)widget).state == NSControlStateValueOn);
     } else if (c->kind == UI_NATIVE_SLIDER)

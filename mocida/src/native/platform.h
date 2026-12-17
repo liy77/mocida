@@ -33,7 +33,8 @@ static inline uint32_t mocida_native_sample(const UINativeView *view,
     const int dark = (view->flags & UI_NATIVE_DARK) != 0;
     const uint32_t paper = UIAppearance_GetPalette(dark).paper;
     const int material = view->material == UI_NATIVE_MATERIAL_GLASS ? UIMATERIAL_LIQUID_GLASS
-                       : view->material == UI_NATIVE_MATERIAL_METAL ? UIMATERIAL_LIQUID_METAL : 0;
+                       : view->material == UI_NATIVE_MATERIAL_METAL ? UIMATERIAL_LIQUID_METAL
+                       : view->material == UI_NATIVE_MATERIAL_VIBRANCY ? UIMATERIAL_VIBRANCY : 0;
     return UIAppearance_SampleBackdrop(paper, material, u, v, reduce);
 }
 

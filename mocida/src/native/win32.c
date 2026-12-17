@@ -15,13 +15,14 @@
 #include "win32_appearance.h"
 #include <uikit/appearance.h>
 
-enum { FIRST_ID = 100, TILE = 64, WATCH_TIMER = 1 };
+enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 
 typedef struct NativeHost NativeHost;
 
 typedef struct {
     HWND hwnd;
+    HWND *segments;
     HFONT font;
     char *lastText;
     wchar_t *label;
@@ -191,6 +192,9 @@ static int update_fonts(NativeHost *h) {
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
+        if (item->segments)
+            for (int j = 0; j < h->info[i].itemCount; ++j)
+                SendMessageW(item->segments[j], WM_SETFONT, (WPARAM)font, FALSE);
         if (item->font) DeleteObject(item->font);
         item->font = font;
         if (c->kind == UI_NATIVE_INPUT) {
@@ -257,6 +261,18 @@ static void scroll_focus(NativeItem *item) {
     scroll_to(viewport, next, FALSE);
 }
 
+static void layout_segments(NativeItem *item) {
+    RECT bounds;
+    GetClientRect(item->hwnd, &bounds);
+    const int count = item->host->info[item->index].itemCount;
+    for (int j = 0; j < count; ++j) {
+        const int left = MulDiv(bounds.right, j, count);
+        const int right = MulDiv(bounds.right, j + 1, count);
+        SetWindowPos(item->segments[j], NULL, left, 0, right - left, bounds.bottom,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+    }
+}
+
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
@@ -267,6 +283,7 @@ static void layout(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         if (h->info && h->info[i].parent >= 0) continue;
         place(h, i, 0);
+        if (h->items[i].segments) layout_segments(&h->items[i]);
         if (h->view->controls[i].kind == UI_NATIVE_SCROLL) {
             NativeItem *item = &h->items[i];
             const int offset = item->scrollDpi && item->scrollDpi != h->dpi
@@ -328,6 +345,22 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     return 1;
 }
 
+static int sync_segments(NativeItem *item, int selected) {
+    const int count = item->host->info[item->index].itemCount;
+    if (selected < 0 || selected >= count) return 0;
+    for (int j = 0; j < count; ++j) {
+        HWND button = item->segments[j];
+        const LONG_PTR style = GetWindowLongPtrW(button, GWL_STYLE);
+        const LONG_PTR tab = j == selected ? WS_TABSTOP : 0;
+        if ((style & WS_TABSTOP) != tab)
+            SetWindowLongPtrW(button, GWL_STYLE, (style & ~((LONG_PTR)WS_TABSTOP)) | tab);
+        const WPARAM checked = j == selected ? BST_CHECKED : BST_UNCHECKED;
+        if ((WPARAM)SendMessageW(button, BM_GETCHECK, 0, 0) != checked)
+            SendMessageW(button, BM_SETCHECK, checked, 0);
+    }
+    return 1;
+}
+
 static void sync_controls(NativeHost *h) {
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
@@ -335,6 +368,13 @@ static void sync_controls(NativeHost *h) {
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL) continue;
+        if (c->kind == UI_NATIVE_SEGMENTED) {
+            if (!sync_segments(item, c->value)) {
+                h->failed = 1;
+                break;
+            }
+            continue;
+        }
         if (c->kind == UI_NATIVE_TABS) {
             if (c->value < 0 || c->value >= h->info[i].itemCount) {
                 h->failed = 1;
@@ -400,6 +440,103 @@ static void dispatch(NativeHost *h, HWND w, int code) {
     h->syncing = 0;
     if (!h->done && h->view->onEvent) sync_controls(h);
     free(text);
+}
+
+static void select_segment(NativeItem *item, int value, int keyboard) {
+    NativeHost *h = item->host;
+    if (!h->ready || h->syncing || h->done || h->failed ||
+        value < 0 || value >= h->info[item->index].itemCount) return;
+    UINativeControl *control = &h->view->controls[item->index];
+    if (value != control->value) {
+        control->value = value;
+        h->syncing = 1;
+        if (h->view->onEvent && h->view->onEvent(h->view->userData, item->index, value, NULL))
+            h->done = 1;
+        h->syncing = 0;
+        if (!h->done) sync_controls(h);
+    }
+    if (keyboard && !h->done && !h->failed) SetFocus(item->segments[control->value]);
+}
+
+static LRESULT CALLBACK segment_button_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                            UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    if (msg == WM_GETDLGCODE)
+        return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
+    if (msg == WM_KEYDOWN) {
+        const int count = item->host->info[item->index].itemCount;
+        const int current = GetDlgCtrlID(w) - FIRST_SEGMENT_ID;
+        int value;
+        switch (wp) {
+        case VK_LEFT:
+        case VK_UP: value = (current + count - 1) % count; break;
+        case VK_RIGHT:
+        case VK_DOWN: value = (current + 1) % count; break;
+        case VK_HOME: value = 0; break;
+        case VK_END: value = count - 1; break;
+        default: return DefSubclassProc(w, msg, wp, lp);
+        }
+        select_segment(item, value, 1);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, segment_button_proc, token);
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+static LRESULT CALLBACK segmented_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *h = item->host;
+    switch (msg) {
+    case WM_COMMAND:
+        if (lp && HIWORD(wp) == BN_CLICKED) {
+            const int part = LOWORD(wp) - FIRST_SEGMENT_ID;
+            if (part >= 0 && part < h->info[item->index].itemCount && item->segments[part] == (HWND)lp)
+                select_segment(item, part, 0);
+        }
+        return 0;
+    case WM_ERASEBKGND: {
+        RECT bounds;
+        GetClientRect(w, &bounds);
+        FillRect((HDC)wp, &bounds, GetSysColorBrush(COLOR_WINDOW));
+        return 1;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(w, &paint);
+        FillRect(dc, &paint.rcPaint, GetSysColorBrush(COLOR_WINDOW));
+        EndPaint(w, &paint);
+        return 0;
+    }
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
+        SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, segmented_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+static int add_segments(NativeItem *item, HINSTANCE instance) {
+    const UINativeContainerInfo *info = &item->host->info[item->index];
+    item->segments = (HWND *)calloc((size_t)info->itemCount, sizeof(HWND));
+    if (!item->segments ||
+        !SetWindowSubclass(item->hwnd, segmented_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
+    for (int j = 0; j < info->itemCount; ++j) {
+        const DWORD style = WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | (!j ? WS_GROUP : 0);
+        wchar_t *label = button_label(info->items[j]);
+        if (!label) return 0;
+        HWND w = CreateWindowExW(0, L"BUTTON", label, style, 0, 0, 1, 1, item->hwnd,
+                                 (HMENU)(INT_PTR)(FIRST_SEGMENT_ID + j), instance, NULL);
+        free(label);
+        if (!w || !SetWindowSubclass(w, segment_button_proc, (UINT_PTR)3, (DWORD_PTR)item))
+            return 0;
+        item->segments[j] = w;
+    }
+    return 1;
 }
 
 static NativeItem *find_viewport(NativeHost *h, HWND window) {
@@ -683,6 +820,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL;
             ex = WS_EX_CONTROLPARENT;
             break;
+        case UI_NATIVE_SEGMENTED:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
+            ex = WS_EX_CONTROLPARENT;
+            break;
         case UI_NATIVE_TABS:
             name = WC_TABCONTROLW;
             style |= TCS_SINGLELINE | TCS_FOCUSONBUTTONDOWN;
@@ -700,10 +842,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->index = i;
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
+        if (c->kind == UI_NATIVE_SEGMENTED && !add_segments(item, instance)) return 0;
         if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
+            c->kind != UI_NATIVE_SEGMENTED &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
              * subclasses also stop painting when the atlas is gone. */
@@ -830,6 +974,7 @@ cleanup:
             if (h.items[i].font) DeleteObject(h.items[i].font);
             free(h.items[i].lastText);
             free(h.items[i].label);
+            free(h.items[i].segments);
         }
     }
     mocida_win_drop_assets(h.assets);

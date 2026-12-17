@@ -909,6 +909,10 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                     recipeTintOp *= 1.12f;
                     satA *= 1.2f;
                 }
+            } else if (mat == UI_BACKDROP_PORTABLE_VIBRANCY) {
+                recipeBlur = 0.0f;
+                recipeNoise = 0.0f;
+                edgeA = 0.12f;
             } else if (isAcrylic) {
                 edgeA = 0.10f;
             }
@@ -942,9 +946,20 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
              * large radius reads as a second title bar, not a reflection.
              * Use a continuous light field instead, with a one-pixel edge. */
             UIColor edgeC = { 255, 255, 255, (glassOn ? edgeA : 0.12f) * op };
-            if (glassOn && (isLiquid || isMetal) &&
-                DrawMaterialMesh(window->sdlRenderer, g_tempRect1, g->radius,
-                                 NULL, 0.0f, (int)mat, fillC)) {
+            if (mat == UI_BACKDROP_PORTABLE_VIBRANCY) {
+                const uint32_t paper = ((uint32_t)window->backgroundColor.r << 16)
+                                     | ((uint32_t)window->backgroundColor.g << 8)
+                                     | (uint32_t)window->backgroundColor.b;
+                const uint32_t tint = ((uint32_t)g->tint.r << 16)
+                                    | ((uint32_t)g->tint.g << 8) | (uint32_t)g->tint.b;
+                const uint32_t rgb = UIAppearance_SampleVibrancy(paper, tint, 0.42f, 0.36f, !glassOn);
+                fillC = (UIColor){(rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u, op};
+                DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
+                                          fillC, g->radius, 1, edgeC);
+            } else if (glassOn && (isLiquid || isMetal) &&
+                DrawSurfaceMeshLit(window->sdlRenderer, g_tempRect1, g->radius,
+                                   NULL, 0.0f, (int)mat, fillC, NULL, 0,
+                                   g->pointerLight ? &g->light : NULL)) {
                 DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
                                           UI_COLOR_TRANSPARENT, g->radius, 1, edgeC);
             } else {

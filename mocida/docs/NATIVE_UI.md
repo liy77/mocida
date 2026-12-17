@@ -73,7 +73,7 @@ The integration test requires a usable native desktop and SDL renderer.
 Native checkbox and progress drawing is platform-owned; a matched state does
 not mean its graphics are pixel-identical to SDL.
 
-### Bounded scroll and tab selection
+### Bounded scroll, tabs and segmented selection
 
 [Activity log](../../mui/examples/native_scroll_tabs.mui) demonstrates a
 vertical `Scroll` and a plain-text selection strip in the same file on both
@@ -88,6 +88,9 @@ and programmatic offset bindings stay on SDL.
 zero-based integer signal. An optional `onChange: { |v| channel = v }` can only
 write that signal. This is a selection strip, not a tab page container.
 Canvas tabs, icons, and custom tab styles still require the full renderer.
+[Preview mode](../../mui/examples/native_segmented.mui) uses the same integer
+selection pattern with `SegmentedControl` and plain `Segment` children. This is
+a group of mutually exclusive choices, separate from the tab strip.
 
 ```sh
 ./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_scroll_tabs.mui
@@ -115,7 +118,7 @@ See
 | Checkbox and determinate progress | Platform check state and read-only progress indicator, with MUI signal updates | Styled controls, animations and richer layouts |
 | Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
 | MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
-| Scroll and tab strip | Native vertical viewport with fixed leaf children and static signal-bound tab labels | Two-axis scroll, custom styles, drag/programmatic offsets, dynamic/tab-page and Canvas composition |
+| Scroll and selection strips | Native vertical viewport with fixed leaf children, static tab strip, and a segmented single-selection group | Two-axis scroll, custom styles, drag/programmatic offsets, dynamic/tab-page and Canvas composition |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
 | Custom painting, overlapping layers, rich layout and animation | No general-purpose native scene renderer | [Material studio](../../mui/examples/materials.mui), [stack inspector](../../mui/examples/swift_stacks.mui) |
 | Canvas, shaders, sprites, 2.5D and editor viewports | Not provided by the native control ABI | Existing graphics and game APIs |
@@ -138,19 +141,22 @@ These are **remaining milestones**, not features in the native controls ABI. [Ru
 
 ### Material studio demos
 
-These looping client-area captures show the real [Material studio](../../mui/examples/materials.mui)
-on Windows with SDL Direct3D 12. Glass blurs the authored disks and metal
-behind it from 0 to 28 px and back. Metal switches between blue titanium and
-copper with the rest of the scene fixed. GIF color is limited to its palette.
+These 5-second loops capture the actual 880 × 504 [Material optics](../../mui/examples/material_interaction.mui)
+view in Windows SDL Direct3D 12. The cards stay still on hover while the light
+moves, then follow real held-button drag input. The cursor annotation uses the
+replayed pointer coordinates; its ring marks a held button. Card motion,
+reflection, refraction and the Vibrancy surface come from the renderer.
 
-| Liquid Glass: live blur sweep | Liquid Metal: blue titanium and copper |
+| Liquid Metal: directional sheen | Liquid Glass: light and refraction |
 | --- | --- |
-| ![Mocida Material studio sweeping glass blur over painted disks](images/materials/liquid-glass.gif) | ![The same studio switching its metal ring from blue titanium to copper](images/materials/liquid-metal.gif) |
+| ![Pointer moves the reflection, then drags the Liquid Metal card down and right](images/materials/liquid-metal.gif) | ![Pointer moves the Glass highlight, then drags the card across the colored pattern](images/materials/liquid-glass.gif) |
 
-Both are Mocida material recipes, not an effect that captures other desktop
-windows. The per-region showcase uses SDL. Native Win32, AppKit and GTK share
-the portable window-backdrop recipe; these GIFs are not captures from all three
-operating systems.
+The full SDL renderer supports these pointer-driven regions. Native Win32,
+AppKit and GTK share the portable window-backdrop recipe, including Vibrancy,
+without sampling other desktop windows. These GIFs are Windows captures,
+not recordings of native per-panel effects on all three systems. The
+[Material studio](../../mui/examples/materials.mui) still provides the
+interactive blur and metal-finish controls.
 
 ## Standalone C library
 

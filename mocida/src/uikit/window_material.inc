@@ -13,10 +13,10 @@ static float MaterialSnap(float logical, float scale) {
     return (p + (p < 0.0f ? -0.001f : 0.001f)) / scale;
 }
 
-static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
+static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
                            SDL_Texture* tex, float refraction,
                            int material, UIColor color,
-                           const SDL_FColor* gradient, int mode) {
+                           const SDL_FColor* gradient, int mode, const UIMaterialPointer* light) {
     if (!r || !RoundValidBox(rect) || !(color.a > 0.0f)) return 0;
     const float rad = SDL_clamp(radius, 0.0f, SDL_min(rect.w, rect.h) * 0.5f);
     // SDL's software renderer turns adjacent textured quads into integer
@@ -107,7 +107,7 @@ static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
                                                v - 0.58f * lens * y * y * y };
                 vert->color = (SDL_FColor){ 1.0f, 1.0f, 1.0f, alpha };
             } else {
-                const uint32_t rgb = UIMaterial_SurfaceRGB(material, u, v, tint);
+                const uint32_t rgb = UIMaterial_SurfacePointerRGB(material, u, v, tint, light);
                 vert->tex_coord = (SDL_FPoint){ 0.0f, 0.0f };
                 vert->color = (SDL_FColor){ (float)(rgb >> 16) / 255.0f,
                                             (float)((rgb >> 8) & 255u) / 255.0f,
@@ -146,6 +146,12 @@ static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
     return SDL_RenderGeometry(r, tex, vertices, n, indices, count) ? 1 : 0;
+}
+
+static int DrawSurfaceMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
+                           SDL_Texture* tex, float refraction, int material, UIColor color,
+                           const SDL_FColor* gradient, int mode) {
+    return DrawSurfaceMeshLit(r, rect, radius, tex, refraction, material, color, gradient, mode, NULL);
 }
 
 static int DrawMaterialMesh(SDL_Renderer* r, SDL_FRect rect, float radius,
