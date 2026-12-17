@@ -32,6 +32,18 @@ decorations; keyboard focus stays with the regular native controls.
 AppKit also honors the workspace's accessibility options, and Win32
 retains the system high-contrast window surface.
 
+## Move an authored lens
+
+[Moving Glass](../../mui/examples/native_moving_glass.mui) places a
+Glass inside a top-level MouseArea after the solid shapes in a bounded
+ZStack. Bind MouseArea x/y and dragXSignal/dragYSignal to the same two
+integer signals, and give the Glass and its MouseArea matching fixed
+dimensions. The native stage moves the existing child and hit target
+together while the pointer is captured. Their positions are clipped to
+the stage; reversing after hitting an edge moves the lens immediately.
+Unrelated mouse handlers still receive their previous coordinate-free
+payload by default.
+
 ## How the material is painted
 
 - The same [Rune mathematical port and MIT attribution](MATERIAL_OPTICS.md)
@@ -55,7 +67,7 @@ authored colors, as in the [layered sample](../../mui/examples/native_material_b
 Samples are clipped to a region-local backdrop of at most 32 intersecting
 rectangles. Live canvases, system child widgets and 3D surfaces are not
 sampled. Layout containers inside
-`Glass`, float or live signal geometry, unsupported material options, and
+`Glass`, other float or live signal geometry, unsupported material options, and
 full Surface Lab assembly still use SDL (or fail strict native preflight).
 The Apple-only `NSGlassEffectView` opt-in remains independent; the portable
 lens is not Apple's compositor.

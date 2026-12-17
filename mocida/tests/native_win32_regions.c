@@ -123,6 +123,90 @@ static int poll(void *user) {
     return 1;
 }
 
+typedef struct {
+    UINativeControl *controls;
+    int startX, startY, x, y, presses, moves, releases, passed, invalid;
+} moving_probe;
+
+static int move_lens(void *data, int32_t index, int32_t event, const char *text) {
+    moving_probe *p = data;
+    int x, y;
+    if (index != 3 || !text || sscanf(text, "%d,%d", &x, &y) != 2) {
+        p->invalid = 1;
+        return 1;
+    }
+    if (event == UI_NATIVE_MOUSE_PRESS) {
+        p->startX = x;
+        p->startY = y;
+        ++p->presses;
+    } else if (event == UI_NATIVE_MOUSE_DRAG) {
+        int nx = p->x + x - p->startX, ny = p->y + y - p->startY;
+        p->startX = x;
+        p->startY = y;
+        p->x = nx < 12 ? 12 : nx > 170 ? 170 : nx;
+        p->y = ny < 16 ? 16 : ny > 82 ? 82 : ny;
+        p->controls[2].x = p->controls[3].x = p->x;
+        p->controls[2].y = p->controls[3].y = p->y;
+        ++p->moves;
+    } else if (event == UI_NATIVE_MOUSE_DRAG_END) ++p->releases;
+    return 0;
+}
+
+static int move_poll(void *data) {
+    moving_probe *p = data;
+    HWND window = FindWindowW(L"Mocida.Native.Controls.v1", L"Mocida moving glass capture");
+    DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    VERIFY(window && pid == GetCurrentProcessId());
+    HWND lens = GetDlgItem(window, 102);
+    HWND mouse = GetDlgItem(window, 103);
+    VERIFY(lens && mouse);
+    uint32_t pixels[BOX_W * BOX_H];
+    VERIFY(capture(lens, pixels));
+    VERIFY(rgb_at(pixels, BOX_W/2, BOX_H/2, BOX_W) == 0x24528cu);
+    const float scale = GetDpiForWindow(window) / 96.f;
+    const int halfX = (int)(BOX_W * scale * .5f), halfY = (int)(BOX_H * scale * .5f);
+    SendMessageW(mouse, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(halfX, halfY));
+    SendMessageW(mouse, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(halfX + (int)(120 * scale),
+                                                          halfY + (int)(8 * scale)));
+    VERIFY(p->moves == 1 && p->presses == 1 && !p->invalid);
+    VERIFY(p->x >= 139 && p->x <= 141 && p->y >= 35 && p->y <= 37);
+    VERIFY(capture(lens, pixels));
+    VERIFY(rgb_at(pixels, BOX_W/2, BOX_H/2, BOX_W) == 0xc1774bu);
+    /* Cross the bounded layer, then reverse a single tick. */
+    SendMessageW(mouse, WM_MOUSEMOVE, MK_LBUTTON,
+                 MAKELPARAM(halfX + (int)(500 * scale), halfY + (int)(500 * scale)));
+    VERIFY(p->x == 170 && p->y == 82 && p->moves == 2);
+    const POINT root = {(int)(170 * scale), (int)(82 * scale)};
+    POINT actual = {0, 0};
+    MapWindowPoints(lens, window, &actual, 1);
+    VERIFY(abs(actual.x - root.x) <= 1 && abs(actual.y - root.y) <= 1);
+    SendMessageW(mouse, WM_LBUTTONUP, 0, MAKELPARAM(halfX, halfY));
+    VERIFY(p->releases == 1 && GetCapture() != mouse);
+    printf("Win32 moving Glass: blue to amber, same HWND, clipped to 170,82, one release\n");
+    p->passed = 1;
+    return 1;
+}
+
+static int test_moving_lens(void) {
+    UINativeControl items[] = {
+        {.kind=UI_NATIVE_RECTANGLE, .x=12,.y=16,.width=115,.height=140,.textColor=0xff24528cu},
+        {.kind=UI_NATIVE_RECTANGLE, .x=130,.y=16,.width=160,.height=140,.textColor=0xffc1774bu},
+        {.x=20,.y=28,.width=BOX_W,.height=BOX_H},
+        {.kind=UI_NATIVE_MOUSE_AREA,.x=20,.y=28,.width=BOX_W,.height=BOX_H,
+         .value=UI_NATIVE_MOUSE_COORDINATES,
+         .maximum=(1<<UI_NATIVE_MOUSE_PRESS)|(1<<UI_NATIVE_MOUSE_DRAG)|(1<<UI_NATIVE_MOUSE_DRAG_END)},
+    };
+    UINativeRegionStyle style = {UI_NATIVE_MATERIAL_GLASS, 0, 18, 0, 0, 1, 0, 0};
+    VERIFY(UINative_InitMaterialRegion(&items[2], &style));
+    moving_probe p = {.controls=items,.x=20,.y=28};
+    UINativeView view = {.title="Mocida moving glass capture",.width=306,.height=182,
+       .count=4,.controls=items,.flags=UI_NATIVE_HIDDEN|UI_NATIVE_DARK,
+       .onEvent=move_lens,.onPoll=move_poll,.userData=&p};
+    VERIFY(UINative_Run(&view) == UI_NATIVE_COMPLETE && p.passed);
+    return 0;
+}
+
 int main(void) {
     Probe probe = {0};
     char reduce[4] = {0};
@@ -168,5 +252,6 @@ int main(void) {
         fprintf(stderr, "region probe failed: result=%d polls=%d passed=%d\n", result, probe.polls, probe.passed);
         return EXIT_FAILURE;
     }
+    if (!probe.reduced && test_moving_lens()) return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

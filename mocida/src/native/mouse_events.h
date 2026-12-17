@@ -2,6 +2,23 @@
 #define MOCIDA_NATIVE_MOUSE_EVENTS_H
 
 #include <uikit/native.h>
+#include <math.h>
+#include <stdio.h>
+
+enum { MOCIDA_MOUSE_PAYLOAD_BYTES = 64 };
+
+static inline int mocida_mouse_wire_coordinate(float x) {
+    if (!isfinite(x)) return 0;
+    return (int)roundf(x < -1048576.f ? -1048576.f : x > 1048576.f ? 1048576.f : x);
+}
+
+static inline const char *mocida_mouse_payload(int enabled, float x, float y,
+        char packet[MOCIDA_MOUSE_PAYLOAD_BYTES]) {
+    if (!enabled) return NULL;
+    snprintf(packet, MOCIDA_MOUSE_PAYLOAD_BYTES, "%d,%d",
+             mocida_mouse_wire_coordinate(x), mocida_mouse_wire_coordinate(y));
+    return packet;
+}
 
 typedef struct MocidaPointer {
     float startX, startY;
