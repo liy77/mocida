@@ -97,6 +97,14 @@ if(MOCIDA_BUILD_TESTS)
         target_compile_definitions(native_gtk_canvas PRIVATE MOCIDA_NATIVE_GTK=1)
         target_link_libraries(native_gtk_canvas PRIVATE mocida_native PkgConfig::MOCIDA_HOST_GTK)
         add_test(NAME native-gtk-canvas COMMAND native_gtk_canvas)
+        add_executable(native_gtk_regions ../../tests/native_gtk_regions.c)
+        target_link_libraries(native_gtk_regions PRIVATE mocida_native PkgConfig::MOCIDA_HOST_GTK)
+        add_test(NAME native-gtk-regions COMMAND "${CMAKE_COMMAND}" -E env
+            --unset=MOCIDA_REDUCE_TRANSPARENCY "$<TARGET_FILE:native_gtk_regions>")
+        add_test(NAME native-gtk-regions-reduced COMMAND "${CMAKE_COMMAND}" -E env
+            MOCIDA_REDUCE_TRANSPARENCY=1 "$<TARGET_FILE:native_gtk_regions>")
+        set_tests_properties(native-gtk-regions native-gtk-regions-reduced
+            PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
     endif()
     add_executable(test_native_ui ../../tests/test_native_ui.c)
     target_link_libraries(test_native_ui PRIVATE mocida_native)
