@@ -504,7 +504,11 @@ unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i3
     let scene = unsafe { &mut *context.cast::<Scene>() };
     let camera = scene.camera.get();
     let frame = (width, height, camera);
-    if width == 0 || height == 0 || scene.last_frame == Some(frame) {
+    if width == 0 || height == 0 {
+        scene.last_frame = None;
+        return 1;
+    }
+    if scene.last_frame == Some(frame) {
         return 1;
     }
     match unsafe { UINative3D_Present(scene.context, &camera, width, height, scene.clear.as_ptr()) }

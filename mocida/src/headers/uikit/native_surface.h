@@ -22,8 +22,9 @@ typedef struct UINativeSurface {
     /* On success the handle stays valid until onDetach returns. On failure,
      * release any partial resources and return 0; no detach is then called. */
     int (*onAttach)(void *userData, int32_t kind, void *nativeHandle);
-    /* Current drawable dimensions in physical pixels. Return 0 for device
-     * loss/failure, not temporary occlusion or a zero-size drawable. */
+    /* Current drawable dimensions in physical pixels. A zero extent expires
+     * any cached presentation without releasing GPU resources. Return 0 for
+     * device loss/failure, not temporary occlusion or a zero-size drawable. */
     int (*onSize)(void *userData, uint32_t width, uint32_t height);
     void (*onDetach)(void *userData);
 } UINativeSurface;
