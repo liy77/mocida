@@ -12,7 +12,7 @@ pub fn image_dimensions(path: &Path) -> Option<(i32, i32)> {
     (unsafe { ffi::UINative_ImageSize(path.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
 }
 
-fn literal(expr: &Expr) -> Result<String, String> {
+pub(super) fn literal(expr: &Expr) -> Result<String, String> {
     let mut expr = expr;
     if let ExprKind::Call { callee, args, .. } = &expr.kind {
         if is_format_call(callee) && args.len() == 1 {
@@ -35,7 +35,7 @@ fn literal(expr: &Expr) -> Result<String, String> {
     Ok(out)
 }
 
-fn value(el: &Element, keys: &[&str], mut arg: Option<String>) -> Result<Option<String>, String> {
+pub(super) fn value(el: &Element, keys: &[&str], mut arg: Option<String>) -> Result<Option<String>, String> {
     for key in keys {
         if let Some(prop) = find_prop(el, key) {
             let PropValue::Expr(expr) = &prop.value else {

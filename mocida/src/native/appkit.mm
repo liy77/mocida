@@ -1090,6 +1090,13 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         label.textColor = nativeColor(rgb);
         return label;
     }
+    case UI_NATIVE_LINK: {
+        NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
+        button.bordered = NO;
+        button.alignment = NSTextAlignmentLeft;
+        [button setAccessibilityRole:NSAccessibilityLinkRole];
+        return button;
+    }
     case UI_NATIVE_BUTTON: {
         NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
         if (@available(macOS 10.12, *)) {
@@ -1501,7 +1508,15 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         NSString *text = nativeString(c->text);
         if ([_modelText[i] isEqualToString:text]) continue;
         _modelText[i] = text;
-        if (c->kind == UI_NATIVE_BUTTON) {
+        if (c->kind == UI_NATIVE_LINK) {
+            NSButton *link = (NSButton *)widget;
+            link.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
+                NSForegroundColorAttributeName: NSColor.linkColor,
+                NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle),
+                NSFontAttributeName: link.font ?: [NSFont systemFontOfSize:NSFont.systemFontSize]
+            }];
+            link.accessibilityLabel = text;
+        } else if (c->kind == UI_NATIVE_BUTTON) {
             NSButton *button = (NSButton *)widget;
             button.title = text;
             if (_styled) {
@@ -1641,6 +1656,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     UINativeControl *c = &_spec->controls[index];
     int32_t value = 0;
     const char *text = NULL;
+    if (c->kind == UI_NATIVE_LINK) {
+        if (UINative_LinkUrlAllowed(c->assetPath))
+            [self dispatchIndex:index value:1 text:c->assetPath];
+        return;
+    }
     if (c->kind == UI_NATIVE_TOGGLE) {
         NSControlStateValue state;
         if (@available(macOS 10.15, *)) state = ((NSSwitch *)widget).state;
@@ -1872,6 +1892,14 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     return (_surfaceFailed || _failed || _canvasFailed) ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 }
 @end
+
+extern "C" int mocida_native_platform_open_link(const char *url) {
+    if (![NSThread isMainThread]) return 0;
+    @autoreleasepool {
+        NSURL *address = [NSURL URLWithString:nativeString(url)];
+        return address && [NSWorkspace.sharedWorkspace openURL:address];
+    }
+}
 
 extern "C" int mocida_native_check_assets(const UINativeView *view) {
     if (![NSThread isMainThread]) return 0;

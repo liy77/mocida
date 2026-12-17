@@ -56,6 +56,78 @@ static int valid_system_symbol(const char *s) {
 #endif
 }
 
+static int ascii_alnum(unsigned char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= 'a' && ch <= 'z');
+}
+
+static int ascii_hex(unsigned char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') ||
+           (ch >= 'a' && ch <= 'f');
+}
+
+int UINative_LinkUrlAllowed(const char *url) {
+    if (!url) return 0;
+    size_t n = 0;
+    for (; url[n]; ++n) {
+        const unsigned char ch = (unsigned char)url[n];
+        if (n >= 2048 || ch < 33 || ch > 126 || ch == '\\' || ch == '"' ||
+            ch == '<' || ch == '>' || ch == 96) return 0;
+    }
+    const char *p = url;
+    const char *scheme = "http";
+    for (int i = 0; i < 4; ++i, ++p) {
+        if ((*p | 0x20) != scheme[i]) return 0;
+    }
+    if ((*p | 0x20) == 's') ++p;
+    if (strncmp(p, "://", 3) != 0) return 0;
+    p += 3;
+    const char *host = p;
+    if (*p == '[') {
+        int colons = 0;
+        for (++p; *p && *p != ']'; ++p) {
+            if (*p == ':') ++colons;
+            else if (*p != '.' && !ascii_hex((unsigned char)*p)) return 0;
+        }
+        if (*p != ']' || colons < 2) return 0;
+        ++p;
+    } else {
+        for (;;) {
+            if (!ascii_alnum((unsigned char)*p)) return 0;
+            int length = 0;
+            do {
+                if (++length > 63) return 0;
+                ++p;
+            } while (ascii_alnum((unsigned char)*p) || *p == '-');
+            if (p[-1] == '-') return 0;
+            if (*p != '.') break;
+            ++p;
+            /* RFC-style rooted DNS names are allowed; empty intermediate labels aren't. */
+            if (!*p || strchr(":/?#", *p)) break;
+        }
+        if (p - host > 253) return 0;
+    }
+    if (*p == ':') {
+        int port = 0;
+        if (*++p < '0' || *p > '9') return 0;
+        do {
+            port = port * 10 + (*p++ - '0');
+            if (port > 65535) return 0;
+        } while (*p >= '0' && *p <= '9');
+        if (!port) return 0;
+    }
+    return !*p || strchr("/?#", *p) != NULL;
+}
+
+int UINative_OpenLink(const char *url) {
+#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+    return UINative_LinkUrlAllowed(url) && mocida_native_platform_open_link(url);
+#else
+    (void)url;
+    return 0;
+#endif
+}
+
 static int valid_utf8(const char *text) {
     const unsigned char *s = (const unsigned char *)text;
     if (!s) return 1; /* NULL is an empty label. */
@@ -142,6 +214,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && !video && !icon && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_RADIO &&
+             c->kind != UI_NATIVE_LINK &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG ||
                         c->kind == UI_NATIVE_POPUP)) &&
              (c->kind < UI_NATIVE_TEXT ||
@@ -190,6 +263,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             }
             if (!seen && selected != 1) return 0;
         }
+        if (c->kind == UI_NATIVE_LINK &&
+            (!c->text || !*c->text || strlen(c->text) > 1024 ||
+             strpbrk(c->text, "<>\r\n") || !UINative_LinkUrlAllowed(c->assetPath))) return 0;
         if (c->kind == UI_NATIVE_FILE_DROP &&
             ((info && info[i].parent != -1) || c->value || c->minimum || c->maximum)) return 0;
         if (c->kind == UI_NATIVE_WEBVIEW &&
