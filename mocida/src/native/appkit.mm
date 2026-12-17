@@ -589,7 +589,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
         scroll.borderType = NSNoBorder;
         scroll.drawsBackground = NO;
-        const int axes = mocida_native_scroll_axes(c);
+        const int axes = mocida_native_scroll_axes(control);
         scroll.hasVerticalScroller = (axes & UI_NATIVE_SCROLL_VERTICAL) != 0;
         scroll.hasHorizontalScroller = (axes & UI_NATIVE_SCROLL_HORIZONTAL) != 0;
         scroll.autohidesScrollers = YES;
@@ -643,8 +643,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         return slider;
     }
     case UI_NATIVE_TEXTAREA: {
-        const BOOL wrap = c->value == UI_NATIVE_TEXTAREA_WRAP;
-        const NSRect box = NSMakeRect(0, 0, c->width, c->height);
+        const BOOL wrap = control->value == UI_NATIVE_TEXTAREA_WRAP;
+        const NSRect box = NSMakeRect(0, 0, control->width, control->height);
         NSScrollView *area = [[NSScrollView alloc] initWithFrame:box];
         area.borderType = NSBezelBorder;
         area.hasVerticalScroller = YES;
@@ -662,7 +662,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         input.horizontallyResizable = !wrap;
         input.autoresizingMask = wrap ? NSViewWidthSizable : NSViewNotSizable;
         input.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
-        input.textContainer.containerSize = NSMakeSize(wrap ? c->width : CGFLOAT_MAX, CGFLOAT_MAX);
+        input.textContainer.containerSize = NSMakeSize(wrap ? control->width : CGFLOAT_MAX, CGFLOAT_MAX);
         input.textContainer.widthTracksTextView = wrap;
         input.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
         input.delegate = self;
