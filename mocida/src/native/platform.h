@@ -63,7 +63,15 @@ static inline int mocida_native_is_segmented(int32_t kind) {
 }
 
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info,
-                               const UINativeSurface *surface);
+                               const UINativeSurface *surface,
+                               const UINativeCanvasBinding *canvases);
+
+static inline int mocida_native_canvas_paint(const UICanvasPainter *p, const UINativeView *view,
+                                             const UINativeCanvasBinding *binding) {
+    const uint32_t paper = UIAppearance_GetPalette((view->flags & UI_NATIVE_DARK) != 0).paper;
+    return p->ops->fillRect(p->context, 0, 0, p->width, p->height, (paper << 8) | 0xffu)
+        && binding->paint(p, binding->userData);
+}
 int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 
 #ifdef __cplusplus

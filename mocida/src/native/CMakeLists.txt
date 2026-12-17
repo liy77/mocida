@@ -22,13 +22,6 @@ endif()
 add_library(mocida_native STATIC ../uikit/theme.c)
 mocida_add_native_ui(mocida_native "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# The experimental Canvas proof is deliberately not part of mocida.dll.
-if(WIN32 AND MOCIDA_NATIVE_UI AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
-    target_sources(mocida_native PRIVATE canvas/win32.cpp)
-    set_source_files_properties(canvas/win32.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(mocida_native PRIVATE d2d1 dwrite)
-endif()
-
 option(MOCIDA_BUILD_TESTS "Build native control tests" OFF)
 if(MOCIDA_BUILD_TESTS)
     enable_testing()

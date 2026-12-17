@@ -234,7 +234,13 @@ int UIWin32Canvas_PaintWindow(UIWin32Canvas *c, HWND window, UICanvasPaint paint
 
 int UIWin32Canvas_PaintDC(UIWin32Canvas *c, HDC dc, int w, int h,
                           UICanvasPaint paint, void *context) {
-    if (!c || c->inFrame || !dc || !paint || w < 1 || h < 1 || w > 32768 || h > 32768)
+    return UIWin32Canvas_PaintScaledDC(c, dc, w, h, 96, paint, context);
+}
+
+int UIWin32Canvas_PaintScaledDC(UIWin32Canvas *c, HDC dc, int w, int h,
+                               unsigned dpi, UICanvasPaint paint, void *context) {
+    if (!c || c->inFrame || !dc || !paint || dpi < 1 || dpi > 3072 ||
+        w < 1 || h < 1 || w > 32768 || h > 32768)
         return 0;
     if (!c->dcTarget) {
         const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -242,6 +248,7 @@ int UIWin32Canvas_PaintDC(UIWin32Canvas *c, HDC dc, int w, int h,
         if (FAILED(c->factory->CreateDCRenderTarget(&props, c->dcTarget.GetAddressOf())))
             return 0;
     }
+    c->dcTarget->SetDpi(float(dpi), float(dpi));
     const RECT region = {0, 0, w, h};
     if (FAILED(c->dcTarget->BindDC(dc, &region))) return 0;
     const HRESULT result = draw(c, c->dcTarget.Get(), c->dcBrush, paint, context);

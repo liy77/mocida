@@ -31,6 +31,10 @@ int UIWin32Canvas_PaintWindow(UIWin32Canvas *canvas, HWND window,
 int UIWin32Canvas_PaintDC(UIWin32Canvas *canvas, HDC dc, int width, int height,
                           UICanvasPaint paint, void *context);
 
+/* Physical pixel bounds, with logical coordinates determined by dpi. */
+int UIWin32Canvas_PaintScaledDC(UIWin32Canvas *canvas, HDC dc, int width, int height,
+                                 unsigned dpi, UICanvasPaint paint, void *context);
+
 #ifdef __cplusplus
 }
 #endif
