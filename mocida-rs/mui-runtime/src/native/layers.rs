@@ -93,24 +93,95 @@ impl LayerFrame {
     }
 }
 
+const MOUSE_HANDLERS: &[(&[&str], i32)] = &[
+    (
+        &["onClick", "onRelease", "onMouseUp"],
+        ffi::UI_NATIVE_MOUSE_CLICK.0 as i32,
+    ),
+    (
+        &["onPress", "onMouseDown"],
+        ffi::UI_NATIVE_MOUSE_PRESS.0 as i32,
+    ),
+    (
+        &["onEnter", "onHover", "onMouseEnter"],
+        ffi::UI_NATIVE_MOUSE_ENTER.0 as i32,
+    ),
+    (
+        &["onLeave", "onExit", "onMouseLeave"],
+        ffi::UI_NATIVE_MOUSE_LEAVE.0 as i32,
+    ),
+    (
+        &["onMove", "onMouseMove"],
+        ffi::UI_NATIVE_MOUSE_MOVE.0 as i32,
+    ),
+    (&["onDragStart"], ffi::UI_NATIVE_MOUSE_DRAG_START.0 as i32),
+    (&["onDrag"], ffi::UI_NATIVE_MOUSE_DRAG.0 as i32),
+    (&["onDragEnd"], ffi::UI_NATIVE_MOUSE_DRAG_END.0 as i32),
+];
+
+pub(super) fn mouse_mask(actions: &[(i32, HandlerAction)]) -> i32 {
+    actions
+        .iter()
+        .map(|(event, _)| 1 << event)
+        .fold(0, |mask, bit| mask | bit)
+}
+
 impl<'a> Form<'a> {
-    pub(super) fn mouse_click(&self, el: &Element) -> Result<HandlerAction, String> {
-        only(el, &["width", "height", "onClick"])?;
+    pub(super) fn mouse_actions(&self, el: &Element) -> Result<Vec<(i32, HandlerAction)>, String> {
+        let mut props = vec!["width", "height", "draggable"];
+        props.extend(
+            MOUSE_HANDLERS
+                .iter()
+                .flat_map(|(names, _)| names.iter().copied()),
+        );
+        only(el, &props)?;
         if el.positional.is_some() {
             return Err("native MouseArea expects named properties".into());
         }
-        let h = handler(el, "onClick")?;
-        if !h.params.is_empty() {
-            return Err("native clicks do not take coordinates".into());
-        }
-        match h.action() {
-            Some(action @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }))
-                if self.integers.contains(action.name()) =>
-            {
-                Ok(action)
+        let draggable = match find_prop(el, "draggable").map(|p| &p.value) {
+            None => false,
+            Some(PropValue::Expr(e)) => match &e.kind {
+                ExprKind::Literal(Literal::Bool(value)) => *value,
+                _ => return Err("native MouseArea draggable needs a literal Boolean".into()),
+            },
+            _ => return Err("native MouseArea draggable needs a literal Boolean".into()),
+        };
+        let mut actions = Vec::new();
+        for &(aliases, event) in MOUSE_HANDLERS {
+            let mut names = aliases
+                .iter()
+                .copied()
+                .filter(|name| find_prop(el, name).is_some());
+            let Some(name) = names.next() else {
+                continue;
+            };
+            if names.next().is_some() {
+                return Err("duplicate native MouseArea event aliases".into());
             }
-            _ => Err("native clicks require an integer signal increment or assignment".into()),
+            if event >= ffi::UI_NATIVE_MOUSE_DRAG_START.0 as i32 && !draggable {
+                return Err("native MouseArea drag handlers require draggable: true".into());
+            }
+            let handler = handler(el, name)?;
+            if !handler.params.is_empty() {
+                return Err("native MouseArea callbacks do not take coordinates".into());
+            }
+            match handler.action() {
+                Some(action @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }))
+                    if self.integers.contains(action.name()) =>
+                {
+                    actions.push((event, action))
+                }
+                _ => {
+                    return Err(
+                        "native MouseArea needs an integer signal increment or assignment".into(),
+                    )
+                }
+            }
         }
+        if actions.is_empty() {
+            return Err("native MouseArea requires an event handler".into());
+        }
+        Ok(actions)
     }
 
     pub(super) fn push_mouse_area(
@@ -143,7 +214,7 @@ impl<'a> Form<'a> {
     }
 
     fn mouse_layer(&mut self, el: &'a Element, x: i32, y: i32, w: i32) -> Result<i32, String> {
-        let action = self.mouse_click(el)?;
+        let actions = self.mouse_actions(el)?;
         let fixed_width = find_prop(el, "width")
             .map(|_| metric(el, "width", 0, 1, w))
             .transpose()?;
@@ -178,6 +249,7 @@ impl<'a> Form<'a> {
         let text = CString::default();
         self.controls.push(ffi::UINativeControl {
             kind: ffi::UI_NATIVE_MOUSE_AREA.0 as i32,
+            maximum: mouse_mask(&actions),
             x,
             y,
             width,
@@ -186,7 +258,7 @@ impl<'a> Form<'a> {
             ..Default::default()
         });
         self.slots.push(Slot {
-            binding: Binding::Click(action),
+            binding: Binding::Mouse(actions),
             fixed_width,
             label: None,
             depends_on: Vec::new(),

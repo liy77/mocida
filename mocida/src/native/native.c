@@ -111,6 +111,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
             (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
+            (c->kind == UI_NATIVE_MOUSE_AREA && (c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK)) ||
             (c->kind == UI_NATIVE_IMAGE &&
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
