@@ -4,7 +4,14 @@ use super::*;
 use crate::{HAnchor, VAnchor};
 
 pub(super) fn alignment(el: &Element) -> Option<String> {
-    style::enum_member(el, if el.name == "Stack" { "align" } else { "alignment" })
+    style::enum_member(
+        el,
+        if el.name == "Stack" {
+            "align"
+        } else {
+            "alignment"
+        },
+    )
 }
 
 pub(super) fn valid_stack_style(el: &Element) -> bool {
@@ -16,24 +23,39 @@ pub(super) fn valid_stack_style(el: &Element) -> bool {
 }
 
 pub(super) fn is_column(el: &Element) -> bool {
-    el.name == "VStack" || (el.name == "Stack" && (
-        find_prop(el, "orientation").is_none() ||
-        style::enum_member(el, "orientation").as_deref() == Some("vertical")
-    ))
+    el.name == "VStack"
+        || (el.name == "Stack"
+            && (find_prop(el, "orientation").is_none()
+                || style::enum_member(el, "orientation").as_deref() == Some("vertical")))
 }
 
 pub(super) fn rectangle(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), String> {
-    only(el, &["width", "height", "radius", "fill", "color", "background", "bg"])?;
+    only(
+        el,
+        &[
+            "width",
+            "height",
+            "radius",
+            "fill",
+            "color",
+            "background",
+            "bg",
+        ],
+    )?;
     if el.positional.is_some() {
         return Err("native Rectangle expects named properties".into());
     }
-    let mut colors = ["fill", "color", "background", "bg"].into_iter()
+    let mut colors = ["fill", "color", "background", "bg"]
+        .into_iter()
         .filter(|p| find_prop(el, p).is_some());
-    let key = colors.next().ok_or("native Rectangle needs an explicit solid fill")?;
+    let key = colors
+        .next()
+        .ok_or("native Rectangle needs an explicit solid fill")?;
     if colors.next().is_some() {
         return Err("native Rectangle expects a single fill property".into());
     }
-    let color = style::color_prop(el, key).filter(|c| c.a == 255)
+    let color = style::color_prop(el, key)
+        .filter(|c| c.a == 255)
         .ok_or("native Rectangle expects an opaque static color")?;
     c.textColor = u32::from_be_bytes([255, color.r, color.g, color.b]);
     c.minimum = metric(el, "radius", 0, 0, 32)?;
@@ -83,13 +105,20 @@ impl<'a> Form<'a> {
         }
         match h.action() {
             Some(action @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }))
-                if self.integers.contains(action.name()) => Ok(action),
+                if self.integers.contains(action.name()) =>
+            {
+                Ok(action)
+            }
             _ => Err("native clicks require an integer signal increment or assignment".into()),
         }
     }
 
     pub(super) fn push_mouse_area(
-        &mut self, el: &'a Element, x: i32, y: i32, width: i32,
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        width: i32,
     ) -> Result<i32, String> {
         if find_prop(el, "width").is_some() {
             return Err("stretch columns require automatic MouseArea widths".into());
@@ -97,17 +126,27 @@ impl<'a> Form<'a> {
         let start = self.controls.len();
         let h = self.mouse_layer(el, x, y, width)?;
         let minimum = self.controls[start..self.controls.len() - 1]
-            .iter().map(|c| c.width).max().unwrap_or(1).max(48);
+            .iter()
+            .map(|c| c.width)
+            .max()
+            .unwrap_or(1)
+            .max(48);
         self.min_width = self.min_width.max(2 * x + minimum);
         self.layers.push(LayerFrame {
-            start, end: self.controls.len(), inset: x, width: None, horizontal: HAnchor::Center,
+            start,
+            end: self.controls.len(),
+            inset: x,
+            width: None,
+            horizontal: HAnchor::Center,
         });
         Ok(h)
     }
 
     fn mouse_layer(&mut self, el: &'a Element, x: i32, y: i32, w: i32) -> Result<i32, String> {
         let action = self.mouse_click(el)?;
-        let fixed_width = find_prop(el, "width").map(|_| metric(el, "width", 0, 1, w)).transpose()?;
+        let fixed_width = find_prop(el, "width")
+            .map(|_| metric(el, "width", 0, 1, w))
+            .transpose()?;
         let width = fixed_width.unwrap_or(w);
         let height = metric(el, "height", 44, 1, 32767)?;
         if el.children.len() > 1 {
@@ -117,9 +156,12 @@ impl<'a> Form<'a> {
             let Node::Element(child) = node else {
                 return Err("native MouseArea children must be static".into());
             };
-            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box") ||
-                find_prop(child, "width").is_none() {
-                return Err("native MouseArea expects fixed-width Text or Rectangle decoration".into());
+            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box")
+                || find_prop(child, "width").is_none()
+            {
+                return Err(
+                    "native MouseArea expects fixed-width Text or Rectangle decoration".into(),
+                );
             }
             let h = self.push(child, x, y, width)?;
             if h > height {
@@ -136,19 +178,32 @@ impl<'a> Form<'a> {
         let text = CString::default();
         self.controls.push(ffi::UINativeControl {
             kind: ffi::UI_NATIVE_MOUSE_AREA.0 as i32,
-            x, y, width, height, text: text.as_ptr(),
+            x,
+            y,
+            width,
+            height,
+            text: text.as_ptr(),
             ..Default::default()
         });
         self.slots.push(Slot {
-            binding: Binding::Click(action), fixed_width, label: None, depends_on: Vec::new(),
-            trailing: None, bottom: None, text,
+            binding: Binding::Click(action),
+            fixed_width,
+            label: None,
+            depends_on: Vec::new(),
+            trailing: None,
+            bottom: None,
+            text,
         });
         self.info.push(containers::root_item());
         Ok(height)
     }
 
     pub(super) fn push_layers(
-        &mut self, el: &'a Element, x: i32, y: i32, width: i32,
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        width: i32,
     ) -> Result<i32, String> {
         only(el, &["padding", "height", "alignment"])?;
         if el.positional.is_some() || el.children.is_empty() {
@@ -156,10 +211,28 @@ impl<'a> Form<'a> {
         }
         if find_prop(el, "alignment").is_some() {
             let keyword = style::enum_member(el, "alignment").ok_or("invalid ZStack alignment")?;
-            if !matches!(keyword.as_str(), "center" | "topleading" | "topleft" | "top" |
-                "topcenter" | "toptrailing" | "topright" | "leading" | "left" | "centerleft" |
-                "trailing" | "right" | "centerright" | "bottomleading" | "bottomleft" |
-                "bottom" | "bottomcenter" | "bottomtrailing" | "bottomright") {
+            if !matches!(
+                keyword.as_str(),
+                "center"
+                    | "topleading"
+                    | "topleft"
+                    | "top"
+                    | "topcenter"
+                    | "toptrailing"
+                    | "topright"
+                    | "leading"
+                    | "left"
+                    | "centerleft"
+                    | "trailing"
+                    | "right"
+                    | "centerright"
+                    | "bottomleading"
+                    | "bottomleft"
+                    | "bottom"
+                    | "bottomcenter"
+                    | "bottomtrailing"
+                    | "bottomright"
+            ) {
                 return Err("invalid native ZStack alignment".into());
             }
         }
@@ -174,6 +247,7 @@ impl<'a> Form<'a> {
         let horizontal = anchor.horizontal.unwrap_or(HAnchor::Center);
         let mut interactive = false;
         let mut saw_text = false;
+        let mut saw_canvas = false;
         for node in &el.children {
             let Node::Element(child) = node else {
                 return Err("dynamic native ZStack content requires SDL".into());
@@ -181,16 +255,33 @@ impl<'a> Form<'a> {
             let start = self.controls.len();
             let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box");
             // Native HWND/GTK stock components cannot be painted under a later shape.
-            if interactive || (!rect && child.name != "MouseArea" && child.name != "Text") {
+            if interactive
+                || (!rect
+                    && !matches!(
+                        child.name.as_str(),
+                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas"
+                    ))
+            {
                 return Err("native ZStack expects shapes/text followed by one MouseArea".into());
             }
-            if rect && saw_text {
+            if rect && (saw_text || saw_canvas) {
                 return Err("native ZStack shapes must precede overlay text".into());
             }
+            let canvas = matches!(child.name.as_str(), "Canvas" | "TabBarCanvas");
+            // A live Direct2D child and a Win32 text HWND do not share one
+            // alpha-composited surface. Never claim their stacking is portable.
+            if (canvas && (saw_text || saw_canvas))
+                || (saw_canvas && (child.name == "Text" || !child.children.is_empty()))
+            {
+                return Err("native Canvas cannot overlap other Canvas or text surfaces".into());
+            }
             saw_text |= child.name == "Text";
+            saw_canvas |= canvas;
             let h = if child.name == "MouseArea" {
-                if child.children.iter().any(|n| matches!(n, Node::Element(e)
-                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box"))) {
+                if child.children.iter().any(|n| {
+                    matches!(n, Node::Element(e)
+                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box"))
+                }) {
                     return Err("put ZStack shapes before its MouseArea".into());
                 }
                 interactive = true;
@@ -208,13 +299,25 @@ impl<'a> Form<'a> {
                 VAnchor::Bottom => slack,
             };
             let end = self.controls.len();
-            for c in &mut self.controls[start..end] { c.y += offset; }
+            for c in &mut self.controls[start..end] {
+                c.y += offset;
+            }
             let fixed_width = self.slots[end - 1].fixed_width;
-            let required = self.controls[start..end].iter().take(end - start - 1)
-                .map(|c| c.width).max().unwrap_or(1);
-            self.min_width = self.min_width.max(2 * (x + pad) + fixed_width.unwrap_or(required.max(48)));
+            let required = self.controls[start..end]
+                .iter()
+                .take(end - start - 1)
+                .map(|c| c.width)
+                .max()
+                .unwrap_or(1);
+            self.min_width = self
+                .min_width
+                .max(2 * (x + pad) + fixed_width.unwrap_or(required.max(48)));
             self.layers.push(LayerFrame {
-                start, end, width: fixed_width, inset: x + pad, horizontal,
+                start,
+                end,
+                width: fixed_width,
+                inset: x + pad,
+                horizontal,
             });
         }
         Ok(height)

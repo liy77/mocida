@@ -32,6 +32,15 @@ typedef struct UINativeSurface {
 int UINative_CheckSurfaceAssets(const UINativeView *, const UINativeContainerInfo *, const UINativeSurface *);
 int UINative_RunSurface(const UINativeView *, const UINativeContainerInfo *, const UINativeSurface *);
 
+/* A GPU surface and one or more disjoint painted Canvas slots in one view. */
+int UINative_RunCanvasSurfaceTree(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeSurface *surface,
+                                  const UINativeCanvasBinding *canvases);
+int UINative_CheckCanvasSurfaceTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                          const UINativeSurface *surface,
+                                          const UINativeCanvasBinding *canvases);
+
+
 #ifdef __cplusplus
 }
 #endif

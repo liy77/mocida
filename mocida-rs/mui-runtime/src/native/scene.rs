@@ -75,6 +75,18 @@ extern "C" {
         controls: *const ffi::UINativeContainerInfo,
         surface: *const Surface,
     ) -> i32;
+    fn UINative_RunCanvasSurfaceTree(
+        view: *const ffi::UINativeView,
+        controls: *const ffi::UINativeContainerInfo,
+        surface: *const Surface,
+        canvases: *const ffi::UINativeCanvasBinding,
+    ) -> i32;
+    fn UINative_CheckCanvasSurfaceTreeAssets(
+        view: *const ffi::UINativeView,
+        controls: *const ffi::UINativeContainerInfo,
+        surface: *const Surface,
+        canvases: *const ffi::UINativeCanvasBinding,
+    ) -> i32;
     fn UINative3D_CreateForWindow(api: i32, kind: i32, handle: *mut c_void) -> *mut c_void;
     fn UINative3D_Upload(context: *mut c_void, mesh: *const Mesh) -> i32;
     fn UINative3D_SupportsSampleCount(context: *const c_void, samples: u32) -> i32;
@@ -427,21 +439,37 @@ impl Scene {
         &mut self,
         view: &ffi::UINativeView,
         info: &[ffi::UINativeContainerInfo],
+        canvases: Option<&[ffi::UINativeCanvasBinding]>,
     ) -> i32 {
         // This synchronous call validates without invoking any callbacks.
-        unsafe { UINative_CheckSurfaceAssets(view, info.as_ptr(), &self.descriptor()) }
+        unsafe {
+            match canvases {
+                Some(canvases) => UINative_CheckCanvasSurfaceTreeAssets(
+                    view, info.as_ptr(), &self.descriptor(), canvases.as_ptr(),
+                ),
+                None => UINative_CheckSurfaceAssets(view, info.as_ptr(), &self.descriptor()),
+            }
+        }
     }
 
     pub(super) fn run(
         &mut self,
         view: &ffi::UINativeView,
         info: &[ffi::UINativeContainerInfo],
+        canvases: Option<&[ffi::UINativeCanvasBinding]>,
         probe: bool,
     ) -> i32 {
         self.probe = probe;
         // Scene allocation is independent of the host Session borrowed in
         // its own callbacks. Only this UI thread dereferences these pointers.
-        unsafe { UINative_RunSurface(view, info.as_ptr(), &self.descriptor()) }
+        unsafe {
+            match canvases {
+                Some(canvases) => UINative_RunCanvasSurfaceTree(
+                    view, info.as_ptr(), &self.descriptor(), canvases.as_ptr(),
+                ),
+                None => UINative_RunSurface(view, info.as_ptr(), &self.descriptor()),
+            }
+        }
     }
 }
 
