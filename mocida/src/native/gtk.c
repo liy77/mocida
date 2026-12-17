@@ -45,7 +45,7 @@ struct NativeGtk {
     int width, height;
     gboolean highContrast;
     gboolean syncing;
-    gboolean closing;
+    gboolean closing, failed;
 };
 
 static const char *label_text(const UINativeControl *control) {
@@ -460,6 +460,31 @@ static char *buffer_text(GtkTextBuffer *buffer) {
     return gtk_text_buffer_get_text(buffer, &begin, &end, TRUE);
 }
 
+static void append_tab(GtkNotebook *tabs, const char *title) {
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *label = gtk_label_new(title);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 24);
+    gtk_notebook_append_page(tabs, page, label);
+    gtk_widget_show(page);
+    gtk_widget_show(label);
+}
+
+static void sync_tab_items(GtkNotebook *tabs, const UINativeContainerInfo *info) {
+    int current = gtk_notebook_get_n_pages(tabs);
+    while (current > info->itemCount) gtk_notebook_remove_page(tabs, --current);
+    for (int i = 0; i < info->itemCount; ++i) {
+        if (i < current) {
+            GtkWidget *page = gtk_notebook_get_nth_page(tabs, i);
+            GtkLabel *label = GTK_LABEL(gtk_notebook_get_tab_label(tabs, page));
+            if (g_strcmp0(gtk_label_get_text(label), info->items[i]))
+                gtk_label_set_text(label, info->items[i]);
+        } else {
+            append_tab(tabs, info->items[i]);
+        }
+    }
+}
+
 static void sync_controls(NativeGtk *host) {
     host->syncing = TRUE;
     for (int i = 0; i < host->view->count; ++i) {
@@ -487,8 +512,15 @@ static void sync_controls(NativeGtk *host) {
             const int index = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
             if (!gtk_toggle_button_get_active(slot->segments[index]))
                 gtk_toggle_button_set_active(slot->segments[index], TRUE);
-        } else if (c->kind == UI_NATIVE_TABS) {
+        } else if (mocida_native_is_tabs(c->kind)) {
             GtkNotebook *tabs = GTK_NOTEBOOK(w);
+            if (c->kind == UI_NATIVE_TABS_DYNAMIC) {
+                if (!mocida_native_valid_tabs(c, &host->tree[i])) {
+                    host->failed = TRUE;
+                    break;
+                }
+                sync_tab_items(tabs, &host->tree[i]);
+            }
             const int page = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
             if (gtk_notebook_get_current_page(tabs) != page) gtk_notebook_set_current_page(tabs, page);
         } else if (c->kind == UI_NATIVE_SLIDER) {
@@ -654,6 +686,10 @@ static void dispatch(NativeGtk *host, int index, int value, const char *text) {
         request_close(host);
     else if (!host->closing) {
         sync_controls(host);
+        if (host->failed) {
+            request_close(host);
+            return;
+        }
 #ifdef MOCIDA_NATIVE_SURFACE_X11
         if (host->surfaceAttached) {
             if (host->view->flags & UI_NATIVE_PROBE) {
@@ -853,21 +889,14 @@ static void add_control(NativeGtk *host, int index) {
         }
         break;
     }
-    case UI_NATIVE_TABS: {
+    case UI_NATIVE_TABS:
+    case UI_NATIVE_TABS_DYNAMIC: {
         slot->widget = gtk_notebook_new();
         GtkNotebook *tabs = GTK_NOTEBOOK(slot->widget);
         gtk_notebook_set_show_border(tabs, FALSE);
         /* Use the host's overflow arrows, keyboard paths, and accessible tabs. */
         gtk_notebook_set_scrollable(tabs, TRUE);
-        for (int j = 0; j < host->tree[index].itemCount; ++j) {
-            GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-            GtkWidget *name = gtk_label_new(host->tree[index].items[j]);
-            /* Bound visual width without discarding the full accessible label. */
-            gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
-            gtk_label_set_max_width_chars(GTK_LABEL(name), 24);
-            gtk_notebook_append_page(tabs, page, name);
-            gtk_widget_show(page);
-        }
+        sync_tab_items(tabs, &host->tree[index]);
         g_signal_connect_after(tabs, "switch-page", G_CALLBACK(selected_tab), slot);
         break;
     }
@@ -997,5 +1026,5 @@ cleanup:
     cairo_surface_destroy(host.tile);
     g_main_loop_unref(host.loop);
     release_assets(&host);
-    return status;
+    return host.failed ? UI_NATIVE_ERROR : status;
 }

@@ -449,6 +449,29 @@ static int sync_segments(NativeItem *item, int selected) {
     return 1;
 }
 
+static int sync_tab_items(HWND tabs, const UINativeContainerInfo *info) {
+    int current = (int)SendMessageW(tabs, TCM_GETITEMCOUNT, 0, 0);
+    while (current > info->itemCount)
+        if (!SendMessageW(tabs, TCM_DELETEITEM, (WPARAM)--current, 0)) return 0;
+    for (int i = 0; i < info->itemCount; ++i) {
+        wchar_t label[257]; /* validated UTF-8 limit is at most 256 bytes */
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, info->items[i], -1, label, 257))
+            return 0;
+        TCITEMW item = { .mask = TCIF_TEXT, .pszText = label };
+        BOOL ok;
+        if (i < current) {
+            wchar_t old[257];
+            TCITEMW existing = { .mask = TCIF_TEXT, .pszText = old, .cchTextMax = 257 };
+            ok = SendMessageW(tabs, TCM_GETITEMW, (WPARAM)i, (LPARAM)&existing) &&
+                 (!wcscmp(old, label) || SendMessageW(tabs, TCM_SETITEMW, (WPARAM)i, (LPARAM)&item));
+        } else {
+            ok = SendMessageW(tabs, TCM_INSERTITEMW, (WPARAM)i, (LPARAM)&item) == i;
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static void sync_controls(NativeHost *h) {
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
@@ -463,8 +486,10 @@ static void sync_controls(NativeHost *h) {
             }
             continue;
         }
-        if (c->kind == UI_NATIVE_TABS) {
-            if (c->value < 0 || c->value >= h->info[i].itemCount) {
+        if (mocida_native_is_tabs(c->kind)) {
+            if (c->value < 0 || c->value >= h->info[i].itemCount ||
+                (c->kind == UI_NATIVE_TABS_DYNAMIC &&
+                 (!mocida_native_valid_tabs(c, &h->info[i]) || !sync_tab_items(w, &h->info[i])))) {
                 h->failed = 1;
                 break;
             }
@@ -509,7 +534,7 @@ static void dispatch(NativeHost *h, HWND w, int code) {
         value = (int)SendMessageW(w, TBM_GETPOS, 0, 0);
         if (value == c->value) return;
         c->value = value;
-    } else if (c->kind == UI_NATIVE_TABS && code == TCN_SELCHANGE) {
+    } else if (mocida_native_is_tabs(c->kind) && code == TCN_SELCHANGE) {
         value = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
         if (value < 0 || value >= h->info[index].itemCount || value == c->value) return;
         c->value = value;
@@ -748,9 +773,9 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     NativeHost *h = item->host;
     const int kind = h->view->controls[item->index].kind;
     if (msg == WM_SETFOCUS) scroll_focus(item);
-    if (kind == UI_NATIVE_TABS && msg == WM_GETDLGCODE)
+    if (mocida_native_is_tabs(kind) && msg == WM_GETDLGCODE)
         return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
-    if (kind == UI_NATIVE_TABS && msg == WM_KEYDOWN) {
+    if (mocida_native_is_tabs(kind) && msg == WM_KEYDOWN) {
         const int previous = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
         const int count = h->info[item->index].itemCount;
         int next;
@@ -956,6 +981,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             ex = WS_EX_CONTROLPARENT;
             break;
         case UI_NATIVE_TABS:
+        case UI_NATIVE_TABS_DYNAMIC:
             name = WC_TABCONTROLW;
             style |= TCS_SINGLELINE | TCS_FOCUSONBUTTONDOWN;
             break;
@@ -977,10 +1003,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
-        if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
+        if ((parent >= 0 || mocida_native_is_tabs(c->kind)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
-            c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS && c->kind != UI_NATIVE_TEXTAREA &&
+            c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -993,17 +1019,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             SendMessageW(w, TBM_SETRANGEMAX, TRUE, c->maximum);
         } else if (c->kind == UI_NATIVE_PROGRESS) {
             SendMessageW(w, PBM_SETRANGE32, (WPARAM)(INT_PTR)c->minimum, (LPARAM)c->maximum);
-        } else if (c->kind == UI_NATIVE_TABS) {
-            const UINativeContainerInfo *info = &h->info[i];
-            for (int j = 0; j < info->itemCount; ++j) {
-                TCITEMW tab = {0};
-                tab.mask = TCIF_TEXT;
-                tab.pszText = utf16(info->items[j]);
-                if (!tab.pszText) return 0;
-                const LRESULT inserted = SendMessageW(w, TCM_INSERTITEMW, (WPARAM)j, (LPARAM)&tab);
-                free(tab.pszText);
-                if (inserted != j) return 0;
-            }
+        } else if (mocida_native_is_tabs(c->kind) && !sync_tab_items(w, &h->info[i])) {
+            return 0;
         }
     }
     if (!update_fonts(h)) return 0;

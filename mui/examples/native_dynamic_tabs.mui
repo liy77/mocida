@@ -1,0 +1,24 @@
+// A stock native TabBar can add and remove a conditional tab in place.
+App() {
+  title: "Mocida - Workspace tabs"
+  width: 480
+  height: 280
+  entry: WorkspaceTabs
+}
+
+view WorkspaceTabs() {
+  mut selected = signal(1)
+  mut showArchive = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    TabBar(selected: selected) {
+      TabItem("Overview")
+      TabItem("History")
+      if showArchive == 1 {
+        TabItem("Archive")
+      }
+    }
+    Text("Selected: ${selected}")
+    Button("Show archive", onClick: { showArchive = 1 })
+    Button("Hide archive", onClick: { showArchive = 0 })
+  }
+}

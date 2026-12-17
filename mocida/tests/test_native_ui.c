@@ -155,6 +155,54 @@ static int check_scroll_tree(const char *backend) {
     return EXIT_SUCCESS;
 }
 
+
+typedef struct {
+    UINativeControl *tab;
+    UINativeContainerInfo *info;
+    int events, invalid;
+} DynamicProbe;
+
+static int update_tabs(void *data, int32_t index, int32_t value, const char *text) {
+    DynamicProbe *p = data;
+    static const char *const extra[] = {"Overview", "History", "Archive"};
+    (void)text;
+    if (index != 1 || value != 1) p->events = -100;
+    else p->events++;
+    p->info->items = extra;
+    p->info->itemCount = 3;
+    p->tab->maximum = p->invalid ? 99 : 2;
+    p->tab->value = 2;
+    return 0;
+}
+
+static int check_dynamic_tabs(const char *backend) {
+    static const char *const initial[] = {"Overview", "History"};
+    UINativeControl controls[2] = {
+        { .kind = UI_NATIVE_TABS_DYNAMIC, .x = 16, .y = 14, .width = 384, .height = 56, .maximum = 1 },
+        { .kind = UI_NATIVE_BUTTON, .text = "Load archive", .x = 16, .y = 82,
+          .width = 128, .height = 36 },
+    };
+    UINativeContainerInfo tree[2] = {
+        { .parent = -1, .items = initial, .itemCount = 2 }, { .parent = -1 },
+    };
+    DynamicProbe p = { .tab = &controls[0], .info = &tree[0] };
+    const UINativeView view = {
+        .title = "Mocida dynamic tabs probe", .width = 416, .height = 134, .flags = UI_NATIVE_PROBE,
+        .controls = controls, .count = 2, .userData = &p, .onEvent = update_tabs,
+    };
+    const int present = strcmp(backend, "none") != 0;
+    CHECK(UINative_RunTree(&view, tree) == (present ? UI_NATIVE_COMPLETE : UI_NATIVE_UNAVAILABLE));
+    CHECK(p.events == present);
+    if (present) {
+        CHECK(controls[0].value == 2 && tree[0].itemCount == 3);
+        p.invalid = 1;
+        p.events = 0;
+        CHECK(UINative_RunTree(&view, tree) == UI_NATIVE_ERROR);
+        CHECK(p.events == 1);
+    }
+    return EXIT_SUCCESS;
+}
+
 int main(void) {
     const char* expected = getenv("MOCIDA_EXPECT_BACKEND");
     const char* backend = UINative_Backend();
@@ -223,6 +271,7 @@ int main(void) {
         CHECK(probe.events == 0 && probe.errors == 0);
     }
     CHECK(check_scroll_tree(backend) == EXIT_SUCCESS);
+    CHECK(check_dynamic_tabs(backend) == EXIT_SUCCESS);
     printf("Mocida native probe passed: backend=%s\n", backend);
     return EXIT_SUCCESS;
 }

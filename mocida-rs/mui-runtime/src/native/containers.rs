@@ -6,6 +6,7 @@ use std::ptr;
 
 pub(super) fn is_index_bar(kind: i32) -> bool {
     kind == ffi::UI_NATIVE_TABS.0 as i32
+        || kind == ffi::UI_NATIVE_TABS_DYNAMIC.0 as i32
         || kind == ffi::UI_NATIVE_SEGMENTED.0 as i32
         || kind == ffi::UI_NATIVE_SEGMENTED_SYSTEM_GLASS.0 as i32
 }
@@ -79,6 +80,14 @@ fn label_expr(item: &Element) -> Result<&Expr, String> {
         return Err("native selection item requires a static title".into());
     }
     Ok(label)
+}
+
+pub(super) fn item_title(item: &Element, env: &Env) -> Result<CString, String> {
+    let title = render_label(label_expr(item)?, env);
+    if title.is_empty() || title.len() > 256 || title.contains(['\r', '\n', '\0']) {
+        return Err("native selection item title must be a nonempty single line".into());
+    }
+    CString::new(title).map_err(|_| "NUL in tab title".into())
 }
 
 impl<'a> Form<'a> {
@@ -260,9 +269,15 @@ impl<'a> Form<'a> {
         };
         let count = el.children.len();
         let component = el.name.as_str();
+        let dynamic = tabs
+            && el
+                .children
+                .iter()
+                .any(|node| matches!(node, Node::If { .. }));
         if el.positional.is_some()
-            || !(ffi::UI_NATIVE_TABS_MIN.0 as usize..=ffi::UI_NATIVE_TABS_MAX.0 as usize)
-                .contains(&count)
+            || (!dynamic
+                && !(ffi::UI_NATIVE_TABS_MIN.0 as usize..=ffi::UI_NATIVE_TABS_MAX.0 as usize)
+                    .contains(&count))
         {
             return Err(format!(
                 "native {component} needs two to eight static labels"
@@ -283,6 +298,29 @@ impl<'a> Form<'a> {
                     "native {component} onChange can only assign its selected signal"
                 ));
             }
+        }
+        if dynamic {
+            let index = self.controls.len();
+            let (mut bar, maximum) = dynamic_tabs::DynamicTabs::prepare(self, el, index, name)?;
+            let minimum_width = maximum as i32 * 48;
+            if width < minimum_width {
+                return Err("native TabBar cannot fit all conditional tabs".into());
+            }
+            let height = metric(el, "height", 56, 40, 32767)?;
+            let mut control = ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_TABS_DYNAMIC.0 as i32,
+                x,
+                y,
+                width,
+                height,
+                ..ffi::UINativeControl::default()
+            };
+            let mut info = root_item();
+            bar.write_model(&self.env, &mut control, &mut info);
+            self.container(control, info, Binding::Number(name.to_owned()))?;
+            self.dynamic_tabs.push(bar);
+            self.min_width = self.min_width.max(2 * x + minimum_width);
+            return Ok(height);
         }
         let value = self
             .env
@@ -311,11 +349,7 @@ impl<'a> Form<'a> {
                     "native {component} does not support pages or arbitrary children"
                 ));
             }
-            let title = render_label(label_expr(item)?, &self.env);
-            if title.is_empty() || title.len() > 256 || title.contains(['\r', '\n', '\0']) {
-                return Err("native selection item title must be a nonempty single line".into());
-            }
-            titles.push(CString::new(title).map_err(|_| "NUL in tab title")?);
+            titles.push(item_title(item, &self.env)?);
         }
         let labels = TabLabels::new(titles);
         let minimum_width = count as i32 * 48;
@@ -608,6 +642,32 @@ view GlassOptions() {
         assert_eq!(model.controls[archive].width, 532);
         model.event(archive, 1, "").unwrap();
         assert_eq!(model.slots.last().unwrap().text.to_bytes(), b"Opened: 1");
+    }
+
+    #[test]
+    fn conditional_tabs_change_membership_without_losing_supported_selection() {
+        let source = include_str!("../../../../mui/examples/native_dynamic_tabs.mui");
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut form = Form::prepare(&doc, &crate::window_config(&doc, "WorkspaceTabs")).unwrap();
+        let choices = |model: &Form<'_>| {
+            let m = &model.info[0];
+            // SAFETY: the prepared Form keeps its label table and strings alive.
+            unsafe { std::slice::from_raw_parts(m.items, m.itemCount as usize) }
+                .iter()
+                .map(|&p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(choices(&form), ["Overview", "History"]);
+        assert_eq!(form.controls[0].value, 1);
+        form.event(2, 1, "").unwrap();
+        assert_eq!(choices(&form), ["Overview", "History", "Archive"]);
+        assert_eq!(form.controls[0].value, 1);
+        form.event(0, 2, "").unwrap();
+        form.event(3, 1, "").unwrap();
+        assert_eq!(choices(&form), ["Overview", "History"]);
+        assert_eq!(form.controls[0].value, 0);
+        assert_eq!(form.env.get("selected"), Some("2"));
     }
 
     #[test]

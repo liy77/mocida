@@ -52,6 +52,18 @@ int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
 #endif
 }
 
+int mocida_native_valid_tabs(const UINativeControl *c, const UINativeContainerInfo *info) {
+    if (!info || info->parent != -1 || info->contentHeight || !info->items ||
+        info->itemCount < UI_NATIVE_TABS_MIN || info->itemCount > UI_NATIVE_TABS_MAX ||
+        c->minimum != 0 || c->maximum != info->itemCount - 1 ||
+        c->value < 0 || c->value >= info->itemCount) return 0;
+    for (int j = 0; j < info->itemCount; ++j) {
+        const char *label = info->items[j];
+        if (!label || !*label || !valid_utf8(label) ||
+            strpbrk(label, "\r\n") || strlen(label) > 256) return 0;
+    }
+    return 1;
+}
 static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                       const UINativeSurface *surface) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
@@ -79,8 +91,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int isSurface = surface && i == surface->index;
-        if ((!isSurface && c->kind != UI_NATIVE_TEXTAREA && (c->kind < UI_NATIVE_TEXT ||
-             c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
+        if ((!isSurface && c->kind != UI_NATIVE_TEXTAREA &&
+             !(info && c->kind == UI_NATIVE_TABS_DYNAMIC) &&
+             (c->kind < UI_NATIVE_TEXT ||
+               c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
@@ -114,19 +128,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                     (!(axes & UI_NATIVE_SCROLL_VERTICAL) &&
                         m->contentHeight > c->height - UI_NATIVE_SCROLL_GUTTER))
                     return 0;
-            } else if (c->kind == UI_NATIVE_TABS || mocida_native_is_segmented(c->kind)) {
+            } else if (mocida_native_is_tabs(c->kind) || mocida_native_is_segmented(c->kind)) {
                 if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->height < 42) return 0;
-                if (m->parent != -1 || m->contentHeight || !m->items ||
-                    m->itemCount < UI_NATIVE_TABS_MIN || m->itemCount > UI_NATIVE_TABS_MAX ||
-                    c->minimum != 0 || c->maximum != m->itemCount - 1 ||
-                    c->value < 0 || c->value >= m->itemCount)
-                    return 0;
-                for (int j = 0; j < m->itemCount; ++j) {
-                    const char *label = m->items[j];
-                    if (!label || !*label || !valid_utf8(label) ||
-                        strpbrk(label, "\r\n") || strlen(label) > 256)
-                        return 0;
-                }
+                if (!mocida_native_valid_tabs(c, m)) return 0;
             } else {
                 if (m->items || m->itemCount || m->contentHeight) return 0;
             }

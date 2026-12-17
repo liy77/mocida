@@ -22,7 +22,8 @@ enum {
     UI_NATIVE_TABS,     /* static labels, native single-selection tab bar */
     UI_NATIVE_SEGMENTED, /* static labels, native single-selection radio group */
     UI_NATIVE_SEGMENTED_SYSTEM_GLASS, /* AppKit 26 glass; stock segmented elsewhere */
-    UI_NATIVE_TEXTAREA = 32 /* multiline plain text, LF-delimited UTF-8 */
+    UI_NATIVE_TEXTAREA = 32, /* multiline plain text, LF-delimited UTF-8 */
+    UI_NATIVE_TABS_DYNAMIC  /* mutable selection and item sidecar; see RunTree */
 };
 
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
@@ -85,7 +86,7 @@ typedef struct UINativeControl {
  * direction (zero is the legacy vertical default). For horizontal scrolling,
  * minimum is the fixed document width. contentHeight is the fixed document
  * height. Reserve UI_NATIVE_SCROLL_GUTTER DIPs on fixed axes for any
- * perpendicular system scrollbar. Tab/segmented labels are immutable. */
+ * perpendicular system scrollbar. Labels are static except for dynamic tabs. */
 enum {
     UI_NATIVE_SCROLL_HORIZONTAL = 1,
     UI_NATIVE_SCROLL_VERTICAL = 2,
@@ -132,7 +133,12 @@ typedef struct UINativeView {
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
 int UINative_Run(const UINativeView *view);
-/* Tree uses the same callbacks and result codes; info has view->count entries. */
+/* Tree uses the same callbacks and result codes; info has view->count entries.
+ * For UI_NATIVE_TABS_DYNAMIC only, onEvent may replace that control's
+ * itemCount (2 to 8), items pointer and labels, maximum (count minus one) and
+ * value (valid zero-based selection). All pointers must remain valid until the
+ * next callback or Run returns. The parent and control count/kinds stay fixed.
+ * A model-driven selection change does not emit another event. */
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info);
 /* UI thread only. Validate and decode a proposed view's assets without
  * opening a window or invoking callbacks. May be called inside onPoll.

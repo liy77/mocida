@@ -5647,18 +5647,30 @@ fn build_segmented(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     Ok(sc.into_widget_sized(w, h)?.position(x, y))
 }
 
+fn tab_choices<'a>(ctx: &Ctx, nodes: &'a [Node], out: &mut Vec<&'a Element>) {
+    for node in nodes {
+        match node {
+            Node::Element(el) if matches!(el.name.as_str(), "TabItem" | "Tab" | "Item") => {
+                out.push(el);
+            }
+            Node::If { cond_raw, then, els, .. } => {
+                let branch = if eval_condition(ctx, cond_raw) { then } else if let Some(els) = els { els }
+                    else { continue };
+                tab_choices(ctx, branch, out);
+            }
+            _ => (),
+        }
+    }
+}
+
 /// `TabBar(selected:, onChange:) { TabItem("Home", symbol: "⌂") … }`
 fn build_tabbar(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let mut tb = TabBar::new()?;
     let selected = dim_prop(ctx, el, "selected").unwrap_or(0.0) as i32;
 
-    for node in &el.children {
-        let Node::Element(child) = node else {
-            continue;
-        };
-        if !matches!(child.name.as_str(), "TabItem" | "Tab" | "Item") {
-            continue;
-        }
+    let mut choices = Vec::new();
+    tab_choices(ctx, &el.children, &mut choices);
+    for child in choices {
         let title = chrome_child_title(ctx, child);
         let icon = prop_string_value(ctx, child, "icon").or_else(|| prop_string_value(ctx, child, "src"));
         let symbol = prop_string_value(ctx, child, "symbol").or_else(|| prop_string_value(ctx, child, "glyph"));

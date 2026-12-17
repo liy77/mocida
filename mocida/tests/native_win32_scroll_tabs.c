@@ -234,6 +234,78 @@ static int test_nested(void) {
     return 0;
 }
 
+
+typedef struct {
+    UINativeControl *controls;
+    UINativeContainerInfo *tree;
+    Test finder;
+    int button_events, tab_events;
+} Dynamic;
+
+static int dynamic_event(void *context, int32_t index, int32_t value, const char *text) {
+    static const char *const next[] = { "Overview", "History", "Active" };
+    static const char *const previous[] = { "Overview", "History" };
+    Dynamic *t = context;
+    (void)text;
+    if (index == 0) {
+        CHECK(&t->finder, value == 2);
+        ++t->tab_events;
+    } else if (index == 1) {
+        CHECK(&t->finder, value == 1);
+        const int count = ++t->button_events == 1 ? 3 : 2;
+        t->tree[0].items = count == 3 ? next : previous;
+        t->tree[0].itemCount = count;
+        t->controls[0].maximum = count - 1;
+        if (t->controls[0].value >= count) t->controls[0].value = 0;
+    } else {
+        CHECK(&t->finder, 0 && "unexpected dynamic tab event");
+    }
+    return 0;
+}
+
+static int poll_dynamic(void *context) {
+    Dynamic *t = context;
+    EnumThreadWindows(GetCurrentThreadId(), find_view, (LPARAM)&t->finder);
+    CHECK(&t->finder, t->finder.window && !IsWindowVisible(t->finder.window));
+    HWND tab = child(t->finder.window, WC_TABCONTROLW, NULL, 0);
+    HWND action = child(t->finder.window, L"Button", L"Change tabs", 0);
+    CHECK(&t->finder, tab && action);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETITEMCOUNT, 0, 0) == 2);
+    SendMessageW(action, BM_CLICK, 0, 0);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETITEMCOUNT, 0, 0) == 3);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETCURSEL, 0, 0) == 1);
+    wchar_t text[32] = {0};
+    TCITEMW item = { .mask = TCIF_TEXT, .pszText = text, .cchTextMax = 32 };
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETITEMW, 2, (LPARAM)&item));
+    CHECK(&t->finder, !wcscmp(text, L"Active"));
+    SendMessageW(tab, WM_KEYDOWN, VK_RIGHT, 0);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETCURSEL, 0, 0) == 2 && t->tab_events == 1);
+    SendMessageW(action, BM_CLICK, 0, 0);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETITEMCOUNT, 0, 0) == 2);
+    CHECK(&t->finder, SendMessageW(tab, TCM_GETCURSEL, 0, 0) == 0 && t->tab_events == 1);
+    return 1;
+}
+
+static int test_dynamic(void) {
+    static const char *const labels[] = { "Overview", "History" };
+    UINativeControl controls[2] = {
+        { .kind = UI_NATIVE_TABS_DYNAMIC, .value = 1, .maximum = 1, .x = 10, .y = 10, .width = 310, .height = 52 },
+        { .kind = UI_NATIVE_BUTTON, .text = "Change tabs", .x = 10, .y = 75, .width = 180, .height = 40 },
+    };
+    UINativeContainerInfo tree[2] = {
+        { .parent = -1, .items = labels, .itemCount = 2 }, { .parent = -1 },
+    };
+    Dynamic t = { .controls = controls, .tree = tree };
+    UINativeView view = {
+        .title = "Mocida scroll and tabs regression", .width = 340, .height = 140,
+        .flags = UI_NATIVE_HIDDEN, .controls = controls, .count = 2, .userData = &t,
+        .onEvent = dynamic_event, .onPoll = poll_dynamic,
+    };
+    CHECK(&t.finder, UINative_RunTree(&view, tree) == UI_NATIVE_COMPLETE);
+    CHECK(&t.finder, !t.finder.failure && t.button_events == 2 && t.tab_events == 1);
+    return 0;
+}
+
 int main(void) {
     UINativeControl controls[COUNT] = {
         [TABS] = { .kind = UI_NATIVE_TABS, .x = 24, .y = 71, .width = 432, .height = 56, .maximum = 1 },
@@ -269,6 +341,7 @@ int main(void) {
     int result = UINative_RunTree(&view, containers);
     CHECK(&t, result == UI_NATIVE_COMPLETE && !t.failure && t.first_events == 1 && t.last_events == 1);
     CHECK(&t, test_nested() == 0);
+    CHECK(&t, test_dynamic() == 0);
     puts("Win32: nested/two-axis scroll, tabs keyboard/selection, wheel, clipped hit, resize and focus reveal verified");
     return 0;
 }
