@@ -1314,9 +1314,13 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
-    if (notification.object != _window || _closing) return;
-    for (NSView *view in _controls)
-        if ([view isKindOfClass:MocidaMouseTarget.class]) [(MocidaMouseTarget *)view cancelPointer];
+    if (_closing) return;
+    for (NSView *view in _controls) {
+        if (notification.object == _window && [view isKindOfClass:MocidaMouseTarget.class])
+            [(MocidaMouseTarget *)view cancelPointer];
+        if ([view isKindOfClass:MocidaGestureView.class])
+            [(MocidaGestureView *)view cancelGesture];
+    }
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -1332,12 +1336,6 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     (void)notification;
     [self syncModal];
-}
-
-- (void)windowDidResignKey:(NSNotification *)notification {
-    (void)notification;
-    for (NSView *view in _controls)
-        if ([view isKindOfClass:MocidaGestureView.class]) [(MocidaGestureView *)view cancelGesture];
 }
 
 - (void)windowDidMove:(NSNotification *)notification {
