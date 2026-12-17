@@ -63,7 +63,9 @@ export const componentNames = Object.freeze([
   "ZStack"
 ] as const);
 export const nativeSubsetNames = Object.freeze([
+  "Box",
   "Button",
+  "Canvas",
   "Checkbox",
   "Dialog",
   "Grid",
@@ -71,19 +73,25 @@ export const nativeSubsetNames = Object.freeze([
   "HStack",
   "Image",
   "ListView",
+  "MouseArea",
   "ProgressBar",
+  "Rect",
+  "Rectangle",
   "Scene3D",
   "Scroll",
   "Segmented",
   "SegmentedControl",
   "Slider",
   "Spacer",
+  "Stack",
   "TabBar",
+  "TabBarCanvas",
   "Text",
   "TextArea",
   "TextField",
   "Toggle",
-  "VStack"
+  "VStack",
+  "ZStack"
 ] as const);
 export type ComponentName = (typeof componentNames)[number];
 

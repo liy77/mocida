@@ -28,8 +28,8 @@ widgets.
 | --- | --- | --- |
 | Forms | Text, button, slider, toggle, checkbox, determinate progress, single-line entry, [plain multiline TextArea](native-textarea.md), local still images, [fixed collections](native-collections.md) and [owned modal Dialog](native-dialog.md) | Aliases and style/handler breadth, rich editing, general radio controls, adaptive/virtual collections, arbitrary modal layout |
 | Scrolling and tabs | [Bounded nested, one- and two-axis Scroll](native-scroll.md); [plain-text tabs with conditional membership](native-tabbar.md) and segmented selection | Drag and scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced event patterns |
-| Styling, composition, input | Platform controls, shared color/type tokens and portable window backdrop | Shapes/overlays and custom hit regions, general layout and transforms, per-region glass/metal, text wrapping, arbitrary input and drawing |
-| Custom 2D | Experimental Win32 Direct2D/DirectWrite painter | AppKit and GTK adapters, general draw/clip/input parity, presentation and integration into MUI Canvas/TabBarCanvas |
+| Styling, composition, input | Shared appearance, [static ZStack/rounded shapes and click targets](NATIVE_COMPOSITION.md) | Arbitrary hit regions and transforms, full pointer events, per-region materials, rich text wrapping |
+| Custom 2D | [SDL-free Canvas and decorative TabBarCanvas](NATIVE_COMPOSITION.md), using Direct2D/DirectWrite, Cairo/Pango or Core Graphics | General draw/clip/input and interactive tab parity, rich painter and complex nested composition |
 | 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport, bounded OBJ assets and camera signals; standalone mesh APIs remain separate | Materials, sprites, glTF, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
 | Media/platform | Local still images and scoped fonts | Responsive/network images, video, web content, file drop, optional OS services and full accessible interaction |
 

@@ -318,6 +318,9 @@ jobs:
           runner=build/mui-native/native/mui-native
           xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
           xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" --camera --model --host gtk3
+          xvfb-run -a "$runner" --native-probe mui/examples/native_scene_canvas.mui 2>&1 | tee build/scene-canvas.log
+          grep -E 'native Scene3D: submitted=[1-9][0-9]*' build/scene-canvas.log
+          grep -F 'native-probe ok events=1' build/scene-canvas.log
           cc mocida/tools/verify-native-scene3d-x11.c -O2 -lX11 -o build/scene-visible-x11
           xvfb-run -a -s '-screen 0 1024x768x24' bash -c '
             "$1" mui/examples/native_scene3d.mui &
