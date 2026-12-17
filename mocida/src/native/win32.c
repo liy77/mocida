@@ -526,7 +526,7 @@ static int reveal(int start, int end, int page, int current) {
 
 static void scroll_focus(NativeItem *item) {
     NativeHost *h = item->host;
-    if (!h->ready) return;
+    if (!h->ready || !h->info) return;
     /* Work outwards: a focused nested edit/button must be visible in every
        ancestor viewport, rather than only in its immediate parent. */
     for (int parent = h->info[item->index].parent; parent >= 0; parent = h->info[parent].parent) {
@@ -613,7 +613,7 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     if (!copy) return 0;
     memcpy(copy, s, strlen(s) + 1);
     wchar_t *label = NULL;
-    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX) {
+    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX || kind == UI_NATIVE_RADIO) {
         label = utf16(s);
         if (!label) { free(copy); return 0; }
     }
@@ -621,7 +621,7 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     char *current = kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA
         ? edit_model_text(item->hwnd, kind) : NULL;
     if (!current || strcmp(current, s) != 0) {
-        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX
+        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX || kind == UI_NATIVE_RADIO
             ? button_label(s) : kind == UI_NATIVE_TEXTAREA ? textarea_utf16(s) : utf16(s);
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
@@ -756,7 +756,15 @@ static void sync_controls(NativeHost *h) {
             h->failed = 1;
             break;
         }
-        if (c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) {
+        if (c->kind == UI_NATIVE_RADIO) {
+            const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+            const LONG_PTR tab = c->value && !(c->maximum & UI_NATIVE_RADIO_DISABLED) ? WS_TABSTOP : 0;
+            if ((style & WS_TABSTOP) != tab)
+                SetWindowLongPtrW(w, GWL_STYLE, (style & ~((LONG_PTR)WS_TABSTOP)) | tab);
+            const WPARAM value = c->value ? BST_CHECKED : BST_UNCHECKED;
+            if ((WPARAM)SendMessageW(w, BM_GETCHECK, 0, 0) != value)
+                SendMessageW(w, BM_SETCHECK, value, 0);
+        } else if (c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) {
             WPARAM value = c->value ? BST_CHECKED : BST_UNCHECKED;
             if ((WPARAM)SendMessageW(w, BM_GETCHECK, 0, 0) != value)
                 SendMessageW(w, BM_SETCHECK, value, 0);
@@ -790,7 +798,9 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
     if (h->dialogIndex >= 0 && (h->info[index].parent == h->dialogIndex) != h->dialogActive) return;
     int value = 1;
     char *text = NULL;
-    if ((c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) && code == BN_CLICKED) {
+    if (c->kind == UI_NATIVE_RADIO && code == BN_CLICKED) {
+        if (!mocida_native_select_radio(h->view, index)) return;
+    } else if ((c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) && code == BN_CLICKED) {
         value = SendMessageW(w, BM_GETCHECK, 0, 0) == BST_CHECKED;
         c->value = value;
     } else if (c->kind == UI_NATIVE_SLIDER && code == -1) {
@@ -1044,6 +1054,19 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     NativeHost *h = item->host;
     const int kind = h->view->controls[item->index].kind;
     if (msg == WM_SETFOCUS) scroll_focus(item);
+    if (kind == UI_NATIVE_RADIO && msg == WM_GETDLGCODE)
+        return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
+    if (kind == UI_NATIVE_RADIO && msg == WM_KEYDOWN &&
+        (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN)) {
+        const int step = (wp == VK_LEFT || wp == VK_UP) ? -1 : 1;
+        const int next = mocida_native_step_radio(h->view, item->index, step);
+        if (next != item->index) {
+            dispatch(h, h->items[next].hwnd, BN_CLICKED);
+            if (!h->done && !h->failed && h->view->controls[next].value && GetFocus() == w)
+                SetFocus(h->items[next].hwnd);
+        }
+        return 0;
+    }
     if (mocida_native_is_tabs(kind) && msg == WM_GETDLGCODE)
         return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
     if (mocida_native_is_tabs(kind) && msg == WM_KEYDOWN) {
@@ -1521,6 +1544,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"BUTTON";
             style |= BS_PUSHBUTTON;
             break;
+        case UI_NATIVE_RADIO:
+            name = L"BUTTON";
+            style = WS_CHILD | WS_VISIBLE | BS_RADIOBUTTON |
+                    (c->maximum & UI_NATIVE_RADIO_DISABLED ? WS_DISABLED : 0) |
+                    (c->maximum & UI_NATIVE_RADIO_LINK ? BS_PUSHLIKE : 0);
+            break;
         case UI_NATIVE_TOGGLE:
         case UI_NATIVE_CHECKBOX:
             name = L"BUTTON";
@@ -1642,9 +1671,9 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
-        if ((parent >= 0 || mocida_native_is_tabs(c->kind)) &&
+        if ((parent >= 0 || mocida_native_is_tabs(c->kind) || c->kind == UI_NATIVE_RADIO) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+        if (h->paint && c->kind != UI_NATIVE_RADIO && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&

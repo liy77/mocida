@@ -681,6 +681,10 @@ static void sync_controls(NativeGtk *host) {
             GtkSwitch *toggle = GTK_SWITCH(slot->switchControl);
             if (gtk_switch_get_active(toggle) != !!c->value)
                 gtk_switch_set_active(toggle, !!c->value);
+        } else if (c->kind == UI_NATIVE_RADIO) {
+            /* Selecting its peer clears this native group's old member. */
+            if (c->value && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w)))
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(w), TRUE);
         } else if (c->kind == UI_NATIVE_CHECKBOX) {
             GtkToggleButton *button = GTK_TOGGLE_BUTTON(w);
             if (gtk_toggle_button_get_active(button) != !!c->value)
@@ -1077,7 +1081,11 @@ static void activated(GtkWidget *widget, gpointer data) {
     const char *text = NULL;
     if (c->kind == UI_NATIVE_TOGGLE)
         value = c->value = gtk_switch_get_active(GTK_SWITCH(widget));
-    else if (c->kind == UI_NATIVE_CHECKBOX)
+    else if (c->kind == UI_NATIVE_RADIO) {
+        if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ||
+            !mocida_native_select_radio(host->view, slot->index)) return;
+        value = 1;
+    } else if (c->kind == UI_NATIVE_CHECKBOX)
         value = c->value = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget));
     else if (c->kind == UI_NATIVE_SLIDER)
         value = c->value = (int32_t)gtk_range_get_value(GTK_RANGE(widget));
@@ -1507,6 +1515,20 @@ static gboolean add_control(NativeGtk *host, int index) {
     case UI_NATIVE_PROGRESS:
         slot->widget = gtk_progress_bar_new();
         break;
+    case UI_NATIVE_RADIO: {
+        GtkRadioButton *peer = NULL;
+        for (int i = 0; i < index; ++i) {
+            if (mocida_native_same_radio(c, &host->view->controls[i])) {
+                peer = GTK_RADIO_BUTTON(host->slots[i].widget);
+                break;
+            }
+        }
+        slot->widget = gtk_radio_button_new_with_label_from_widget(peer, "");
+        gtk_widget_set_sensitive(slot->widget, !(c->maximum & UI_NATIVE_RADIO_DISABLED));
+        gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(slot->widget), !(c->maximum & UI_NATIVE_RADIO_LINK));
+        signal = "toggled";
+        break;
+    }
     case UI_NATIVE_CHECKBOX:
         slot->widget = gtk_check_button_new_with_label("");
         signal = "toggled";

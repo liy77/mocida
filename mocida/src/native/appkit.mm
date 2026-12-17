@@ -836,6 +836,23 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 @implementation MocidaTextArea
 @end
 
+@interface MocidaRadioOption : NSButton
+@property(nonatomic, copy) void (^moveSelection)(int);
+@end
+
+@implementation MocidaRadioOption
+- (void)keyDown:(NSEvent *)event {
+    NSString *key = event.charactersIgnoringModifiers;
+    const unichar ch = key.length == 1 ? [key characterAtIndex:0] : 0;
+    if (self.moveSelection && (ch == NSLeftArrowFunctionKey || ch == NSUpArrowFunctionKey ||
+                               ch == NSRightArrowFunctionKey || ch == NSDownArrowFunctionKey)) {
+        self.moveSelection(ch == NSLeftArrowFunctionKey || ch == NSUpArrowFunctionKey ? -1 : 1);
+        return;
+    }
+    [super keyDown:event];
+}
+@end
+
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTabViewDelegate>
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text;
 - (BOOL)acceptsInput:(int32_t)index;
@@ -845,6 +862,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
        surface:(const UINativeSurface *)surface
        canvases:(const UINativeCanvasBinding *)canvases;
 - (void)canvasFailed;
+- (void)moveRadioFrom:(int32_t)index step:(int)step;
 @end
 
 @implementation MocidaControlHost {
@@ -1011,6 +1029,19 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     }
     case UI_NATIVE_PROGRESS:
         return [[MocidaProgressIndicator alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    case UI_NATIVE_RADIO: {
+        MocidaRadioOption *radio = [[MocidaRadioOption alloc] initWithFrame:NSZeroRect];
+        const BOOL link = (control->maximum & UI_NATIVE_RADIO_LINK) != 0;
+        [radio setButtonType:link ? NSButtonTypePushOnPushOff : NSButtonTypeRadio];
+        if (link) radio.accessibilityRole = NSAccessibilityRadioButtonRole;
+        radio.target = self;
+        radio.action = @selector(activate:);
+        radio.allowsMixedState = NO;
+        radio.enabled = !(control->maximum & UI_NATIVE_RADIO_DISABLED);
+        __weak MocidaControlHost *owner = self;
+        radio.moveSelection = ^(int step) { [owner moveRadioFrom:index step:step]; };
+        return radio;
+    }
     case UI_NATIVE_CHECKBOX: {
         NSButton *checkbox = [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
         checkbox.allowsMixedState = NO;
@@ -1321,7 +1352,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                 segments.selectedSegment = c->value;
             continue;
         }
-        if (c->kind == UI_NATIVE_CHECKBOX)
+        if (c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_RADIO)
             ((NSButton *)widget).state = c->value ? NSControlStateValueOn : NSControlStateValueOff;
         if (c->kind == UI_NATIVE_SLIDER) {
             NSSlider *slider = (NSSlider *)widget;
@@ -1348,7 +1379,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                     NSParagraphStyleAttributeName: paragraph
                 }];
             }
-        } else if (c->kind == UI_NATIVE_CHECKBOX) {
+        } else if (c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_RADIO) {
             ((NSButton *)widget).title = text;
         } else if (c->kind == UI_NATIVE_SLIDER)
             widget.accessibilityLabel = text;
@@ -1459,6 +1490,15 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     [self dispatchIndex:(int32_t)index value:control->value text:NULL];
 }
 
+- (void)moveRadioFrom:(int32_t)index step:(int)step {
+    if (_closing || _syncing || ![self acceptsInput:index]) return;
+    const int next = mocida_native_step_radio(_spec, index, step);
+    if (next == index || !mocida_native_select_radio(_spec, next)) return;
+    [self dispatchIndex:next value:1 text:NULL];
+    if (!_closing && _spec->controls[next].value)
+        [_window makeFirstResponder:_controls[next]];
+}
+
 - (void)activate:(NSControl *)widget {
     if (_closing || _syncing) return;
     const int32_t index = (int32_t)widget.tag;
@@ -1476,6 +1516,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         const NSInteger selected = segments.selectedSegment;
         if (selected < 0 || selected >= segments.segmentCount || c->value == selected) return;
         value = c->value = (int32_t)selected;
+    } else if (c->kind == UI_NATIVE_RADIO) {
+        if (!mocida_native_select_radio(_spec, index)) {
+            [self syncControls];
+            return;
+        }
+        value = 1;
     } else if (c->kind == UI_NATIVE_CHECKBOX) {
         value = c->value = (((NSButton *)widget).state == NSControlStateValueOn);
     } else if (c->kind == UI_NATIVE_SLIDER)

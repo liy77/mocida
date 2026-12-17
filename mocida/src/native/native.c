@@ -121,7 +121,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
-             c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW &&
+             c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_RADIO &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
@@ -147,6 +147,20 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if (c->kind == UI_NATIVE_RADIO) {
+            if (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
+                c->minimum < 1 || c->minimum > v->count ||
+                (c->maximum & ~(UI_NATIVE_RADIO_DISABLED | UI_NATIVE_RADIO_LINK)) ||
+                c->value < 0 || c->value > 1) return 0;
+            int seen = 0, selected = 0;
+            for (int j = 0; j < v->count; ++j) {
+                const UINativeControl *peer = &v->controls[j];
+                if (!mocida_native_same_radio(c, peer)) continue;
+                if (j < i) { seen = 1; break; }
+                selected += peer->value == 1;
+            }
+            if (!seen && selected != 1) return 0;
+        }
         if (c->kind == UI_NATIVE_FILE_DROP &&
             ((info && info[i].parent != -1) || c->value || c->minimum || c->maximum)) return 0;
         if (c->kind == UI_NATIVE_WEBVIEW &&

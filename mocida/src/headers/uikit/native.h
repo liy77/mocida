@@ -35,7 +35,8 @@ enum {
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
-    UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
+    UI_NATIVE_CANVAS,              /* top-level owner-painted surface, not a pointer target */
+    UI_NATIVE_RADIO = 90           /* grouped native option: see UINativeControl below */
 };
 
 /* UINativeControl.value for UI_NATIVE_GESTURE is a mask of 1 << (kind - 1).
@@ -153,6 +154,15 @@ typedef struct UINativeRegionStyle {
     int32_t pointerLight; /* 0/1 */
 } UINativeRegionStyle;
 
+enum {
+    UI_NATIVE_RADIO_DISABLED = 1,
+    UI_NATIVE_RADIO_LINK = 2 /* native push-like face, with radio behavior */
+};
+
+/* Radio: minimum is an immutable group id (1..1024); maximum is a bitset
+ * of the flags above; value is the selected flag (0/1), with
+ * exactly one selected option per group. Activating a new option reports
+ * its index, value = 1 and no text. Label and focus stay native. */
 typedef struct UINativeControl {
     int32_t kind;
     const char *text;
