@@ -65,8 +65,12 @@ export const componentNames = Object.freeze([
 export const nativeSubsetNames = Object.freeze([
   "Button",
   "Checkbox",
+  "Dialog",
+  "Grid",
+  "GridView",
   "HStack",
   "Image",
+  "ListView",
   "ProgressBar",
   "Scene3D",
   "Scroll",

@@ -26,8 +26,8 @@ widgets.
 
 | Layer | Native now or staged | Still missing for parity |
 | --- | --- | --- |
-| Forms | Text, button, slider, toggle, checkbox, determinate progress, single-line entry, [plain multiline TextArea](native-textarea.md), local still images, shared appearance and bounded stacks | Aliases and style/handler breadth, rich editing, general radio controls, collection views, navigation and dialogs |
-| Scrolling and tabs | [Bounded nested, one- and two-axis Scroll](native-scroll.md); static plain-text tab and segmented selection, distinct from Canvas tabs | Drag and scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced event patterns |
+| Forms | Text, button, slider, toggle, checkbox, determinate progress, single-line entry, [plain multiline TextArea](native-textarea.md), local still images, [fixed collections](native-collections.md) and [owned modal Dialog](native-dialog.md) | Aliases and style/handler breadth, rich editing, general radio controls, adaptive/virtual collections, arbitrary modal layout |
+| Scrolling and tabs | [Bounded nested, one- and two-axis Scroll](native-scroll.md); [plain-text tabs with conditional membership](native-tabbar.md) and segmented selection | Drag and scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced event patterns |
 | Styling, composition, input | Platform controls, shared color/type tokens and portable window backdrop | Shapes/overlays and custom hit regions, general layout and transforms, per-region glass/metal, text wrapping, arbitrary input and drawing |
 | Custom 2D | Experimental Win32 Direct2D/DirectWrite painter | AppKit and GTK adapters, general draw/clip/input parity, presentation and integration into MUI Canvas/TabBarCanvas |
 | 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport, bounded OBJ assets and camera signals; standalone mesh APIs remain separate | Materials, sprites, glTF, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
