@@ -205,6 +205,8 @@ static void paint_paper_at(NativeHost *h, HDC dc, POINT origin) {
 /* Decorative shapes are painted in source order onto the host, not onto
  * separately opaque child windows. Labels reuse this background so the
  * shape underneath remains visible through their text. */
+static void paint_gradient(NativeHost *, int, HDC, RECT);
+
 static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
     paint_paper_at(h, dc, origin);
     if (!h->hasShapes) return;
@@ -216,8 +218,10 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
         RECT r = {origin.x + pixels(h, c->x), origin.y + pixels(h, c->y),
                   origin.x + pixels(h, c->x + c->width), origin.y + pixels(h, c->y + c->height)};
         RECT intersection;
-        if (IntersectRect(&intersection, &r, &clip))
-            mocida_win_round_fill(h->shapePaint, dc, r, pixels(h, c->minimum), c->textColor);
+        if (IntersectRect(&intersection, &r, &clip)) {
+            if (c->value) paint_gradient(h, i, dc, r);
+            else mocida_win_round_fill(h->shapePaint, dc, r, pixels(h, c->minimum), c->textColor);
+        }
     }
 }
 
@@ -234,26 +238,7 @@ static void drop_region(WinRegion *part) {
     free(part);
 }
 
-static void paint_region(NativeItem *item, HWND window, HDC dc) {
-    NativeHost *h = item->host;
-    WinRegion *part = item->region;
-    const UINativeControl *c = &h->view->controls[item->index];
-    RECT client, rect;
-    GetClientRect(h->window, &client);
-    GetClientRect(window, &rect);
-    if (client.right < 1 || client.bottom < 1 || rect.right < 1 || rect.bottom < 1) return;
-    paint_backdrop(h, dc, window);
-    const float scale = h->dpi / 96.f;
-    MocidaRegionWindowSource source;
-    const uint64_t generation = mocida_native_region_window_source(&source, h->view, item->index,
-        client.right / scale, client.bottom / scale);
-    const int reduced = h->highContrast || mocida_native_reduce();
-    if (!mocida_native_region_tile(&part->tile, c, h->view, (float)c->x, (float)c->y,
-        rect.right / scale, rect.bottom / scale, scale, reduced, part->light,
-        mocida_native_region_window, &source, generation)) return;
-    /* High contrast uses the user's actual system window color. No visual
-     * information is conveyed only by this decoration. */
-    if (h->highContrast) return;
+static void paint_cached_tile(WinRegion *part, HDC dc, RECT box) {
     const MocidaRegionCache *tile = &part->tile;
     if (!part->bitmap || part->width != tile->width || part->height != tile->height) {
         if (part->bitmap) DeleteObject(part->bitmap);
@@ -282,10 +267,43 @@ static void paint_region(NativeItem *item, HWND window, HDC dc) {
     HGDIOBJ old = SelectObject(bitmap, part->bitmap);
     if (old && old != HGDI_ERROR) {
         const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        AlphaBlend(dc, 0, 0, rect.right, rect.bottom, bitmap, 0, 0, tile->width, tile->height, blend);
+        AlphaBlend(dc, box.left, box.top, box.right - box.left, box.bottom - box.top, bitmap, 0, 0, tile->width, tile->height, blend);
         SelectObject(bitmap, old);
     }
     DeleteDC(bitmap);
+}
+
+static void paint_gradient(NativeHost *h, int index, HDC dc, RECT box) {
+    WinRegion *part = h->items[index].region;
+    const UINativeControl *c = &h->view->controls[index];
+    const float scale = h->dpi / 96.f;
+    if (part && mocida_native_gradient_tile(&part->tile, c, (box.right - box.left) / scale,
+            (box.bottom - box.top) / scale, scale))
+        paint_cached_tile(part, dc, box);
+    else mocida_win_round_fill(h->shapePaint, dc, box, pixels(h, c->minimum), c->textColor);
+}
+
+static void paint_region(NativeItem *item, HWND window, HDC dc) {
+    NativeHost *h = item->host;
+    WinRegion *part = item->region;
+    const UINativeControl *c = &h->view->controls[item->index];
+    RECT client, rect;
+    GetClientRect(h->window, &client);
+    GetClientRect(window, &rect);
+    if (client.right < 1 || client.bottom < 1 || rect.right < 1 || rect.bottom < 1) return;
+    paint_backdrop(h, dc, window);
+    const float scale = h->dpi / 96.f;
+    MocidaRegionWindowSource source;
+    const uint64_t generation = mocida_native_region_window_source(&source, h->view, item->index,
+        client.right / scale, client.bottom / scale);
+    const int reduced = h->highContrast || mocida_native_reduce();
+    if (!mocida_native_region_tile(&part->tile, c, h->view, (float)c->x, (float)c->y,
+        rect.right / scale, rect.bottom / scale, scale, reduced, part->light,
+        mocida_native_region_window, &source, generation)) return;
+    /* High contrast uses the user's actual system window color. No visual
+     * information is conveyed only by this decoration. */
+    if (h->highContrast) return;
+    paint_cached_tile(part, dc, rect);
 }
 
 static void region_motion(NativeItem *item, HWND w, LPARAM lp, float strength) {
@@ -1664,9 +1682,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (!SetWindowSubclass(w, mouse_area_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
             SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        if (c->kind == UI_NATIVE_MATERIAL_REGION) {
+        if (c->kind == UI_NATIVE_MATERIAL_REGION || (c->kind == UI_NATIVE_RECTANGLE && c->value)) {
             item->region = (WinRegion *)calloc(1, sizeof(WinRegion));
-            if (!item->region || !SetWindowSubclass(w, region_proc, (UINT_PTR)4, (DWORD_PTR)item)) return 0;
+            if (!item->region || (c->kind == UI_NATIVE_MATERIAL_REGION &&
+                !SetWindowSubclass(w, region_proc, (UINT_PTR)4, (DWORD_PTR)item))) return 0;
         }
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
