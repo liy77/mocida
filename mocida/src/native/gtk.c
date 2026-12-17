@@ -4,6 +4,7 @@
 #include "material_region.h"
 #include "gesture_input.h"
 #include "mouse_events.h"
+#include "file_drop_gtk.h"
 #include "assets_posix.h"
 #include "canvas/painter.h"
 #include <uikit/appearance.h>
@@ -34,6 +35,7 @@ typedef struct {
     GtkWidget *widget;
     GtkWidget *switchControl;
     GtkWidget *caption;
+    GtkWidget *dropLabel;
     GtkWidget *document; /* for a real GtkScrolledWindow */
     GtkTextView *textArea;
     MocidaGesture *gesture;
@@ -693,6 +695,8 @@ static void sync_controls(NativeGtk *host) {
         if (slot->caption) {
             gtk_label_set_text(GTK_LABEL(slot->caption), s);
             atk_object_set_name(gtk_widget_get_accessible(slot->switchControl), s);
+        } else if (slot->dropLabel) {
+            gtk_label_set_text(GTK_LABEL(slot->dropLabel), *s ? s : "Drop files here");
         } else if (GTK_IS_LABEL(w)) gtk_label_set_text(GTK_LABEL(w), s);
         else if (GTK_IS_BUTTON(w)) gtk_button_set_label(GTK_BUTTON(w), s);
         else if (GTK_IS_ENTRY(w)) {
@@ -1187,6 +1191,33 @@ static gboolean poll_watcher(gpointer data) {
     return G_SOURCE_CONTINUE; /* unregistered synchronously after the loop */
 }
 
+static void dropped_files(GtkWidget *widget, GdkDragContext *drag, gint x, gint y,
+                          GtkSelectionData *selection, guint target, guint time, gpointer data) {
+    (void)widget;
+    (void)x;
+    (void)y;
+    (void)target;
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    gboolean accepted = FALSE;
+    const gint bytes = gtk_selection_data_get_length(selection);
+    if (!host->syncing && !host->closing && accepts_input(host, slot->index) &&
+        bytes > 0 && bytes <= 1024 * 1024) {
+        gchar **uris = gtk_selection_data_get_uris(selection);
+        for (int i = 0; uris && i < MOCIDA_FILE_DROP_LIMIT && uris[i] && !host->closing &&
+                        accepts_input(host, slot->index); ++i) {
+            gchar *path = mocida_gtk_drop_path(uris[i]);
+            if (path) {
+                accepted = TRUE;
+                dispatch(host, slot->index, 1, path);
+                g_free(path);
+            }
+        }
+        g_strfreev(uris);
+    }
+    gtk_drag_finish(drag, accepted, FALSE, time); /* never move or delete a source file */
+}
+
 static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
     (void)widget;
     (void)event;
@@ -1325,6 +1356,19 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_FILE_DROP: {
+        slot->widget = gtk_event_box_new();
+        GtkWidget *frame = gtk_frame_new(NULL);
+        gtk_frame_set_shadow_type(GTK_FRAME(frame), GTK_SHADOW_ETCHED_IN);
+        slot->dropLabel = gtk_label_new(NULL);
+        gtk_label_set_ellipsize(GTK_LABEL(slot->dropLabel), PANGO_ELLIPSIZE_END);
+        gtk_container_add(GTK_CONTAINER(frame), slot->dropLabel);
+        gtk_container_add(GTK_CONTAINER(slot->widget), frame);
+        gtk_drag_dest_set(slot->widget, GTK_DEST_DEFAULT_ALL, NULL, 0, GDK_ACTION_COPY);
+        gtk_drag_dest_add_uri_targets(slot->widget);
+        g_signal_connect(slot->widget, "drag-data-received", G_CALLBACK(dropped_files), slot);
+        break;
+    }
     case UI_NATIVE_GESTURE:
         slot->widget = gtk_drawing_area_new();
         slot->gesture = g_new0(MocidaGesture, 1);

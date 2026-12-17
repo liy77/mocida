@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
@@ -734,7 +735,9 @@ static void sync_controls(NativeHost *h) {
             }
             continue;
         }
-        if (!sync_text(item, c->text, c->kind)) {
+        const char *text = c->kind == UI_NATIVE_FILE_DROP && (!c->text || !*c->text)
+            ? "Drop files here" : c->text;
+        if (!sync_text(item, text, c->kind)) {
             h->failed = 1;
             break;
         }
@@ -1297,7 +1300,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
-static void gesture_event(void *context, int kind, const char *text) {
+static void pointer_payload(void *context, int kind, const char *text) {
     NativeItem *item = (NativeItem *)context;
     NativeHost *h = item->host;
     if (!h->ready || h->syncing || h->done || h->failed || h->dialogActive || !h->view->onEvent)
@@ -1328,7 +1331,7 @@ static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             mocida_gesture_down(g, x, y, now);
             if (mocida_gesture_has(g, UI_NATIVE_LONG_PRESS)) SetTimer(w, 2, (UINT)g->longMs, NULL);
         } else if (msg == WM_LBUTTONUP) {
-            mocida_gesture_up(g, x, y, inside, now, gesture_event, item);
+            mocida_gesture_up(g, x, y, inside, now, pointer_payload, item);
             KillTimer(w, 2);
             if (GetCapture() == w) ReleaseCapture();
         } else {
@@ -1336,18 +1339,18 @@ static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                 TRACKMOUSEEVENT tm = { sizeof(tm), TME_LEAVE, w, 0 };
                 TrackMouseEvent(&tm);
             }
-            mocida_gesture_move(g, x, y, inside, now, gesture_event, item);
+            mocida_gesture_move(g, x, y, inside, now, pointer_payload, item);
         }
         return 0;
     }
     switch (msg) {
     case WM_MOUSELEAVE:
-        mocida_gesture_enter(g, 0, gesture_event, item);
+        mocida_gesture_enter(g, 0, pointer_payload, item);
         return 0;
     case WM_TIMER:
         if (wp == 2) {
             KillTimer(w, 2);
-            mocida_gesture_hold(g, GetTickCount64(), gesture_event, item);
+            mocida_gesture_hold(g, GetTickCount64(), pointer_payload, item);
             return 0;
         }
         break;
@@ -1364,6 +1367,45 @@ static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         RemoveWindowSubclass(w, gesture_proc, token);
         break;
     }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+static int win_drive_path(const wchar_t *path) {
+    if (!path[0] || !path[1] || !path[2]) return 0;
+    if (!wcsncmp(path, L"\\\\?\\", 4)) path += 4; /* extended-length local drive */
+    return ((path[0] >= L'a' && path[0] <= L'z') || (path[0] >= L'A' && path[0] <= L'Z')) &&
+           path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
+}
+
+static LRESULT CALLBACK file_drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *host = item->host;
+    if (msg == WM_DROPFILES) {
+        HDROP drop = (HDROP)wp;
+        UINT count = DragQueryFileW(drop, UINT_MAX, NULL, 0);
+        if (count > MOCIDA_FILE_DROP_LIMIT) count = MOCIDA_FILE_DROP_LIMIT;
+        for (UINT i = 0; i < count && !host->done && !host->dialogActive; ++i) {
+            UINT length = DragQueryFileW(drop, i, NULL, 0);
+            if (!length || length >= MOCIDA_FILE_DROP_MAX_BYTES) continue;
+            wchar_t *wide = (wchar_t *)calloc((size_t)length + 1, sizeof(*wide));
+            if (!wide) break;
+            if (DragQueryFileW(drop, i, wide, length + 1) == length && win_drive_path(wide)) {
+                int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+                if (n > 0 && n <= MOCIDA_FILE_DROP_MAX_BYTES) {
+                    char *path = (char *)malloc((size_t)n);
+                    if (path && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1,
+                            path, n, NULL, NULL) && mocida_native_drop_text(path))
+                        pointer_payload(item, 1, path);
+                    free(path);
+                }
+            }
+            free(wide);
+        }
+        DragFinish(drop);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, file_drop_proc, token);
     return DefSubclassProc(w, msg, wp, lp);
 }
 
@@ -1433,6 +1475,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (c->value == UI_NATIVE_TEXTAREA_NOWRAP) style |= ES_AUTOHSCROLL | WS_HSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+        case UI_NATIVE_FILE_DROP:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_BORDER | SS_CENTER | SS_CENTERIMAGE |
+                    SS_NOPREFIX | SS_ENDELLIPSIS;
+            ex = WS_EX_ACCEPTFILES;
+            break;
         case UI_NATIVE_GESTURE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
@@ -1479,6 +1527,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (c->kind == UI_NATIVE_FILE_DROP &&
+            !SetWindowSubclass(w, file_drop_proc, (UINT_PTR)5, (DWORD_PTR)item)) return 0;
         if (c->kind == UI_NATIVE_GESTURE) {
             item->gesture = (MocidaGesture *)calloc(1, sizeof(*item->gesture));
             if (!item->gesture) return 0;
@@ -1510,7 +1560,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
-            c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION && c->kind != UI_NATIVE_GESTURE &&
+            c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
+            c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier

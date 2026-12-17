@@ -666,6 +666,53 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (BOOL)isOpaque { return YES; }
 @end
 
+@interface MocidaFileDropView : NSBox
+@property(nonatomic, copy) BOOL (^fileDropped)(const char *);
+@property(nonatomic, readonly) NSTextField *prompt;
+@end
+
+@implementation MocidaFileDropView
+- (instancetype)initWithFrame:(NSRect)rect {
+    self = [super initWithFrame:rect];
+    if (self) {
+        self.titlePosition = NSNoTitle;
+        _prompt = [NSTextField labelWithString:@"Drop files here"];
+        _prompt.alignment = NSTextAlignmentCenter;
+        _prompt.lineBreakMode = NSLineBreakByTruncatingTail;
+        _prompt.frame = self.contentView.bounds;
+        _prompt.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self.contentView addSubview:_prompt];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }
+    return self;
+}
+
+- (NSArray<NSURL *> *)pathsFrom:(id<NSDraggingInfo>)drag {
+    return (NSArray<NSURL *> *)[drag.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    return [self pathsFrom:drag].count && (drag.draggingSourceOperationMask & NSDragOperationCopy)
+        ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
+    int processed = 0;
+    BOOL accepted = NO;
+    for (NSURL *url in [self pathsFrom:drag]) {
+        if (++processed > MOCIDA_FILE_DROP_LIMIT) break;
+        if (!url.fileURL || (url.host.length && [url.host caseInsensitiveCompare:@"localhost"] != NSOrderedSame)
+            || !url.path.isAbsolutePath) continue;
+        const char *path = url.path.UTF8String;
+        if (!mocida_native_drop_text(path) || !self.fileDropped) continue;
+        if (!self.fileDropped(path)) break;
+        accepted = YES;
+    }
+    return accepted;
+}
+@end
+
 @interface MocidaGestureView : NSView
 @property(nonatomic, copy) void (^gestureEvent)(int, const char *);
 - (instancetype)initWithControl:(const UINativeControl *)control;
@@ -781,6 +828,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTabViewDelegate>
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text;
+- (BOOL)acceptsInput:(int32_t)index;
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
 - (void)stop;
 - (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
@@ -986,6 +1034,17 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             if (_styled) slider.trackFillColor = nativeColor(_palette.accent);
         }
         return slider;
+    }
+    case UI_NATIVE_FILE_DROP: {
+        MocidaFileDropView *view = [[MocidaFileDropView alloc] initWithFrame:NSZeroRect];
+        __weak MocidaControlHost *weak = self;
+        view.fileDropped = ^BOOL(const char *text) {
+            MocidaControlHost *host = weak;
+            if (!host || host->_closing || host->_syncing || ![host acceptsInput:index]) return NO;
+            [host dispatchIndex:index value:1 text:text];
+            return YES;
+        };
+        return view;
     }
     case UI_NATIVE_GESTURE: {
         MocidaGestureView *view = [[MocidaGestureView alloc] initWithControl:control];
@@ -1217,6 +1276,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                 _modelText[i] = text;
                 if (![input.string isEqualToString:text]) input.string = text;
             }
+            continue;
+        }
+        if (c->kind == UI_NATIVE_FILE_DROP) {
+            NSString *label = nativeString(c->text);
+            ((MocidaFileDropView *)view).prompt.stringValue = label.length ? label : @"Drop files here";
             continue;
         }
         if (c->kind == UI_NATIVE_GESTURE) continue;
@@ -1474,7 +1538,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
                    c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
-                   c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_GESTURE) {
+                   c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_GESTURE &&
+                   c->kind != UI_NATIVE_FILE_DROP) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

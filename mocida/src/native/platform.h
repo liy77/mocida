@@ -5,6 +5,7 @@
 #include <uikit/material.h>
 #include <uikit/appearance.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Bound pixel work before decoding. Limits apply to the native form only. */
 #define MOCIDA_IMAGE_MAX_SIDE 8192
@@ -13,6 +14,12 @@
 #define MOCIDA_IMAGE_MAX_BYTES 67108864
 #define MOCIDA_FONT_MAX_BYTES 16777216
 #define MOCIDA_FONT_COUNT_MAX 16
+
+enum { MOCIDA_FILE_DROP_LIMIT = 128, MOCIDA_FILE_DROP_MAX_BYTES = 32768 };
+
+static inline int mocida_native_drop_text(const char *path) {
+    return path && *path && strlen(path) <= MOCIDA_FILE_DROP_MAX_BYTES && !strpbrk(path, "\r\n");
+}
 
 static inline int mocida_native_reduce(void) {
 #ifdef _MSC_VER

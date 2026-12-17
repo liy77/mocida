@@ -93,6 +93,7 @@ enum Binding {
     None,
     Number(String),
     Input(String),
+    FileDrop(String),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Mouse(Vec<(i32, HandlerAction)>),
@@ -373,13 +374,14 @@ impl<'a> Form<'a> {
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
         form.check_text_signals()?;
-        if form
-            .controls
-            .iter()
-            .enumerate()
-            .any(|(i, c)| c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 && form.info[i].parent >= 0)
-        {
-            return Err("native gesture surfaces must be outside scroll and dialog content".into());
+        if form.controls.iter().enumerate().any(|(i, c)| {
+            (c.kind == ffi::UI_NATIVE_GESTURE.0 as i32
+                || c.kind == ffi::UI_NATIVE_FILE_DROP.0 as i32)
+                && form.info[i].parent >= 0
+        }) {
+            return Err(
+                "native pointer/drop surfaces must be outside scroll and dialog content".into(),
+            );
         }
         form.min_height = form.min_height.max(needed);
         if form.controls.is_empty() {
@@ -829,6 +831,32 @@ impl<'a> Form<'a> {
                 self.checkbox(el, &mut c, &mut label)?,
                 24,
             ),
+            "FileDrop" => {
+                only(el, &["width", "height", "prompt", "onDrop"])?;
+                if label.is_some() {
+                    return Err("native FileDrop uses a literal prompt property".into());
+                }
+                let literal = |prop| match find_prop(el, prop).map(|p| &p.value) {
+                    Some(PropValue::Expr(expr))
+                        if matches!(&expr.kind,
+                            ExprKind::Literal(Literal::Str(s))
+                                if s.parts.iter().all(|p| matches!(p, StrPart::Lit(_)))) =>
+                    {
+                        Ok(Some(expr))
+                    }
+                    Some(_) => Err(format!("native FileDrop {prop} must be a literal string")),
+                    None => Ok(None),
+                };
+                label = literal("prompt")?;
+                let name = render_label(
+                    literal("onDrop")?.ok_or("native FileDrop requires onDrop")?,
+                    &self.env,
+                );
+                if self.integers.contains(&name) || self.env.get(&name).is_none() {
+                    return Err("native FileDrop onDrop must name a string signal".into());
+                }
+                (ffi::UI_NATIVE_FILE_DROP, Binding::FileDrop(name), 120)
+            }
             "GestureArea" | "TapGesture" | "SpatialTapGesture" | "LongPressGesture"
             | "DragGesture" | "SwipeGesture" => (
                 ffi::UI_NATIVE_GESTURE,
@@ -1011,6 +1039,16 @@ impl<'a> Form<'a> {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
+            Binding::FileDrop(n) => {
+                if value != 1
+                    || text.is_empty()
+                    || text.len() > 32768
+                    || text.contains(['\r', '\n', '\0'])
+                {
+                    return Err("invalid native dropped path");
+                }
+                (n.clone(), text.to_owned())
+            }
             Binding::Gesture(binding) => {
                 let update = binding.update(value, text)?;
                 for (name, value) in update.outputs.into_iter().flatten() {
@@ -1572,6 +1610,26 @@ mod tests {
         assert_eq!(model.slots[6].text.to_bytes(), b"Drags: 1; delta 62, -13");
         assert!(model.event(5, 6, "bad payload").is_err());
         assert!(model.event(5, 2, "110,285,62,-13,0").is_err());
+    }
+
+    #[test]
+    fn file_drop_signal_preserves_unicode_path_without_loading_the_file() {
+        let src = include_str!("../../../mui/examples/native_file_drop.mui");
+        let doc = mui_syntax::parse(src);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut form = Form::prepare(&doc, &crate::window_config(&doc, "ImportPreview")).unwrap();
+        let path = "/nonexistent/Café 01.png";
+        assert_eq!(
+            form.slots[1].text.to_bytes(),
+            b"Drop local files here to show their paths"
+        );
+        form.event(1, 1, path).unwrap();
+        assert_eq!(form.env.get("recent"), Some(path));
+        assert_eq!(
+            form.slots[2].text.to_str().unwrap(),
+            format!("Last path: {path}")
+        );
+        assert!(form.event(1, 0, path).is_err());
     }
 
     #[test]
