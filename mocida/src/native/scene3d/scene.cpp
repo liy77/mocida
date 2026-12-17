@@ -67,7 +67,7 @@ UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWind
     if (!nativeWindow) { fail("Missing native window"); return nullptr; }
     try {
         std::unique_ptr<UINative3D> scene;
-#ifdef MOCIDA_HAS_VULKAN_XLIB
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
         if (backend == UI_NATIVE_3D_VULKAN) {
             scene = std::make_unique<UINative3D>();
             scene->driver = createVulkanForWindow(kind, nativeWindow);

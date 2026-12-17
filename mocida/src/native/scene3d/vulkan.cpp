@@ -2,6 +2,9 @@
 #if defined(MOCIDA_HAS_VULKAN_XLIB)
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
+#if defined(MOCIDA_HAS_VULKAN_WAYLAND)
+#define VK_USE_PLATFORM_WAYLAND_KHR
+#endif
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <array>
@@ -46,7 +49,7 @@ class Vulkan final : public Backend {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkFence fence{};
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
     VkSurfaceKHR surface{};
     VkSwapchainKHR swapchain{};
     VkExtent2D presentExtent{};
@@ -121,29 +124,41 @@ class Vulkan final : public Backend {
         }
     }
 
-    void openDevice(const void* xlib) {
+    void openDevice([[maybe_unused]] UINative3DWindowKind kind, [[maybe_unused]] const void* native) {
         auto application = init<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
         application.pApplicationName = "Mocida native mesh";
         application.apiVersion = VK_API_VERSION_1_1;
         auto setup = init<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
         setup.pApplicationInfo = &application;
+        const char* platformExt = nullptr;
 #if defined(MOCIDA_HAS_VULKAN_XLIB)
-        const char* instanceExt[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
-        if (xlib) {
+        if (kind == UI_NATIVE_3D_WINDOW_XLIB) platformExt = VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+#endif
+#if defined(MOCIDA_HAS_VULKAN_WAYLAND)
+        if (kind == UI_NATIVE_3D_WINDOW_WAYLAND) platformExt = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+#endif
+        const char* instanceExt[] = {VK_KHR_SURFACE_EXTENSION_NAME, platformExt};
+        if (platformExt) {
             setup.enabledExtensionCount = 2;
             setup.ppEnabledExtensionNames = instanceExt;
         }
-#else
-        (void)xlib;
-#endif
         check(vkCreateInstance(&setup, nullptr, &instance), "create instance");
 #if defined(MOCIDA_HAS_VULKAN_XLIB)
-        if (xlib) {
-            const auto& host = *static_cast<const UINative3DXlibWindow*>(xlib);
+        if (kind == UI_NATIVE_3D_WINDOW_XLIB) {
+            const auto& host = *static_cast<const UINative3DXlibWindow*>(native);
             auto window = init<VkXlibSurfaceCreateInfoKHR>(VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR);
             window.dpy = static_cast<Display*>(host.display);
             window.window = static_cast<Window>(host.window);
             check(vkCreateXlibSurfaceKHR(instance, &window, nullptr, &surface), "create Xlib surface");
+        }
+#endif
+#if defined(MOCIDA_HAS_VULKAN_WAYLAND)
+        if (kind == UI_NATIVE_3D_WINDOW_WAYLAND) {
+            const auto& host = *static_cast<const UINative3DWaylandWindow*>(native);
+            auto window = init<VkWaylandSurfaceCreateInfoKHR>(VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR);
+            window.display = host.display;
+            window.surface = host.surface;
+            check(vkCreateWaylandSurfaceKHR(instance, &window, nullptr, &surface), "create Wayland surface");
         }
 #endif
         uint32_t count = 0;
@@ -173,7 +188,7 @@ class Vulkan final : public Backend {
                               props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 1;
             for (uint32_t i = 0; score > rank && i < n; ++i) {
                 if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !families[i].queueCount) continue;
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
                 if (surface) {
                     VkBool32 supported = VK_FALSE;
                     if (!(rgba.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
@@ -199,7 +214,7 @@ class Vulkan final : public Backend {
         auto device = init<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
         device.queueCreateInfoCount = 1;
         device.pQueueCreateInfos = &q;
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
         const char* deviceExt = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         if (surface) {
             device.enabledExtensionCount = 1;
@@ -217,10 +232,10 @@ class Vulkan final : public Backend {
         check(vkAllocateCommandBuffers(dev, &alloc, &cmd), "allocate commands");
         auto sync = init<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
         check(vkCreateFence(dev, &sync, nullptr, &fence), "create fence");
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
         if (surface) {
             const auto semaphore = init<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
-            check(vkCreateSemaphore(dev, &semaphore, nullptr, &acquired), "Xlib acquire semaphore");
+            check(vkCreateSemaphore(dev, &semaphore, nullptr, &acquired), "window acquire semaphore");
         }
 #endif
     }
@@ -510,7 +525,7 @@ class Vulkan final : public Backend {
     }
 
 
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
     static bool supportsSwapchain(VkPhysicalDevice device) {
         uint32_t count = 0;
         if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS)
@@ -536,19 +551,19 @@ class Vulkan final : public Backend {
         if (swapchain && !recreateSwapchain && requested.width == presentExtent.width &&
             requested.height == presentExtent.height) return true;
         VkSurfaceCapabilitiesKHR caps{};
-        check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps), "Xlib surface capabilities");
+        check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps), "window surface capabilities");
         const VkExtent2D extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{
             std::clamp(requested.width, caps.minImageExtent.width, caps.maxImageExtent.width),
             std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height)
         };
         if (!extent.width || !extent.height || requested.width != extent.width || requested.height != extent.height)
-            return false; // Await the host's next ConfigureNotify and drawable size.
+            return false; // Await the host's updated drawable size.
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
-            throw std::runtime_error("Xlib surface does not support GPU transfer presentation");
+            throw std::runtime_error("Window surface does not support GPU transfer presentation");
         uint32_t count = 0;
-        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr), "count Xlib surface formats");
+        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr), "count window surface formats");
         std::vector<VkSurfaceFormatKHR> formats(count);
-        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, formats.data()), "Xlib surface formats");
+        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, formats.data()), "window surface formats");
         VkSurfaceFormatKHR selected{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
         // Keep the same UNORM byte convention as offscreen Scene3D.
         for (const auto& format : formats) {
@@ -562,7 +577,7 @@ class Vulkan final : public Backend {
             if (candidate == colorFormat) break;
         }
         if (selected.format == VK_FORMAT_UNDEFINED)
-            throw std::runtime_error("No UNORM Vulkan Xlib presentation format with blit support");
+            throw std::runtime_error("No UNORM Vulkan presentation format with blit support");
         auto config = init<VkSwapchainCreateInfoKHR>(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
         config.surface = surface;
         config.minImageCount = caps.minImageCount + 1;
@@ -582,18 +597,18 @@ class Vulkan final : public Backend {
         config.clipped = VK_TRUE;
         if (swapchain) {
             // Only resize/retire requires an idle drain, never a normal frame.
-            check(vkDeviceWaitIdle(dev), "retire Xlib swapchain");
+            check(vkDeviceWaitIdle(dev), "retire window swapchain");
             dropSwapchain();
         }
         try {
-            check(vkCreateSwapchainKHR(dev, &config, nullptr, &swapchain), "create Xlib swapchain");
-            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, nullptr), "count Xlib swapchain images");
+            check(vkCreateSwapchainKHR(dev, &config, nullptr, &swapchain), "create window swapchain");
+            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, nullptr), "count window swapchain images");
             presentImages.resize(count);
-            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, presentImages.data()), "Xlib swapchain images");
+            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, presentImages.data()), "window swapchain images");
             readyToPresent.resize(count);
             const auto semaphore = init<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
             for (auto& signal : readyToPresent)
-                check(vkCreateSemaphore(dev, &semaphore, nullptr, &signal), "Xlib image semaphore");
+                check(vkCreateSemaphore(dev, &semaphore, nullptr, &signal), "window image semaphore");
         } catch (...) {
             dropSwapchain();
             throw;
@@ -652,8 +667,9 @@ class Vulkan final : public Backend {
     }
 
 public:
-    void initialize(const void* xlib = nullptr) {
-        openDevice(xlib);
+    void initialize(UINative3DWindowKind kind = static_cast<UINative3DWindowKind>(0),
+                    const void* native = nullptr) {
+        openDevice(kind, native);
         createDescriptors();
         prepareRaster();
     }
@@ -661,7 +677,7 @@ public:
     ~Vulkan() override {
         if (dev) {
             vkDeviceWaitIdle(dev);
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
             dropSwapchain();
             if (acquired) vkDestroySemaphore(dev, acquired, nullptr);
 #endif
@@ -684,7 +700,7 @@ public:
             if (fence) vkDestroyFence(dev, fence, nullptr);
             vkDestroyDevice(dev, nullptr);
         }
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
         if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
 #endif
         if (instance) vkDestroyInstance(instance, nullptr);
@@ -754,9 +770,9 @@ public:
         vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
     }
 
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
     bool present(const Frame& frame) override {
-        if (!surface) throw std::runtime_error("Vulkan scene is not bound to an Xlib window");
+        if (!surface) throw std::runtime_error("Vulkan scene is not bound to a native window");
         if (!ensureSwapchain({frame.width, frame.height})) return false;
         prepareRaster();
         if (!framebuffer || presentExtent.width != size.width || presentExtent.height != size.height)
@@ -767,7 +783,7 @@ public:
         const VkResult receipt = vkAcquireNextImageKHR(dev, swapchain, 0, acquired, VK_NULL_HANDLE, &image);
         if (receipt == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapchain = true; return false; }
         if (receipt == VK_TIMEOUT || receipt == VK_NOT_READY) return false;
-        if (receipt != VK_SUBOPTIMAL_KHR) check(receipt, "acquire Xlib image");
+        if (receipt != VK_SUBOPTIMAL_KHR) check(receipt, "acquire window image");
         begin();
         recordFrame(frame);
         recordPresentCopy(presentImages.at(image));
@@ -784,7 +800,7 @@ public:
         recreateSwapchain = queued == VK_ERROR_OUT_OF_DATE_KHR || queued == VK_SUBOPTIMAL_KHR ||
                             receipt == VK_SUBOPTIMAL_KHR;
         if (queued == VK_ERROR_OUT_OF_DATE_KHR) return false;
-        if (queued != VK_SUBOPTIMAL_KHR) check(queued, "present Xlib image");
+        if (queued != VK_SUBOPTIMAL_KHR) check(queued, "present window image");
         return true;
     }
 #endif
@@ -826,14 +842,28 @@ std::unique_ptr<Backend> createVulkan() {
     backend->initialize();
     return backend;
 }
-#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
 std::unique_ptr<Backend> createVulkanForWindow(UINative3DWindowKind kind, void* native) {
-    if (kind != UI_NATIVE_3D_WINDOW_XLIB || !native)
-        throw std::runtime_error("Vulkan presentation requires an Xlib display and window");
-    const auto& host = *static_cast<const UINative3DXlibWindow*>(native);
-    if (!host.display || !host.window) throw std::runtime_error("Invalid Xlib display/window");
+    if (!native) throw std::runtime_error("Missing Vulkan presentation target");
+    switch (kind) {
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+    case UI_NATIVE_3D_WINDOW_XLIB: {
+        const auto& host = *static_cast<const UINative3DXlibWindow*>(native);
+        if (!host.display || !host.window) throw std::runtime_error("Invalid Xlib display/window");
+        break;
+    }
+#endif
+#if defined(MOCIDA_HAS_VULKAN_WAYLAND)
+    case UI_NATIVE_3D_WINDOW_WAYLAND: {
+        const auto& host = *static_cast<const UINative3DWaylandWindow*>(native);
+        if (!host.display || !host.surface) throw std::runtime_error("Invalid Wayland display/surface");
+        break;
+    }
+#endif
+    default: throw std::runtime_error("Requested Vulkan window system not compiled in");
+    }
     auto backend = std::make_unique<Vulkan>();
-    backend->initialize(native);
+    backend->initialize(kind, native);
     return backend;
 }
 #endif
