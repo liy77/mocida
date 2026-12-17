@@ -17,6 +17,6 @@ view Demo() {
       Mesh3D(shape: "box", x: -24, z: -158, scale: 72, yaw: 23, pitch: 16, color: #f6512e)
       Mesh3D(shape: "pyramid", x: 75, z: -195, scale: 62, roll: 18, color: #20c597)
     }
-    Button("Rendered frames: ${clicks}", onClick: { clicks += 1 })
+    Button("Selection count: ${clicks}", onClick: { clicks += 1 })
   }
 }
