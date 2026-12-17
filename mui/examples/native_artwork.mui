@@ -1,0 +1,30 @@
+// Local image and font glyph icons with two native linear gradients.
+App() {
+  title: "Orbit Studio - Color proof"
+  width: 420
+  height: 290
+  minWidth: 380
+  minHeight: 290
+  background: #0f1723
+  entry: Artwork
+}
+
+view Artwork() {
+  mut proofs = signal(0)
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    HStack(alignment: center, spacing: 12) {
+      Icon("assets/native-studio/orbit.png", size: 60)
+      Text("Orbit Studio", width: 200, height: 36, size: 24, weight: bold, color: #f1f5fb)
+      Spacer()
+      Icon(glyph: "★", size: 20, height: 32, tint: #ffc05b)
+    }
+    Gradient(gradientFrom: #194d7e, gradientTo: #6dd6cf, gradientDir: horizontal, height: 66)
+    Gradient(gradientFrom: #ffca75, gradientTo: #df6946, height: 28)
+    HStack(alignment: center, spacing: 12) {
+      Text("Color proofs: ${proofs}", width: 172, height: 24, size: 15, color: #c0d4e9)
+      Spacer()
+      Button("Add proof", onClick: { proofs += 1 }, width: 120, height: 40)
+    }
+  }
+}

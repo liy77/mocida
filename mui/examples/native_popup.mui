@@ -1,0 +1,23 @@
+// Non-modal details stay above the form without stopping the activity indicator.
+App() {
+  title: "Mocida - Export status"
+  width: 420
+  height: 266
+  entry: ExportStatus
+}
+
+view ExportStatus() {
+  mut details = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 16) {
+    HStack(spacing: 12, alignment: center) {
+      Spinner(radius: 16)
+      Text("Preparing local preview", size: 19, width: 300, height: 32)
+    }
+    Button("Show details", onClick: { details = 1 })
+    Text("You can keep working while the preview loads.")
+  }
+  Popup(x: 64, y: 120, width: 292, height: 104, padding: 16, gap: 8, background: #e1edfc, visible: details) {
+    Text("Preview only. No files are written.", width: 260, height: 28, color: #183350)
+    Button("Dismiss", width: 260, height: 36, onClick: { details = 0 })
+  }
+}

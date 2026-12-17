@@ -94,6 +94,10 @@ UINative3D* UINative3D_Create(UINative3DBackend backend);
 UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
                                      void* nativeWindow);
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh);
+/* Select the affine Mode25D mesh projection. Scale is physical pixels per
+ * world unit. Zero restores perspective. Uses the same camera pose and a
+ * symmetric depth interval [-farZ, farZ] with 0.35 vertical parallax. */
+int UINative3D_Set25DScale(UINative3D* scene, float scale);
 /* Offscreen contexts only. Synchronous RGBA8 CPU readback. */
 int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
                       uint32_t width, uint32_t height, const uint8_t clear[4],

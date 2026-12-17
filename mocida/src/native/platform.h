@@ -50,6 +50,14 @@ extern "C" {
 #endif
 
 int mocida_native_check_assets(const UINativeView *view);
+/* Synthetic probes and queued events must not activate a hidden card. */
+static inline int mocida_native_hidden_popup(const UINativeView *view,
+                                              const UINativeContainerInfo *tree, int index) {
+    const int parent = tree ? tree[index].parent : -1;
+    return parent >= 0 && view->controls[parent].kind == UI_NATIVE_POPUP &&
+           !view->controls[parent].value;
+}
+
 static inline int mocida_native_scroll_axes(const UINativeControl *scroll) {
     return scroll->value ? scroll->value : UI_NATIVE_SCROLL_VERTICAL;
 }

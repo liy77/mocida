@@ -222,6 +222,21 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
 }
 
 static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+    if (child && h->info && !h->highContrast) {
+        int index = GetDlgCtrlID(child) - FIRST_ID;
+        if (index >= 0 && index < h->view->count) {
+            if (h->info[index].parent >= 0) index = h->info[index].parent;
+            const UINativeControl *card = &h->view->controls[index];
+            if (card->kind == UI_NATIVE_POPUP) {
+                RECT box;
+                GetClientRect(child, &box);
+                COLORREF old = SetDCBrushColor(dc, mocida_win_color(card->textColor));
+                FillRect(dc, &box, GetStockObject(DC_BRUSH));
+                SetDCBrushColor(dc, old);
+                return;
+            }
+        }
+    }
     POINT origin = {0, 0};
     if (child) MapWindowPoints(h->window, child, &origin, 1);
     paint_backdrop_at(h, dc, origin);
@@ -384,7 +399,7 @@ static HFONT control_font(NativeAssets *assets, int index, const UINativeControl
     const int size = c->fontSize ? c->fontSize :
         (c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE);
     HFONT font = CreateFontW(-MulDiv(size, (int)dpi, 96), 0, 0, 0,
-                             c->bold ? FW_BOLD : FW_NORMAL, c->italic != 0, 0, 0, DEFAULT_CHARSET,
+                             c->bold ? FW_BOLD : FW_NORMAL, c->italic != 0, c->kind == UI_NATIVE_LINK, 0, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH | FF_DONTCARE, family);
     if (font && c->fontFamily && !font_matches(font, family)) {
@@ -421,6 +436,7 @@ static int update_fonts(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
+            c->kind == UI_NATIVE_POPUP || c->kind == UI_NATIVE_SPINNER ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
             c->kind == UI_NATIVE_WEBVIEW) continue;
@@ -530,6 +546,7 @@ static void scroll_focus(NativeItem *item) {
     /* Work outwards: a focused nested edit/button must be visible in every
        ancestor viewport, rather than only in its immediate parent. */
     for (int parent = h->info[item->index].parent; parent >= 0; parent = h->info[parent].parent) {
+        if (h->view->controls[parent].kind != UI_NATIVE_SCROLL) break;
         NativeItem *viewport = &h->items[parent];
         const UINativeControl *c = &h->view->controls[item->index];
         const int x = reveal(pixels(h, c->x), pixels(h, c->x + c->width),
@@ -613,7 +630,9 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     if (!copy) return 0;
     memcpy(copy, s, strlen(s) + 1);
     wchar_t *label = NULL;
-    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX || kind == UI_NATIVE_RADIO) {
+    const int isButton = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE ||
+                         kind == UI_NATIVE_CHECKBOX || kind == UI_NATIVE_RADIO || kind == UI_NATIVE_LINK;
+    if (isButton) {
         label = utf16(s);
         if (!label) { free(copy); return 0; }
     }
@@ -621,7 +640,7 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     char *current = kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA
         ? edit_model_text(item->hwnd, kind) : NULL;
     if (!current || strcmp(current, s) != 0) {
-        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX || kind == UI_NATIVE_RADIO
+        wchar_t *w = isButton
             ? button_label(s) : kind == UI_NATIVE_TEXTAREA ? textarea_utf16(s) : utf16(s);
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
@@ -717,6 +736,12 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
+        if (c->kind == UI_NATIVE_POPUP) {
+            if (!c->value && IsChild(w, GetFocus())) SetFocus(h->window);
+            ShowWindow(w, c->value ? SW_SHOWNA : SW_HIDE);
+            continue;
+        }
+        if (c->kind == UI_NATIVE_SPINNER) continue;
         if (c->kind == UI_NATIVE_CANVAS) {
             InvalidateRect(w, NULL, FALSE);
             continue;
@@ -795,6 +820,7 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
     int index = GetDlgCtrlID(w) - FIRST_ID;
     if (index < 0 || index >= h->view->count || h->items[index].hwnd != w) return;
     UINativeControl *c = &h->view->controls[index];
+    if (mocida_native_hidden_popup(h->view, h->info, index)) return;
     if (h->dialogIndex >= 0 && (h->info[index].parent == h->dialogIndex) != h->dialogActive) return;
     int value = 1;
     char *text = NULL;
@@ -821,6 +847,12 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
     } else if (c->kind == UI_NATIVE_MOUSE_AREA) {
         if (code < UI_NATIVE_MOUSE_CLICK || code > UI_NATIVE_MOUSE_DRAG_END) return;
         value = code;
+    } else if (c->kind == UI_NATIVE_LINK && code == BN_CLICKED) {
+        if (c->assetPath && !(h->view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN))) {
+            wchar_t *url = utf16(c->assetPath);
+            if (url) ShellExecuteW(h->window, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+            free(url);
+        }
     } else if (c->kind != UI_NATIVE_BUTTON || code != BN_CLICKED) {
         return;
     }
@@ -1054,6 +1086,16 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     NativeHost *h = item->host;
     const int kind = h->view->controls[item->index].kind;
     if (msg == WM_SETFOCUS) scroll_focus(item);
+    if (kind == UI_NATIVE_LINK && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
+        SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32649))); /* IDC_HAND */
+        return TRUE;
+    }
+    if (kind == UI_NATIVE_LINK && msg == WM_GETDLGCODE && wp == VK_RETURN)
+        return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTMESSAGE;
+    if (kind == UI_NATIVE_LINK && msg == WM_KEYDOWN && wp == VK_RETURN) {
+        if (!(lp & (1L << 30))) SendMessageW(w, BM_CLICK, 0, 0);
+        return 0;
+    }
     if (kind == UI_NATIVE_RADIO && msg == WM_GETDLGCODE)
         return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
     if (kind == UI_NATIVE_RADIO && msg == WM_KEYDOWN &&
@@ -1171,10 +1213,27 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DRAWITEM: {
         const DRAWITEMSTRUCT *draw = (const DRAWITEMSTRUCT *)lp;
-        if (!draw || draw->CtlType != ODT_STATIC || draw->CtlID < FIRST_ID) break;
+        if (!draw || draw->CtlID < FIRST_ID) break;
         UINT index = draw->CtlID - FIRST_ID;
-        if (index >= (UINT)h->view->count || h->view->controls[index].kind != UI_NATIVE_IMAGE ||
-            draw->hwndItem != h->items[index].hwnd) break;
+        if (index >= (UINT)h->view->count || draw->hwndItem != h->items[index].hwnd) break;
+        if (draw->CtlType == ODT_BUTTON && h->view->controls[index].kind == UI_NATIVE_LINK) {
+            HDC dc = draw->hDC;
+            int saved = SaveDC(dc);
+            if (!saved) break;
+            paint_backdrop(h, dc, draw->hwndItem);
+            SelectObject(dc, h->items[index].font);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, h->highContrast ? GetSysColor(COLOR_HOTLIGHT) :
+                         mocida_win_color(draw->itemState & ODS_SELECTED ? h->palette.ink : h->palette.accent));
+            RECT bounds = draw->rcItem;
+            const wchar_t *title = h->items[index].label;
+            if (title) DrawTextW(dc, title, -1, &bounds, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if ((draw->itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS)
+                DrawFocusRect(dc, &bounds);
+            RestoreDC(dc, saved);
+            return TRUE;
+        }
+        if (draw->CtlType != ODT_STATIC || h->view->controls[index].kind != UI_NATIVE_IMAGE) break;
         paint_backdrop(h, draw->hDC, draw->hwndItem);
         if (!mocida_win_draw_image(h->assets, (int)index, draw->hDC, &draw->rcItem, h->dpi)) h->failed = 1;
         return TRUE;
@@ -1215,6 +1274,54 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     return DefWindowProcW(window, msg, wp, lp);
+}
+
+/* One rotating trail of dots, drawn at the current DPI. The child owns
+ * its timer, so forms without a spinner retain the blocking message loop. */
+static LRESULT CALLBACK spinner_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                     UINT_PTR token, DWORD_PTR data) {
+    NativeHost *h = (NativeHost *)data;
+    switch (msg) {
+    case WM_TIMER:
+        if (IsWindowVisible(w)) InvalidateRect(w, NULL, FALSE);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    case WM_PRINTCLIENT: {
+        static const int ring[12][2] = {{0,-100},{50,-87},{87,-50},{100,0},{87,50},{50,87},
+                                        {0,100},{-50,87},{-87,50},{-100,0},{-87,-50},{-50,-87}};
+        PAINTSTRUCT ps;
+        HDC dc = msg == WM_PAINT ? BeginPaint(w, &ps) : (HDC)wp;
+        RECT box;
+        GetClientRect(w, &box);
+        paint_backdrop(h, dc, w);
+        int d = min(box.right, box.bottom);
+        int phase = (int)((GetTickCount64() / 75) % 12);
+        COLORREF old = SetDCBrushColor(dc, h->highContrast ? GetSysColor(COLOR_WINDOWTEXT)
+                                                           : mocida_win_color(h->palette.accent));
+        HGDIOBJ pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        for (int j = 0; j < 10; ++j) {
+            const int *unit = ring[(phase + 12 - j) % 12];
+            int x = box.right / 2 + MulDiv(unit[0], d, 260);
+            int y = box.bottom / 2 + MulDiv(unit[1], d, 260);
+            int size = max(1, MulDiv(12 - j, d, 68));
+            int left = x - size / 2, top = y - size / 2;
+            Ellipse(dc, left, top, left + size, top + size);
+        }
+        SelectObject(dc, brush);
+        SelectObject(dc, pen);
+        SetDCBrushColor(dc, old);
+        if (msg == WM_PAINT) EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_NCDESTROY:
+        KillTimer(w, 1);
+        RemoveWindowSubclass(w, spinner_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
 }
 
 static LRESULT CALLBACK dialog_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
@@ -1540,6 +1647,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS;
             break;
+        case UI_NATIVE_LINK:
+            /* Keep native tab/space and click behavior without requiring a
+             * Common Controls v6 activation context for SysLink. */
+            name = L"BUTTON";
+            style |= BS_OWNERDRAW;
+            break;
         case UI_NATIVE_BUTTON:
             name = L"BUTTON";
             style |= BS_PUSHBUTTON;
@@ -1591,6 +1704,15 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
             break;
+        case UI_NATIVE_POPUP:
+            name = L"STATIC";
+            style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_NOTIFY;
+            ex = WS_EX_CONTROLPARENT;
+            break;
+        case UI_NATIVE_SPINNER:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE;
+            break;
         case UI_NATIVE_DIALOG:
             name = L"STATIC";
             style = DIALOG_STYLE;
@@ -1625,6 +1747,18 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
                                  dialog ? NULL : (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
         free(title);
         if (!w) return 0;
+        if (c->kind == UI_NATIVE_SPINNER &&
+            (!SetWindowSubclass(w, spinner_proc, (UINT_PTR)7, (DWORD_PTR)h) ||
+             !SetTimer(w, 1, 75, NULL))) return 0;
+        if (c->kind == UI_NATIVE_POPUP) {
+            if (!SetWindowSubclass(w, dialog_proc, (UINT_PTR)3, (DWORD_PTR)h)) return 0;
+            SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            for (int j = 0; j < i; ++j) {
+                HWND sibling = h->items[j].hwnd;
+                if (GetParent(sibling) == h->window)
+                    SetWindowLongPtrW(sibling, GWL_STYLE, GetWindowLongPtrW(sibling, GWL_STYLE) | WS_CLIPSIBLINGS);
+            }
+        }
         if (dialog) {
             h->dialogIndex = i;
             if (!SetWindowSubclass(w, dialog_proc, (UINT_PTR)3, (DWORD_PTR)h)) return 0;
@@ -1671,10 +1805,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
-        if ((parent >= 0 || mocida_native_is_tabs(c->kind) || c->kind == UI_NATIVE_RADIO) &&
+        if ((parent >= 0 || mocida_native_is_tabs(c->kind) || c->kind == UI_NATIVE_RADIO || c->kind == UI_NATIVE_LINK) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_RADIO && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+        if (h->paint && c->kind != UI_NATIVE_RADIO && c->kind != UI_NATIVE_LINK && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
+            c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_SPINNER &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
@@ -1767,7 +1902,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
         for (int i = 0; i < view->count; ++i) {
-            if (view->controls[i].kind == UI_NATIVE_BUTTON &&
+            if (view->controls[i].kind == UI_NATIVE_BUTTON && !mocida_native_hidden_popup(view, info, i) &&
                 (h.dialogIndex < 0 || (info[i].parent == h.dialogIndex) == h.dialogActive)) {
                 SendMessageW(h.items[i].hwnd, BM_CLICK, 0, 0);
                 break;

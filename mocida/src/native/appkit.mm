@@ -975,6 +975,13 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         label.textColor = nativeColor(rgb);
         return label;
     }
+    case UI_NATIVE_LINK: {
+        NSButton *link = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
+        link.bordered = NO;
+        link.alignment = NSTextAlignmentLeft;
+        link.accessibilityRole = NSAccessibilityLinkRole;
+        return link;
+    }
     case UI_NATIVE_BUTTON: {
         NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
         if (@available(macOS 10.12, *)) {
@@ -1026,6 +1033,21 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         }
         tabs.delegate = self;
         return tabs;
+    }
+    case UI_NATIVE_POPUP: {
+        MocidaScrollDocument *card = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
+        card.wantsLayer = YES;
+        card.layer.backgroundColor = nativeColor(control->textColor).CGColor;
+        return card;
+    }
+    case UI_NATIVE_SPINNER: {
+        NSProgressIndicator *spinner = [[NSProgressIndicator alloc]
+            initWithFrame:NSMakeRect(0, 0, control->width, control->height)];
+        spinner.style = NSProgressIndicatorStyleSpinning;
+        spinner.indeterminate = YES;
+        spinner.controlSize = control->height < 32 ? NSControlSizeSmall : NSControlSizeRegular;
+        [spinner startAnimation:nil];
+        return spinner;
     }
     case UI_NATIVE_PROGRESS:
         return [[MocidaProgressIndicator alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
@@ -1186,6 +1208,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     const int parent = _tree ? _tree[index].parent : -1;
     if (parent < 0) return _window.contentView;
     if (parent == _dialogIndex) return _dialog.contentView;
+    if (_spec->controls[parent].kind == UI_NATIVE_POPUP) return _controls[parent];
     return ((NSScrollView *)_controls[parent]).documentView;
 }
 
@@ -1194,6 +1217,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 
 - (BOOL)acceptsInput:(int32_t)index {
+    if (mocida_native_hidden_popup(_spec, _tree, index)) return NO;
     return _dialogIndex < 0 || (_tree[index].parent == _dialogIndex) == [self dialogOpen];
 }
 
@@ -1305,7 +1329,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         } else if (c->kind != UI_NATIVE_SEGMENTED_SYSTEM_GLASS && !NSEqualRects(rect, view.frame)) {
             view.frame = rect;
         }
-        if (c->kind == UI_NATIVE_SURFACE) continue;
+        if (c->kind == UI_NATIVE_POPUP) {
+            view.hidden = c->value == 0;
+            continue;
+        }
+        if (c->kind == UI_NATIVE_SPINNER || c->kind == UI_NATIVE_SURFACE) continue;
         if (c->kind == UI_NATIVE_CANVAS) {
             [view setNeedsDisplay:YES];
             continue;
@@ -1366,7 +1394,15 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         NSString *text = nativeString(c->text);
         if ([_modelText[i] isEqualToString:text]) continue;
         _modelText[i] = text;
-        if (c->kind == UI_NATIVE_BUTTON) {
+        if (c->kind == UI_NATIVE_LINK) {
+            NSButton *link = (NSButton *)widget;
+            link.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
+                NSForegroundColorAttributeName: NSColor.linkColor,
+                NSFontAttributeName: link.font ?: [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE],
+                NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle)
+            }];
+            link.accessibilityLabel = text;
+        } else if (c->kind == UI_NATIVE_BUTTON) {
             NSButton *button = (NSButton *)widget;
             button.title = text;
             if (_styled) {
@@ -1516,6 +1552,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         const NSInteger selected = segments.selectedSegment;
         if (selected < 0 || selected >= segments.segmentCount || c->value == selected) return;
         value = c->value = (int32_t)selected;
+    } else if (c->kind == UI_NATIVE_LINK) {
+        if (c->assetPath && !(_spec->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN))) {
+            NSURL *url = [NSURL URLWithString:nativeString(c->assetPath)];
+            if (url) [NSWorkspace.sharedWorkspace openURL:url];
+        }
+        value = 1;
     } else if (c->kind == UI_NATIVE_RADIO) {
         if (!mocida_native_select_radio(_spec, index)) {
             [self syncControls];
@@ -1610,6 +1652,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_VIDEO && c->kind != UI_NATIVE_PROGRESS &&
+                   c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_SPINNER &&
                    c->kind != UI_NATIVE_MATERIAL_REGION &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&

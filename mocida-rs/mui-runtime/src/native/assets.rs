@@ -12,6 +12,16 @@ pub fn image_dimensions(path: &Path) -> Option<(i32, i32)> {
     (unsafe { ffi::UINative_ImageSize(path.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
 }
 
+// Same precedence as build_icon: a single authored dimension makes a square.
+pub(super) fn icon_size(el: &Element) -> Result<i32, String> {
+    for key in ["size", "width", "height"] {
+        if find_prop(el, key).is_some() {
+            return metric(el, key, 18, 1, 32767);
+        }
+    }
+    Ok(18)
+}
+
 fn literal(expr: &Expr) -> Result<String, String> {
     let mut expr = expr;
     if let ExprKind::Call { callee, args, .. } = &expr.kind {
@@ -157,6 +167,32 @@ impl Assets {
         Ok(file)
     }
 
+    pub(super) fn glyph(
+        &mut self,
+        el: &Element,
+        glyph: &Expr,
+        c: &mut ffi::UINativeControl,
+        size: i32,
+    ) -> Result<(), String> {
+        only(el, &["width", "height", "size", "glyph", "font", "fontFamily", "tint", "color"])?;
+        if el.positional.is_some() || literal(glyph)?.chars().count() != 1 || size > 512 {
+            return Err("native Icon needs one literal glyph and size up to 512".into());
+        }
+        self.typography(el, c, size)?;
+        if find_prop(el, "tint").is_some() {
+            if c.textColor != 0 {
+                return Err("specify only one Icon tint or color".into());
+            }
+            let tint = style::color_prop(el, "tint")
+                .filter(|c| c.a == 255)
+                .ok_or("native Icon requires a static opaque tint")?;
+            c.textColor = u32::from_be_bytes([255, tint.r, tint.g, tint.b]);
+        } else if c.textColor == 0 {
+            c.textColor = 0xffffffff;
+        }
+        Ok(())
+    }
+
     pub(super) fn image(
         &mut self,
         el: &Element,
@@ -165,11 +201,12 @@ impl Assets {
     ) -> Result<(), String> {
         let src = value(
             el,
-            &["source", "src"],
+            &["source", "src", "name"],
             el.positional.as_ref().map(literal).transpose()?,
         )?
         .ok_or("missing image source")?;
         c.imageFit = match style::enum_member(el, "fillMode").as_deref() {
+            None if el.name == "Icon" => ffi::UI_NATIVE_FIT_CONTAIN,
             None if find_prop(el, "fillMode").is_none() => ffi::UI_NATIVE_FIT_INTRINSIC,
             Some("none") => ffi::UI_NATIVE_FIT_INTRINSIC,
             Some("center") => ffi::UI_NATIVE_FIT_CENTER,

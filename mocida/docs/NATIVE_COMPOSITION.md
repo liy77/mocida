@@ -7,6 +7,24 @@ The standalone MUI host covers two kinds of static composition without SDL:
 
 See [native_layers.mui](../../mui/examples/native_layers.mui) and [native_mouse_events.mui](../../mui/examples/native_mouse_events.mui). Use an actual button instead of a MouseArea if the interaction needs keyboard or accessibility activation. Complex nested stacking, arbitrary offsets, borders and material fills, translucent backgrounds, coordinate callback arguments and non-primary buttons still need the SDL implementation.
 
+## Gradients and icons
+
+[The color proof example](../../mui/examples/native_artwork.mui) combines two
+linear gradients, a local image, a tinted glyph and an ordinary button.
+
+- `Gradient(gradientFrom: #194d7e, gradientTo: #6dd6cf, gradientDir: horizontal, height: 66)`
+  uses the clipped native Canvas with up to 256 opaque bands. Only two static
+  colors and vertical (default) or horizontal direction are accepted. Canvas
+  stacking limits apply, including no sampling beneath Glass. Rounded, radial,
+  diagonal, conic, translucent and animated gradients require SDL.
+- `Icon("assets/native-studio/orbit.png", size: 60)` uses the same bounded
+  document-relative PNG/JPEG decoder as Image and preserves aspect ratio.
+  A single size defaults to 18 logical points. Explicit width and height can
+  override either axis. Symbol names, fallback maps and raster tint require SDL.
+- `Icon(glyph: "★", size: 20, tint: #ffc05b)` uses a native text label with
+  one literal Unicode scalar, an optional font family and an opaque tint
+  (default white). Glyph coverage depends on the platform and chosen font.
+
 ## Native Canvas
 
 In C, give `UINative_RunCanvasTree` a `UINativeCanvasBinding` array with one entry per control, non-NULL functions only for `UI_NATIVE_CANVAS` slots. The callback gets the existing `UICanvasPainter`: fill a rectangle, circle, simple polygon, or draw one line of UTF-8 text. Origin/size use logical local points. Windows uses Direct2D/DirectWrite, GTK uses Cairo/Pango, and AppKit uses Core Graphics/AppKit. The frame starts with theme paper and is clipped to the Canvas. Callbacks stay on the UI thread, never receive SDL/native handles, and repaint when the host invalidates them, not continuously.

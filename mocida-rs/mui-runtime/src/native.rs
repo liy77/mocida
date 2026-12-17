@@ -24,6 +24,7 @@ mod dynamic_tabs;
 mod gestures;
 mod indicators;
 mod layers;
+mod popup;
 mod moving;
 mod radios;
 mod navigation;
@@ -103,6 +104,7 @@ enum Binding {
     FileDrop(String),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
+    Link(navigation::Link),
     Mouse(Vec<(i32, HandlerAction)>),
     Radio(radios::Choice),
     Progress(String, f32),
@@ -361,7 +363,12 @@ impl<'a> Form<'a> {
             #[cfg(feature = "native-scene3d")]
             camera: None,
         };
-        let Some((Node::Element(stack), declarations)) = view.body.split_last() else {
+        // Absolute root sibling, so the card is above the form and reserves no row.
+        let (body, popup) = match view.body.split_last() {
+            Some((Node::Element(el), rest)) if el.name == "Popup" => (rest, Some(el)),
+            _ => (view.body.as_slice(), None),
+        };
+        let Some((Node::Element(stack), declarations)) = body.split_last() else {
             return Err("expected a top-level VStack".into());
         };
         for item in declarations {
@@ -406,16 +413,20 @@ impl<'a> Form<'a> {
             return Err("expected a full-window VStack with alignment: stretch".into());
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
+        if let Some(card) = popup {
+            form.push_popup(card)?;
+        }
         form.check_text_signals()?;
         form.validate_radios()?;
         if form.controls.iter().enumerate().any(|(i, c)| {
             (c.kind == ffi::UI_NATIVE_GESTURE.0 as i32
+                || c.kind == ffi::UI_NATIVE_CANVAS.0 as i32
                 || c.kind == ffi::UI_NATIVE_FILE_DROP.0 as i32
                 || c.kind == ffi::UI_NATIVE_WEBVIEW.0 as i32)
                 && form.info[i].parent >= 0
         }) {
             return Err(
-                "native gesture, drop and web surfaces must be outside scroll and dialog content".into(),
+                "native gesture, Canvas, drop and web surfaces must be outside scroll and dialog content".into(),
             );
         }
         form.min_height = form.min_height.max(needed);
@@ -590,7 +601,11 @@ impl<'a> Form<'a> {
                         return Err("stretch columns require automatic leaf widths".into());
                     }
                     let height = self.push(el, x, y, available)?;
-                    self.min_width = self.min_width.max(2 * x + 48);
+                    let min_leaf = match el.name.as_str() {
+                        "Icon" | "Spinner" => self.controls.last().unwrap().width,
+                        _ => 48,
+                    };
+                    self.min_width = self.min_width.max(2 * x + min_leaf);
                     height
                 }
             };
@@ -607,8 +622,8 @@ impl<'a> Form<'a> {
         Ok(bottom - top)
     }
 
-    // HStack uses explicit widths so system font differences cannot make
-    // siblings overlap. One flexible Spacer may anchor a group to the right.
+    // HStack uses explicit widths (or the fixed size of an Icon or Spinner) so system font
+    // differences cannot make siblings overlap. A Spacer can anchor a trailing group.
     fn row(&mut self, row: &'a Element, inset: i32, top: i32, width: i32) -> Result<i32, String> {
         only(
             row,
@@ -653,7 +668,7 @@ impl<'a> Form<'a> {
                 if el.name == "Divider" {
                     return Err("native Divider in a horizontal stack requires SDL".into());
                 }
-                if find_prop(el, "width").is_none() {
+                if find_prop(el, "width").is_none() && !matches!(el.name.as_str(), "Icon" | "Spinner") {
                     return Err(format!(
                         "{} in a native HStack needs an explicit width",
                         el.name
@@ -701,8 +716,30 @@ impl<'a> Form<'a> {
         if max_width <= 0 {
             return Err("empty content area".into());
         }
-        let fixed_width = if find_prop(el, "width").is_some() {
+        let fixed_width = if el.name == "Spinner" {
+            only(el, &["radius", "width", "height"])?;
+            let diameter = 2 * metric(el, "radius", 16, 8, 32)?;
+            if el.positional.is_some() || diameter > max_width
+                || metric(el, "width", diameter, 1, max_width)? != diameter
+                || metric(el, "height", diameter, 1, 64)? != diameter
+            {
+                return Err("native Spinner needs a square box twice its radius".into());
+            }
+            Some(diameter)
+        } else if find_prop(el, "width").is_some() {
             Some(metric(el, "width", 0, 1, max_width)?)
+        } else if el.name == "Icon" {
+            let size = assets::icon_size(el)?;
+            if size > max_width {
+                return Err("native Icon exceeds its available width".into());
+            }
+            Some(size)
+        } else if el.name == "Switch" {
+            let width = ffi::UI_APPEARANCE_SWITCH_WIDTH.0 as i32;
+            if max_width < width {
+                return Err("native Switch needs room for its track".into());
+            }
+            Some(width)
         } else if el.name == "Video" {
             Some(320.min(max_width))
         } else {
@@ -711,6 +748,10 @@ impl<'a> Form<'a> {
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
+            "Gradient" => {
+                self.push_canvas(el)?;
+                (ffi::UI_NATIVE_CANVAS, Binding::None, 100)
+            }
             "Canvas" | "TabBarCanvas" => {
                 self.push_canvas(el)?;
                 label = None;
@@ -776,6 +817,22 @@ impl<'a> Form<'a> {
                 label = None;
                 (ffi::UI_NATIVE_VIDEO, Binding::None, 180)
             }
+            "Icon" => {
+                let size = assets::icon_size(el)?;
+                if let Some(glyph) = find_prop(el, "glyph") {
+                    let PropValue::Expr(expr) = &glyph.value else {
+                        return Err("native Icon requires a literal glyph".into());
+                    };
+                    self.assets.glyph(el, expr, &mut c, size)?;
+                    label = Some(expr);
+                    (ffi::UI_NATIVE_TEXT, Binding::None, size)
+                } else {
+                    only(el, &["width", "height", "size", "src", "source", "name"])?;
+                    self.assets.image(el, &mut c, self.controls.len())?;
+                    label = None;
+                    (ffi::UI_NATIVE_IMAGE, Binding::None, size)
+                }
+            }
             "Image" => {
                 only(el, &["width", "height", "src", "source", "fillMode"])?;
                 self.assets.image(el, &mut c, self.controls.len())?;
@@ -809,6 +866,10 @@ impl<'a> Form<'a> {
                     Binding::None,
                     stack_layout::default_text_line(c.fontSize as f32) as i32,
                 )
+            }
+            "Link" | "A" | "Hyperlink" => {
+                let link = self.link(el, &mut c)?;
+                (ffi::UI_NATIVE_LINK, Binding::Link(link), 40)
             }
             "Button" => {
                 only(
@@ -856,6 +917,17 @@ impl<'a> Form<'a> {
                     ) as i32,
                 )
             }
+            "Switch" => {
+                only(el, &["width", "height", "value", "checked", "onChange", "onClick"])?;
+                if label.is_some() {
+                    return Err("use a separate label for a native Switch".into());
+                }
+                (
+                    ffi::UI_NATIVE_TOGGLE,
+                    self.check_state(el, &mut c)?,
+                    ffi::UI_APPEARANCE_SWITCH_HEIGHT.0 as i32,
+                )
+            }
             "Toggle" | "Slider" => {
                 let toggle = el.name == "Toggle";
                 if toggle {
@@ -895,6 +967,7 @@ impl<'a> Form<'a> {
                     },
                 )
             }
+            "Spinner" => (ffi::UI_NATIVE_SPINNER, Binding::None, c.width),
             "ProgressBar" => (ffi::UI_NATIVE_PROGRESS, self.progress(el, &mut c)?, 8),
             "Checkbox" => (
                 ffi::UI_NATIVE_CHECKBOX,
@@ -1039,11 +1112,13 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            "Icon" | "Gradient" | "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
+            "Spinner" => 16,
             "ProgressBar" => 4,
             "Checkbox" | "RadioButton" | "Radio" => 24,
             "Text" => c.fontSize + 2,
+            "Switch" => ffi::UI_APPEARANCE_SWITCH_HEIGHT.0 as i32,
             "Toggle" => 28,
             "TextArea" => 56,
             _ => 36.max(c.fontSize + 10),
@@ -1151,6 +1226,34 @@ impl<'a> Form<'a> {
         }
         let mut follow_up = None;
         let (name, next) = match &self.slots.get(index).ok_or("invalid index")?.binding {
+            Binding::Link(link) => {
+                if value != 1 {
+                    return Err("invalid native link activation");
+                }
+                let action = link.action.clone();
+                if let Some(topic) = link.topic.clone() {
+                    for (name, value) in [
+                        ("docs_topic", topic),
+                        ("page", "docs".into()),
+                        ("docs_nav", "0".into()),
+                    ] {
+                        if self.env.get(name).is_some()
+                            && (name == "docs_nav" || !self.integers.contains(name))
+                        {
+                            self.update(name.into(), value)?;
+                        }
+                    }
+                }
+                if let Some(a) = action {
+                    let old = self
+                        .env
+                        .get(a.name())
+                        .and_then(|s| s.parse().ok())
+                        .ok_or("invalid state")?;
+                    self.update(a.name().to_owned(), a.apply(old).to_string())?;
+                }
+                return Ok(());
+            }
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
@@ -1284,6 +1387,7 @@ impl<'a> Form<'a> {
                 } else {
                     c.value = if c.kind == ffi::UI_NATIVE_TOGGLE.0 as i32
                         || c.kind == ffi::UI_NATIVE_DIALOG.0 as i32
+                        || c.kind == ffi::UI_NATIVE_POPUP.0 as i32
                     {
                         i32::from(n != 0)
                     } else {
@@ -1678,6 +1782,27 @@ mod tests {
         ] {
             let invalid = mui_syntax::parse(&invalid);
             assert!(Form::prepare(&invalid, &cfg).is_err());
+        }
+    }
+
+    #[test]
+    fn switch_preserves_one_way_state_and_explicit_actions() {
+        let src = include_str!("../../../mui/examples/native_switch.mui");
+        let doc = mui_syntax::parse(src);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "Switches");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.controls[1].kind, ffi::UI_NATIVE_TOGGLE.0 as i32);
+        assert_eq!(form.controls[1].value, 0);
+        form.event(1, 1, "").unwrap();
+        assert_eq!(form.env.get("changes"), Some("1"));
+        assert_eq!(form.env.get("enabled"), Some("0"));
+        form.event(2, 1, "").unwrap();
+        assert_eq!(form.controls[1].value, 1);
+        for prop in ["checked: true, value: enabled", "isOn: enabled", "value: missing",
+                     "onColor: #ff0000", "checked: enabled"] {
+            let invalid = mui_syntax::parse(&src.replace("value: enabled", prop));
+            assert!(Form::prepare(&invalid, &cfg).is_err(), "{prop}");
         }
     }
 

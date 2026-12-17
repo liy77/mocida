@@ -1,4 +1,4 @@
-//! Backend-neutral MUI canvas registration and tab-strip decoration.
+//! Backend-neutral MUI canvas registration, gradients and tab-strip decoration.
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
@@ -131,7 +131,54 @@ struct Tabs {
 
 enum Program {
     Custom(Callback),
+    Gradient(Gradient),
     Tabs(Tabs),
+}
+
+struct Gradient {
+    from: [u8; 4],
+    to: [u8; 4],
+    horizontal: bool,
+}
+
+impl Gradient {
+    fn parse(el: &Element) -> Result<Self, String> {
+        only(el, &["width", "height", "gradientFrom", "gradientTo", "gradientDir"])?;
+        let stop = |key| {
+            style::color_prop(el, key)
+                .filter(|c| c.a == 255)
+                .map(|c| rgba(c).to_be_bytes())
+                .ok_or_else(|| format!("native Gradient requires an opaque literal {key}"))
+        };
+        let horizontal = match style::enum_member(el, "gradientDir").as_deref() {
+            None if find_prop(el, "gradientDir").is_none() => false,
+            Some("vertical") => false,
+            Some("horizontal") => true,
+            _ => return Err("native Gradient expects vertical or horizontal".into()),
+        };
+        Ok(Self { from: stop("gradientFrom")?, to: stop("gradientTo")?, horizontal })
+    }
+
+    fn paint(&self, width: f32, height: f32, mut fill: impl FnMut(f32, f32, f32, f32, u32) -> bool) -> bool {
+        // Opaque, 8-bit channels. Bound work independently of the viewport and
+        // overlap adjacent bands by one point to prevent seams at fractional DPI.
+        let extent = if self.horizontal { width } else { height };
+        let count = extent.ceil().clamp(1.0, 256.0) as u32;
+        let last = (count - 1).max(1);
+        (0..count).all(|i| {
+            let color = u32::from_be_bytes(std::array::from_fn(|k| {
+                let sum = self.from[k] as u32 * (last - i) + self.to[k] as u32 * i;
+                ((sum + last / 2) / last) as u8
+            }));
+            let start = extent * i as f32 / count as f32;
+            let end = (extent * (i + 1) as f32 / count as f32 + 1.0).min(extent);
+            if self.horizontal {
+                fill(start, 0.0, end - start, height, color)
+            } else {
+                fill(0.0, start, width, end - start, color)
+            }
+        })
+    }
 }
 
 pub(super) struct Entry {
@@ -327,6 +374,9 @@ unsafe extern "C" fn paint(p: *const ffi::UICanvasPainter, data: *mut c_void) ->
             let mut p = CanvasPainter(p);
             match &mut *program {
                 Program::Custom(cb) => cb.try_borrow_mut().is_ok_and(|mut cb| cb(&mut p)),
+                Program::Gradient(g) => g.paint(p.width(), p.height(), |x, y, w, h, color| {
+                    p.fill_rect(x, y, w, h, color)
+                }),
                 Program::Tabs(tabs) => tabs.paint(&mut p),
             }
         }))
@@ -359,7 +409,9 @@ impl Entry {
 
 impl Form<'_> {
     pub(super) fn push_canvas(&mut self, el: &Element) -> Result<(), String> {
-        let program = if el.name == "Canvas" && find_prop(el, "id").is_some() {
+        let program = if el.name == "Gradient" {
+            Program::Gradient(Gradient::parse(el)?)
+        } else if el.name == "Canvas" && find_prop(el, "id").is_some() {
             only(el, &["id", "width", "height"])?;
             let id_prop = find_prop(el, "id").ok_or("native Canvas needs a static id")?;
             if !matches!(&id_prop.value, PropValue::Expr(e)
@@ -483,5 +535,63 @@ impl Form<'_> {
             };
         }
         Some(bindings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ARTWORK: &str = include_str!("../../../../mui/examples/native_artwork.mui");
+
+    #[test]
+    fn native_artwork_uses_stable_icons_and_repaints_both_axes() {
+        let doc = mui_syntax::parse(ARTWORK);
+        let cfg = crate::window_config(&doc, "Artwork");
+        let mut form = Form::structure(&doc, &cfg, None).unwrap();
+        let icon = &form.controls[0];
+        assert_eq!(icon.kind, ffi::UI_NATIVE_IMAGE.0 as i32);
+        assert_eq!(icon.imageFit, ffi::UI_NATIVE_FIT_CONTAIN.0 as i32);
+        assert_eq!((icon.width, icon.height), (60, 60));
+        assert_eq!(form.slots[2].text.to_str().unwrap(), "★");
+        assert_eq!(form.controls[2].textColor, 0xffffc05b);
+        form.layout(600, 320);
+        assert_eq!(form.controls[0].width, 60);
+        assert_eq!(form.controls[3].width, 552);
+        assert_eq!(form.canvases.len(), 2);
+        for (index, from, to) in [(0, 0x194d7eff, 0x6dd6cfff), (1, 0xffca75ff, 0xdf6946ff)] {
+            let program = form.canvases[index].program.borrow();
+            let Program::Gradient(g) = &*program else { panic!("expected gradient") };
+            let mut bands = Vec::new();
+            assert!(g.paint(552.0, 28.0, |x, y, w, h, c| {
+                bands.push((x, y, w, h, c));
+                true
+            }));
+            assert_eq!(bands.len(), if index == 0 { 256 } else { 28 });
+            assert_eq!(bands[0].4, from);
+            let &(x, y, w, h, last) = bands.last().unwrap();
+            assert_eq!((x + w, y + h, last), (552.0, 28.0, to));
+            assert!(!g.paint(1.0, 1.0, |_, _, _, _, _| false));
+        }
+    }
+
+    #[test]
+    fn unsupported_artwork_is_rejected_before_asset_loading() {
+        for (original, replacement) in [
+            ("horizontal", "radial"),
+            ("#194d7e", "#194d7e80"),
+            ("gradientTo: #6dd6cf", "radius: 5"),
+            ("#ffca75", "proofs"),
+            ("assets/native-studio/orbit.png", "../orbit.png"),
+            ("assets/native-studio/orbit.png", "play.fill"),
+            ("size: 60", "size: 60, tint: #b0c0d0"),
+            ("★", "abc"),
+            ("#ffc05b", "#ffc05b40"),
+        ] {
+            let source = ARTWORK.replace(original, replacement);
+            let doc = mui_syntax::parse(&source);
+            let cfg = crate::window_config(&doc, "Artwork");
+            assert!(Form::structure(&doc, &cfg, None).is_err(), "{replacement}");
+        }
     }
 }

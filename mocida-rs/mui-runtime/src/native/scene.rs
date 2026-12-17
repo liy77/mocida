@@ -97,6 +97,7 @@ extern "C" {
     fn UINative3D_Upload(context: *mut c_void, mesh: *const Mesh) -> i32;
     fn UINative3D_SupportsSampleCount(context: *const c_void, samples: u32) -> i32;
     fn UINative3D_SetSampleCount(context: *mut c_void, samples: u32) -> i32;
+    fn UINative3D_Set25DScale(context: *mut c_void, scale: f32) -> i32;
     fn UINative3D_Present(
         context: *mut c_void,
         camera: *const Camera,
@@ -112,6 +113,8 @@ extern "C" {
 pub(super) struct Scene {
     index: i32,
     camera: Rc<Cell<Camera>>,
+    // Fixed logical height keeps scale in DIPs across display changes.
+    zoom_per_dip_height: Option<f32>,
     clear: [u8; 4],
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -296,16 +299,16 @@ impl Scene {
             ],
         )?;
         let shader = token(el, "shader");
+        let mode = token(el, "mode");
+        let affine = matches!(mode.as_deref(), Some("25d" | "2.5d" | "mode25d"))
+            || (el.name == "Scene25D" && find_prop(el, "mode").is_none());
         if el.positional.is_some()
-            || !matches!(
-                token(el, "mode").as_deref(),
-                Some("3d" | "3daux" | "mode3daux")
-            )
+            || !(affine || matches!(mode.as_deref(), Some("3d" | "3daux" | "mode3daux")))
             || !matches!(shader.as_deref(), Some("unlit" | "hd2d"))
             || find_prop(el, "background").is_none()
         {
             return Err(
-                "native Scene3D needs mode: \"3d\", shader: \"unlit\" or \"hd2d\", and an opaque background"
+                "native Scene3D needs mode: \"3d\" or \"25d\", shader: \"unlit\" or \"hd2d\", and an opaque background"
                     .into(),
             );
         }
@@ -329,6 +332,11 @@ impl Scene {
         let mut scene = Self {
             index: index as i32,
             camera: Rc::clone(&camera),
+            zoom_per_dip_height: if affine {
+                Some(zoom / super::metric(el, "height", 240, 1, 4096)? as f32)
+            } else {
+                None
+            },
             clear: color(el, "background", [0, 0, 0, 255])?,
             vertices: Vec::new(),
             indices: Vec::new(),
@@ -660,6 +668,12 @@ unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i3
     }
     if scene.last_frame == Some(frame) {
         return 1;
+    }
+    if let Some(scale) = scene.zoom_per_dip_height {
+        if unsafe { UINative3D_Set25DScale(scene.context, scale * height as f32) } == 0 {
+            scene.error = Some(driver_error());
+            return 0;
+        }
     }
     match unsafe { UINative3D_Present(scene.context, &camera, width, height, scene.clear.as_ptr()) }
     {

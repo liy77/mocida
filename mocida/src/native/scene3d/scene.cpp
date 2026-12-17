@@ -5,6 +5,7 @@
 using namespace mocida3d;
 struct UINative3D {
     std::unique_ptr<Backend> driver;
+    float scale25D = 0;
     bool uploaded = false;
     bool window = false;
 };
@@ -128,7 +129,15 @@ int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
     }
 }
 
-static bool project(const UINative3DCamera& c, uint32_t width, uint32_t height,
+int UINative3D_Set25DScale(UINative3D* scene, float scale) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || !std::isfinite(scale) || scale < 0)
+        return fail("Invalid 2.5D scale");
+    scene->scale25D = scale;
+    return 1;
+}
+
+static bool project(float scale25D, const UINative3DCamera& c, uint32_t width, uint32_t height,
                     const uint8_t clear[4], Frame& frame) {
     if (!(c.verticalFov > 1 && c.verticalFov < 179 && c.nearZ > 0 &&
           c.farZ > c.nearZ && std::isfinite(c.farZ))) return fail("Invalid frustum");
@@ -150,10 +159,23 @@ static bool project(const UINative3DCamera& c, uint32_t width, uint32_t height,
         dest[0] = x; dest[1] = y; dest[2] = z;
         dest[3] = bias - x * c.x - y * c.y - z * c.z;
     };
-    row(0, cy * fx, 0, sy * fx, 0);
-    row(1, sy * sp * fy, cp * fy, -cy * sp * fy, 0);
-    row(2, sy * cp * q, -sp * q, -cy * cp * q, -c.nearZ * q);
-    row(3, sy * cp, -sp, -cy * cp, 0);
+    if (scale25D > 0) {
+        // UIScene3D_Render projects the rotated point as (x, y + 0.35*z).
+        // A constant w keeps its apparent size independent of depth.
+        const float sx = 2.f * scale25D / float(width);
+        const float syScreen = 2.f * scale25D / float(height);
+        const float zToY = 0.35f * cp - sp;
+        const float depth = 0.5f / c.farZ;
+        row(0, cy * sx, 0, sy * sx, 0);
+        row(1, -sy * zToY * syScreen, (cp + 0.35f * sp) * syScreen, cy * zToY * syScreen, 0);
+        row(2, sy * cp * depth, -sp * depth, -cy * cp * depth, 0.5f);
+        row(3, 0, 0, 0, 1);
+    } else {
+        row(0, cy * fx, 0, sy * fx, 0);
+        row(1, sy * sp * fy, cp * fy, -cy * sp * fy, 0);
+        row(2, sy * cp * q, -sp * q, -cy * cp * q, -c.nearZ * q);
+        row(3, sy * cp, -sp, -cy * cp, 0);
+    }
     for (const auto& vector : frame.rows)
         for (float x : vector) if (!std::isfinite(x)) return fail("Non-finite camera");
     return true;
@@ -166,7 +188,7 @@ int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
     if (!scene || !scene->driver || scene->window || !scene->uploaded || !camera || !clear || !rgba ||
         !validArea(width, height, outputBytes)) return fail("Missing mesh or invalid offscreen target");
     Frame frame{};
-    if (!project(*camera, width, height, clear, frame)) return 0;
+    if (!project(scene->scale25D, *camera, width, height, clear, frame)) return 0;
     try {
         scene->driver->draw(frame, rgba);
         return 1;
@@ -189,7 +211,7 @@ UINative3DPresentResult UINative3D_Present(UINative3D* scene, const UINative3DCa
         return UI_NATIVE_3D_PRESENT_ERROR;
     }
     Frame frame{};
-    if (!project(*camera, width, height, clear, frame)) return UI_NATIVE_3D_PRESENT_ERROR;
+    if (!project(scene->scale25D, *camera, width, height, clear, frame)) return UI_NATIVE_3D_PRESENT_ERROR;
     try {
         return scene->driver->present(frame) ? UI_NATIVE_3D_PRESENT_SUBMITTED : UI_NATIVE_3D_PRESENT_SKIPPED;
     } catch (const std::exception& e) {

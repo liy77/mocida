@@ -26,3 +26,26 @@ mui-native --native-probe mui/examples/native_dialog.mui
 The hidden native tests separately exercise the real dialog buttons,
 background-action rejection and restoration through the OS controls. The
 probe launches without showing either window or changing desktop focus.
+
+## Non-modal popups and activity indicators
+
+[Export status](../../mui/examples/native_popup.mui) places one `Popup`
+**after** the root stack in the entry view. The card stays in the same
+client coordinates on resize. Use explicit `x`, `y`, `width`, `height` and
+an opaque `background`. Optional `padding` and `gap` apply to a vertical list
+of fixed-width `Text` and `Button` children. A literal boolean or integer
+signal controls `visible`. Background buttons remain usable while the card
+is open. The native subset excludes custom z-order, shadows, arbitrary
+children and forms containing Dialog, Canvas, video, WebView or 3D surfaces.
+
+The same example shows an indeterminate `Spinner(radius: 16)`. The radius
+is an integer from 8 through 32 logical units. Both dimensions equal twice
+the radius. Timing and colors follow the host. GTK uses GtkSpinner, AppKit
+uses NSProgressIndicator and Win32 paints an animated trail of dots.
+
+```sh
+mui-native --native-probe mui/examples/native_popup.mui
+```
+
+The Win32 `native-win32-popup` test compares two painted spinner frames and
+exercises opening, background interaction, dismissal and hidden-button suppression.

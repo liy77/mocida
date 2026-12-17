@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use actual HWND messages to check native Radio and NavBar state without desktop input."""
+"""Use HWND messages to check native Radio, NavBar and Link state without desktop input."""
 from pathlib import Path
 import argparse
 import ctypes as C
@@ -64,6 +64,15 @@ def radio_actions(host, window, by_name):
     require(read(host, state) == "Scope local / mode 0", "radio selection didn't wrap within its group")
 
 
+def link_actions(host, window, by_name):
+    state = by_name["Guide / home / index / visits 0"]
+    host.send(by_name["Installation"], 0x0100, 0x0D)  # Enter
+    require(read(host, state) == "Guide / docs / install / visits 1", "Enter didn't route the docs link")
+    host.send(by_name["Engine API"], 0x00F5)
+    require(read(host, state) == "Guide / docs / packages / visits 2", "API link didn't apply the docs alias")
+    require("Mocida on GitHub" in by_name, "missing external link")
+
+
 def navigation_actions(host, window, by_name):
     state = by_name["Page overview / index 0 / brand 0 / menu 0"]
     menu = by_name["Menu"]
@@ -88,4 +97,5 @@ if __name__ == "__main__":
     require(os.name == "nt" and exe.name.lower() == "mui-native.exe", "use the standalone Windows executable")
     sample(exe, "native_radio_choices", "Mocida - Radio choices", radio_actions)
     sample(exe, "native_navigation_actions", "Mocida - Navigation actions", navigation_actions)
-    print("Win32: independent radio signals, accessible link keyboard path, route, brand and menu actions passed")
+    sample(exe, "native_links", "Mocida - Guide links", link_actions)
+    print("Win32: independent radio signals, docs links, route, brand and menu actions passed")

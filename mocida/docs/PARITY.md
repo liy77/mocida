@@ -5,6 +5,13 @@ controls for supported forms; `native` rejects unsupported content; `sdl`
 continues to use the full dispatcher. The portable native C and MUI runners
 are useful for forms without shipping the full SDL renderer.
 
+All 56 recognized component names, including aliases, have at least one
+bounded native route. The opt-in GPU feature and platform dependencies still
+apply. See [artwork](../../mui/examples/native_artwork.mui),
+[links](../../mui/examples/native_links.mui), [Switch](../../mui/examples/native_switch.mui),
+[Popup and Spinner](../../mui/examples/native_popup.mui) and
+[2.5D parallax](../../mui/examples/native_scene25d.mui) for runnable examples.
+
 ## What the inventory measures
 
 [`mui-parity.json`](mui-parity.json) inventories the concrete widget branches
@@ -27,11 +34,11 @@ widgets.
 | Layer | Native now or staged | Still missing for parity |
 | --- | --- | --- |
 | Forms | Stock controls, [radio groups](NATIVE_NAVIGATION.md), [plain multiline TextArea](native-textarea.md), [fixed collections](native-collections.md) and [owned modal Dialog](native-dialog.md) | Style/handler breadth, rich editing, adaptive/virtual collections and arbitrary modal layout |
-| Scrolling and navigation | [Bounded nested and two-axis Scroll](native-scroll.md), [conditional tabs](native-tabbar.md), segmented controls and [actionable NavBar](NATIVE_NAVIGATION.md) | Drag/scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced navigation |
+| Scrolling and navigation | [Bounded nested and two-axis Scroll](native-scroll.md), [conditional tabs](native-tabbar.md), segmented controls and [actionable NavBar](NATIVE_NAVIGATION.md) | Drag/scripted offsets, styled bars, dynamic pages/Canvas tabs, navigation icons and advanced routing |
 | Styling, composition, input | Shared appearance, [static ZStack, rounded shapes and captured MouseArea drags](NATIVE_COMPOSITION.md), [portable regions over flat layers](native-material-regions.md), [primary-pointer gestures](native-gestures.md) | Arbitrary hit regions and transforms, touch, nested gesture arbitration, sampling Canvas/3D/native widgets, rich text wrapping |
 | Custom 2D | [SDL-free Canvas and decorative TabBarCanvas](NATIVE_COMPOSITION.md), using Direct2D/DirectWrite, Cairo/Pango or Core Graphics | General draw/clip/input and interactive tab parity, rich painter and complex nested composition |
-| 2.5D/3D | [Opt-in Scene3D](NATIVE_SCENE3D_HOST.md) with bounded OBJ/PNG, camera signals and an experimental static directional light with planar shadows | Full materials, sprites, glTF, dynamic/general shadows and lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
-| Media/platform | Local still images, scoped fonts, [local file drops](native-file-drop.md), [local video](NATIVE_VIDEO.md) and [opt-in WebView](native-webview.md) | Responsive/network images, remaining video hosts and controls, richer web features, optional OS services and accessible interaction |
+| 2.5D/3D | [Opt-in Scene3D](NATIVE_SCENE3D_HOST.md) with perspective or 2.5D parallax, bounded OBJ/PNG, camera signals and an experimental static directional light with planar shadows | Full materials, sprites, glTF, dynamic/general shadows and lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
+| Media/platform | Local still images, scoped fonts, [local file drops](native-file-drop.md), [local video](NATIVE_VIDEO.md) and [opt-in WebView](native-webview.md) | Responsive/network images, video transport controls, richer web features, optional OS services and accessible interaction |
 
 See [native controls](NATIVE_UI.md) for the supported form grammar and tests,
 or [graphics routing](EXPERIMENTAL_GRAPHICS.md) for the differences between

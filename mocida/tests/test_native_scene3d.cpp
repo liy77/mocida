@@ -208,6 +208,21 @@ Bytes exercise(UINative3DBackend backend, const char* image) {
     CHECK(first[(100 * 480 + 240) * 4 + 2] == sky[2]);
     CHECK(countChanged(draw(gpu, eye, 317, 199)) > 8000); // non-aligned row pitch
     CHECK(draw(gpu, eye) == first); // resize back, same upload
+    // The top spans y = 150 + 10 + 0.35 * [-365, -275] in Mode25D.
+    auto flat = eye;
+    flat.pitch = 0;
+    CHECK(!UINative3D_Set25DScale(gpu, -1));
+    CHECK(!UINative3D_Set25DScale(gpu, std::numeric_limits<float>::quiet_NaN()));
+    CHECK(UINative3D_Set25DScale(gpu, 1));
+    auto projected = draw(gpu, flat);
+    CHECK(projected[(45 * 480 + 240) * 4] > 200);
+    CHECK(projected[(45 * 480 + 290) * 4] == sky[0]);
+    flat.z = -100;
+    auto shifted = draw(gpu, flat);
+    CHECK(shifted[(45 * 480 + 240) * 4] == sky[0]);
+    CHECK(shifted[(80 * 480 + 240) * 4] > 200);
+    CHECK(UINative3D_Set25DScale(gpu, 0));
+    CHECK(draw(gpu, eye) == first);
     auto turned = eye;
     turned.yaw = 180;
     CHECK(!countChanged(draw(gpu, turned))); // no stale depth or color

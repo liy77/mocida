@@ -1,5 +1,5 @@
-//! In-content NavBar: genuine OS radio-like links plus independent brand and
-//! menu actions. It is neither a regular TabBar nor window titlebar chrome.
+//! Standalone links and in-content NavBar with OS radio groups and independent
+//! brand and menu actions.
 use super::*;
 
 fn text(el: &Element, prop: &str) -> Result<Option<String>, String> {
@@ -95,7 +95,43 @@ fn page_signal(el: &Element, form: &Form<'_>) -> Result<Option<String>, String> 
     Ok(name)
 }
 
+pub(super) struct Link {
+    // Keeps the immutable assetPath alive across the synchronous native call.
+    url: Option<CString>,
+    pub(super) topic: Option<String>,
+    pub(super) action: Option<HandlerAction>,
+}
+
 impl Form<'_> {
+    pub(super) fn link(&self, el: &Element, c: &mut ffi::UINativeControl) -> Result<Link, String> {
+        only(el, &["width", "height", "to", "href", "url", "onClick"])?;
+        let label = title(el)?;
+        let target = alias(el, &["to", "href", "url"])?.unwrap_or(label);
+        let (topic, href) = crate::resolve_link_href(&target);
+        let action = self.nav_action(el, &["onClick"])?;
+        let url = if let Some(topic) = topic.as_deref() {
+            if topic.is_empty()
+                || !topic.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
+                || (action.is_none() && !["docs_topic", "page"].iter().any(|&name| {
+                    self.env.get(name).is_some() && !self.integers.contains(name)
+                }))
+            {
+                return Err("native docs link needs a topic and a navigation signal or callback".into());
+            }
+            None
+        } else if native_web_url(&href) && href != "about:blank" && !href.contains('"') {
+            Some(CString::new(href).map_err(|_| "NUL in link")?)
+        } else {
+            return Err("native links require a literal docs topic or HTTP(S) URL".into());
+        };
+        let link = Link { url, topic, action };
+        if let Some(url) = &link.url {
+            c.assetPath = url.as_ptr();
+        }
+        c.fontSize = 15;
+        Ok(link)
+    }
+
     fn nav_action(&self, el: &Element, aliases: &[&str]) -> Result<Option<HandlerAction>, String> {
         let mut props = aliases
             .iter()
@@ -115,7 +151,7 @@ impl Form<'_> {
                 Ok(Some(a))
             }
             _ => Err(format!(
-                "native NavBar {key} needs a simple integer-signal action"
+                "native {} {key} needs a simple integer-signal action", el.name
             )),
         }
     }
@@ -304,5 +340,38 @@ impl Form<'_> {
             )?;
         }
         Ok(height)
+    }
+}
+
+#[test]
+fn standalone_links_route_topics_and_validate_targets() {
+    let source = include_str!("../../../../mui/examples/native_links.mui");
+    let doc = mui_syntax::parse(source);
+    assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+    let cfg = crate::window_config(&doc, "GuideLinks");
+    let mut form = Form::prepare(&doc, &cfg).unwrap();
+    for control in &form.controls[1..=3] {
+        assert_eq!(control.kind, ffi::UI_NATIVE_LINK.0 as i32);
+    }
+    assert!(form.controls[1].assetPath.is_null());
+    assert!(form.controls[2].assetPath.is_null());
+    assert!(!form.controls[3].assetPath.is_null());
+    assert!(form.event(1, 0, "").is_err());
+    form.event(1, 1, "").unwrap();
+    assert_eq!(form.env.get("docs_nav"), Some("0"));
+    assert_eq!(form.slots[0].text.to_str().unwrap(), "Guide / docs / install / visits 1");
+    form.event(2, 1, "").unwrap();
+    assert_eq!(form.slots[0].text.to_str().unwrap(), "Guide / docs / packages / visits 2");
+    for target in [
+        "file:///tmp/local",
+        "mailto:a@example.com",
+        "about:blank",
+        "https://user@example.org/",
+        "https://a b",
+        "https://${page}",
+        "javascript:alert(1)",
+    ] {
+        let bad = mui_syntax::parse(&source.replace("https://github.com/liy77/mocida", target));
+        assert!(Form::prepare(&bad, &cfg).is_err(), "{target}");
     }
 }

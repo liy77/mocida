@@ -74,16 +74,27 @@ impl<'a> Form<'a> {
                 _ => return Err("invalid native checkbox label".into()),
             }
         }
+        c.fontSize = 14;
+        self.check_state(el, c)
+    }
+
+    // Checkbox and Switch both read value one-way. A click only changes
+    // a signal through the authored action, unlike a two-way Toggle.
+    pub(super) fn check_state(
+        &self,
+        el: &'a Element,
+        c: &mut ffi::UINativeControl,
+    ) -> Result<Binding, String> {
         let model = find_prop(el, "value");
         let fallback = find_prop(el, "checked");
         if model.is_some() && fallback.is_some() {
-            return Err("choose value or checked for a native checkbox".into());
+            return Err("choose value or checked for a native check control".into());
         }
         let mut source = None;
         c.maximum = 1;
         if let Some(prop) = model.or(fallback) {
             let PropValue::Expr(e) = &prop.value else {
-                return Err("invalid native checkbox value".into());
+                return Err("invalid native check value".into());
             };
             c.value = match &e.kind {
                 ExprKind::Literal(Literal::Bool(b)) => i32::from(*b),
@@ -93,36 +104,35 @@ impl<'a> Form<'a> {
                         self.env
                             .get(n)
                             .and_then(|v| v.parse::<i32>().ok())
-                            .ok_or("missing checkbox value")?
+                            .ok_or("missing check value")?
                             != 0,
                     )
                 }
-                _ => return Err("unsupported native checkbox binding".into()),
+                _ => return Err("unsupported native check binding".into()),
             };
         }
         let change = find_prop(el, "onChange").is_some();
         let click = find_prop(el, "onClick").is_some();
         if change && click {
-            return Err("choose onChange or onClick for a native checkbox".into());
+            return Err("choose onChange or onClick for a native check control".into());
         }
         let action = if change || click {
             let h = handler(el, if change { "onChange" } else { "onClick" })?;
             if !h.params.is_empty() {
-                return Err("native checkbox callbacks cannot accept parameters".into());
+                return Err("native check callbacks cannot accept parameters".into());
             }
-            let a = h.action().ok_or("unsupported native checkbox action")?;
+            let a = h.action().ok_or("unsupported native check action")?;
             match &a {
                 HandlerAction::SetInt { name, .. } | HandlerAction::AddAssign { name, .. }
                     if self.integers.contains(name) =>
                 {
                     Some(a)
                 }
-                _ => return Err("native checkbox callback must update an integer signal".into()),
+                _ => return Err("native check callback must update an integer signal".into()),
             }
         } else {
             None
         };
-        c.fontSize = 14;
         Ok(Binding::Check { source, action })
     }
 }

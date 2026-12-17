@@ -111,7 +111,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
-    int dialogs = 0, regions = 0, videos = 0;
+    int dialogs = 0, popups = 0, regions = 0, videos = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
@@ -122,7 +122,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_RADIO &&
-             !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
+             c->kind != UI_NATIVE_LINK &&
+             c->kind != UI_NATIVE_SPINNER &&
+             !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG ||
+                        c->kind == UI_NATIVE_POPUP)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
@@ -132,7 +135,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
+            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_RECTANGLE) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
             (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
@@ -146,7 +149,15 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
+        if (c->kind == UI_NATIVE_SPINNER &&
+            (c->width != c->height || c->width < 16 || c->width > 64 ||
+             c->value || c->minimum || c->maximum)) return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if (c->kind == UI_NATIVE_LINK &&
+            (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
+             (c->assetPath && (!valid_utf8(c->assetPath) || !mocida_native_web_url(c->assetPath) ||
+                               !strcmp(c->assetPath, "about:blank") || strchr(c->assetPath, '"')))))
+            return 0;
         if (c->kind == UI_NATIVE_RADIO) {
             if (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
                 c->minimum < 1 || c->minimum > v->count ||
@@ -177,7 +188,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             if (m->parent < -1 || m->parent >= i || (isSurface && m->parent != -1)) return 0;
             if (m->parent >= 0) {
                 const UINativeControl *parent = &v->controls[m->parent];
-                if (parent->kind == UI_NATIVE_DIALOG) {
+                if (parent->kind == UI_NATIVE_POPUP &&
+                    c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_BUTTON) return 0;
+                if (parent->kind == UI_NATIVE_DIALOG || parent->kind == UI_NATIVE_POPUP) {
                     if (c->kind == UI_NATIVE_SCROLL || c->x + c->width > parent->width ||
                         c->y + c->height > parent->height) return 0;
                 } else if (parent->kind != UI_NATIVE_SCROLL ||
@@ -196,6 +209,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                     (!(axes & UI_NATIVE_SCROLL_VERTICAL) &&
                         m->contentHeight > c->height - UI_NATIVE_SCROLL_GUTTER))
                     return 0;
+            } else if (c->kind == UI_NATIVE_POPUP) {
+                if (++popups > 1 || !c->textColor || m->parent != -1 || m->items ||
+                    m->itemCount || m->contentHeight || c->value < 0 || c->value > 1 ||
+                    c->x + c->width > v->width || c->y + c->height > v->height) return 0;
             } else if (c->kind == UI_NATIVE_DIALOG) {
                 if (++dialogs > 1 || m->parent != -1 || m->items || m->itemCount || m->contentHeight ||
                     c->value < 0 || c->value > 1 || c->width > v->width || c->height > v->height ||

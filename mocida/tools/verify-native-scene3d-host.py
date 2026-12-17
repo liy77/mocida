@@ -97,9 +97,17 @@ def verify():
         required.append(rf"surface={args.surface} ")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
         raise SystemExit("native form did not submit a GPU frame and activate its real button")
+    flat = run(runner, SOURCE.with_name("native_scene25d.mui"))
+    flat_out = flat.stdout + flat.stderr
+    print(flat_out, end="")
+    if flat.returncode or not all(re.search(pattern, flat_out) for pattern in required):
+        raise SystemExit("the native launcher did not submit the 2.5D projection")
     if args.camera and "surface=wayland " in out:
         parser.error("--camera requires a mapped Wayland surface; use the visible camera example")
     if args.camera:
+        submitted = re.search(r"submitted=(\d+)", flat_out)
+        if not submitted or int(submitted[1]) < 2:
+            raise SystemExit("2.5D camera action did not redraw the viewport")
         scene = SOURCE.with_name("native_scene3d_camera.mui")
         interactive = run(runner, scene)
         out = interactive.stdout + interactive.stderr
@@ -150,6 +158,7 @@ def verify():
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
+        ('mode: "3d"', 'mode: "unknown"', "needs mode"),
         ('shader: "unlit"', 'shader: "custom-sepia"', "needs mode"),
         ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
         ('#3062f4', '#3062f47f', "must be an opaque hex color"),
@@ -163,7 +172,7 @@ def verify():
             out = rejected.stdout + rejected.stderr
             if rejected.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
                 raise SystemExit(f"expected strict preflight for {file.name}: {out}")
-    print("passed: composed Scene3D, native button, three rejected scene features")
+    print("passed: composed Scene3D, native button, 2.5D viewport and strict scene rejection")
 
 
 if __name__ == "__main__":

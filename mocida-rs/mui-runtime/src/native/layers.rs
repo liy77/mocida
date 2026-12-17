@@ -340,7 +340,7 @@ impl<'a> Form<'a> {
                 || (!rect
                     && !matches!(
                         child.name.as_str(),
-                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas" | "Glass"
+                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas" | "Gradient" | "Glass"
                     ))
             {
                 return Err("native ZStack expects shapes/text with one top-level overlay".into());
@@ -348,7 +348,7 @@ impl<'a> Form<'a> {
             if rect && (saw_text || saw_canvas) {
                 return Err("native ZStack shapes must precede overlay text".into());
             }
-            let canvas = matches!(child.name.as_str(), "Canvas" | "TabBarCanvas");
+            let canvas = matches!(child.name.as_str(), "Canvas" | "TabBarCanvas" | "Gradient");
             // A live Direct2D child and a Win32 text HWND do not share one
             // alpha-composited surface. Never claim their stacking is portable.
             if (canvas && (saw_text || saw_canvas))

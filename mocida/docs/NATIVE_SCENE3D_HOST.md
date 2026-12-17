@@ -22,6 +22,16 @@ changing camera signals redraws without uploading the same geometry again.
 Supported hardware MSAA is selected from 4×, 2×, then 1×.
 There is no continuously running renderer for a static viewport.
 
+[Scene25D](../../mui/examples/native_scene25d.mui) uses the same mesh and
+camera controls. Set `mode: "25d"` on either spelling, or omit the mode on
+`Scene25D`. After camera rotation, horizontal position is proportional to X
+and vertical position to Y + 0.35 Z. Zoom is in logical points per world
+unit. The GPU uses constant projected size, a symmetric depth range about
+the camera and opaque depth testing. Intersecting surfaces can differ
+from SDL painter ordering. Sprite billboards remain unsupported.
+The C API selects this projection with `UINative3D_Set25DScale` in physical
+pixels per unit. Pass zero to restore perspective without uploading again.
+
 ![Real 480×360 Mocida form: three Vulkan meshes in a dark viewport, with GTK text and button below](images/native-scene3d/gtk-wayland.png)
 
 This is a compositor capture of `native_scene3d.mui` using GTK 3, a direct

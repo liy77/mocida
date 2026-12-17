@@ -1,0 +1,22 @@
+// Internal topics update the same state as the SDL document router.
+App() {
+  title: "Mocida - Guide links"
+  width: 420
+  height: 300
+  minWidth: 380
+  minHeight: 300
+  entry: GuideLinks
+}
+view GuideLinks() {
+  mut page = signal("home")
+  mut docs_topic = signal("index")
+  mut docs_nav = signal(1)
+  mut visits = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 10) {
+    Text("Guide / ${page} / ${docs_topic} / visits ${visits}", height: 32)
+    Link("Installation", to: "docs:install", onClick: { visits += 1 })
+    A("Engine API", href: "mocidad://api/blocks", onClick: { visits += 1 })
+    Hyperlink("Mocida on GitHub", url: "https://github.com/liy77/mocida")
+    Button("Reset count", onClick: { visits = 0 }, height: 40)
+  }
+}

@@ -36,7 +36,10 @@ enum {
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
     UI_NATIVE_CANVAS,              /* top-level owner-painted surface, not a pointer target */
-    UI_NATIVE_RADIO = 90           /* grouped native option: see UINativeControl below */
+    UI_NATIVE_RADIO = 90,          /* grouped native option: see UINativeControl below */
+    UI_NATIVE_LINK = 91,           /* activation reports 1. Optional immutable HTTP(S) assetPath opens on user action */
+    UI_NATIVE_SPINNER = 92,        /* animated, read-only, 16..64 DIP square */
+    UI_NATIVE_POPUP = 93           /* non-modal card; value = visible, textColor = opaque fill */
 };
 
 /* UINativeControl.value for UI_NATIVE_GESTURE is a mask of 1 << (kind - 1).
@@ -170,7 +173,7 @@ typedef struct UINativeControl {
     int32_t value, minimum, maximum;
     int32_t fontSize; /* 0 uses the platform font */
     int32_t bold;
-    const char *assetPath; /* canonical local PNG/JPEG or native video */
+    const char *assetPath; /* local PNG/JPEG or video, or an optional URL for Link */
     const char *fontFamily; /* alias declared in fonts, or an installed family */
     int32_t imageFit;
     int32_t italic;
@@ -183,7 +186,7 @@ typedef struct UINativeControl {
 int UINative_InitMaterialRegion(UINativeControl *control, const UINativeRegionStyle *style);
 
 /* Optional immutable sidecar for each control, including top-level controls.
- * A parent precedes its child and denotes a scroll viewport. Child coordinates
+ * A parent precedes its child and denotes a scroll viewport, Dialog or Popup. Child coordinates
  * are relative to its document/card, not the window. Scrolls may nest; index bars
  * and the single allowed dialog must be top-level. A dialog owns plain leaves. A scroll's value is an immutable UI_NATIVE_SCROLL_*
  * direction (zero is the legacy vertical default). For horizontal scrolling,

@@ -541,6 +541,10 @@ static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     if (!size && slot->host->skin)
         size = c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE;
     if (size > 0) pango_attr_list_insert(attrs, pango_attr_size_new_absolute(size * PANGO_SCALE));
+    if (c->kind == UI_NATIVE_LINK) {
+        gtk_label_set_xalign(GTK_LABEL(w), 0);
+        pango_attr_list_insert(attrs, pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+    }
     if (c->bold) pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
     if (c->italic) pango_attr_list_insert(attrs, pango_attr_style_new(PANGO_STYLE_ITALIC));
     const char *family = font_family(slot->host, c->fontFamily);
@@ -603,6 +607,7 @@ static int dialog_open(const NativeGtk *host) {
 }
 
 static int accepts_input(const NativeGtk *host, int index) {
+    if (mocida_native_hidden_popup(host->view, host->tree, index)) return 0;
     return host->dialogIndex < 0 ||
            (host->tree[index].parent == host->dialogIndex) == dialog_open(host);
 }
@@ -645,13 +650,18 @@ static void sync_controls(NativeGtk *host) {
             gtk_widget_set_size_request(w, c->width, c->height);
             /* The viewport expands the document to its available width.
              * Keep its minimum smaller when persistent scrollbars use space. */
-            if (slot->document)
+            if (c->kind == UI_NATIVE_SCROLL)
                 gtk_widget_set_size_request(slot->document, mocida_native_scroll_document_width(c),
                                             host->tree[i].contentHeight);
             slot->w = c->width;
             slot->h = c->height;
         }
 
+        if (c->kind == UI_NATIVE_POPUP) {
+            gtk_widget_set_visible(w, c->value != 0);
+            continue;
+        }
+        if (c->kind == UI_NATIVE_SPINNER) continue;
         if (c->kind == UI_NATIVE_CANVAS) {
             gtk_widget_queue_draw(w);
             continue;
@@ -1095,6 +1105,17 @@ static void activated(GtkWidget *widget, gpointer data) {
     dispatch(host, slot->index, value, text);
 }
 
+static gboolean activate_link(GtkLinkButton *button, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index)) return TRUE;
+    const UINativeControl *c = &host->view->controls[slot->index];
+    if (c->assetPath && !(host->view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)))
+        g_app_info_launch_default_for_uri(gtk_link_button_get_uri(button), NULL, NULL);
+    activated(GTK_WIDGET(button), data);
+    return TRUE; /* never let GTK launch the placeholder URI or open the link twice */
+}
+
 static void text_area_edited(GtkTextBuffer *buffer, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -1363,6 +1384,10 @@ static gboolean add_control(NativeGtk *host, int index) {
         gtk_label_set_xalign(GTK_LABEL(slot->widget), 0.0f);
         gtk_label_set_ellipsize(GTK_LABEL(slot->widget), PANGO_ELLIPSIZE_END);
         break;
+    case UI_NATIVE_LINK:
+        slot->widget = gtk_link_button_new_with_label(c->assetPath ? c->assetPath : "about:blank", c->text);
+        g_signal_connect(slot->widget, "activate-link", G_CALLBACK(activate_link), slot);
+        break;
     case UI_NATIVE_BUTTON:
         slot->widget = gtk_button_new_with_label("");
         signal = "clicked";
@@ -1512,6 +1537,24 @@ static gboolean add_control(NativeGtk *host, int index) {
         g_signal_connect_after(tabs, "switch-page", G_CALLBACK(selected_tab), slot);
         break;
     }
+    case UI_NATIVE_POPUP: {
+        slot->widget = gtk_event_box_new();
+        gtk_widget_set_no_show_all(slot->widget, TRUE);
+        slot->document = gtk_fixed_new();
+        gtk_container_add(GTK_CONTAINER(slot->widget), slot->document);
+        GtkCssProvider *provider = gtk_css_provider_new();
+        char css[80];
+        g_snprintf(css, sizeof(css), "* { background-color: #%06x; }", c->textColor & 0xffffffu);
+        gtk_css_provider_load_from_data(provider, css, -1, NULL);
+        gtk_style_context_add_provider(gtk_widget_get_style_context(slot->widget),
+            GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        g_object_unref(provider);
+        break;
+    }
+    case UI_NATIVE_SPINNER:
+        slot->widget = gtk_spinner_new();
+        gtk_spinner_start(GTK_SPINNER(slot->widget));
+        break;
     case UI_NATIVE_PROGRESS:
         slot->widget = gtk_progress_bar_new();
         break;
@@ -1675,6 +1718,9 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (!add_control(&host, i)) goto cleanup;
     sync_controls(&host);
     gtk_widget_show_all(overlay);
+    for (int i = 0; i < view->count; ++i)
+        if (view->controls[i].kind == UI_NATIVE_POPUP)
+            gtk_widget_show_all(host.slots[i].document);
     if (host.dialogIndex >= 0) gtk_widget_show_all(host.slots[host.dialogIndex].document);
     if (!controls_fit(&host)) goto cleanup;
 #ifdef MOCIDA_GTK_SURFACE
