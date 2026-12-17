@@ -116,6 +116,7 @@ pub(super) struct Scene {
     // Fixed logical height keeps scale in DIPs across display changes.
     zoom_per_dip_height: Option<f32>,
     clear: [u8; 4],
+    requested_samples: Option<u32>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     atlas: Option<albedo::Atlas>,
@@ -126,57 +127,94 @@ pub(super) struct Scene {
     probe: bool,
 }
 
+#[derive(Clone, Copy)]
+enum CameraField {
+    X,
+    Y,
+    Z,
+    Yaw,
+    Pitch,
+}
+
+impl CameraField {
+    fn signal_value(self, value: i32) -> Option<f32> {
+        match self {
+            // Angles are periodic: reduce before conversion even at i32 limits.
+            Self::Yaw | Self::Pitch => Some((value % 360) as f32),
+            Self::X | Self::Y | Self::Z if (-1_000_000..=1_000_000).contains(&value) => {
+                Some(value as f32)
+            }
+            _ => None,
+        }
+    }
+
+    fn set(self, camera: &mut Camera, value: f32) {
+        match self {
+            Self::X => camera.x = value,
+            Self::Y => camera.y = value,
+            Self::Z => camera.z = value,
+            Self::Yaw => camera.yaw = value,
+            Self::Pitch => camera.pitch = value,
+        }
+    }
+}
+
 pub(super) struct CameraSignals {
     camera: Rc<Cell<Camera>>,
-    yaw: Option<String>,
-    pitch: Option<String>,
+    bindings: Vec<(CameraField, String)>,
 }
 
 impl CameraSignals {
     pub(super) fn update(&self, name: &str, env: &Env) {
-        let yaw = self.yaw.as_deref() == Some(name);
-        let pitch = self.pitch.as_deref() == Some(name);
-        if !yaw && !pitch {
+        let fields = self.bindings.iter().filter(|(_, signal)| signal == name);
+        if fields.clone().next().is_none() {
             return;
         }
         let Some(value) = env.get(name).and_then(|s| s.parse::<i32>().ok()) else {
             return;
         };
         let mut camera = self.camera.get();
-        // Angles differing by 360 degrees give the same view. Reduce before
-        // conversion; even i32::MAX converts to an exact, bounded angle.
-        let angle = (value % 360) as f32;
-        if yaw {
-            camera.yaw = angle;
-        }
-        if pitch {
-            camera.pitch = angle;
+        for (field, _) in fields {
+            if let Some(n) = field.signal_value(value) {
+                field.set(&mut camera, n);
+            }
         }
         self.camera.set(camera);
     }
 }
 
-fn camera_angle(
+fn camera_field(
     el: &Element,
     name: &str,
+    field: CameraField,
     integers: &HashSet<String>,
     env: &Env,
-) -> Result<(f32, Option<String>), String> {
+    bindings: &mut Vec<(CameraField, String)>,
+) -> Result<f32, String> {
     if let Some(PropValue::Expr(Expr {
         kind: ExprKind::Ident(signal),
         ..
     })) = find_prop(el, name).map(|prop| &prop.value)
     {
         if integers.contains(signal) {
-            if let Some(n) = env.get(signal).and_then(|s| s.parse::<i32>().ok()) {
-                return Ok(((n % 360) as f32, Some(signal.clone())));
+            if let Some(n) = env
+                .get(signal)
+                .and_then(|s| s.parse::<i32>().ok())
+                .and_then(|value| field.signal_value(value))
+            {
+                bindings.push((field, signal.clone()));
+                return Ok(n);
             }
         }
         return Err(format!(
-            "Scene3D: {name} needs an integer signal or a static angle"
+            "Scene3D: {name} needs an in-range integer signal or a static number"
         ));
     }
-    Ok((number(el, name, 0., 36_000.)?, None))
+    let limit = match field {
+        CameraField::Yaw | CameraField::Pitch => 36_000.,
+        _ => 1_000_000.,
+    };
+    number(el, name, 0., limit)
 }
 
 pub(super) fn number(el: &Element, name: &str, default: f32, limit: f32) -> Result<f32, String> {
@@ -296,6 +334,9 @@ impl Scene {
                 "yaw",
                 "pitch",
                 "zoom",
+                "nearZ",
+                "farZ",
+                "msaa",
             ],
         )?;
         let shader = token(el, "shader");
@@ -317,17 +358,34 @@ impl Scene {
             return Err("Scene3D: zoom must be in 0.02..=10".into());
         }
         let fov = (2. * (33_f32.to_radians().tan() / zoom).atan()).to_degrees();
-        let (yaw, yaw_signal) = camera_angle(el, "yaw", integers, env)?;
-        let (pitch, pitch_signal) = camera_angle(el, "pitch", integers, env)?;
+        let near = number(el, "nearZ", 52., 10_000_000.)?;
+        let far = number(el, "farZ", 10_000_000., 10_000_000.)?;
+        if near < 0.001 || far <= near {
+            return Err(
+                "Scene3D: nearZ and farZ must satisfy 0.001 <= nearZ < farZ <= 10000000".into(),
+            );
+        }
+        let samples = if find_prop(el, "msaa").is_some() {
+            match style::f32_prop(el, "msaa") {
+                Some(1.) => Some(1),
+                Some(2.) => Some(2),
+                Some(4.) => Some(4),
+                _ => return Err("Scene3D: msaa needs a literal 1, 2 or 4".into()),
+            }
+        } else {
+            None
+        };
+        let mut bindings = Vec::new();
+        let mut bound = |name, field| camera_field(el, name, field, integers, env, &mut bindings);
         let camera = Rc::new(Cell::new(Camera {
-            x: number(el, "camX", 0., 1e6)?,
-            y: number(el, "camY", 0., 1e6)?,
-            z: number(el, "camZ", 0., 1e6)?,
-            yaw,
-            pitch,
+            x: bound("camX", CameraField::X)?,
+            y: bound("camY", CameraField::Y)?,
+            z: bound("camZ", CameraField::Z)?,
+            yaw: bound("yaw", CameraField::Yaw)?,
+            pitch: bound("pitch", CameraField::Pitch)?,
             fov,
-            near: 52., // same non-FPS near plane as UIScene3D_Render
-            far: 10_000_000.,
+            near,
+            far,
         }));
         let mut scene = Self {
             index: index as i32,
@@ -338,6 +396,7 @@ impl Scene {
                 None
             },
             clear: color(el, "background", [0, 0, 0, 255])?,
+            requested_samples: samples,
             vertices: Vec::new(),
             indices: Vec::new(),
             atlas: None,
@@ -352,6 +411,8 @@ impl Scene {
         }
         let mut light = None;
         let mut spans = Vec::new();
+        let mut textures = albedo::Textures::default();
+        let mut texture_spans = Vec::new();
         let lit = shader.as_deref() == Some("hd2d");
         for child in &el.children {
             let Node::Element(element) = child else {
@@ -359,8 +420,13 @@ impl Scene {
             };
             match element.name.as_str() {
                 "Mesh3D" | "Mesh" => {
-                    if let Some(span) = scene.add_mesh(element, assets, lit)? {
+                    let start = scene.vertices.len();
+                    let (span, texture) = scene.add_mesh(element, assets, lit, &mut textures)?;
+                    if let Some(span) = span {
                         spans.push(span);
+                    }
+                    if let Some(tile) = texture {
+                        texture_spans.push((start..scene.vertices.len(), tile));
                     }
                 }
                 "DirectionalLight" | "DirLight" if lit => {
@@ -381,6 +447,13 @@ impl Scene {
         }
         if lit {
             let light = light.ok_or("native hd2d needs one DirectionalLight")?;
+            if light.has_shadows()
+                && bindings
+                    .iter()
+                    .any(|(field, _)| matches!(field, CameraField::Y))
+            {
+                return Err("native planar shadows require a static camY".into());
+            }
             light.bake(
                 &mut scene.vertices,
                 &mut scene.indices,
@@ -388,14 +461,15 @@ impl Scene {
                 camera.get().y,
             )?;
         }
-        Ok((
-            scene,
-            CameraSignals {
-                camera,
-                yaw: yaw_signal,
-                pitch: pitch_signal,
-            },
-        ))
+        if let Some(atlas) = textures.build() {
+            for (range, tile) in texture_spans {
+                for vertex in &mut scene.vertices[range] {
+                    vertex.uv = atlas.uv(tile, vertex.uv[0], vertex.uv[1]);
+                }
+            }
+            scene.atlas = Some(atlas);
+        }
+        Ok((scene, CameraSignals { camera, bindings }))
     }
 
     fn add_mesh(
@@ -403,7 +477,8 @@ impl Scene {
         el: &Element,
         assets: &Assets,
         lit: bool,
-    ) -> Result<Option<lighting::Span>, String> {
+        textures: &mut albedo::Textures,
+    ) -> Result<(Option<lighting::Span>, Option<usize>), String> {
         only(
             el,
             &[
@@ -488,11 +563,11 @@ impl Scene {
         if find_prop(el, "visible").is_some() {
             match style::bool_prop(el, "visible") {
                 Some(true) => (),
-                Some(false) => return Ok(None),
+                Some(false) => return Ok((None, None)),
                 None => return Err("Mesh3D: visible must be literal true or false".into()),
             }
         }
-        let atlas = if let Some(src) = texture {
+        let tile = if let Some(src) = texture {
             if uvs.len() != positions.len() / 3 * 2
                 || uvs.iter().any(|&n| !(0.0..=1.0).contains(&n))
             {
@@ -501,14 +576,7 @@ impl Scene {
                 );
             }
             let path = assets.resolve_scene_asset(&src, "png", albedo::MAX_BYTES)?;
-            if let Some(existing) = &self.atlas {
-                if existing.path != path {
-                    return Err("native Scene3D currently supports one distinct albedo PNG".into());
-                }
-            } else {
-                self.atlas = Some(albedo::Atlas::load(path)?);
-            }
-            self.atlas.as_ref()
+            Some(textures.add(path)?)
         } else {
             None
         };
@@ -524,11 +592,11 @@ impl Scene {
             self.vertices.push(Vertex {
                 xyz,
                 rgb,
-                uv: atlas.map_or([0.; 2], |tex| tex.uv(uvs[i * 2], uvs[i * 2 + 1])),
+                uv: tile.map_or([0.; 2], |_| [uvs[i * 2], uvs[i * 2 + 1]]),
             });
         }
         self.indices.extend(indices.iter().map(|&i| i + offset));
-        Ok(lit.then(|| lighting::Span {
+        let span = lit.then(|| lighting::Span {
             vertices: offset as usize..self.vertices.len(),
             indices: index_offset..self.indices.len(),
             plane: (is_plane && yaw == 0. && pitch == 0. && roll == 0.).then_some(
@@ -541,7 +609,8 @@ impl Scene {
             ),
             is_plane,
             casts_shadow,
-        }))
+        });
+        Ok((span, tile))
     }
 
     fn descriptor(&mut self) -> Surface {
@@ -564,7 +633,10 @@ impl Scene {
         unsafe {
             match canvases {
                 Some(canvases) => UINative_CheckCanvasSurfaceTreeAssets(
-                    view, info.as_ptr(), &self.descriptor(), canvases.as_ptr(),
+                    view,
+                    info.as_ptr(),
+                    &self.descriptor(),
+                    canvases.as_ptr(),
                 ),
                 None => UINative_CheckSurfaceAssets(view, info.as_ptr(), &self.descriptor()),
             }
@@ -584,7 +656,10 @@ impl Scene {
         unsafe {
             match canvases {
                 Some(canvases) => UINative_RunCanvasSurfaceTree(
-                    view, info.as_ptr(), &self.descriptor(), canvases.as_ptr(),
+                    view,
+                    info.as_ptr(),
+                    &self.descriptor(),
+                    canvases.as_ptr(),
                 ),
                 None => UINative_RunSurface(view, info.as_ptr(), &self.descriptor()),
             }
@@ -616,10 +691,12 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         scene.error = Some(driver_error());
         return 0;
     }
-    let samples = [4, 2, 1]
-        .into_iter()
-        .find(|&n| unsafe { UINative3D_SupportsSampleCount(renderer, n) } != 0)
-        .unwrap_or(1);
+    let samples = scene.requested_samples.unwrap_or_else(|| {
+        [4, 2, 1]
+            .into_iter()
+            .find(|&n| unsafe { UINative3D_SupportsSampleCount(renderer, n) } != 0)
+            .unwrap_or(1)
+    });
     let (albedo, tex_width, tex_height, tex_bytes) =
         scene.atlas.as_ref().map_or((ptr::null(), 0, 0, 0), |tex| {
             (tex.rgba.as_ptr(), tex.width, tex.height, tex.rgba.len())

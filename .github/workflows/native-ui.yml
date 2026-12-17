@@ -265,6 +265,45 @@ jobs:
           # Hosted frames do not prove scanout. The Metal presentation job
           # separately exercises device/offscreen and virtual-display behavior.
 
+  d3d12-offscreen:
+    name: Direct3D 12 / WARP pixel regression (no SDL)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Compile the standalone D3D12 renderer and Win32 presenter
+        shell: pwsh
+        run: |
+          cmake -S mocida/src/native/scene3d -B build/d3d12-warp -A x64 `
+            -DMOCIDA_NATIVE_D3D12=ON -DMOCIDA_BUILD_TESTS=ON -DMOCIDA_D3D12_TEST_WARP=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/d3d12-warp --config Release --parallel 2
+      - name: Check the test binaries link Direct3D 12, not SDL
+        shell: pwsh
+        run: |
+          $inspector = Join-Path $env:ProgramFiles 'LLVM/bin/llvm-readobj.exe'
+          foreach ($name in 'test_native_scene3d', 'test_native_scene3d_win32') {
+            $imports = & $inspector --coff-imports "build/d3d12-warp/Release/$name.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not ($imports -match '(?i)Name:\s*d3d12\.dll\b') -or
+                ($imports -match '(?i)Name:\s*(SDL[^\s]*|mocida)\.dll\b')) {
+              throw "Unexpected D3D12 test binary imports: $name"
+            }
+          }
+      - name: Check real D3D12 offscreen pixels and index format transitions on WARP
+        shell: pwsh
+        run: |
+          ctest --test-dir build/d3d12-warp -C Release --no-tests=error -V `
+            -R '^scene3d-(aa-)?d3d12$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Quiet -SimpleMatch 'WARP (software test adapter)' `
+              build/d3d12-warp/Testing/Temporary/LastTest.log)) {
+            throw "D3D12 WARP adapter was not observed"
+          }
+
   vulkan-offscreen:
     name: Vulkan / Mesa CPU offscreen, X11 and Wayland (no SDL)
     runs-on: ubuntu-24.04

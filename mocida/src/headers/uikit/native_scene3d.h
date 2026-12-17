@@ -77,8 +77,10 @@ typedef struct UINative3DCamera {
     float nearZ, farZ;         /* positive distances, near < far */
 } UINative3DCamera;
 
-/* Use one thread per context. A successful upload owns a GPU copy of its
- * inputs. Change the camera or dimensions without re-uploading the mesh.
+/* Use one thread per context. A successful upload copies the caller's
+ * inputs before returning; the device transfer can still be queued. Draws
+ * observe the latest successful upload. Change camera or dimensions without
+ * re-uploading the mesh.
  * Calls return 1 on success, 0 on failure; recreate after GPU failures.
  * Optional error strings are per-thread, valid until the next API call.
  * Readback starts at the top left; RGBA8, stride width * 4, no padding. */

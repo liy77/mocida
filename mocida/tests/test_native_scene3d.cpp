@@ -176,6 +176,59 @@ std::array<Bytes, 5> exerciseAA(UINative3DBackend backend, const char* path) {
     return outputs;
 }
 
+void exerciseQueuedUploads() {
+    auto scene = makeContext(UI_NATIVE_3D_D3D12);
+    Mesh quad;
+    quad.quad({-40,40,-100, 40,40,-100, 40,-40,-100, -40,-40,-100}, 1, 1, 1);
+    const UINative3DCamera eye{0, 0, 0, 0, 0, 78, 1, 500};
+    for (unsigned target = 0; target < 3; ++target) {
+        // No draw or explicit wait between uploads. Cycle past the two slot
+        // budget; the caller data dies after each successful call.
+        for (unsigned i = 0; i < 9; ++i) {
+            auto source = quad;
+            uint8_t rgba[4]{0, 0, 0, 255};
+            rgba[(target + i) % 3] = 255;
+            auto mesh = source.view();
+            mesh.rgba = rgba;
+            mesh.texWidth = mesh.texHeight = 1;
+            mesh.texBytes = sizeof rgba;
+            CHECK(UINative3D_Upload(scene.get(), &mesh));
+        }
+        const auto image = draw(scene.get(), eye, 128, 96);
+        const unsigned center = (48 * 128 + 64) * 4;
+        const unsigned channel = (target + 8) % 3;
+        CHECK(image[center + channel] >= 245);
+        CHECK(image[center + (channel + 1) % 3] < 20);
+        CHECK(image[center + (channel + 2) % 3] < 20);
+    }
+    auto final = quad.view();
+    CHECK(UINative3D_Upload(scene.get(), &final));
+    // Destroy immediately with one upload potentially still queued.
+}
+
+void exerciseIndexWidth(UINative3D* scene) {
+    Mesh quad;
+    quad.quad({-40,40,-100, 40,40,-100, 40,-40,-100, -40,-40,-100}, 1, 0, 0);
+    const UINative3DCamera eye{0, 0, 0, 0, 0, 78, 1, 500};
+    auto mesh = quad.view();
+    CHECK(UINative3D_Upload(scene, &mesh));
+    const auto expected = draw(scene, eye, 128, 96);
+    CHECK(countChanged(expected) > 1000);
+
+    // The same quad, referencing the last four vertices. Verify both sides
+    // of the 16-bit boundary and both directions of view-format replacement.
+    for (const uint32_t count : {65536u, 65537u, 65536u}) {
+        Mesh padded;
+        padded.vertices.resize(count);
+        const auto base = count - static_cast<uint32_t>(quad.vertices.size());
+        std::copy(quad.vertices.begin(), quad.vertices.end(), padded.vertices.begin() + base);
+        for (const auto index : quad.indices) padded.indices.push_back(base + index);
+        mesh = padded.view();
+        CHECK(UINative3D_Upload(scene, &mesh));
+        CHECK(draw(scene, eye, 128, 96) == expected);
+    }
+}
+
 Bytes exercise(UINative3DBackend backend, const char* image) {
     auto scene = makeContext(backend);
     auto* gpu = scene.get();
@@ -285,6 +338,7 @@ Bytes exercise(UINative3DBackend backend, const char* image) {
     CHECK(front != final && countChanged(final) > 30000);
     CHECK(final == draw(gpu, eye));
     if (image) save(image, final, 480, 300);
+    if (backend == UI_NATIVE_3D_D3D12) exerciseIndexWidth(gpu);
     final.insert(final.end(), sampled.begin(), sampled.end());
     final.insert(final.end(), first.begin(), first.end());
     return final;
@@ -334,7 +388,10 @@ int main(int argc, char** argv) {
             }
             std::printf("Cross-API: %u of %zu pixels outside 2/255 tolerance\n", mismatches, a.size()/4);
             CHECK(size_t(mismatches) * 1000 < a.size()/4);
-        } else if (!std::strcmp(argv[1], "d3d12")) exercise(UI_NATIVE_3D_D3D12, image);
+        } else if (!std::strcmp(argv[1], "d3d12")) {
+            exercise(UI_NATIVE_3D_D3D12, image);
+            exerciseQueuedUploads();
+        }
         else if (!std::strcmp(argv[1], "vulkan")) exercise(UI_NATIVE_3D_VULKAN, image);
         else if (!std::strcmp(argv[1], "metal")) exercise(UI_NATIVE_3D_METAL, image);
         else return 2;

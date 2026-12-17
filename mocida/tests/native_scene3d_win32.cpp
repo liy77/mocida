@@ -129,8 +129,14 @@ int main(int argc, char** argv) {
         }
         // Replace GPU mesh inputs with frames potentially queued; then switch
         // back to 1x and submit again on the same resized swapchain.
-        mesh = cube.view();
-        CHECK(UINative3D_Upload(scene.get(), &mesh));
+        for (unsigned i = 0; i < 7; ++i) {
+            mesh = i % 2 ? cube.texturedView() : cube.view();
+            CHECK(UINative3D_Upload(scene.get(), &mesh));
+            if (i % 3 == 1) {
+                CHECK(frame(scene.get(), window.hwnd, eye) == UI_NATIVE_3D_PRESENT_SUBMITTED);
+                ++submitted;
+            }
+        }
         CHECK(UINative3D_SetSampleCount(scene.get(), 1));
         CHECK(frame(scene.get(), window.hwnd, eye) == UI_NATIVE_3D_PRESENT_SUBMITTED);
         ++submitted;

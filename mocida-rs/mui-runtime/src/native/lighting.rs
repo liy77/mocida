@@ -110,6 +110,10 @@ impl Light {
         })
     }
 
+    pub(super) fn has_shadows(&self) -> bool {
+        self.shadows
+    }
+
     pub(super) fn bake(
         &self,
         vertices: &mut Vec<Vertex>,

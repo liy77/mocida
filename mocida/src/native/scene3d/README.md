@@ -331,3 +331,28 @@ per synchronous call, not a before/after comparison or GPU measurements:
 | --- | ---: | ---: |
 | 1× | 0.077 / 0.104 ms | 1.344 / 1.489 ms |
 | 4× | 0.080 / 0.105 ms | 4.186 / 4.671 ms |
+
+### Direct3D 12 index storage
+
+The upload API still accepts `uint32_t` indices. The Windows backend stores
+indices in 16 bits for triangle lists with up to 65,536 vertices and retains
+32-bit indices for larger lists. This halves the index payload for eligible
+meshes in the upload and GPU buffers; vertex/texture bytes and the number of
+draws are unchanged. It is not a frame-rate measurement. The D3D12 GPU pixel
+test checks the 65,535 and 65,536 index boundary and switches back to 16 bits.
+
+
+Hosted Windows CI explicitly builds with `MOCIDA_D3D12_TEST_WARP=ON` and runs
+the offscreen pixel regressions using the D3D12 software device. That flag
+requires tests enabled and is off by default. Shipping builds still require
+a hardware adapter; the CI lane does not validate HWND presentation, GPU
+frame times, or a physical display.
+
+
+Direct3D 12 uploads copy caller data into staging memory before returning,
+then enqueue the transfer on the same direct queue as rendering. Two upload
+slots bound in-flight staging. Their fences retain each replaced mesh and
+its SRV until previous draws can no longer use them. The normal upload path
+no longer drains the whole queue; sustained replacement may wait to reuse
+an upload slot. Synchronous offscreen readback and window resize still
+synchronize as required. This is not a renderer frame-rate benchmark.

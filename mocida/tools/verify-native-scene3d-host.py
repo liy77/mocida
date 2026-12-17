@@ -26,12 +26,12 @@ def run(runner, path):
     )
 
 
-def rgba_png(w, h, alpha):
+def rgba_png(w, h, alpha, rgb=(25, 175, 225)):
     """Fixture writer; only native launcher decoding is under test."""
     def chunk(tag, data):
         return (struct.pack(">I", len(data)) + tag + data
                 + struct.pack(">I", zlib.crc32(tag + data)))
-    row = b"\x00" + bytes((25, 175, 225, alpha)) * w
+    row = b"\x00" + bytes((*rgb, alpha)) * w
     header = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
@@ -60,6 +60,33 @@ def verify_texture(runner, required):
             out = result.stdout + result.stderr
             if result.returncode != 1 or reason not in out or "ui-backend=" in out:
                 raise SystemExit(f"expected {reason}: {out}")
+
+        source = scene.read_text(encoding="utf-8")
+        mesh_line = next(line for line in source.splitlines() if "albedo:" in line)
+        second = mesh_line.replace(image.name, "second.png").replace(
+            "z: -180", "x: 75, z: -195").replace("scale: 100", "scale: 48")
+        image.write_bytes(rgba_png(3, 2, 255))
+        (image.parent / "second.png").write_bytes(rgba_png(1, 5, 255, (220, 45, 32)))
+        probe.write_text(source.replace(mesh_line, f"{mesh_line}\n{second}").replace(
+            'shader: "unlit"', 'shader: "unlit", msaa: 1, nearZ: 40, farZ: 1000'),
+            encoding="utf-8")
+        result = run(runner, probe)
+        out = result.stdout + result.stderr
+        print(out, end="")
+        if (result.returncode or "samples=1 " not in out
+                or not all(re.search(pattern, out) for pattern in required)):
+            raise SystemExit("the native launcher did not submit the multi-albedo scene at 1x MSAA")
+
+        # The same decoded path is reusable; nine distinct images are not.
+        extra_meshes = []
+        for i in range(8):
+            name = f"extra-{i}.png"
+            (image.parent / name).write_bytes(rgba_png(1, 1, 255))
+            extra_meshes.append(mesh_line.replace(image.name, name))
+        probe.write_text(source.replace(mesh_line, "\n".join([mesh_line, *extra_meshes])),
+                         encoding="utf-8")
+        reject("at most 8 distinct albedo PNGs")
+        probe.write_text(source, encoding="utf-8")
 
         image.write_bytes(rgba_png(2, 2, 96))
         reject("cannot contain animation or transparency")
@@ -116,6 +143,19 @@ def verify():
         if (interactive.returncode or not frames or int(frames[1]) < 2
                 or "native-probe ok events=1" not in out):
             raise SystemExit("native camera signal did not redraw after the button event")
+        # Translation is a separate path from orientation. Keep exactly one
+        # bound camera field to prove a change in position submits a frame.
+        with tempfile.TemporaryDirectory(prefix="mocida-native-camera-") as tmp:
+            translated = pathlib.Path(tmp) / scene.name
+            translated.write_text(scene.read_text(encoding="utf-8").replace(
+                "yaw: heading", "camX: heading"), encoding="utf-8")
+            moved = run(runner, translated)
+            out = moved.stdout + moved.stderr
+            print(out, end="")
+            frames = re.search(r"submitted=(\d+)", out)
+            if (moved.returncode or not frames or int(frames[1]) < 2
+                    or not all(re.search(pattern, out) for pattern in required)):
+                raise SystemExit("native camera translation did not redraw after the button event")
     if args.model:
         scene = SOURCE.with_name("native_scene3d_model.mui")
         imported = run(runner, scene)
@@ -160,6 +200,8 @@ def verify():
     cases = (
         ('mode: "3d"', 'mode: "unknown"', "needs mode"),
         ('shader: "unlit"', 'shader: "custom-sepia"', "needs mode"),
+        ('shader: "unlit"', 'shader: "unlit", msaa: 3', "msaa needs a literal 1, 2 or 4"),
+        ('shader: "unlit"', 'shader: "unlit", nearZ: 500, farZ: 50', "nearZ and farZ must satisfy"),
         ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
         ('#3062f4', '#3062f47f', "must be an opaque hex color"),
     )

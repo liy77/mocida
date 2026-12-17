@@ -1,19 +1,20 @@
-//! A bounded one-texture atlas for the opaque native Scene3D pipeline.
+//! A bounded, edge-padded texture atlas for the opaque native Scene3D pipeline.
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
 pub(super) const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_EDGE: u32 = 512;
+pub(super) const MAX_TEXTURES: usize = 8;
 
-pub(super) struct Atlas {
-    pub path: PathBuf,
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
+struct Texture {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
 }
 
-impl Atlas {
-    pub fn load(path: PathBuf) -> Result<Self, String> {
+impl Texture {
+    fn load(path: PathBuf) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
@@ -64,36 +65,175 @@ impl Atlas {
         if decoded.buffer_size() != row_bytes * h as usize {
             return Err("invalid decoded native albedo row length".into());
         }
-        // Reserve a column of solid white for color-only meshes in the same
-        // draw batch. Remap textured UVs between the authored texel centers.
-        let width = w + 1;
-        let mut rgba = vec![255; (width * h * 4) as usize];
-        for (row, src) in pixels[..decoded.buffer_size()]
-            .chunks_exact(row_bytes)
-            .enumerate()
-        {
-            let offset = (row * width as usize + 1) * 4;
-            for (x, pixel) in src.chunks_exact(stride).enumerate() {
-                if stride == 4 && pixel[3] != 255 {
-                    return Err("native albedo PNG cannot contain animation or transparency".into());
-                }
-                let i = offset + x * 4;
-                rgba[i..i + 3].copy_from_slice(&pixel[..3]);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for pixel in pixels[..decoded.buffer_size()].chunks_exact(stride) {
+            if stride == 4 && pixel[3] != 255 {
+                return Err("native albedo PNG cannot contain animation or transparency".into());
             }
+            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
         Ok(Self {
             path,
-            width,
+            width: w,
             height: h,
             rgba,
         })
     }
+}
 
-    pub fn uv(&self, u: f32, v: f32) -> [f32; 2] {
-        // Retain the existing OBJ renderer's unflipped UV convention.
+#[derive(Default)]
+pub(super) struct Textures(Vec<Texture>);
+
+impl Textures {
+    pub fn add(&mut self, path: PathBuf) -> Result<usize, String> {
+        if let Some(index) = self.0.iter().position(|tex| tex.path == path) {
+            return Ok(index);
+        }
+        if self.0.len() == MAX_TEXTURES {
+            return Err(format!(
+                "native Scene3D supports at most {MAX_TEXTURES} distinct albedo PNGs"
+            ));
+        }
+        let index = self.0.len();
+        self.0.push(Texture::load(path)?);
+        Ok(index)
+    }
+
+    pub fn build(self) -> Option<Atlas> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let pitch_x = self.0.iter().map(|tex| tex.width).max().unwrap() + 2;
+        let pitch_y = self.0.iter().map(|tex| tex.height).max().unwrap() + 2;
+        let columns = self.0.len().min(3) as u32;
+        let rows = (self.0.len() as u32).div_ceil(columns);
+        // A separate white column samples color-only meshes at (0,0).
+        let width = 1 + columns * pitch_x;
+        let height = rows * pitch_y;
+        let mut rgba = vec![255; (width * height * 4) as usize];
+        let mut tiles = Vec::with_capacity(self.0.len());
+        for (i, tex) in self.0.into_iter().enumerate() {
+            let x = 1 + i as u32 % columns * pitch_x;
+            let y = i as u32 / columns * pitch_y;
+            // Gutter texels repeat the nearest edge, so filtering cannot
+            // sample a differently colored tile or the white column.
+            for ty in 0..tex.height + 2 {
+                let sy = ty.saturating_sub(1).min(tex.height - 1);
+                for tx in 0..tex.width + 2 {
+                    let sx = tx.saturating_sub(1).min(tex.width - 1);
+                    let src = ((sy * tex.width + sx) * 4) as usize;
+                    let dst = (((y + ty) * width + x + tx) * 4) as usize;
+                    rgba[dst..dst + 4].copy_from_slice(&tex.rgba[src..src + 4]);
+                }
+            }
+            tiles.push([x + 1, y + 1, tex.width, tex.height]);
+        }
+        Some(Atlas {
+            width,
+            height,
+            rgba,
+            tiles,
+        })
+    }
+}
+
+pub(super) struct Atlas {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    tiles: Vec<[u32; 4]>,
+}
+
+impl Atlas {
+    pub fn uv(&self, tile: usize, u: f32, v: f32) -> [f32; 2] {
+        let [x, y, w, h] = self.tiles[tile];
+        // Retain the existing OBJ UV convention and texel-center endpoints.
         [
-            (1.5 + u * (self.width - 2) as f32) / self.width as f32,
-            (0.5 + v * (self.height - 1) as f32) / self.height as f32,
+            (x as f32 + 0.5 + u * (w - 1) as f32) / self.width as f32,
+            (y as f32 + 0.5 + v * (h - 1) as f32) / self.height as f32,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atlas_keeps_white_edges_tiles_and_uv_orientation_separate() {
+        let colors = [
+            [220, 0, 0, 255],
+            [0, 210, 0, 255],
+            [0, 0, 200, 255],
+            [180, 180, 0, 255],
+        ];
+        let red = [212, 64, 50, 255];
+        let atlas = Textures(vec![
+            Texture {
+                path: "a".into(),
+                width: 2,
+                height: 2,
+                rgba: colors.concat(),
+            },
+            Texture {
+                path: "b".into(),
+                width: 1,
+                height: 1,
+                rgba: red.to_vec(),
+            },
+            Texture {
+                path: "c".into(),
+                width: 1,
+                height: 1,
+                rgba: red.to_vec(),
+            },
+            Texture {
+                path: "d".into(),
+                width: 1,
+                height: 1,
+                rgba: red.to_vec(),
+            },
+        ])
+        .build()
+        .unwrap();
+        let pixel = |x: u32, y: u32| {
+            let index = ((y * atlas.width + x) * 4) as usize;
+            &atlas.rgba[index..index + 4]
+        };
+        let sample_center = |tile, u, v| {
+            let [x, y] = atlas.uv(tile, u, v);
+            pixel(
+                (x * atlas.width as f32) as u32,
+                (y * atlas.height as f32) as u32,
+            )
+        };
+        assert_eq!(pixel(0, 0), &[255; 4]);
+        assert_eq!(pixel(1, 0), &colors[0]); // top-left gutter
+        assert_eq!(pixel(4, 3), &colors[3]); // bottom-right gutter
+        for (i, color) in colors.iter().enumerate() {
+            assert_eq!(sample_center(0, (i % 2) as f32, (i / 2) as f32), color);
+        }
+        assert_eq!(sample_center(1, 1., 1.), &red); // 1x1 maps to one texel
+        assert_eq!(sample_center(3, 0., 0.), &red); // second row
+        assert!(Textures::default().build().is_none());
+    }
+
+    #[test]
+    fn texture_paths_are_deduplicated_and_the_budget_is_hard() {
+        let mut textures = Textures(
+            (0..MAX_TEXTURES)
+                .map(|i| Texture {
+                    path: i.to_string().into(),
+                    width: 1,
+                    height: 1,
+                    rgba: vec![255; 4],
+                })
+                .collect(),
+        );
+        assert_eq!(textures.add("3".into()).unwrap(), 3);
+        assert!(textures
+            .add("extra".into())
+            .unwrap_err()
+            .contains("at most 8"));
     }
 }

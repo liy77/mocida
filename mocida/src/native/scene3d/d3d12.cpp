@@ -52,11 +52,30 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12Fence> fence;
     Event completed;
     uint64_t tick = 0;
-    ComPtr<ID3D12DescriptorHeap> samples, colors, depths;
-    Resource geometry, texture, color, depth, resolved, readback;
-    D3D12_VERTEX_BUFFER_VIEW vertices{};
-    D3D12_INDEX_BUFFER_VIEW indices{};
-    uint32_t indexCount = 0;
+    ComPtr<ID3D12DescriptorHeap> colors, depths;
+    Resource color, depth, resolved, readback;
+    struct MeshResources {
+        Resource geometry, texture;
+        ComPtr<ID3D12DescriptorHeap> samples;
+        D3D12_VERTEX_BUFFER_VIEW vertices{};
+        D3D12_INDEX_BUFFER_VIEW indices{};
+        uint32_t indexCount = 0;
+    };
+    MeshResources meshResources;
+    struct UploadFrame {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        Resource vertexStaging, pixelStaging;
+        MeshResources previous;
+        uint64_t submitted = 0;
+        void releaseCopies() {
+            vertexStaging.Reset();
+            pixelStaging.Reset();
+            previous = {};
+            submitted = 0;
+        }
+    };
+    std::array<UploadFrame, 2> uploadFrames;
+    size_t nextUpload = 0;
     uint32_t width = 0, height = 0;
     uint32_t sampleCount = 1;
     uint32_t sampleMask = 1;
@@ -78,6 +97,13 @@ class Direct3D final : public Backend {
     void openDevice() {
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "DXGI factory");
+#ifdef MOCIDA_D3D12_TEST_WARP
+        ComPtr<IDXGIAdapter1> warp;
+        check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "enumerate WARP test adapter");
+        check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)),
+              "create WARP test device");
+        adapter = "WARP (software test adapter)";
+#else
         for (UINT i = 0;; ++i) {
             ComPtr<IDXGIAdapter1> gpu;
             HRESULT hr = factory->EnumAdapters1(i, &gpu);
@@ -94,6 +120,7 @@ class Direct3D final : public Backend {
             return;
         }
         throw std::runtime_error("No D3D12 hardware adapter");
+#endif
     }
 
     void findSampleCounts() {
@@ -399,14 +426,15 @@ class Direct3D final : public Backend {
         commands->ClearRenderTargetView(rtv, frame.clear, 0, nullptr);
         commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         commands->SetGraphicsRootSignature(root.Get());
-        ID3D12DescriptorHeap* heaps[] = {samples.Get()};
+        const auto& mesh = meshResources;
+        ID3D12DescriptorHeap* heaps[] = {mesh.samples.Get()};
         commands->SetDescriptorHeaps(1, heaps);
         commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
-        commands->SetGraphicsRootDescriptorTable(1, samples->GetGPUDescriptorHandleForHeapStart());
+        commands->SetGraphicsRootDescriptorTable(1, mesh.samples->GetGPUDescriptorHandleForHeapStart());
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        commands->IASetVertexBuffers(0, 1, &vertices);
-        commands->IASetIndexBuffer(&indices);
-        commands->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+        commands->IASetVertexBuffers(0, 1, &mesh.vertices);
+        commands->IASetIndexBuffer(&mesh.indices);
+        commands->DrawIndexedInstanced(mesh.indexCount, 1, 0, 0, 0);
     }
 
 public:
@@ -421,7 +449,9 @@ public:
                                      IID_PPV_ARGS(&commands)), "command list");
         check(commands->Close(), "initial close");
         check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence");
-        samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        for (auto& slot : uploadFrames)
+            check(dev->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&slot.allocator)),
+                  "mesh upload allocator");
         colors = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         depths = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         findSampleCounts();
@@ -430,10 +460,9 @@ public:
     }
 
     ~Direct3D() override {
-        if (window) {
-            // Device loss is already reported at the API boundary.
-            try { waitFor(tick); } catch (...) {}
-        }
+        // Async uploads can be pending even before the first draw/present.
+        // Device loss is already reported at the API boundary.
+        try { waitFor(tick); } catch (...) {}
         unmapReadback();
     }
 
@@ -461,6 +490,7 @@ public:
         const UINT index = swapchain->GetCurrentBackBufferIndex();
         auto& slot = swapFrames[index];
         waitFor(slot.submitted); // wait only to reuse this in-flight slot
+        reapUploads();
         begin(getPipeline(), slot.allocator.Get());
         // A single direct queue orders reuse of the shared depth/MSAA targets.
         auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
@@ -493,40 +523,74 @@ public:
         reuse.invalidate();
     }
 
+    void reapUploads() {
+        const auto finished = fence->GetCompletedValue();
+        for (auto& slot : uploadFrames)
+            if (slot.submitted != 0 && slot.submitted <= finished) slot.releaseCopies();
+    }
+
     void upload(const UINative3DMesh& mesh) override {
-        if (window) waitFor(tick);
-        reuse.uploaded();
-        UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
-        UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
+        reapUploads();
+        auto& slot = uploadFrames[nextUpload];
+        nextUpload = (nextUpload + 1) % uploadFrames.size();
+        if (slot.submitted) {
+            waitFor(slot.submitted); // bounded backpressure, not queue-wide idle
+            slot.releaseCopies();
+        }
+        MeshResources next;
+        const UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
+        // The public upload validates every index against vertexCount. A
+        // triangle list has no strip-cut sentinel, so 65535 is usable.
+        const bool index16 = mesh.vertexCount <= 65536u;
+        const UINT ib = mesh.indexCount * UINT(index16 ? sizeof(uint16_t) : sizeof(uint32_t));
         auto cpu = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);
         const D3D12_RANGE noRead = {0, 0};
         void* mapped = nullptr;
         check(cpu->Map(0, &noRead, &mapped), "map geometry");
         std::memcpy(mapped, mesh.vertices, vb);
-        std::memcpy(static_cast<uint8_t*>(mapped) + vb, mesh.indices, ib);
+        auto* indexBytes = static_cast<uint8_t*>(mapped) + vb;
+        if (index16) {
+            for (uint32_t i = 0; i < mesh.indexCount; ++i) {
+                const auto packed = static_cast<uint16_t>(mesh.indices[i]);
+                std::memcpy(indexBytes + size_t(i) * sizeof packed, &packed, sizeof packed);
+            }
+        } else {
+            std::memcpy(indexBytes, mesh.indices, ib);
+        }
         cpu->Unmap(0, nullptr);
         D3D12_RESOURCE_DESC gpu = cpu->GetDesc();
-        geometry = make(D3D12_HEAP_TYPE_DEFAULT, gpu, D3D12_RESOURCE_STATE_COPY_DEST);
-        vertices = {geometry->GetGPUVirtualAddress(), vb, sizeof(UINative3DVertex)};
-        indices = {geometry->GetGPUVirtualAddress() + vb, ib, DXGI_FORMAT_R32_UINT};
-        indexCount = mesh.indexCount;
-        texture = image(mesh.texWidth, mesh.texHeight, DXGI_FORMAT_R8G8B8A8_UNORM,
-                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        next.geometry = make(D3D12_HEAP_TYPE_DEFAULT, gpu, D3D12_RESOURCE_STATE_COPY_DEST);
+        next.vertices = {next.geometry->GetGPUVirtualAddress(), vb, sizeof(UINative3DVertex)};
+        next.indices = {next.geometry->GetGPUVirtualAddress() + vb, ib,
+                        index16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT};
+        next.indexCount = mesh.indexCount;
+        next.texture = image(mesh.texWidth, mesh.texHeight, DXGI_FORMAT_R8G8B8A8_UNORM,
+                             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        next.samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        dev->CreateShaderResourceView(next.texture.Get(), nullptr, next.samples->GetCPUDescriptorHandleForHeapStart());
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
-        auto pixels = staging(texture, D3D12_HEAP_TYPE_UPLOAD, &layout);
+        auto pixels = staging(next.texture, D3D12_HEAP_TYPE_UPLOAD, &layout);
         check(pixels->Map(0, &noRead, &mapped), "map albedo");
         for (uint32_t y = 0; y < mesh.texHeight; ++y)
             std::memcpy(static_cast<uint8_t*>(mapped) + y * layout.Footprint.RowPitch,
                         mesh.rgba + y * mesh.texWidth * 4, mesh.texWidth * 4);
         pixels->Unmap(0, nullptr);
-        begin();
-        commands->CopyBufferRegion(geometry.Get(), 0, cpu.Get(), 0, vb + ib);
-        transition(geometry.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+        begin(nullptr, slot.allocator.Get());
+        commands->CopyBufferRegion(next.geometry.Get(), 0, cpu.Get(), 0, vb + ib);
+        transition(next.geometry.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
                    D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER);
-        copy(texture.Get(), pixels.Get(), layout, true);
-        transition(texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        submit();
-        dev->CreateShaderResourceView(texture.Get(), nullptr, samples->GetCPUDescriptorHandleForHeapStart());
+        copy(next.texture.Get(), pixels.Get(), layout, true);
+        transition(next.texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        // Draws and copies share the direct queue. Keep the old mesh and
+        // its immutable SRV alive until the fence following this copy;
+        // the next draw can already bind the replacement mesh.
+        slot.previous = std::move(meshResources);
+        slot.vertexStaging = std::move(cpu);
+        slot.pixelStaging = std::move(pixels);
+        meshResources = std::move(next);
+        execute();
+        slot.submitted = signal();
+        reuse.uploaded();
     }
 
     void draw(const Frame& frame, uint8_t* out) override {
@@ -552,6 +616,7 @@ public:
             transition(color.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         }
         submit();
+        reapUploads();
         reuse.remember(frame, sampleCount);
         packReadback(out);
     }

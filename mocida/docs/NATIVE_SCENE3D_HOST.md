@@ -13,13 +13,20 @@ ownership of its toplevel surface, configure cycle and ordinary input.
 The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
 background: #RRGGBB)` per form in a column. Inside it, opaque built-in
 `Mesh3D` primitives and local, triangle-only OBJ geometry use depth testing,
-model transforms (scale, roll, pitch, yaw and position), a static origin and
-zoom (`camX`, `camY`, `camZ`, `zoom`),
-and literal or integer-signal `yaw` and `pitch`. Connect these angles to an
-OS-native button or slider (see `native_scene3d_camera.mui`), measured in degrees.
+model transforms (scale, roll, pitch, yaw and position), static `zoom`, and
+camera position (`camX`, `camY`, `camZ`) or angles (`yaw`, `pitch`) as
+literals or integer signals. Angles are in degrees; position updates outside
+±1,000,000 leave the last valid value in place. Connect camera fields to a
+native button or slider (see `native_scene3d_camera.mui`). Planar shadows
+still require a static camera height (`camY`) above the receiver.
 Width defaults to the available space; height defaults to 240 DIPs. Resizing or
 changing camera signals redraws without uploading the same geometry again.
-Supported hardware MSAA is selected from 4×, 2×, then 1×.
+By default, MSAA selects the first supported count from 4×, 2×, and 1×.
+Set `msaa: 1` to avoid multisample resources and resolves, or request
+exactly 2 or 4 on hardware that supports it. An unsupported explicit count
+fails instead of silently downgrading. Optional finite `nearZ` and `farZ`
+values let authors fit the depth range to the scene (defaults: 52 and
+10,000,000; require `0.001 <= nearZ < farZ <= 10000000`).
 There is no continuously running renderer for a static viewport.
 
 [Scene25D](../../mui/examples/native_scene25d.mui) uses the same mesh and
@@ -39,11 +46,12 @@ Wayland subsurface, and Vulkan with 4× MSAA on Mesa llvmpipe. Weston 14's
 private headless desktop provided the screenshot; this is not a physical
 display/driver measurement or an offscreen renderer image.
 
-Textured OBJ geometry may author one shared `albedo: "assets/example.png"`
-per scene (8-bit opaque RGB/RGBA, max 512×512 and 2 MiB; every corner needs a
-valid normalized UV). Color-only meshes still work in the same GPU batch.
-Assets are decoded once before mount, kept local to the document, and uploaded
-with the mesh. The renderer uses the authored OBJ texture coordinates.
+Textured OBJ meshes can author distinct `albedo: "assets/example.png"` images
+(up to eight per scene; each must be opaque 8-bit RGB/RGBA, at most 512×512 and
+2 MiB, with a valid normalized UV at every face corner). The native host
+decodes each distinct local asset once, packs edge-padded tiles and a white
+fallback into one atlas, and uploads it with the batch. Color-only meshes
+remain in the same draw; no extra draw per material is required.
 
 ![The authored PNG on an OBJ, overlapping a color-only cube; native GTK Wayland form](images/native-scene3d/gtk-wayland-albedo.png)
 
@@ -73,7 +81,7 @@ build/verify-native-shadow with-shadow.png without-shadow.png
 ```
 
 The backend still does **not** accept general/dynamic lights, multi-surface
-shadows, arbitrary texture formats, multiple albedo images, GLB/glTF, MTL,
+shadows, arbitrary texture formats, GLB/glTF, MTL,
 sprites, simulation, blending,
 overlapping UI, camera capture, or
 custom shaders. These remain on SDL; explicit native mode must reject them
