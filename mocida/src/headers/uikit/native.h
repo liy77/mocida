@@ -29,6 +29,7 @@ enum {
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_FILE_DROP, /* native local file drop, see onEvent text contract */
     UI_NATIVE_VIDEO = 37, /* optional local-only movie, see file/flags slots below */
+    UI_NATIVE_POPUP = 39, /* nonmodal top-level card; value = visibility (0 or 1) */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */

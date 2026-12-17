@@ -495,6 +495,10 @@ impl<'a> Form<'a> {
                 return Err("dynamic or conditional layout requires SDL".into());
             };
             let height = match el.name.as_str() {
+                "Popup" if depth == 0 => {
+                    self.push_popup(el)?;
+                    continue; // absolute card overlays the column without taking space
+                }
                 "Dialog" if depth == 0 => {
                     self.push_dialog(el)?;
                     continue; // owned modal does not consume space in this column

@@ -97,7 +97,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
-    int dialogs = 0, regions = 0, videos = 0;
+    int dialogs = 0, popups = 0, regions = 0, videos = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
@@ -108,7 +108,8 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP &&
-             !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
+             !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG ||
+                        c->kind == UI_NATIVE_POPUP)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
@@ -150,6 +151,13 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                 if (parent->kind == UI_NATIVE_DIALOG) {
                     if (c->kind == UI_NATIVE_SCROLL || c->x + c->width > parent->width ||
                         c->y + c->height > parent->height) return 0;
+                } else if (parent->kind == UI_NATIVE_POPUP) {
+                    if ((c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_BUTTON && c->kind != UI_NATIVE_INPUT &&
+                         c->kind != UI_NATIVE_TOGGLE && c->kind != UI_NATIVE_CHECKBOX &&
+                         c->kind != UI_NATIVE_SLIDER && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
+                         c->kind != UI_NATIVE_TEXTAREA) ||
+                        c->x + c->width > parent->width || c->y + c->height > parent->height)
+                        return 0;
                 } else if (parent->kind != UI_NATIVE_SCROLL ||
                            c->x + c->width > mocida_native_scroll_document_width(parent) ||
                            c->y + c->height > info[m->parent].contentHeight) {
@@ -170,6 +178,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                 if (++dialogs > 1 || m->parent != -1 || m->items || m->itemCount || m->contentHeight ||
                     c->value < 0 || c->value > 1 || c->width > v->width || c->height > v->height ||
                     (c->text && strpbrk(c->text, "\r\n"))) return 0;
+            } else if (c->kind == UI_NATIVE_POPUP) {
+                if (++popups > 1 || m->parent != -1 || m->items || m->itemCount || m->contentHeight ||
+                    c->value < 0 || c->value > 1 || c->x + c->width > v->width ||
+                    c->y + c->height > v->height || (c->text && strpbrk(c->text, "\r\n"))) return 0;
             } else if (mocida_native_is_tabs(c->kind) || mocida_native_is_segmented(c->kind)) {
                 if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->height < 42) return 0;
                 if (!mocida_native_valid_tabs(c, m)) return 0;
