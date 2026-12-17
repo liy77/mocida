@@ -183,6 +183,32 @@ the solid paper color. Rendering is synchronous; use a worker for large
 tiles in a responsive Node program. The addon neither captures the desktop
 nor creates real OS translucency.
 
+## Draw a native offscreen Canvas (experimental, Windows)
+
+```ts
+import { NativeCanvas } from "mocida.js/canvas";
+
+const canvas = new NativeCanvas();
+try {
+  const rgba = canvas.render({ width: 320, height: 200, clear: 0x172637ff }, (painter) => {
+    painter.fillRect(20, 20, 280, 160, 0x245fbaff);
+    painter.fillCircle(80, 80, 30, 0xffca76cc);
+    painter.drawText("Native Canvas", { x: 130, y: 70, size: 22, color: 0xffffffff });
+  });
+  console.log(rgba.length);
+} finally {
+  canvas.close();
+}
+```
+
+This uses the toolkit's native Direct2D and DirectWrite painter. The callback
+records bounded commands, then the addon paints them in order and returns fresh
+top-left RGBA8 bytes. The target is opaque; fills may blend with it. The painter
+expires when the callback returns. You can reuse the Canvas across renders, but
+you cannot re-enter it or close it mid-frame. `nativeCanvasBackend()` returns
+`"none"` where the adapter is not available. This is not the MUI Canvas widget
+or chart/tab composition and does not create a desktop window.
+
 ## Render an indexed 3D mesh in-process (experimental)
 
 The normal build does not load a 3D driver. Set `MOCIDA_NODE_SCENE` before
@@ -225,7 +251,7 @@ backend to enable the GPU pixel test.
 | --- | --- | --- |
 | Document components | Typed property signatures by catalog name; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
 | App and window | Real host selection, typed SDL event replay, and in-process `NativeWindow` with typed window-owned controls and subscriptions | Full Rust `UIApp`/widget ownership, per-key input and IME composition stages, async UI integration, reactive signals |
-| Canvas and Scene3D | Real MUI graphics document nodes and opt-in native indexed mesh uploads, texture, camera, MSAA and owned readback | Direct Canvas drawing callbacks, painter contexts, shader libraries, picking and native swapchain integration |
+| Canvas and Scene3D | Real MUI graphics nodes; experimental Direct2D offscreen Canvas; opt-in native mesh upload, camera, MSAA and readback | Cross-platform window Canvas and full painter callbacks, shader libraries, picking and native swapchain integration |
 | Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |
 | Strict SDL-free UI | Whatever the OS host accepts, such as supported scroll, tab and segmented forms | Full renderer on native hosts. Unsupported nodes or properties are rejected by strict native, not silently omitted. |
 
