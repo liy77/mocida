@@ -32,6 +32,7 @@ enum {
     UI_NATIVE_WEBVIEW = 38, /* optional stock browser; text = literal web URL */
     /* top-level only; onEvent value = 1 after main-page load, borrowed title if ready;
      * value = -1 means asynchronous Windows browser initialization failed. */
+    UI_NATIVE_POPUP = 39, /* nonmodal top-level card; value = visibility (0 or 1) */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */

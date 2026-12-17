@@ -358,6 +358,68 @@ impl<'a> Form<'a> {
         Ok(height)
     }
 
+    pub(super) fn push_popup(&mut self, el: &'a Element) -> Result<(), String> {
+        only(el, &["x", "y", "width", "height", "padding", "gap", "visible"])?;
+        if el.positional.is_some() || el.children.is_empty()
+            || self.controls.iter().any(|c| c.kind == ffi::UI_NATIVE_POPUP.0 as i32)
+        {
+            return Err("native forms support one nonmodal popup with static controls".into());
+        }
+        let x = metric(el, "x", 0, 0, 32767)?;
+        let y = metric(el, "y", 0, 0, 32767)?;
+        let width = metric(el, "width", 260, 48, 32767)?;
+        let height = metric(el, "height", 160, 48, 32767)?;
+        if x + width > self.client_width || y + height > self.client_height {
+            return Err("native Popup is outside the initial window".into());
+        }
+        let (binding, visible) = if find_prop(el, "visible").is_none() {
+            (Binding::None, true)
+        } else if let Some(value) = literal_flag(el, "visible") {
+            (Binding::None, value)
+        } else {
+            let signal = ident(el, "visible")?;
+            if !self.integers.contains(signal) {
+                return Err("native Popup visible needs a Boolean or a 0/1 signal".into());
+            }
+            (Binding::Number(signal.to_owned()), self.env.get(signal) == Some("1"))
+        };
+        let inset = metric(el, "padding", 12, 0, (width.min(height) - 1) / 2)?;
+        let gap = metric(el, "gap", crate::layout::ROW_GAP as i32, 0, 512)?;
+        let text = CString::new("Popup").unwrap();
+        let index = self.container(
+            ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_POPUP.0 as i32, x, y, width, height,
+                value: i32::from(visible), maximum: 1, text: text.as_ptr(),
+                ..ffi::UINativeControl::default()
+            },
+            root_item(),
+            binding,
+        )?;
+        self.slots[index].text = text;
+        let mut row = inset;
+        for node in &el.children {
+            let Node::Element(child) = node else {
+                return Err("native Popup children must be static stock controls".into());
+            };
+            if !matches!(child.name.as_str(), "Text" | "Label" | "Button" | "TextField" | "Input"
+                | "Toggle" | "Checkbox" | "CheckBox" | "Slider" | "Image"
+                | "Progress" | "ProgressBar" | "TextArea") || find_prop(child, "width").is_none()
+            {
+                return Err("native Popup children must be fixed-width stock leaves".into());
+            }
+            let slot = self.controls.len();
+            row += self.push(child, inset, row, width - inset * 2)?;
+            if row > height - inset {
+                return Err("native Popup content exceeds its card height".into());
+            }
+            self.info[slot].parent = index as i32;
+            row += gap;
+        }
+        self.min_width = self.min_width.max(x + width);
+        self.min_height = self.min_height.max(y + height);
+        Ok(())
+    }
+
     pub(super) fn push_dialog(&mut self, el: &'a Element) -> Result<(), String> {
         only(
             el,
@@ -919,6 +981,30 @@ view GlassOptions() {
         let oversized = source.replace("width: 148", "width: 180");
         let doc = mui_syntax::parse(&oversized);
         assert!(Form::prepare(&doc, &cfg).is_err());
+    }
+
+    #[test]
+    fn nonmodal_popup_keeps_absolute_geometry_and_tracks_a_signal() {
+        let source = include_str!("../../../../mui/examples/native_popup.mui");
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "PopupForm");
+        let mut model = Form::prepare(&doc, &cfg).expect("popup model");
+        let index = model.controls.iter().position(|c| c.kind == ffi::UI_NATIVE_POPUP.0 as i32).unwrap();
+        assert_eq!(model.controls[index].value, 0);
+        assert_eq!(model.info[index + 2].parent, index as i32);
+        let before = model.controls[index];
+        model.event(1, 1, "").unwrap(); // Open options
+        assert_eq!(model.controls[index].value, 1);
+        model.layout(cfg.width + 80, cfg.height + 30);
+        let after = model.controls[index];
+        assert_eq!((before.x, before.y, before.width), (after.x, after.y, after.width));
+        model.event(index + 2, 1, "").unwrap(); // Close options
+        assert_eq!(model.controls[index].value, 0);
+        for replacement in ["x: 420", "radius: 12", "x: -1"] {
+            let malformed = mui_syntax::parse(&source.replace("x: 124", replacement));
+            assert!(Form::prepare(&malformed, &cfg).is_err(), "{replacement}");
+        }
     }
 
     #[test]

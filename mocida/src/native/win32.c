@@ -222,6 +222,22 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
 }
 
 static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+    if (child && h->info) {
+        const int index = GetDlgCtrlID(child) - FIRST_ID;
+        if (index >= 0 && index < h->view->count) {
+            const int parent = h->info[index].parent;
+            if (h->view->controls[index].kind == UI_NATIVE_POPUP ||
+                (parent >= 0 && h->view->controls[parent].kind == UI_NATIVE_POPUP)) {
+                RECT clip;
+                if (GetClipBox(dc, &clip) > NULLREGION) {
+                    SetDCBrushColor(dc, h->highContrast ? GetSysColor(COLOR_WINDOW) :
+                                    mocida_win_color(h->palette.surface));
+                    FillRect(dc, &clip, (HBRUSH)GetStockObject(DC_BRUSH));
+                }
+                return;
+            }
+        }
+    }
     POINT origin = {0, 0};
     if (child) MapWindowPoints(h->window, child, &origin, 1);
     paint_backdrop_at(h, dc, origin);
@@ -421,7 +437,7 @@ static int update_fonts(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
-            c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
+            c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG || c->kind == UI_NATIVE_POPUP ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
             c->kind == UI_NATIVE_WEBVIEW) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
@@ -721,6 +737,15 @@ static void sync_controls(NativeHost *h) {
             InvalidateRect(w, NULL, FALSE);
             continue;
         }
+        if (c->kind == UI_NATIVE_POPUP) {
+            const int visible = !!(GetWindowLongPtrW(item->hwnd, GWL_STYLE) & WS_VISIBLE);
+            if (c->value && !visible)
+                SetWindowPos(item->hwnd, HWND_TOP, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            else if (!c->value && visible)
+                ShowWindow(item->hwnd, SW_HIDE);
+            continue;
+        }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
@@ -795,7 +820,8 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
     int index = GetDlgCtrlID(w) - FIRST_ID;
     if (index < 0 || index >= h->view->count || h->items[index].hwnd != w) return;
     UINativeControl *c = &h->view->controls[index];
-    if (h->dialogIndex >= 0 && (h->info[index].parent == h->dialogIndex) != h->dialogActive) return;
+    if ((h->dialogIndex >= 0 && (h->info[index].parent == h->dialogIndex) != h->dialogActive) ||
+        !mocida_native_popup_child_visible(h->view, h->info, index)) return;
     int value = 1;
     char *text = NULL;
     if (c->kind == UI_NATIVE_RADIO && code == BN_CLICKED) {
@@ -1498,6 +1524,31 @@ static void video_failed(void *data) {
     host->failed = 1;
     PostMessageW(host->window, WM_CLOSE, 0, 0);
 }
+
+static LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR key, DWORD_PTR context) {
+    NativeHost *host = (NativeHost *)context;
+    switch (msg) {
+    case WM_COMMAND: case WM_NOTIFY: case WM_HSCROLL: case WM_DRAWITEM:
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: case WM_CTLCOLOREDIT:
+        return SendMessageW(host->window, msg, wp, lp);
+    case WM_ERASEBKGND:
+        paint_backdrop(host, (HDC)wp, hwnd);
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        paint_backdrop(host, dc, hwnd);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, popup_proc, key);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -1591,6 +1642,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
             break;
+        case UI_NATIVE_POPUP:
+            name = L"STATIC";
+            style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+            ex = WS_EX_CONTROLPARENT;
+            break;
         case UI_NATIVE_DIALOG:
             name = L"STATIC";
             style = DIALOG_STYLE;
@@ -1619,8 +1675,9 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         const int parent = h->info ? h->info[i].parent : -1;
         HWND owner = parent >= 0 ? h->items[parent].hwnd : h->window;
         const BOOL dialog = c->kind == UI_NATIVE_DIALOG;
-        wchar_t *title = dialog ? utf16(c->text) : NULL;
-        if (dialog && !title) return 0;
+        const BOOL popup = c->kind == UI_NATIVE_POPUP;
+        wchar_t *title = (dialog || popup) ? utf16(c->text) : NULL;
+        if ((dialog || popup) && !title) return 0;
         HWND w = CreateWindowExW(ex, name, title ? title : L"", style, 0, 0, 1, 1, owner,
                                  dialog ? NULL : (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
         free(title);
@@ -1633,6 +1690,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (popup && !SetWindowSubclass(w, popup_proc, (UINT_PTR)7, (DWORD_PTR)h)) return 0;
         if (c->kind == UI_NATIVE_FILE_DROP &&
             !SetWindowSubclass(w, file_drop_proc, (UINT_PTR)5, (DWORD_PTR)item)) return 0;
 #ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
@@ -1675,7 +1733,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_RADIO && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
-            c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
+            c->kind != UI_NATIVE_SCROLL && !dialog && !popup && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
             c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW &&
@@ -1768,7 +1826,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (view->flags & UI_NATIVE_PROBE) {
         for (int i = 0; i < view->count; ++i) {
             if (view->controls[i].kind == UI_NATIVE_BUTTON &&
-                (h.dialogIndex < 0 || (info[i].parent == h.dialogIndex) == h.dialogActive)) {
+                (h.dialogIndex < 0 || (info[i].parent == h.dialogIndex) == h.dialogActive) &&
+                mocida_native_popup_child_visible(h.view, info, i)) {
                 SendMessageW(h.items[i].hwnd, BM_CLICK, 0, 0);
                 break;
             }
