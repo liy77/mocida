@@ -82,6 +82,7 @@ def verify():
     parser.add_argument('--model', action='store_true', help='require a local OBJ in the native form')
     parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
     parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
+    parser.add_argument('--lighting', action='store_true', help='verify static directional light and shadow form')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -124,10 +125,32 @@ def verify():
                 raise SystemExit(f"expected an out-of-project mesh path to fail preflight: {out}")
     if args.texture:
         verify_texture(runner, required)
+    if args.lighting:
+        scene = SOURCE.with_name("native_scene3d_lighting.mui")
+        lit = run(runner, scene)
+        out = lit.stdout + lit.stderr
+        print(out, end="")
+        if lit.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit("the native launcher did not submit the lit scene")
+        with tempfile.TemporaryDirectory(prefix="mocida-native-lighting-") as tmp:
+            source = scene.read_text(encoding="utf-8")
+            cases = (
+                ('shape: "plane"', 'shape: "plane", roll: 5', "unrotated horizontal plane"),
+                ("DirectionalLight(", "PointLight(", "does not implement PointLight"),
+                ("#f15e45", "#f15e4580", "must be an opaque hex color"),
+            )
+            for i, (before, after, diagnostic) in enumerate(cases):
+                assert before in source, before
+                path = pathlib.Path(tmp) / f"lighting-unsupported-{i}.mui"
+                path.write_text(source.replace(before, after, 1), encoding="utf-8")
+                result = run(runner, path)
+                out = result.stdout + result.stderr
+                if result.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
+                    raise SystemExit(f"expected lighting strict preflight: {out}")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
-        ('shader: "unlit"', 'shader: "hd2d"', "needs mode"),
+        ('shader: "unlit"', 'shader: "custom-sepia"', "needs mode"),
         ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
         ('#3062f4', '#3062f47f', "must be an opaque hex color"),
     )
