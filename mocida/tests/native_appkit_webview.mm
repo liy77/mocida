@@ -48,7 +48,7 @@ static int poll(void *data) {
 int main(void) {
     @autoreleasepool {
         Test test = {};
-        const UINativeControl browser = {.kind = UI_NATIVE_WEBVIEW, .text = "about:blank", .width = 340, .height = 220};
+        UINativeControl browser = {.kind = UI_NATIVE_WEBVIEW, .text = "about:blank", .width = 340, .height = 220};
         const UINativeView view = {
             .title = windowTitle.UTF8String, .width = 340, .height = 220,
             .flags = UI_NATIVE_HIDDEN, .controls = &browser, .count = 1,
