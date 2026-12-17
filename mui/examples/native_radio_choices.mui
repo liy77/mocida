@@ -1,0 +1,21 @@
+App() {
+  title: "Mocida - Radio choices"
+  width: 460
+  height: 330
+  minWidth: 380
+  minHeight: 330
+  entry: RadioChoices
+}
+view RadioChoices() {
+  mut scope = signal("local")
+  mut mode = signal(1)
+  mut clicks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 8) {
+    Text("Scope ${scope} / mode ${mode}", height: 32)
+    RadioButton("Local", group: "location", selected: scope == "local", onChange: { scope = "local" })
+    Radio("Remote", group: "location", selected: scope == "remote", onClick: { scope = "remote" })
+    Radio("Draft", group: "quality", selected: mode == 0, onClick: { mode = 0 })
+    RadioButton("Full", group: "quality", selected: mode == 1, onChange: { mode = 1 })
+    Button("Accept ${clicks}", onClick: { clicks += 1 })
+  }
+}

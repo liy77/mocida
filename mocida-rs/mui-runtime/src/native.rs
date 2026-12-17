@@ -25,6 +25,8 @@ mod gestures;
 mod indicators;
 mod layers;
 mod moving;
+mod radios;
+mod navigation;
 mod regions;
 #[cfg(feature = "native-scene3d")]
 mod albedo;
@@ -102,6 +104,7 @@ enum Binding {
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Mouse(Vec<(i32, HandlerAction)>),
+    Radio(radios::Choice),
     Progress(String, f32),
     Check {
         source: Option<String>,
@@ -128,6 +131,7 @@ struct Form<'a> {
     tab_labels: Vec<containers::TabLabels>,
     dynamic_tabs: Vec<dynamic_tabs::DynamicTabs>,
     layers: Vec<layers::LayerFrame>,
+    radio_groups: HashMap<String, (i32, String)>,
     canvases: Vec<canvases::Entry>,
     has_tree: bool,
     env: Env,
@@ -339,6 +343,7 @@ impl<'a> Form<'a> {
             tab_labels: Vec::new(),
             dynamic_tabs: Vec::new(),
             layers: Vec::new(),
+            radio_groups: HashMap::new(),
             canvases: Vec::new(),
             has_tree: false,
             env: Env::default(),
@@ -402,6 +407,7 @@ impl<'a> Form<'a> {
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
         form.check_text_signals()?;
+        form.validate_radios()?;
         if form.controls.iter().enumerate().any(|(i, c)| {
             (c.kind == ffi::UI_NATIVE_GESTURE.0 as i32
                 || c.kind == ffi::UI_NATIVE_FILE_DROP.0 as i32
@@ -527,6 +533,7 @@ impl<'a> Form<'a> {
                     self.row(el, x, y, width)?
                 }
                 "ZStack" => self.push_layers(el, x, y, available)?,
+                "NavBar" | "NavigationBar" => self.push_navigation(el, x, y, available)?,
                 "MouseArea" => self.push_mouse_area(el, x, y, available)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
                 "Grid" | "GridView" | "ListView" => self.push_collection(el, x, y, available)?,
@@ -713,6 +720,10 @@ impl<'a> Form<'a> {
                     35
                 };
                 (ffi::UI_NATIVE_CANVAS, Binding::None, default)
+            }
+            "RadioButton" | "Radio" => {
+                let choice = self.radio_choice(el, &mut c, &mut label)?;
+                (ffi::UI_NATIVE_RADIO, Binding::Radio(choice), 32)
             }
             "Rectangle" | "Rect" | "Box" => {
                 layers::rectangle(el, &mut c)?;
@@ -1031,7 +1042,7 @@ impl<'a> Form<'a> {
             "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
-            "Checkbox" => 24,
+            "Checkbox" | "RadioButton" | "Radio" => 24,
             "Text" => c.fontSize + 2,
             "Toggle" => 28,
             "TextArea" => 56,
@@ -1138,6 +1149,7 @@ impl<'a> Form<'a> {
             }
             return Ok(());
         }
+        let mut follow_up = None;
         let (name, next) = match &self.slots.get(index).ok_or("invalid index")?.binding {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
@@ -1171,6 +1183,10 @@ impl<'a> Form<'a> {
                 return Ok(());
             }
             Binding::Number(n) => (n.clone(), value.to_string()),
+            Binding::Radio(choice) => {
+                follow_up = choice.page.clone();
+                (choice.signal.clone(), choice.value.clone())
+            }
             Binding::Mouse(actions) => {
                 let Some((_, action)) = actions.iter().find(|(event, _)| *event == value) else {
                     return Ok(());
@@ -1196,7 +1212,11 @@ impl<'a> Form<'a> {
                 (name.to_owned(), a.apply(old).to_string())
             }
         };
-        self.update(name, next)
+        self.update(name, next)?;
+        if let Some((name, value)) = follow_up {
+            self.update(name, value)?;
+        }
+        Ok(())
     }
 
     fn restore(&mut self, state: &State) -> Result<(), &'static str> {
@@ -1230,6 +1250,9 @@ impl<'a> Form<'a> {
     }
 
     fn update(&mut self, name: String, next: String) -> Result<(), &'static str> {
+        if !self.radio_value_allowed(&name, &next) {
+            return Err("not a registered radio choice");
+        }
         self.env.vars.insert(name.clone(), next);
         if self.moving.iter().any(|layer| layer.reads(&name)) {
             self.layout_moving();
@@ -1269,6 +1292,9 @@ impl<'a> Form<'a> {
                 }
             }
             match &slot.binding {
+                Binding::Radio(choice) if choice.signal == name => {
+                    c.value = i32::from(self.env.get(&name) == Some(choice.value.as_str()));
+                }
                 Binding::Progress(n, max) if n == &name => {
                     let n = self
                         .env

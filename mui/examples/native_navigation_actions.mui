@@ -1,0 +1,25 @@
+// A functional in-content navigation strip with brand and menu actions.
+App() {
+  title: "Mocida - Navigation actions"
+  width: 640
+  height: 190
+  minWidth: 580
+  minHeight: 190
+  entry: NavigationActions
+}
+view NavigationActions() {
+  mut selected = signal(0)
+  mut page = signal("overview")
+  mut brandHits = signal(0)
+  mut menuHits = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 12) {
+    NavBar(brand: "Range Lab", selected: selected, page: "page", menu: true,
+           onChange: { |i| selected = i }, onBrandClick: { brandHits += 1 },
+           onMenuClick: { menuHits += 1 }) {
+      NavItem("Overview", value: "overview")
+      NavItem("Library", value: "library")
+      Link("Settings", value: "settings")
+    }
+    Text("Page ${page} / index ${selected} / brand ${brandHits} / menu ${menuHits}", height: 32)
+  }
+}

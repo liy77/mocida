@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Use actual HWND messages to check native Radio and NavBar state without desktop input."""
+from pathlib import Path
+import argparse
+import ctypes as C
+import os
+import runpy
+import subprocess as SP
+
+TOOLS = Path(__file__).resolve().parent
+SAMPLES = TOOLS.parents[1] / "mui" / "examples"
+helpers = runpy.run_path(str(TOOLS / "verify-ui-layout.py"))
+Win32, require, environment = (helpers[key] for key in ("Win32", "require", "environment"))
+
+
+def controls(host, root):
+    result = {}
+    require(host.owns(root), "unknown fixture window")
+
+    @host.visit
+    def each(child, _):
+        if host.owns(child):
+            label = C.create_unicode_buffer(256)
+            host.send(child, 0x000D, len(label), C.addressof(label))
+            if label.value:
+                require(label.value not in result, f"duplicate label: {label.value}")
+                result[label.value] = child
+        return True
+
+    host.EnumChildWindows(root, each, 0)
+    return result
+
+
+def read(host, child):
+    label = C.create_unicode_buffer(256)
+    host.send(child, 0x000D, len(label), C.addressof(label))
+    return label.value
+
+
+def sample(exe, fixture, title, actions):
+    with SP.Popen([str(exe), fixture + ".mui"], cwd=SAMPLES, env=environment(),
+                  stdout=SP.PIPE, stderr=SP.STDOUT, encoding="utf-8", errors="replace",
+                  creationflags=SP.CREATE_NO_WINDOW) as proc:
+        try:
+            host = Win32(proc)
+            window = host.wait(title)
+            actions(host, window, controls(host, window))
+            require(host.owns(window) and host.PostMessageW(window, 0x0010, 0, 0), "cannot close test host")
+            log = proc.communicate(timeout=8)[0]
+            require(proc.returncode == 0 and "mui-native: ui-backend=win32" in log and "ui-backend=sdl" not in log, log)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=8)
+
+
+def radio_actions(host, window, by_name):
+    state = by_name["Scope local / mode 1"]
+    host.send(by_name["Local"], 0x0100, 0x27)  # Right
+    require(read(host, state) == "Scope remote / mode 1", "radio arrows didn't update the string signal")
+    host.send(by_name["Draft"], 0x00F5)  # BM_CLICK
+    require(read(host, state) == "Scope remote / mode 0", "click didn't update the independent integer group")
+    host.send(by_name["Remote"], 0x0100, 0x27)
+    require(read(host, state) == "Scope local / mode 0", "radio selection didn't wrap within its group")
+
+
+def navigation_actions(host, window, by_name):
+    state = by_name["Page overview / index 0 / brand 0 / menu 0"]
+    menu = by_name["Menu"]
+    before = host.rect(host.GetWindowRect, menu)
+    scale = host.resize(window, 740, 190)
+    after = host.rect(host.GetWindowRect, menu)
+    require(abs((after.left - before.left) / scale - 100) <= 1, "menu lost its trailing anchor on resize")
+    host.send(by_name["Library"], 0x00F5)
+    require(read(host, state) == "Page library / index 1 / brand 0 / menu 0", "route and selected index diverged")
+    host.send(by_name["Library"], 0x0100, 0x27)
+    require(read(host, state) == "Page settings / index 2 / brand 0 / menu 0", "navigation arrow didn't change route")
+    host.send(by_name["Range Lab"], 0x00F5)
+    host.send(menu, 0x00F5)
+    require(read(host, state) == "Page settings / index 2 / brand 1 / menu 1", "brand and menu actions aren't independent")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path, help="Standalone mui-native.exe")
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    require(os.name == "nt" and exe.name.lower() == "mui-native.exe", "use the standalone Windows executable")
+    sample(exe, "native_radio_choices", "Mocida - Radio choices", radio_actions)
+    sample(exe, "native_navigation_actions", "Mocida - Navigation actions", navigation_actions)
+    print("Win32: independent radio signals, accessible link keyboard path, route, brand and menu actions passed")
