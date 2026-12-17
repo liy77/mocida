@@ -77,15 +77,31 @@ def verify_texture(runner, required):
                 or not all(re.search(pattern, out) for pattern in required)):
             raise SystemExit("the native launcher did not submit the multi-albedo scene at 1x MSAA")
 
-        # The same decoded path is reusable; nine distinct images are not.
+        jpeg = image.with_name("high-resolution.jpg")
+        jpeg_fixture = (ROOT / "mocida-rs" / "mui-runtime" / "src" / "native"
+                        / "fixtures" / "native_jpeg_large.jpg")
+        shutil.copyfile(jpeg_fixture, jpeg)
+        jpeg_mesh = mesh_line.replace(image.name, jpeg.name).replace(
+            "z: -180", "z: -180, textureDetail: 256")
+        probe.write_text(source.replace(mesh_line, jpeg_mesh), encoding="utf-8")
+        result = run(runner, probe)
+        out = result.stdout + result.stderr
+        if result.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit(f"native JPEG texture did not render: {out}")
+        probe.write_text(source, encoding="utf-8")
+
+        # A larger viewport atlas no longer fails after eight textures.
         extra_meshes = []
-        for i in range(8):
+        for i in range(11):
             name = f"extra-{i}.png"
             (image.parent / name).write_bytes(rgba_png(1, 1, 255))
             extra_meshes.append(mesh_line.replace(image.name, name))
         probe.write_text(source.replace(mesh_line, "\n".join([mesh_line, *extra_meshes])),
                          encoding="utf-8")
-        reject("at most 8 distinct albedo PNGs")
+        result = run(runner, probe)
+        out = result.stdout + result.stderr
+        if result.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit(f"native launcher did not submit the 12-texture scene: {out}")
         probe.write_text(source, encoding="utf-8")
 
         image.write_bytes(rgba_png(2, 2, 96))
@@ -205,6 +221,12 @@ def verify():
             print(out, end="")
             if result.returncode or not all(re.search(pattern, out) for pattern in required):
                 raise SystemExit(f"native material scene did not submit a GPU frame: {name}")
+        repeat = SOURCE.with_name("native_scene3d_obj_repeat.mui")
+        result = run(runner, repeat)
+        out = result.stdout + result.stderr
+        print(out, end="")
+        if result.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit("concave OBJ, explicit MTL override and repeating atlas did not render")
         shader = SOURCE.with_name("native_scene3d_pixel.mui")
         result = run(runner, shader)
         out = result.stdout + result.stderr
@@ -236,7 +258,7 @@ def verify():
         ('shader: "unlit"', 'shader: "custom-sepia"', "needs mode"),
         ('shader: "unlit"', 'shader: "unlit", msaa: 3', "msaa needs a literal 1, 2 or 4"),
         ('shader: "unlit"', 'shader: "unlit", nearZ: 500, farZ: 50', "nearZ and farZ must satisfy"),
-        ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
+        ('z: -250', 'z: -250, normal: "normal.png"', "native OBJ normal maps require shader: pbr"),
         ('#101828', '#1018287f', "must be an opaque hex color"),
     )
     with tempfile.TemporaryDirectory(prefix="mocida-native-scene-") as tmp:

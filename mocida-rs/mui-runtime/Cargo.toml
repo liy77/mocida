@@ -9,10 +9,11 @@ repository.workspace = true
 description = "MUI dev runtime: builds + reconciles a mocida widget tree from the MUI component AST (see mocida/mui/ARCHITECTURE.md)."
 
 [features]
-native-scene3d = ["mocida/native-scene3d", "dep:png"]
+native-scene3d = ["mocida/native-scene3d", "dep:png", "dep:jpeg-decoder"]
 
 [dependencies]
 png = { version = "0.17.16", optional = true }
+jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
 mocida = { path = "../mocida" }
 # The MUI parser + component AST live in the sibling mikasa repository.

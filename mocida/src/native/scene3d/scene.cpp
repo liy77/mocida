@@ -114,20 +114,29 @@ static int upload(UINative3D* scene, const UINative3DMesh* mesh,
         const auto& d = draws[i];
         if (d.firstIndex != nextIndex || !d.indexCount || d.indexCount % 3 ||
             d.indexCount > mesh->indexCount - nextIndex || d.alphaMode > UI_NATIVE_3D_ALPHA_BLEND ||
-            d.billboard > UI_NATIVE_3D_BILLBOARD_Y_AXIS || (d.flags & ~63u) ||
+            d.billboard > UI_NATIVE_3D_BILLBOARD_Y_AXIS || (d.flags & ~127u) ||
             !(d.opacity >= 0 && d.opacity <= 1 && d.alphaCutoff >= 0 && d.alphaCutoff <= 1))
             return fail("Invalid native material draw range or alpha settings");
         if ((d.flags & UI_NATIVE_3D_MATERIAL_PBR) &&
             (!scene->driver->supportsPbr() || d.billboard ||
              !(d.metallic >= 0 && d.metallic <= 1 && d.roughness >= 0 && d.roughness <= 1)))
             return fail("Unsupported native PBR mesh or invalid metallic and roughness factors");
-        if ((d.flags >> 2) && (!(d.flags & UI_NATIVE_3D_MATERIAL_PBR) || !mesh->rgba ||
+        if ((d.flags & 60u) && (!(d.flags & UI_NATIVE_3D_MATERIAL_PBR) || !mesh->rgba ||
                               !mesh->texHeight || mesh->texHeight % 5))
             return fail("Native PBR maps need a five-plane material atlas");
         if ((d.flags & UI_NATIVE_3D_MAP_NORMAL) && !(d.normalScale >= 0 && d.normalScale <= 16))
             return fail("Invalid native PBR normal scale");
         if ((d.flags & UI_NATIVE_3D_MAP_OCCLUSION) && !(d.occlusionStrength >= 0 && d.occlusionStrength <= 1))
             return fail("Invalid native PBR occlusion strength");
+        if (d.flags & UI_NATIVE_3D_REPEAT_UV) {
+            const uint32_t x = d.atlasOrigin & 65535u, y = d.atlasOrigin >> 16;
+            const uint32_t w = d.atlasExtent & 65535u, h = d.atlasExtent >> 16;
+            const auto regionHeight = (d.flags & 60u) ? mesh->texHeight / 5 : mesh->texHeight;
+            // Leave both periodic gutters addressable.
+            if (!mesh->rgba || !x || !y || !w || !h ||
+                x + w >= mesh->texWidth || y + h >= regionHeight)
+                return fail("Invalid native repeat texture tile");
+        }
         for (float center : d.center)
             if (!std::isfinite(center) || std::abs(center) > 1e10f)
                 return fail("Invalid native material sort anchor");

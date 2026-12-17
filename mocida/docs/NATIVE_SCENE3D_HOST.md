@@ -11,8 +11,7 @@ standalone mesh-window demo and from single-surface layered UI. GTK retains
 ownership of its toplevel surface, configure cycle and ordinary input.
 
 Native forms accept one `Scene3D(mode: "3d", shader: "unlit", background: #RRGGBB)`
-per form in a column. Built-in `Mesh3D` primitives, local triangle-only OBJ
-geometry, bounded glTF/GLB assets and PNG sprites use depth testing,
+per form in a column. Built-in `Mesh3D` primitives, local OBJ geometry (including simple planar polygons), bounded glTF/GLB assets and PNG sprites use depth testing,
 model transforms (scale, roll, pitch, yaw and position), static `zoom`, and
 camera position (`camX`, `camY`, `camZ`) or angles (`yaw`, `pitch`) as
 literals or integer signals. Angles are in degrees; position updates outside
@@ -46,14 +45,24 @@ Wayland subsurface, and Vulkan with 4× MSAA on Mesa llvmpipe. Weston 14's
 private headless desktop provided the screenshot; this is not a physical
 display/driver measurement or an offscreen renderer image.
 
-Textured OBJ meshes can author distinct `albedo: "assets/example.png"` images
-(up to eight distinct PNGs per scene, including glTF and sprites; each is
-at most 512×512 and 2 MiB, with normalized UVs). Animated and 16-bit PNGs
-are rejected. The default OBJ path requires opaque PNGs; use
-`alphaMode: "mask"` or `alphaMode: "blend"` for texture transparency. The native host
-decodes each distinct local asset once, packs edge-padded tiles and a white
-fallback into one atlas, and uploads it with the batch. Color-only meshes
-can share the same atlas. Fully opaque scenes keep the single-draw path.
+Textured OBJ meshes can author `albedo` PNG/JPEG images and, under
+`shader: "pbr"`, an OBJ `normal` PNG/JPEG map. Use `textureWrap: "repeat"`
+for tiled UVs; the repeat path preserves periodic edges without sampling
+other materials in the atlas. Explicit MUI albedo overrides OBJ `mtllib` and
+`usemtl`; the native importer never opens MTL files. Without an explicit
+override those directives are rejected. Simple concave planar faces and
+relative indices are supported; strongly nonplanar or intersecting faces
+must be triangulated before export. Authored normals are parsed and
+validated, but smoothing-group shading is not implemented.
+
+The renderer caches OBJ geometry and decoded texture variants within the
+scene. The deterministic atlas supports up to 128 tiles subject to a
+16,777,216-pixel atlas budget, including PBR planes. Use a scene-level
+`textureCeiling` (64..512) to cap authored `textureDetail` and allow bounded
+downsampling of larger PNG sources. JPEG albedo can also be downsampled; it
+does not have alpha. `alphaCutout: true` is accepted as an alternative to
+`alphaMode: "mask"` for foliage. Higher atlas mipmaps and cross-scene texture
+streaming are not implemented.
 
 ![The authored PNG on an OBJ, overlapping a color-only cube; native GTK Wayland form](images/native-scene3d/gtk-wayland-albedo.png)
 
@@ -103,8 +112,7 @@ overlapping translucent mesh. Use `--materials` to probe the native launcher.
   metallic/roughness, normal, occlusion and emissive maps](../../mui/examples/native_scene3d_pbr_maps.mui)
   can be sampled from five padded atlas planes. Texture PNGs share one UV set,
   use normalized nonrepeating coordinates and are resized to a common tile
-  extent when needed. The material budget is eight atlas tiles (including
-  non-PBR textures). Normal tangent space uses screen derivatives; there is
+  extent when needed. The shared atlas budget includes both PBR and non-PBR textures. Normal tangent space uses screen derivatives; there is
   no environment IBL, clearcoat/transmission, or PBR shadow-map pass. Metal
   currently rejects this shading mode explicitly.
 - **Transparency:** mesh `color` may carry alpha; `opacity` and PNG alpha

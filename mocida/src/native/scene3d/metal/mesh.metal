@@ -16,7 +16,8 @@ struct DrawUniforms {
     float4 controls; // opacity, alpha cutoff, alpha mode, ignore texture alpha
     float4 anchor;   // world origin, billboard mode
     float4 scale;    // projected offsets for local sprite XY
-    float4 material; // reserved on Metal
+    float2 material; // reserved on Metal
+    uint2 repeatRect; // packed XY origin and WH extent in atlas texels
 };
 static_assert(sizeof(DrawUniforms) == 128, "Native draw uniform layout changed");
 struct Varyings {
@@ -53,7 +54,16 @@ vertex Varyings meshVertex(const device MeshVertex* vertices [[buffer(0)]],
 fragment float4 meshFragment(Varyings in [[stage_in]], texture2d<float> atlas [[texture(0)]],
                              constant DrawUniforms& draw [[buffer(1)]]) {
     constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
-    const float4 sample = atlas.sample(linearClamp, in.uv);
+    float2 atlasUV = in.uv;
+    const uint packedExtent = draw.repeatRect.y;
+    if (packedExtent != 0u) {
+        const uint packedOrigin = draw.repeatRect.x;
+        const float2 origin(packedOrigin & 65535u, packedOrigin >> 16u);
+        const float2 size(packedExtent & 65535u, packedExtent >> 16u);
+        // Periodic gutters retain bilinear continuity at the repeat seams.
+        atlasUV = (origin + fract(in.uv) * size) / float2(atlas.get_width(), atlas.get_height());
+    }
+    const float4 sample = atlas.sample(linearClamp, atlasUV);
     const float alpha = saturate((draw.controls.w == 1.0f ? 1.0f : sample.a) * draw.controls.x);
     if (draw.controls.z == 1.0f && alpha < draw.controls.y)
         discard_fragment();

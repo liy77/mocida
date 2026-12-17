@@ -91,6 +91,7 @@ typedef struct UINative3DDraw {
     uint32_t flags;
     float metallic, roughness; /* used only with UI_NATIVE_3D_MATERIAL_PBR */
     float normalScale, occlusionStrength; /* used only with the corresponding map bit */
+    uint32_t atlasOrigin, atlasExtent; /* repeat tile: low16 x/W, high16 y/H */
 } UINative3DDraw;
 enum {
     UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA = 1,
@@ -100,7 +101,8 @@ enum {
     UI_NATIVE_3D_MAP_METAL_ROUGHNESS = 4,
     UI_NATIVE_3D_MAP_NORMAL = 8,
     UI_NATIVE_3D_MAP_OCCLUSION = 16,
-    UI_NATIVE_3D_MAP_EMISSIVE = 32
+    UI_NATIVE_3D_MAP_EMISSIVE = 32,
+    UI_NATIVE_3D_REPEAT_UV = 64
 };
 
 typedef struct UINative3DCamera {

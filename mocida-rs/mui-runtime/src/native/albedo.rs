@@ -1,34 +1,73 @@
 //! A bounded, edge-padded texture atlas for the native Scene3D pipeline.
+use super::{native_atlas_packing, native_jpeg};
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_EDGE: u32 = 512;
-pub(super) const MAX_TEXTURES: usize = 8;
+pub(super) const MAX_TEXTURES: usize = 128;
+pub(super) const MAX_FILE_BYTES: u64 = native_jpeg::MAX_BYTES;
+const DECODED_BUDGET: usize = 64 * 1024 * 1024;
 
 struct Texture {
     path: PathBuf,
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    detail: Option<u32>,
+    repeat: bool,
 }
 
 impl Texture {
-    fn load(path: PathBuf) -> Result<Self, String> {
+    fn load(path: PathBuf, detail: Option<u32>, repeat: bool) -> Result<Self, String> {
+        let file = std::fs::File::open(&path).map_err(|_| "cannot open native texture")?;
         let mut bytes = Vec::new();
-        std::fs::File::open(&path)
-            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(|_| "cannot read native albedo PNG")?;
-        Self::decode(path, &bytes)
+        file.take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read native texture")?;
+        Self::decode_detail(path, &bytes, detail, repeat)
     }
 
     fn decode(path: PathBuf, bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err("native albedo PNG exceeds 2 MiB".into());
+        Self::decode_detail(path, bytes, None, false)
+    }
+
+    fn decode_detail(
+        path: PathBuf,
+        bytes: &[u8],
+        detail: Option<u32>,
+        repeat: bool,
+    ) -> Result<Self, String> {
+        let jpeg = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
+        if jpeg {
+            let (width, height, rgba) = native_jpeg::decode(bytes, detail.unwrap_or(MAX_EDGE))?;
+            return Ok(Self {
+                path,
+                width,
+                height,
+                rgba,
+                detail,
+                repeat,
+            });
+        }
+        let max_bytes = if detail.is_some() {
+            MAX_FILE_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if bytes.len() as u64 > max_bytes {
+            return Err("native albedo PNG exceeds its encoded byte budget".into());
         }
         let mut decoder = png::Decoder::new(Cursor::new(bytes));
         decoder.set_limits(png::Limits {
-            bytes: 4 * 1024 * 1024,
+            bytes: if detail.is_some() {
+                40 * 1024 * 1024
+            } else {
+                4 * 1024 * 1024
+            },
         });
         decoder.set_transformations(png::Transformations::EXPAND);
         decoder.set_ignore_iccp_chunk(true);
@@ -37,8 +76,9 @@ impl Texture {
             .read_header_info()
             .map_err(|_| "invalid native albedo PNG header")?;
         let (w, h) = (header.width, header.height);
-        if w == 0 || h == 0 || w > MAX_EDGE || h > MAX_EDGE {
-            return Err("native albedo PNG must be within 1..=512 pixels on each axis".into());
+        let edge = if detail.is_some() { 4096 } else { MAX_EDGE };
+        if w == 0 || h == 0 || w > edge || h > edge || u64::from(w) * u64::from(h) > 8_388_608 {
+            return Err(format!("native albedo PNG must be within 1..={edge} pixels per axis and source pixel budget"));
         }
         if header.bit_depth == png::BitDepth::Sixteen {
             return Err("native albedo PNG does not support 16-bit samples".into());
@@ -78,13 +118,48 @@ impl Texture {
                 _ => [pixel[0], pixel[1], pixel[2], pixel[3]],
             });
         }
+        let (width, height, rgba) = limit_extent(w, h, rgba, detail.unwrap_or(MAX_EDGE));
         Ok(Self {
             path,
-            width: w,
-            height: h,
+            width,
+            height,
             rgba,
+            detail,
+            repeat,
         })
     }
+}
+
+fn limit_extent(w: u32, h: u32, rgba: Vec<u8>, max: u32) -> (u32, u32, Vec<u8>) {
+    let side = w.max(h);
+    if side <= max {
+        return (w, h, rgba);
+    }
+    let nw = ((w * max + side / 2) / side).max(1);
+    let nh = ((h * max + side / 2) / side).max(1);
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut sum = [0u64; 4];
+            let mut count = 0u64;
+            for sy in y * h / nh..(y + 1) * h / nh {
+                for sx in x * w / nw..(x + 1) * w / nw {
+                    let i = pixel(sx, sy, w);
+                    let alpha = u64::from(rgba[i + 3]);
+                    for k in 0..3 {
+                        sum[k] += u64::from(rgba[i + k]) * alpha;
+                    }
+                    sum[3] += alpha;
+                    count += 1;
+                }
+            }
+            for &s in &sum[..3] {
+                out.push(if sum[3] > 0 { (s / sum[3]) as u8 } else { 0 });
+            }
+            out.push((sum[3] / count) as u8);
+        }
+    }
+    (nw, nh, out)
 }
 
 #[derive(Default)]
@@ -96,6 +171,8 @@ struct MaterialLayers {
     emission: [u32; 3],
     maps: [Option<Texture>; 4],
     flags: u32,
+    detail: Option<u32>,
+    repeat: bool,
 }
 
 fn srgb_to_linear(x: f32) -> f32 {
@@ -122,14 +199,27 @@ fn solid(rgba: [u8; 4]) -> Texture {
         width: 1,
         height: 1,
         rgba: rgba.to_vec(),
+        detail: None,
+        repeat: false,
     }
 }
 
-fn tile_to_plane(out: &mut [u8], width: u32, at: [u32; 2], extent: [u32; 2], source: &Texture) {
+fn tile_to_plane(
+    out: &mut [u8],
+    width: u32,
+    at: [u32; 2],
+    extent: [u32; 2],
+    source: &Texture,
+    repeat: bool,
+) {
     // Scale distinct source resolutions onto the same normalized material UV
     // extent. Preserve edge texels in a one-pixel gutter on each plane.
     let axis = |n: u32, dst: u32, src: u32| {
-        let i = n.saturating_sub(1).min(dst - 1);
+        let i = if repeat {
+            (n + dst - 1) % dst
+        } else {
+            n.saturating_sub(1).min(dst - 1)
+        };
         if dst == 1 {
             0
         } else {
@@ -155,11 +245,11 @@ impl Textures {
     }
 
     pub fn add_rgba(&mut self, path: PathBuf, allow_alpha: bool) -> Result<usize, String> {
-        self.insert(path, allow_alpha, Texture::load)
+        self.add_file(path, allow_alpha, None, false)
     }
 
     pub fn add_encoded(&mut self, key: PathBuf, bytes: &[u8]) -> Result<usize, String> {
-        self.insert(key, true, |key| Texture::decode(key, bytes))
+        self.insert(key, true, None, false, |key| Texture::decode(key, bytes))
     }
 
     pub fn add_pbr(
@@ -170,12 +260,69 @@ impl Textures {
     ) -> Result<(usize, u32), String> {
         let all = [base, maps[0], maps[1], maps[2], maps[3]];
         let keys = all.map(|asset| asset.map(|(p, _)| p.clone()));
+        self.recipe(keys, emissive, None, false, |i| {
+            all[i]
+                .map(|(path, bytes)| Texture::decode(path.clone(), bytes))
+                .transpose()
+        })
+    }
+
+    pub fn add_file(
+        &mut self,
+        path: PathBuf,
+        allow_alpha: bool,
+        detail: Option<u32>,
+        repeat: bool,
+    ) -> Result<usize, String> {
+        self.insert(path, allow_alpha, detail, repeat, |path| {
+            Texture::load(path, detail, repeat)
+        })
+    }
+
+    pub fn add_obj_normal(
+        &mut self,
+        base: Option<&Path>,
+        normal: &Path,
+        allow_alpha: bool,
+        detail: Option<u32>,
+        repeat: bool,
+    ) -> Result<(usize, u32), String> {
+        let all = [base, None, Some(normal), None, None];
+        let picked = self.recipe(all.map(|p|p.map(Path::to_path_buf)),[0.;3],detail,repeat,|i|{
+            let tex=all[i].map(|path|Texture::load(path.to_path_buf(),detail,repeat)).transpose()?;
+            if i==0 && !allow_alpha && tex.as_ref().is_some_and(|t|t.rgba.chunks_exact(4).any(|p|p[3]!=255)) {
+                return Err("native albedo cannot contain transparency unless the mesh opts in with an alpha mode".into());
+            }
+            Ok(tex)
+        })?;
+        if !allow_alpha && self.0[picked.0].rgba.chunks_exact(4).any(|p| p[3] != 255) {
+            return Err("native albedo cannot contain transparency unless the mesh opts in with an alpha mode".into());
+        }
+        Ok(picked)
+    }
+
+    fn decoded_bytes(&self) -> usize {
+        self.0.iter().map(|t| t.rgba.len()).sum::<usize>()
+            + self
+                .1
+                .iter()
+                .flat_map(|m| m.maps.iter().flatten())
+                .map(|t| t.rgba.len())
+                .sum::<usize>()
+    }
+
+    fn recipe(
+        &mut self,
+        keys: [Option<PathBuf>; 5],
+        emissive: [f32; 3],
+        detail: Option<u32>,
+        repeat: bool,
+        mut decode: impl FnMut(usize) -> Result<Option<Texture>, String>,
+    ) -> Result<(usize, u32), String> {
         let emission = emissive.map(f32::to_bits);
-        if let Some(previous) = self
-            .1
-            .iter()
-            .find(|m| m.keys == keys && m.emission == emission)
-        {
+        if let Some(previous) = self.1.iter().find(|m| {
+            m.keys == keys && m.emission == emission && m.detail == detail && m.repeat == repeat
+        }) {
             return Ok((previous.tile, previous.flags));
         }
         if self.0.len() >= MAX_TEXTURES {
@@ -183,17 +330,8 @@ impl Textures {
                 "native Scene3D supports at most {MAX_TEXTURES} atlas tiles"
             ));
         }
-        let decode = |png: Encoded<'_>| {
-            png.map(|(path, bytes)| Texture::decode(path.clone(), bytes))
-                .transpose()
-        };
-        let mut base = decode(base)?.unwrap_or_else(|| solid([255; 4]));
-        let mut maps = [
-            decode(maps[0])?,
-            decode(maps[1])?,
-            decode(maps[2])?,
-            decode(maps[3])?,
-        ];
+        let mut base = decode(0)?.unwrap_or_else(|| solid([255; 4]));
+        let mut maps = [decode(1)?, decode(2)?, decode(3)?, decode(4)?];
         if emissive.iter().any(|&x| x > 0.) {
             if maps[3].is_none() {
                 maps[3] = Some(solid([255; 4]));
@@ -229,7 +367,14 @@ impl Textures {
             .max(base.height);
         if base.width != width || base.height != height {
             let mut padded = vec![0; ((width + 2) * (height + 2) * 4) as usize];
-            tile_to_plane(&mut padded, width + 2, [0, 0], [width, height], &base);
+            tile_to_plane(
+                &mut padded,
+                width + 2,
+                [0, 0],
+                [width, height],
+                &base,
+                false,
+            );
             base.rgba.clear();
             for row in 1..=height {
                 let start = pixel(1, row, width + 2);
@@ -241,7 +386,15 @@ impl Textures {
         }
         // Material recipes occupy a dedicated tile; regular albedo path lookups
         // must not deduplicate to a resampled recipe's base image.
+        if self.decoded_bytes()
+            + base.rgba.len()
+            + maps.iter().flatten().map(|t| t.rgba.len()).sum::<usize>()
+            > DECODED_BUDGET
+        {
+            return Err("native Scene3D exceeds the 64 MiB decoded texture budget".into());
+        }
         base.path = PathBuf::new();
+        base.repeat = repeat;
         let tile = self.0.len();
         self.0.push(base);
         self.1.push(MaterialLayers {
@@ -250,6 +403,8 @@ impl Textures {
             emission,
             maps,
             flags,
+            detail,
+            repeat,
         });
         Ok((tile, flags))
     }
@@ -258,6 +413,8 @@ impl Textures {
         &mut self,
         key: PathBuf,
         allow_alpha: bool,
+        detail: Option<u32>,
+        repeat: bool,
         decode: impl FnOnce(PathBuf) -> Result<Texture, String>,
     ) -> Result<usize, String> {
         let check_alpha = |texture: &Texture| -> Result<(), String> {
@@ -266,45 +423,46 @@ impl Textures {
             }
             Ok(())
         };
-        if let Some(index) = self.0.iter().position(|tex| tex.path == key) {
+        if let Some(index) = self
+            .0
+            .iter()
+            .position(|tex| tex.path == key && tex.detail == detail && tex.repeat == repeat)
+        {
             check_alpha(&self.0[index])?;
             return Ok(index);
         }
         if self.0.len() == MAX_TEXTURES {
             return Err(format!(
-                "native Scene3D supports at most {MAX_TEXTURES} distinct albedo PNGs"
+                "native Scene3D supports at most {MAX_TEXTURES} distinct albedo tiles"
             ));
         }
         let index = self.0.len();
         let texture = decode(key)?;
         check_alpha(&texture)?;
+        if self.decoded_bytes() + texture.rgba.len() > DECODED_BUDGET {
+            return Err("native Scene3D exceeds the 64 MiB decoded texture budget".into());
+        }
         self.0.push(texture);
         Ok(index)
     }
 
-    pub fn build(self) -> Option<Atlas> {
+    pub fn build(self) -> Result<Option<Atlas>, String> {
         if self.0.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let pitch_x = self.0.iter().map(|tex| tex.width).max().unwrap() + 2;
-        let pitch_y = self.0.iter().map(|tex| tex.height).max().unwrap() + 2;
-        let columns = self.0.len().min(3) as u32;
-        let rows = (self.0.len() as u32).div_ceil(columns);
-        // A separate white column samples color-only meshes at (0,0).
-        let width = 1 + columns * pitch_x;
-        let plane_height = rows * pitch_y;
-        let height = if self.1.is_empty() {
-            plane_height
-        } else {
-            plane_height * 5
-        };
+        let extents = self
+            .0
+            .iter()
+            .map(|t| [t.width, t.height])
+            .collect::<Vec<_>>();
+        let pack = native_atlas_packing::pack(&extents, if self.1.is_empty() { 1 } else { 5 })?;
+        let (width, height, plane_height) = (pack.width, pack.height, pack.plane_height);
         let mut rgba = vec![255; (width * height * 4) as usize];
         let mut tiles = Vec::with_capacity(self.0.len());
         for (i, tex) in self.0.into_iter().enumerate() {
-            let x = 1 + i as u32 % columns * pitch_x;
-            let y = i as u32 / columns * pitch_y;
+            let [x, y] = pack.origins[i];
             let extent = [tex.width, tex.height];
-            tile_to_plane(&mut rgba, width, [x, y], extent, &tex);
+            tile_to_plane(&mut rgba, width, [x, y], extent, &tex, tex.repeat);
             if let Some(pbr) = self.1.iter().find(|m| m.tile == i) {
                 for (map, data) in pbr.maps.iter().enumerate() {
                     if let Some(data) = data {
@@ -314,18 +472,19 @@ impl Textures {
                             [x, y + (map as u32 + 1) * plane_height],
                             extent,
                             data,
+                            tex.repeat,
                         );
                     }
                 }
             }
             tiles.push([x + 1, y + 1, tex.width, tex.height]);
         }
-        Some(Atlas {
+        Ok(Some(Atlas {
             width,
             height,
             rgba,
             tiles,
-        })
+        }))
     }
 }
 
@@ -337,6 +496,10 @@ pub(super) struct Atlas {
 }
 
 impl Atlas {
+    pub fn repeat_rect(&self, tile: usize) -> [u32; 2] {
+        let [x, y, w, h] = self.tiles[tile];
+        [x | (y << 16), w | (h << 16)]
+    }
     pub fn uv(&self, tile: usize, u: f32, v: f32) -> [f32; 2] {
         let [x, y, w, h] = self.tiles[tile];
         // Retain the existing OBJ UV convention and texel-center endpoints.
@@ -363,24 +526,32 @@ mod tests {
         let atlas = Textures(
             vec![
                 Texture {
+                    detail: None,
+                    repeat: false,
                     path: "a".into(),
                     width: 2,
                     height: 2,
                     rgba: colors.concat(),
                 },
                 Texture {
+                    detail: None,
+                    repeat: false,
                     path: "b".into(),
                     width: 1,
                     height: 1,
                     rgba: red.to_vec(),
                 },
                 Texture {
+                    detail: None,
+                    repeat: false,
                     path: "c".into(),
                     width: 1,
                     height: 1,
                     rgba: red.to_vec(),
                 },
                 Texture {
+                    detail: None,
+                    repeat: false,
                     path: "d".into(),
                     width: 1,
                     height: 1,
@@ -390,6 +561,7 @@ mod tests {
             Vec::new(),
         )
         .build()
+        .unwrap()
         .unwrap();
         let pixel = |x: u32, y: u32| {
             let index = ((y * atlas.width + x) * 4) as usize;
@@ -403,14 +575,34 @@ mod tests {
             )
         };
         assert_eq!(pixel(0, 0), &[255; 4]);
-        assert_eq!(pixel(1, 0), &colors[0]); // top-left gutter
-        assert_eq!(pixel(4, 3), &colors[3]); // bottom-right gutter
+        let [x, y, w, h] = atlas.tiles[0];
+        assert_eq!(pixel(x - 1, y - 1), &colors[0]);
+        assert_eq!(pixel(x + w, y + h), &colors[3]);
         for (i, color) in colors.iter().enumerate() {
             assert_eq!(sample_center(0, (i % 2) as f32, (i / 2) as f32), color);
         }
         assert_eq!(sample_center(1, 1., 1.), &red); // 1x1 maps to one texel
         assert_eq!(sample_center(3, 0., 0.), &red); // second row
-        assert!(Textures::default().build().is_none());
+        assert!(Textures::default().build().unwrap().is_none());
+    }
+
+    #[test]
+    fn periodic_gutters_wrap_in_both_axes() {
+        let tex = Texture {
+            path: "repeat".into(),
+            width: 2,
+            height: 2,
+            rgba: vec![1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+            detail: None,
+            repeat: true,
+        };
+        let atlas = Textures(vec![tex], Vec::new()).build().unwrap().unwrap();
+        let [x, y, w, h] = atlas.tiles[0];
+        let at = |x, y| atlas.rgba[pixel(x, y, atlas.width)];
+        assert_eq!(at(x - 1, y - 1), 4);
+        assert_eq!(at(x + w, y - 1), 3);
+        assert_eq!(at(x - 1, y + h), 2);
+        assert_eq!(at(x + w, y + h), 1);
     }
 
     #[test]
@@ -418,6 +610,8 @@ mod tests {
         let mut textures = Textures(
             (0..MAX_TEXTURES)
                 .map(|i| Texture {
+                    detail: None,
+                    repeat: false,
                     path: i.to_string().into(),
                     width: 1,
                     height: 1,
@@ -430,6 +624,6 @@ mod tests {
         assert!(textures
             .add("extra".into())
             .unwrap_err()
-            .contains("at most 8"));
+            .contains("at most 128"));
     }
 }

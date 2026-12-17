@@ -2,7 +2,13 @@
 // projection rows avoid compiler-specific matrix packing or transposition.
 #include "pbr.hlsli"
 
-struct Camera { float4 right, down, depth, distance, controls, anchor, scale, material; };
+// The last two words retain their integer bits across the C++ float-array
+// uniform layout. The typed members also avoid any float-denormal handling.
+struct Camera {
+    float4 right, down, depth, distance, controls, anchor, scale;
+    float2 material;
+    uint2 repeatRect;
+};
 #ifdef MOCIDA_VK
 [[vk::push_constant]] ConstantBuffer<Camera> camera;
 [[vk::binding(0, 0)]] Texture2D<float4> atlas;
@@ -47,10 +53,24 @@ Varyings vertMain(float3 xyz : POSITION, float3 rgb : COLOR0, float2 uv : TEXCOO
     return output;
 }
 
+float2 materialAtlasUV(float2 uv) {
+    uint packedExtent = camera.repeatRect.y;
+    if (packedExtent == 0u) return uv;
+    uint packedOrigin = camera.repeatRect.x;
+    uint width, height;
+    atlas.GetDimensions(width, height);
+    float2 origin = float2(packedOrigin & 65535u, packedOrigin >> 16u);
+    float2 size = float2(packedExtent & 65535u, packedExtent >> 16u);
+    // Periodic gutters supplied by the host allow bilinear sampling across
+    // a wrapped edge without reaching adjacent atlas materials.
+    return (origin + frac(uv) * size) / float2(width, height);
+}
+
 // Port of the existing mesh.frag white-atlas and photographic albedo paths.
 // No G-buffer, motion, normal maps or VSM.
 float4 fragMain(Varyings input) : SV_Target {
-    float4 sampleColor = atlas.Sample(linearClamp, input.uv);
+    float2 atlasUV = materialAtlasUV(input.uv);
+    float4 sampleColor = atlas.Sample(linearClamp, atlasUV);
     float alpha = saturate((camera.controls.w == 1.0 ? 1.0 : sampleColor.a) * camera.controls.x);
     float3 tex = sampleColor.rgb;
     float3 weights = float3(0.299, 0.587, 0.114);
@@ -72,22 +92,24 @@ float4 fragMain(Varyings input) : SV_Target {
         float2 layer = float2(0.0, camera.scale.x);
         float2 factors = float2(camera.scale.z, saturate(camera.scale.w - 1.0));
         if (maps & 1u) {
-            factors = MocidaPbrMetallicRoughness(factors, atlas.Sample(linearClamp, input.uv + layer));
+            factors = MocidaPbrMetallicRoughness(factors, atlas.Sample(linearClamp, atlasUV + layer));
         }
         if (maps & 2u) {
+            // Use the interpolated, unwrapped UV derivatives for the TBN.
+            // Derivatives of atlasUV would jump at every repeat seam.
             normal = MocidaPbrMappedNormal(normal, posDx, posDy, ddx(input.uv), ddy(input.uv),
-                atlas.Sample(linearClamp, input.uv + 2.0 * layer).rgb, camera.material.x);
+                atlas.Sample(linearClamp, atlasUV + 2.0 * layer).rgb, camera.material.x);
         }
         float ao = 1.0;
         if (maps & 4u) {
-            ao = lerp(1.0, atlas.Sample(linearClamp, input.uv + 3.0 * layer).r, camera.material.y);
+            ao = lerp(1.0, atlas.Sample(linearClamp, atlasUV + 3.0 * layer).r, camera.material.y);
         }
         float3 linearColor = MocidaPbrDirectionalOccluded(
             MocidaSrgbToLinear(sampleColor.rgb) * saturate(input.shade),
             factors.x, factors.y, normal, viewDir, float3(-0.4, -0.55, 0.72),
             float3(2.9, 2.7, 2.5), float3(0.10, 0.12, 0.14), ao);
         if (maps & 8u) {
-            linearColor += MocidaSrgbToLinear(atlas.Sample(linearClamp, input.uv + 4.0 * layer).rgb);
+            linearColor += MocidaSrgbToLinear(atlas.Sample(linearClamp, atlasUV + 4.0 * layer).rgb);
         }
         color = MocidaLinearToSrgb(MocidaPbrTonemap(linearColor));
     }

@@ -1,15 +1,15 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
 use super::{
-    albedo, ffi, lighting, native_gltf, only, pixel_shader, sprite3d, Assets, Element, Env, Expr,
-    ExprKind, Literal, Node, PropValue, StrPart,
+    albedo, ffi, lighting, native_gltf, native_obj, only, pixel_shader, sprite3d, Assets, Element,
+    Env, Expr, ExprKind, Literal, Node, PropValue, StrPart,
 };
-use crate::{find_prop, mesh3d_parse_obj, mesh3d_primitive};
+use crate::{find_prop, mesh3d_primitive};
 use mui_syntax::style;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::ops::Range;
 use std::ptr;
 use std::rc::Rc;
@@ -92,8 +92,10 @@ struct Draw {
     roughness: f32,
     normal_scale: f32,
     occlusion_strength: f32,
+    atlas_origin: u32,
+    atlas_extent: u32,
 }
-const _: [(); 56] = [(); std::mem::size_of::<Draw>()];
+const _: [(); 64] = [(); std::mem::size_of::<Draw>()];
 type TextureSpans = Vec<(Range<usize>, usize)>;
 
 extern "C" {
@@ -164,6 +166,8 @@ pub(super) struct Scene {
     zoom_per_dip_height: Option<f32>,
     clear: [u8; 4],
     requested_samples: Option<u32>,
+    texture_ceiling: Option<u32>,
+    repeat_tiles: Vec<(usize, usize)>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     draws: Vec<Draw>,
@@ -316,47 +320,35 @@ fn token(el: &Element, name: &str) -> Option<String> {
     }
 }
 
-const MAX_OBJ_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_SCENE_VERTICES: usize = 250_000;
+const MAX_SCENE_VERTICES: usize = 1_000_000;
+const MAX_SCENE_INDICES: usize = 3_000_000;
 
-fn load_obj(
-    src: &str,
+fn texture_path(
     assets: &Assets,
-    textured: bool,
-) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>), String> {
-    let path = assets.resolve_scene_asset(src, "obj", MAX_OBJ_BYTES)?;
-    let mut source = String::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_OBJ_BYTES + 1).read_to_string(&mut source))
-        .map_err(|_| format!("cannot read native OBJ {src}"))?;
-    if source.len() as u64 > MAX_OBJ_BYTES {
-        return Err("native OBJ exceeds 2 MiB".into());
+    src: &str,
+    detail: Option<u32>,
+) -> Result<std::path::PathBuf, String> {
+    let format = std::path::Path::new(src)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match format.as_str() {
+        "png" => assets.resolve_scene_asset(
+            src,
+            &format,
+            if detail.is_some() {
+                albedo::MAX_FILE_BYTES
+            } else {
+                albedo::MAX_BYTES
+            },
+        ),
+        "jpeg" | "jpg" => assets.resolve_scene_asset(src, &format, super::native_jpeg::MAX_BYTES),
+        _ => Err(
+            "native albedo and normal maps require local, document-relative png/jpg/jpeg assets"
+                .into(),
+        ),
     }
-    // Prevent the legacy geometry-only parser from ignoring or interpreting
-    // unsupported surface records. Only triangle faces are guaranteed here.
-    let mut uv_count = 0_i32;
-    for line in source.lines() {
-        let mut fields = line.split_whitespace();
-        match fields.next() {
-            Some("vt") => uv_count += 1,
-            None | Some("v" | "vn" | "o" | "g" | "s") => (),
-            Some(tag) if tag.starts_with('#') => (),
-            Some("f") if fields.clone().count() == 3 => {
-                if textured
-                    && fields.any(|corner| {
-                        let uv = corner.split('/').nth(1).and_then(|n| n.parse::<i32>().ok());
-                        !matches!(uv, Some(n) if n != 0 && n >= -uv_count && n <= uv_count)
-                    })
-                {
-                    return Err(
-                        "native albedo requires a valid OBJ UV index for each face corner".into(),
-                    );
-                }
-            }
-            _ => return Err("native OBJ requires triangle faces and no external materials".into()),
-        }
-    }
-    mesh3d_parse_obj(&source).ok_or_else(|| format!("invalid or empty native OBJ {src}"))
 }
 
 pub(super) fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
@@ -401,6 +393,7 @@ impl Scene {
                 "vertexProgram",
                 "pixelProgram",
                 "transparencySort",
+                "textureCeiling",
             ],
         )?;
         let shader = token(el, "shader");
@@ -476,6 +469,15 @@ impl Scene {
         } else {
             None
         };
+        let texture_ceiling = if find_prop(el, "textureCeiling").is_some() {
+            let value = number(el, "textureCeiling", 512., 512.)?;
+            if value < 64. || value.fract() != 0. {
+                return Err("Scene3D: textureCeiling must be a whole number in 64..=512".into());
+            }
+            Some(value as u32)
+        } else {
+            None
+        };
         let mut bindings = Vec::new();
         let mut bound = |name, field| camera_field(el, name, field, integers, env, &mut bindings);
         let camera = Rc::new(Cell::new(Camera {
@@ -498,6 +500,8 @@ impl Scene {
             },
             clear: color(el, "background", [0, 0, 0, 255])?,
             requested_samples: samples,
+            texture_ceiling,
+            repeat_tiles: Vec::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
             draws: Vec::new(),
@@ -514,12 +518,13 @@ impl Scene {
             submitted: 0,
             probe: false,
         };
-        if el.children.is_empty() || el.children.len() > 128 {
-            return Err("native Scene3D needs 1 to 128 static Mesh3D children".into());
+        if el.children.is_empty() || el.children.len() > 1024 {
+            return Err("native Scene3D needs 1 to 1024 static mesh or sprite children".into());
         }
         let mut light = None;
         let mut spans = Vec::new();
         let mut textures = albedo::Textures::default();
+        let mut objects = native_obj::Cache::default();
         let mut texture_spans = Vec::new();
         let mut clocks = Vec::new();
         let lit = shader.as_deref() == Some("hd2d");
@@ -535,6 +540,7 @@ impl Scene {
                         lit,
                         pbr,
                         &mut textures,
+                        &mut objects,
                         &mut texture_spans,
                         integers,
                         env,
@@ -620,15 +626,21 @@ impl Scene {
             || scene
                 .draws
                 .iter()
-                .all(|d| d.alpha_mode == OPAQUE && d.billboard == 0 && d.flags & 2 == 0)
+                .all(|d| d.alpha_mode == OPAQUE && d.billboard == 0 && d.flags & (2 | 64) == 0)
         {
             scene.draws.clear();
         }
-        if let Some(atlas) = textures.build() {
+        if let Some(atlas) = textures.build()? {
             for (range, tile) in texture_spans {
                 for vertex in &mut scene.vertices[range] {
                     vertex.uv = atlas.uv(tile, vertex.uv[0], vertex.uv[1]);
                 }
+            }
+            for (draw_index, tile) in scene.repeat_tiles.drain(..) {
+                let [origin, extent] = atlas.repeat_rect(tile);
+                let draw = &mut scene.draws[draw_index];
+                draw.atlas_origin = origin;
+                draw.atlas_extent = extent;
             }
             scene.atlas = Some(atlas);
         }
@@ -651,6 +663,7 @@ impl Scene {
         lit: bool,
         pbr: bool,
         textures: &mut albedo::Textures,
+        objects: &mut native_obj::Cache,
         texture_spans: &mut TextureSpans,
         integers: &HashSet<String>,
         env: &Env,
@@ -685,6 +698,12 @@ impl Scene {
                 "timeMs",
                 "looping",
                 "play",
+                "textureDetail",
+                "textureWrap",
+                "normal",
+                "normalScale",
+                "alphaCutout",
+                "doubleSided",
             ],
         )?;
         let pos = el.positional.as_ref();
@@ -713,9 +732,16 @@ impl Scene {
         if lit
             && (is_obj
                 || is_gltf
-                || ["albedo", "alphaMode", "alphaCutoff", "opacity"]
-                    .iter()
-                    .any(|key| find_prop(el, key).is_some()))
+                || [
+                    "albedo",
+                    "normal",
+                    "alphaMode",
+                    "alphaCutout",
+                    "alphaCutoff",
+                    "opacity",
+                ]
+                .iter()
+                .any(|key| find_prop(el, key).is_some()))
         {
             return Err("native hd2d currently lights opaque color-only primitives".into());
         }
@@ -787,10 +813,24 @@ impl Scene {
             }
         }
 
+        if find_prop(el, "doubleSided").is_some()
+            && style::bool_prop(el, "doubleSided") != Some(true)
+        {
+            return Err("native Scene3D currently renders both sides of a mesh".into());
+        }
         if is_gltf {
-            if ["alphaMode", "alphaCutoff", "albedo"]
-                .iter()
-                .any(|key| find_prop(el, key).is_some())
+            if [
+                "alphaMode",
+                "alphaCutoff",
+                "albedo",
+                "normal",
+                "normalScale",
+                "textureDetail",
+                "textureWrap",
+                "alphaCutout",
+            ]
+            .iter()
+            .any(|key| find_prop(el, key).is_some())
             {
                 return Err(
                     "native glTF reads alpha mode, cutoff and albedo from its materials".into(),
@@ -927,7 +967,13 @@ impl Scene {
         if find_prop(el, "part").is_some() {
             return Err("native Mesh3D part requires a glTF or GLB asset".into());
         }
-        let mode = if find_prop(el, "alphaMode").is_some() {
+        let cutout_alias = lighting::flag(el, "alphaCutout", false)?;
+        if cutout_alias && find_prop(el, "alphaMode").is_some() {
+            return Err("native Mesh3D uses either alphaCutout or alphaMode, not both".into());
+        }
+        let mode = if cutout_alias {
+            MASK
+        } else if find_prop(el, "alphaMode").is_some() {
             match token(el, "alphaMode").as_deref() {
                 Some("opaque") if opacity == 1. => OPAQUE,
                 Some("mask") => MASK,
@@ -943,34 +989,89 @@ impl Scene {
         if cutoff < 0. || (mode != MASK && find_prop(el, "alphaCutoff").is_some()) {
             return Err("Mesh3D: alphaCutoff must be in 0..=1 and needs alphaMode: mask".into());
         }
-        let texture = if find_prop(el, "albedo").is_some() {
-            Some(token(el, "albedo").ok_or("native albedo requires a literal PNG asset name")?)
+        let texture_name = if find_prop(el, "albedo").is_some() {
+            Some(token(el, "albedo").ok_or("native albedo needs a literal texture path")?)
         } else {
             None
         };
-        let (positions, indices, uvs) = if is_obj {
-            load_obj(&shape, assets, texture.is_some())?
+        let normal_name = if find_prop(el, "normal").is_some() {
+            if !pbr {
+                return Err("native OBJ normal maps require shader: pbr".into());
+            }
+            Some(token(el, "normal").ok_or("native normal needs a literal texture path")?)
         } else {
-            let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
+            None
+        };
+        let normal_scale = number(el, "normalScale", 1., 16.)?;
+        if normal_scale < 0. || (find_prop(el, "normalScale").is_some() && normal_name.is_none()) {
+            return Err("Mesh3D: normalScale needs a normal map and a value in 0..=16".into());
+        }
+        let textured = texture_name.is_some() || normal_name.is_some();
+        let repeat = if find_prop(el, "textureWrap").is_some() {
+            if !textured {
+                return Err("Mesh3D: textureWrap needs a texture".into());
+            }
+            match token(el, "textureWrap").as_deref() {
+                Some("clamp") => false,
+                Some("repeat") => true,
+                _ => return Err("native Mesh3D textureWrap must be clamp or repeat".into()),
+            }
+        } else {
+            false
+        };
+        let detail = if find_prop(el, "textureDetail").is_some() {
+            let requested = number(el, "textureDetail", 512., 8192.)?;
+            if requested < 64. || requested.fract() != 0. || !textured {
+                return Err(
+                    "native Mesh3D textureDetail needs a texture and an integer in 64..=8192"
+                        .into(),
+                );
+            }
+            if requested > 512. && self.texture_ceiling.is_none() {
+                return Err("native Mesh3D textureDetail above 512 needs an explicit Scene3D textureCeiling".into());
+            }
+            Some((requested as u32).min(self.texture_ceiling.unwrap_or(512)))
+        } else {
+            self.texture_ceiling
+        };
+        let obj;
+        let primitive;
+        let (positions, indices, uvs): (&[f32], &[u32], &[f32]) = if is_obj {
+            obj = objects.load(&shape, assets, textured, repeat, texture_name.is_some())?;
+            (&obj.positions, &obj.indices, &obj.uvs)
+        } else {
+            primitive = mesh3d_primitive(&shape).ok_or_else(|| {
                 format!("native Scene3D does not implement the mesh asset {shape}")
             })?;
-            (pos, ind, Vec::new())
+            (&primitive.0, &primitive.1, &[])
         };
         if positions.iter().any(|n| !n.is_finite() || n.abs() > 1e6) {
             return Err("native scene exceeds the geometry or coordinate budget".into());
         }
-        let tile = if let Some(src) = texture {
-            if uvs.len() != positions.len() / 3 * 2
-                || uvs.iter().any(|&n| !(0.0..=1.0).contains(&n))
-            {
-                return Err(
-                    "native albedo requires an OBJ with normalized UVs on all corners".into(),
-                );
-            }
-            let path = assets.resolve_scene_asset(&src, "png", albedo::MAX_BYTES)?;
-            Some(textures.add_rgba(path, mode != OPAQUE)?)
+        if textured && uvs.len() != positions.len() / 3 * 2 {
+            return Err("native albedo requires a valid OBJ UV index for each face corner".into());
+        }
+        let albedo_path = texture_name
+            .as_deref()
+            .map(|p| texture_path(assets, p, detail))
+            .transpose()?;
+        let (tile, map_flags) = if let Some(src) = normal_name {
+            let path = texture_path(assets, &src, detail)?;
+            let (tile, flags) = textures.add_obj_normal(
+                albedo_path.as_deref(),
+                &path,
+                mode != OPAQUE,
+                detail,
+                repeat,
+            )?;
+            (Some(tile), flags)
+        } else if let Some(path) = albedo_path {
+            (
+                Some(textures.add_file(path, mode != OPAQUE, detail, repeat)?),
+                0,
+            )
         } else {
-            None
+            (None, 0)
         };
         let start = self.vertices.len();
         let first_index = self.indices.len();
@@ -979,15 +1080,22 @@ impl Scene {
             rgb: [rgba[0], rgba[1], rgba[2]],
             uv: tile.map_or([0.; 2], |_| [uvs[i * 2], uvs[i * 2 + 1]]),
         });
-        self.push_mesh(vertices, &indices, mode, opacity, cutoff, 0, None)?;
+        self.push_mesh(vertices, indices, mode, opacity, cutoff, 0, None)?;
         if pbr {
             let draw = self.draws.last_mut().unwrap();
-            draw.flags |= 2;
+            draw.flags |= 2 | map_flags;
+            draw.normal_scale = normal_scale;
             draw.metallic = metallic.unwrap_or(0.);
             draw.roughness = roughness.unwrap_or(0.5);
         }
         if let Some(tile) = tile {
-            texture_spans.push((start..self.vertices.len(), tile));
+            if repeat {
+                let idx = self.draws.len() - 1;
+                self.draws[idx].flags |= 64;
+                self.repeat_tiles.push((idx, tile));
+            } else {
+                texture_spans.push((start..self.vertices.len(), tile));
+            }
         }
         Ok(lit.then(|| lighting::Span {
             vertices: start..self.vertices.len(),
@@ -1018,7 +1126,7 @@ impl Scene {
     ) -> Result<(), String> {
         if vertices.len() == 0
             || self.vertices.len() + vertices.len() > MAX_SCENE_VERTICES
-            || self.indices.len() + indices.len() > 750_000
+            || self.indices.len() + indices.len() > MAX_SCENE_INDICES
             || self.draws.len() >= 4096
         {
             return Err("native Scene3D exceeds the geometry or draw budget".into());
@@ -1052,6 +1160,8 @@ impl Scene {
             roughness: 0.5,
             normal_scale: 1.,
             occlusion_strength: 1.,
+            atlas_origin: 0,
+            atlas_extent: 0,
         });
         Ok(())
     }

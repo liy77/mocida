@@ -39,9 +39,13 @@ inline DrawUniforms makeDrawUniforms(const Frame& frame, const UINative3DDraw* d
             value.scale[2] = draw->metallic;
             value.scale[3] = 1.f + draw->roughness;
             value.scale[0] = 0.2f;
-            value.scale[1] = float(draw->flags >> 2);
+            value.scale[1] = float((draw->flags & 60u) >> 2);
             value.material[0] = draw->normalScale;
             value.material[1] = draw->occlusionStrength;
+        }
+        if (draw->flags & UI_NATIVE_3D_REPEAT_UV) {
+            std::memcpy(&value.material[2], &draw->atlasOrigin, sizeof(uint32_t));
+            std::memcpy(&value.material[3], &draw->atlasExtent, sizeof(uint32_t));
         }
     }
     return value;

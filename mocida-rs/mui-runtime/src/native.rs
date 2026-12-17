@@ -32,6 +32,12 @@ mod regions;
 #[cfg(feature = "native-scene3d")]
 mod albedo;
 #[cfg(feature = "native-scene3d")]
+mod native_atlas_packing;
+#[cfg(feature = "native-scene3d")]
+mod native_jpeg;
+#[cfg(feature = "native-scene3d")]
+mod native_obj;
+#[cfg(feature = "native-scene3d")]
 mod lighting;
 #[cfg(feature = "native-scene3d")]
 mod scene;
