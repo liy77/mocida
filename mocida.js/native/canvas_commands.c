@@ -78,7 +78,16 @@ static int paint_command(const UICanvasPainter *p, napi_env env, napi_value comm
     if (count != 7 || !coord(env, a[3], &w) || w < 1 || w > 512 ||
         !coord(env, a[4], &x) || !coord(env, a[5], &y)) return 0;
     char *content = utf8(env, a[1], 16384), *family = utf8(env, a[2], 127);
-    const int ok = content && family && p->ops->drawText(p->context, content, family, w, x, y, color);
+#if defined(_WIN32)
+    const char *default_family = "Segoe UI";
+#elif defined(__APPLE__)
+    const char *default_family = "Helvetica Neue";
+#else
+    const char *default_family = "Sans";
+#endif
+    /* GTK and AppKit require a real family; writing an empty line is a no-op. */
+    const int ok = content && family && (!*content ||
+        p->ops->drawText(p->context, content, *family ? family : default_family, w, x, y, color));
     free(content);
     free(family);
     return ok;
