@@ -11,6 +11,7 @@
 typedef struct Probe {
     int events, errors, didPoll, paints;
     float width, height;
+    int sequence[32], sequenceLen;
 } Probe;
 
 static int draw(const UICanvasPainter *p, void *data) {
@@ -27,8 +28,9 @@ static int draw(const UICanvasPainter *p, void *data) {
 
 static int click(void *user, int32_t index, int32_t value, const char *text) {
     Probe *p = user;
-    if (index != 3 || value != 1 || text) ++p->errors;
-    ++p->events;
+    if (index != 3 || value < UI_NATIVE_MOUSE_CLICK || value > UI_NATIVE_MOUSE_DRAG_END || text || p->sequenceLen >= 32) ++p->errors;
+    else p->sequence[p->sequenceLen++] = value;
+    if (value == UI_NATIVE_MOUSE_CLICK) ++p->events;
     return 0;
 }
 
@@ -78,6 +80,17 @@ static int drive(Probe *p) {
     SendMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, inside);
     SendMessageW(target, WM_LBUTTONUP, 0, inside);
     VERIFY(p->events == 1 && !p->errors);
+    p->sequenceLen = 0;
+    SendMessageW(target, WM_MOUSEMOVE, 0, inside);
+    SendMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, inside);
+    SendMessageW(target, WM_MOUSEMOVE, MK_LBUTTON, outside);
+    SendMessageW(target, WM_LBUTTONUP, 0, outside);
+    const int expected[] = {UI_NATIVE_MOUSE_ENTER, UI_NATIVE_MOUSE_MOVE, UI_NATIVE_MOUSE_PRESS,
+                            UI_NATIVE_MOUSE_LEAVE, UI_NATIVE_MOUSE_DRAG_START,
+                            UI_NATIVE_MOUSE_DRAG, UI_NATIVE_MOUSE_DRAG_END};
+    VERIFY(p->sequenceLen == sizeof(expected) / sizeof(expected[0]));
+    for (int i = 0; i < p->sequenceLen; ++i) VERIFY(p->sequence[i] == expected[i]);
+    VERIFY(p->events == 1); /* drag does not become a click */
     #undef DIP
     return 0;
 }
@@ -96,7 +109,7 @@ int main(void) {
         {.kind = UI_NATIVE_RECTANGLE, .x = 52, .y = 48, .width = 50, .height = 50,
          .minimum = 25, .textColor = 0xff74c424},
         {.kind = UI_NATIVE_TEXT, .text = "Overlay", .x = 46, .y = 56, .width = 100, .height = 30},
-        {.kind = UI_NATIVE_MOUSE_AREA, .x = 42, .y = 49, .width = 110, .height = 57},
+        {.kind = UI_NATIVE_MOUSE_AREA, .x = 42, .y = 49, .width = 110, .height = 57, .maximum = UI_NATIVE_MOUSE_EVENTS_MASK},
         {.kind = UI_NATIVE_CANVAS, .x = 66, .y = 115, .width = 56, .height = 30},
     };
     Probe p = {0};
@@ -110,8 +123,11 @@ int main(void) {
     VERIFY(UINative_CheckCanvasTreeAssets(&view, NULL, binds));
     VERIFY(UINative_RunCanvasTree(&view, NULL, binds) == UI_NATIVE_COMPLETE);
     VERIFY(p.didPoll == 1 && p.events == 1 && !p.errors);
+    items[3].maximum = 1 << 15;
+    VERIFY(UINative_RunCanvasTree(&view, NULL, binds) == UI_NATIVE_INVALID);
+    items[3].maximum = 0;
     items[0].textColor = 0x802464a4;
     VERIFY(UINative_RunCanvasTree(&view, NULL, binds) == UI_NATIVE_INVALID);
-    puts("Win32 native layer pixels, hit testing, click cancellation and Canvas clipping/resize passed");
+    puts("Win32 native layer pixels, hit testing, hover/captured drag and Canvas clipping/resize passed");
     return 0;
 }
