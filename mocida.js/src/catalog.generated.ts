@@ -68,6 +68,7 @@ export const nativeSubsetNames = Object.freeze([
   "Canvas",
   "Checkbox",
   "Dialog",
+  "Glass",
   "Grid",
   "GridView",
   "HStack",
