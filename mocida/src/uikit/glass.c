@@ -1,4 +1,5 @@
 #include <uikit/glass.h>
+#include <uikit/material_metal.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -146,14 +147,14 @@ UIGlass* UIGlass_Create(UIBackdropMaterial material) {
     switch (material) {
         case UI_BACKDROP_LIQUID_METAL:
             g->blurPx      = 0.0f;
-            g->tint        = (UIColor){ 159, 174, 194, 1.0f };
+            g->tint        = (UIColor){ 233, 236, 240, 1.0f };
             g->tintOpacity = 1.0f;
             break;
         case UI_BACKDROP_LIQUID_GLASS:
-            g->blurPx      = 24.0f;
-            g->refraction  = 0.45f;
-            g->tintOpacity = 0.28f;
-            g->noise       = 0.06f;
+            g->blurPx      = 8.0f;
+            g->refraction  = 0.75f;
+            g->tintOpacity = 0.16f;
+            g->noise       = 0.02f;
             break;
         case UI_BACKDROP_ACRYLIC:
         case UI_BACKDROP_ACRYLIC_LEGACY:
@@ -197,6 +198,21 @@ UIGlass* UIGlass_SetPointerLight(UIGlass* g, int enabled) {
 }
 UIGlass* UIGlass_SetRadius(UIGlass* g, float radius) {
     if (g) g->radius = radius;
+    return g;
+}
+
+UIGlass* UIGlass_SetMetalPreset(UIGlass* g, const char* preset) {
+    if (!g || g->material != UI_BACKDROP_LIQUID_METAL || !preset) return g;
+    UIMetalPreset value;
+    if (!strcmp(preset,"chrome")) value=UI_METAL_CHROME;
+    else if (!strcmp(preset,"gold")) value=UI_METAL_GOLD;
+    else if (!strcmp(preset,"gunmetal")) value=UI_METAL_GUNMETAL;
+    else if (!strcmp(preset,"rose")) value=UI_METAL_ROSE;
+    else return g;
+    g->metalPreset=value;
+    const uint32_t tint=UIMetal_Preset(value).tint;
+    const float alpha=g->tint.a;
+    g->tint=(UIColor){ tint>>16, (tint>>8)&255u, tint&255u, alpha };
     return g;
 }
 

@@ -14,8 +14,9 @@ on:
       - "mocida/src/headers/uikit/canvas_painter*.h"
       - "mocida/src/headers/uikit/native_canvas_win32.h"
       - "mocida/src/headers/uikit/native_scene3d*.h"
-      - "mocida/src/headers/uikit/material.h"
+      - "mocida/src/headers/uikit/material*.h"
       - "mocida/tests/test_native_ui.c"
+      - "mocida/tests/native_appkit_glass.mm"
       - "mocida/tests/native_win32_*.c"
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
@@ -24,6 +25,7 @@ on:
       - "mocida/tests/native_scene3d_fixture.hpp"
       - "mocida/tests/native_scene3d_mesh.c"
       - "mocida/tests/test_material.c"
+      - "mocida/tests/test_liquid_metal_reference.c"
       - "mocida/tests/test_appearance.c"
       - "mocida/src/headers/uikit/theme.h"
       - "mocida/src/uikit/theme.c"
@@ -49,7 +51,7 @@ concurrency:
 
 jobs:
   probe:
-    name: ${{ matrix.backend }} / C ABI + materials
+    name: ${{ matrix.label || matrix.backend }} / C ABI + materials
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -57,8 +59,13 @@ jobs:
         include:
           - os: windows-latest
             backend: win32
-          - os: macos-latest
+          - os: macos-15
             backend: appkit
+            glass: portable
+          - os: macos-26
+            backend: appkit
+            label: appkit-26
+            glass: system
           - os: ubuntu-latest
             backend: gtk3
     runs-on: ${{ matrix.os }}
@@ -76,6 +83,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev pkg-config xvfb xauth
+      - name: Verify the selected macOS SDK and runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_GLASS: ${{ matrix.glass }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_GLASS" == system ]]; then
+            developer=/Applications/Xcode_26.6.app/Contents/Developer
+          else
+            developer=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          export DEVELOPER_DIR="$developer"
+          xcodebuild -version
+          os_version="$(sw_vers -productVersion)"
+          sdk="$(xcrun -sdk macosx --show-sdk-version)"
+          printf 'macOS %s SDK %s\n' "$os_version" "$sdk"
+          if [[ "$EXPECTED_GLASS" == system ]]; then
+            test "${os_version%%.*}" -ge 26
+            test "${sdk%%.*}" -ge 26
+          else
+            test "${os_version%%.*}" -lt 26
+            test "${sdk%%.*}" -lt 26
+          fi
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
       - name: Configure native controls
         working-directory: source/mocida/src/native
         run: cmake --preset native
@@ -86,6 +119,7 @@ jobs:
         if: runner.os != 'Linux'
         env:
           MOCIDA_EXPECT_BACKEND: ${{ matrix.backend }}
+          MOCIDA_EXPECT_SYSTEM_GLASS: ${{ matrix.glass }}
         working-directory: source/mocida/src/native
         run: ctest --preset native
       - name: Activate a GTK button under Xvfb
@@ -119,9 +153,11 @@ jobs:
       - name: Build and probe standalone MUI on AppKit
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          EXPECTED_GLASS: ${{ matrix.glass }}
         run: |
           set -euo pipefail
-          LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           BINDGEN_EXTRA_CLANG_ARGS="-isysroot $(xcrun --show-sdk-path)"
           export LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
           cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
@@ -131,11 +167,19 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_segmented appearance; do
+          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_segmented native_system_glass appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
+            if [[ "$sample" == native_system_glass ]]; then
+              expected=portable-rounded
+              if [[ "$EXPECTED_GLASS" == system ]]; then expected=NSGlassEffectView; fi
+              grep -E "^Mocida AppKit surface [0-9]+: $expected$" build/probe.log
+            fi
           done
+          MOCIDA_REDUCE_TRANSPARENCY=1 "$runner" --native-probe mui/examples/native_system_glass.mui 2>&1 | tee build/glass-reduced.log
+          grep -E '^Mocida AppKit surface [0-9]+: solid-accessible$' build/glass-reduced.log
+          grep -F 'native-probe ok events=1' build/glass-reduced.log
           if "$runner" --native-probe mui/examples/materials.mui > build/unsupported.log 2>&1; then
             exit 1
           fi

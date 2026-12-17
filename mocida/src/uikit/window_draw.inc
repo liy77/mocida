@@ -452,6 +452,7 @@ int UIWindow_GetTAAMotionThreshold(void) {
 static void CleanupRoundedCoverageCache(void);
 static void CleanupRoundClipTargets(void);
 static void CleanupGlassCaches(void); /* defined with glass blur statics below */
+static void CleanupMetalCaches(void);
 static void CleanupWindowFontCache(void);
 /* Defined in window_widgets.inc (same TU, later include). */
 static void CleanupLineNumCache(void);
@@ -476,6 +477,7 @@ void UIWindow_TrimCaches(void) {
     CleanupShadowCache();
     CleanupTaaHistory();
     CleanupGlassCaches();
+    CleanupMetalCaches();
     CleanupLineNumCache();
     CleanupTextAreaBgCache();
     CleanupWindowFontCache();
@@ -1227,6 +1229,7 @@ void DrawRoundedRectWithBorder(SDL_Renderer* renderer, SDL_FRect rect,
 int g_glassBlurSeen = 0;
 
 #include "window_material.inc"
+#include "window_material_metal.inc"
 
 /* One deterministic grain tile: mixed panel sizes must not generate a new
  * surface and destroy a texture on each draw. Its rounded mesh clips the grain. */
@@ -1535,7 +1538,9 @@ void DrawWidgetContentBlur(SDL_Renderer* r, SDL_FRect rect, float blurPx) {
 // chromatic-ghost rectangles, no additional full-size render targets.
 void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
                            float blurPx, float refraction, float radius) {
-    if (!r || rect.w < 2.0f || rect.h < 2.0f || blurPx < 1.0f) return;
+    const bool blur = blurPx >= 1.0f;
+    const bool lens = UIMaterial_Unit(refraction) > 0.0f;
+    if (!r || rect.w < 2.0f || rect.h < 2.0f || (!blur && !lens)) return;
     g_glassBlurSeen = 1; // ask the next frame to render offscreen (no readback)
 
     float sx = 1.0f, sy = 1.0f;
@@ -1563,7 +1568,8 @@ void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
     SDL_Texture* cap = GlassAcquireTarget(r, &scratch->cap, sw, sh);
     if (!cap || !GlassCaptureRegion(r, rect, cap, target, sx, sy)) return;
 
-    SDL_Texture* cur = GlassRunMipDualFilter(r, cap, sw, sh, blurPx, scratch);
+    /* Clear glass can refract the original detail without ever blurring it. */
+    SDL_Texture* cur = blur ? GlassRunMipDualFilter(r, cap, sw, sh, blurPx, scratch) : cap;
     if (!SDL_SetRenderTarget(r, target)) return;
     SDL_SetRenderScale(r, sx, sy);
     if (!cur) return;
@@ -1572,7 +1578,7 @@ void DrawGlassBackdropBlur(SDL_Renderer* r, SDL_FRect rect,
     SDL_SetTextureAlphaMod(cur, 255);
     SDL_SetTextureBlendMode(cur, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    if (radius > 0.5f || refraction > 0.01f) {
+    if (radius > 0.5f || lens) {
         DrawMaterialMesh(r, rect, radius, cur, refraction, 0, UI_COLOR_WHITE);
     } else {
         SDL_RenderTexture(r, cur, NULL, &rect);

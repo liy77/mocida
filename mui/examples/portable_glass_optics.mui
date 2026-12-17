@@ -1,0 +1,94 @@
+// Portable in-app optics, not a macOS compositor effect.
+// Three identical stripe sources. Read at the same coordinates relative
+// to each panel: the clear lens preserves central detail but bends its rim.
+App() {
+  title: "Mocida - Portable glass optics"
+  width: 720
+  height: 340
+  background: #101923
+  entry: GlassOptics
+}
+
+view GlassOptics() {
+  Stack(freeLayout: true, width: 720, height: 340) {
+    Rectangle(x: 24, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 32, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 40, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 48, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 56, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 64, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 72, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 80, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 88, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 96, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 104, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 112, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 120, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 128, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 136, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 144, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 152, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 160, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 168, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 176, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 184, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 192, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 200, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 208, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 264, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 272, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 280, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 288, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 296, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 304, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 312, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 320, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 328, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 336, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 344, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 352, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 360, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 368, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 376, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 384, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 392, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 400, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 408, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 416, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 424, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 432, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 440, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 448, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 504, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 512, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 520, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 528, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 536, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 544, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 552, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 560, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 568, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 576, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 584, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 592, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 600, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 608, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 616, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 624, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 632, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 640, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 648, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 656, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 664, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 672, y: 84, width: 8, height: 192, background: #d4eee9)
+    Rectangle(x: 680, y: 84, width: 8, height: 192, background: #326ecd)
+    Rectangle(x: 688, y: 84, width: 8, height: 192, background: #d4eee9)
+    Glass(x: 264, y: 100, width: 192, height: 160, radius: 24,
+          effect: "liquid-glass", blur: 0, refraction: 1, tintOpacity: 0, noise: 0) {}
+    Glass(x: 504, y: 100, width: 192, height: 160, radius: 24,
+          effect: "liquid-glass", blur: 16, refraction: 1, tintOpacity: 0, noise: 0) {}
+    Text("Reference", x: 24, y: 294, size: 15, color: #f1f6fc)
+    Text("Clear lens", x: 264, y: 294, size: 15, color: #f1f6fc)
+    Text("Frosted lens", x: 504, y: 294, size: 15, color: #f1f6fc)
+  }
+}

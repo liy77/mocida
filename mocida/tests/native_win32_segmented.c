@@ -153,8 +153,16 @@ int main(void) {
     tree.itemCount = 3;
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     CHECK(&t, SUCCEEDED(com) && UINative_RunTree(&view, &tree) == UI_NATIVE_COMPLETE);
+    CHECK(&t, !t.fail && t.events == 4);
+    /* Explicit Apple glass retains stock native choices on Windows. */
+    control.kind = UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
+    control.value = 1;
+    CHECK(&t, UINative_RunTree(&view, &tree) == UI_NATIVE_INVALID); /* 36 DIP */
+    control.height = 48;
+    t = (Test){.control = &control};
+    CHECK(&t, UINative_RunTree(&view, &tree) == UI_NATIVE_COMPLETE);
     CoUninitialize();
     CHECK(&t, !t.fail && t.events == 4);
-    puts("Native Win32 radio roles, arrows, single event, veto and resize passed.");
+    puts("Native Win32 radio roles, arrows, veto, resize and stock system-glass fallback passed.");
     return 0;
 }

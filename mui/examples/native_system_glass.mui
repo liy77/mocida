@@ -1,0 +1,34 @@
+// Only the labeled navigation surface opts in to Apple's OS material.
+App() {
+  title: "Mocida - System Liquid Glass"
+  width: 504
+  height: 404
+  minWidth: 420
+  minHeight: 404
+  backdrop: "portable-vibrancy"
+  entry: CompareMaterials
+}
+
+view CompareMaterials() {
+  mut navigation = signal(1)
+  mut ordinary = signal(0)
+  mut note = signal("Focus and type here")
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 28, spacing: 10) {
+    Text("Library", size: 28, weight: bold)
+    Text("System Liquid Glass")
+    SegmentedControl(selected: navigation, height: 48, material: "system-liquid-glass") {
+      Segment("Browse")
+      Segment("Library")
+      Segment("History")
+    }
+    Text("Ordinary native control")
+    SegmentedControl(selected: ordinary, height: 36) {
+      Segment("Grid")
+      Segment("List")
+    }
+    TextField(value: note, onChange: { |v| note = v })
+    Text("Navigation: ${navigation} · View: ${ordinary}")
+    Button("Open history", onClick: { navigation = 2 })
+  }
+}

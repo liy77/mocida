@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,3 +34,4 @@ if (windows) {
 }
 execFileSync("cmake", args, { stdio: "inherit" });
 execFileSync("cmake", ["--build", build, "--config", "Release", "--parallel", "2"], { stdio: "inherit" });
+copyFileSync(join(source, "..", "mocida", "licenses", "Rune-MIT.txt"), join(build, "native", "Rune-MIT.txt"));

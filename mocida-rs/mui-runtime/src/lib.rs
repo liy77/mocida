@@ -47,7 +47,7 @@ use mocida::canvas::Canvas;
 use mocida::{
     BackdropMaterial, BillboardMode, Button, Checkbox, Children, Color, Cursor, Dialog, FillMode,
     FontStyle, GestureArea, GestureKind, GfxMode, Glass, GlassThickness, Grid, GridView,
-    HorizontalAlign, Image, ListView, MouseArea, MouseAreaEvent, NavBar, ProgressBar, RadioButton,
+    HorizontalAlign, Image, ListView, MetalPreset, MouseArea, MouseAreaEvent, NavBar, ProgressBar, RadioButton,
     Rectangle, Scene3D, Scroll, SegmentedControl, Shadow, ShaderLang, ShaderLibrary, Signal, Slider,
     Sound, Spinner, Stack, StackAlign, StackJustify, StackOrientation, Switch, TabBar, Text,
     TextArea, TextField, TextHAlign, TextVAlign, VerticalAlign, VibrancyState, Video, WebView,
@@ -4050,6 +4050,21 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     }
 
     let mut glass = Glass::new(material)?;
+    if find_prop(el, "metalPreset").is_some() {
+        if material == BackdropMaterial::LiquidMetal {
+            let preset = style::enum_member(el, "metalPreset")
+                .and_then(|name| MetalPreset::from_name(&name))
+                .or_else(|| prop_string_value(ctx, el, "metalPreset").and_then(|name| MetalPreset::from_name(&name)));
+            if let Some(preset) = preset {
+                // Apply before tint: a customized color keeps the preset optics.
+                glass = glass.metal_preset(preset);
+            } else {
+                eprintln!("Glass: metalPreset expects chrome, gold, gunmetal or rose; keeping the default Chrome");
+            }
+        } else {
+            eprintln!("Glass: metalPreset is only supported with effect: liquid-metal");
+        }
+    }
     if prop_bool(el, "pointerLight").unwrap_or(false) {
         glass = glass.pointer_light(true);
     }

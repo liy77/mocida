@@ -2,7 +2,7 @@
 //! KDE blur), plus the [`BackdropMaterial`] family shared with the window-level
 //! backdrop ([`Window::set_backdrop`](crate::window::Window::set_backdrop)).
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 use mocida_sys as sys;
 
@@ -68,7 +68,7 @@ pub enum BackdropMaterial {
     VibrancyHud = 12,
     /// KWin per-region blur (Linux/KDE). Use on a [`Glass`] widget.
     KdeBlurRegion = 13,
-    /// Portable alloy with broad studio reflections. No backdrop capture.
+    /// Portable curved alloy with studio reflections. No backdrop capture.
     LiquidMetal = 14,
     /// Portable authored-background vibrancy; no OS compositor required.
     PortableVibrancy = 15,
@@ -129,6 +129,43 @@ impl BackdropMaterial {
     }
 }
 
+/// Optical preset for the portable Liquid Metal surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetalPreset {
+    /// Neutral chrome with a bright studio reflection.
+    Chrome,
+    /// Warm yellow gold.
+    Gold,
+    /// Cool blue-gray gunmetal.
+    Gunmetal,
+    /// Warm rose-toned alloy.
+    Rose,
+}
+
+impl MetalPreset {
+    /// Parse one of the four named presets, ignoring case and outer whitespace.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        [
+            ("chrome", Self::Chrome),
+            ("gold", Self::Gold),
+            ("gunmetal", Self::Gunmetal),
+            ("rose", Self::Rose),
+        ]
+        .into_iter()
+        .find_map(|(label, preset)| name.eq_ignore_ascii_case(label).then_some(preset))
+    }
+
+    fn as_cstr(self) -> &'static CStr {
+        match self {
+            Self::Chrome => c"chrome",
+            Self::Gold => c"gold",
+            Self::Gunmetal => c"gunmetal",
+            Self::Rose => c"rose",
+        }
+    }
+}
+
 /// Material thickness preset (mirrors `UIGlassThickness`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -180,6 +217,14 @@ impl Glass {
     /// Corner radius of the glass fill.
     pub fn radius(self, radius: f32) -> Self {
         unsafe { sys::UIGlass_SetRadius(self.ptr, radius) };
+        self
+    }
+
+    /// Choose the optics and default tint for a Liquid Metal surface.
+    /// Has no effect on other materials. A subsequent tint call overrides
+    /// the color without replacing the preset's optical parameters.
+    pub fn metal_preset(self, preset: MetalPreset) -> Self {
+        unsafe { sys::UIGlass_SetMetalPreset(self.ptr, preset.as_cstr().as_ptr()) };
         self
     }
 

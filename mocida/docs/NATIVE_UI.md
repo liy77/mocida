@@ -139,6 +139,11 @@ These are **remaining milestones**, not features in the native controls ABI. [Ru
 - **Inside the scene:** SDL can draw rounded `Glass(effect: "liquid-glass")` regions with blur and refraction, or `Glass(effect: "liquid-metal")` with a reflective finish. Open [Material studio](../../mui/examples/materials.mui) and adjust the slider and toggle. See [MUI styling](../../mui/STYLE.md) for parameters.
 - **Reduced transparency:** set `MOCIDA_REDUCE_TRANSPARENCY=1` before launch. Keep panel tops free of added decorative bars; the operating system still owns its window title bar and controls.
 
+Opted-in AppKit controls on macOS 26 can mount Apple's real
+`NSGlassEffectView`. See [material routes, matched captures and the system
+glass sample](MATERIAL_OPTICS.md) for how that differs from portable
+window backdrops and SDL regions.
+
 ### Material studio demos
 
 These 5-second loops capture the actual 880 × 504 [Material optics](../../mui/examples/material_interaction.mui)

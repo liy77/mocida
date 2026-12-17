@@ -30,7 +30,7 @@ view MaterialOptics() {
     Rectangle(x: 618, y: 282, width: 151, height: 60, radius: 28,
               gradientFrom: #273b6a, gradientTo: #6d779f, gradientDir: diagonal)
     Glass(id: metalOptic, x: metalX, y: metalY, width: 270, height: 152, radius: 41,
-          effect: "liquid-metal", tint: #8cabc7, pointerLight: true) {}
+          effect: "liquid-metal", tint: #e9ecf0, pointerLight: true) {}
     MouseArea(x: metalX, y: metalY, width: 270, height: 152, dragXSignal: "metalX",
               dragYSignal: "metalY", propagatingEvents: true) {}
     Glass(id: glassOptic, x: glassX, y: glassY, width: 270, height: 152, radius: 41,

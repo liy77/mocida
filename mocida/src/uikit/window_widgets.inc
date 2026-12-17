@@ -892,7 +892,7 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
             if (isLiquid) {
                 // Defaults are applied once in UIGlass_Create. A caller's
                 // explicit zero noise/refraction really means zero.
-                edgeA = 0.20f;
+                edgeA = 0.14f;
             } else if (isMetal) {
                 recipeBlur = 0.0f;
                 recipeNoise = 0.0f;
@@ -923,10 +923,9 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
 
             // Real backdrop blur (+ liquid refraction when requested). Skipped
             // for window-wide OS materials on native — compositor owns those.
-            if (effBlur >= 1.0f && !UIBackdropMaterial_IsWindowWide(mat)) {
-                const float refr = (glassOn && isLiquid) ? recipeRefr : 0.0f;
+            const float refr = (glassOn && isLiquid) ? recipeRefr : 0.0f;
+            if ((effBlur >= 1.0f || refr > 0.0f) && !UIBackdropMaterial_IsWindowWide(mat))
                 DrawGlassBackdropBlur(window->sdlRenderer, g_tempRect1, effBlur, refr, g->radius);
-            }
 
             // thin/regular/thick nudge the painted opacity a little (glass only).
             float thick = (g->thickness == UI_GLASS_THIN)  ? 0.8f
@@ -956,7 +955,12 @@ static void RenderWidget_Glass(UIWindow* window, UIWidget* el,
                 fillC = (UIColor){(rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u, op};
                 DrawRoundedRectWithBorder(window->sdlRenderer, g_tempRect1,
                                           fillC, g->radius, 1, edgeC);
-            } else if (glassOn && (isLiquid || isMetal) &&
+            } else if (glassOn && isMetal &&
+                DrawLiquidMetalMesh(window->sdlRenderer, g_tempRect1, g->radius, fillC, (UIMetalPreset)g->metalPreset,
+                                    g->pointerLight ? &g->light : NULL)) {
+                /* Light from the rolled metal normal is the rim; do not
+                   wash it out with the generic white outline. */
+            } else if (glassOn && isLiquid &&
                 DrawSurfaceMeshLit(window->sdlRenderer, g_tempRect1, g->radius,
                                    NULL, 0.0f, (int)mat, fillC, NULL, 0,
                                    g->pointerLight ? &g->light : NULL)) {

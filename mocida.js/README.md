@@ -1,26 +1,20 @@
 # mocida.js
 
-The first TypeScript binding for Mocida. This Node.js package calls
-the **same portable C appearance code** as the native desktop and SDL
-renderers; it does not duplicate the recipes in JavaScript. It needs
-neither SDL, a display server, nor the Rust toolkit.
+TypeScript authoring for Mocida, with the same `App`, `Widget`, layout,
+component and event vocabulary as mocida.rs. It builds real MUI documents
+and runs them through your installed MUI host. The separate Node-API addon
+uses Mocida's shared C palette and backdrop code directly, without SDL or a
+display.
 
-This first slice covers default light/dark palettes and CPU-generated
-Liquid Glass, Liquid Metal, and Vibrancy backdrops. It is **not** a browser library, a UI or 3D
-renderer, a MUI launcher, or a complete port of the mocida.rs API. It does
-not capture the desktop or create real OS translucency.
+## Build
 
-## Build and test
-
-Use Node.js 22+, CMake 3.16+, a C11 compiler and matching
+Use Node.js 22+, CMake 3.16+, a C11 compiler and the matching
 [Node SDK headers](https://nodejs.org/download/release/). Windows also needs
 the SDK's `node.lib` for the architecture used by Node and your compiler.
-The build looks in common Node installations and node-gyp SDK caches; it
-does not download an SDK or run a global installation. To use another SDK,
+The build searches common Node SDK installations and node-gyp caches, and
+does not fetch SDKs or install global packages. To select another SDK,
 set `MOCIDA_NODE_INCLUDE_DIR` to its `include/node` path and, on Windows,
 `MOCIDA_NODE_IMPORT_LIBRARY` to its `node.lib` path.
-
-From a Mocida checkout:
 
 ```sh
 cd mocida.js
@@ -29,40 +23,151 @@ npm run build
 npm test
 ```
 
-`npm run build` compiles the Node-API addon and emits ESM and TypeScript
-declarations in `dist/`. The only npm dependencies are pinned build-time
-tools. Use a clean build directory for a different platform or architecture.
-There are no registry releases or automatic platform downloads in this
-slice. To use a built package from another project on the same platform and
-architecture, run `npm pack` locally and install the resulting tarball.
+Use `npm run build:ts` to compile the document and runtime APIs without
+building the appearance addon. `npm pack` packages a locally built addon
+for the current platform, with the upstream Rune MIT notice where applicable.
+The package is private and is not published on npm. Windows x64 and Ubuntu
+x64 under WSL have run the appearance addon; macOS has a build path but
+has not run that addon here.
 
-## Use from TypeScript
+## Author a document
 
 ```ts
-import { getAppearancePalette, renderBackdrop, sampleBackdrop } from "mocida.js";
+import {
+  App, Window, VStack, Scroll, SegmentedControl, Segment,
+  Text, Button, ref, template, set,
+} from "mocida.js";
 
-const palette = getAppearancePalette("dark");
-const surface = {
-  material: "liquid-glass",
-  paper: palette.paper,
-} as const;
-const center = sampleBackdrop(0.5, 0.5, surface);
-const pixels = renderBackdrop(640, 360, surface);
+const mode = ref("mode");
+const app = new App("Export queue", 480, 380).signal("mode", 0).setChildren(
+  VStack({ width: Window.width, height: Window.height, padding: 24, alignment: "stretch" }, [
+    Text("Export queue", { size: 24, weight: "bold" }),
+    SegmentedControl({ selected: mode }, [Segment("Draft"), Segment("Review")]),
+    Text(template`Mode: ${mode}`),
+    Scroll({ width: 432, height: 132, dragScroll: false }, [
+      Button("Reset", { width: 296, height: 36, onClick: set("mode", 0) }),
+    ]),
+  ]),
+);
 ```
 
-- Palette and sample colors are packed `0xRRGGBB` numbers. Choose
-  `"none"`, `"liquid-glass"`, `"liquid-metal"`, or `"vibrancy"` as the material.
-- Coordinates are in `[0, 1]` with a top-left origin. Set
-  `reducedTransparency: true` to use the solid paper color. Omit `paper`
-  to use the shared light palette's paper.
-- Tiles are owned `Uint8Array`s, in row-major RGBA8 (alpha 255). Each edge
-  includes its normalized endpoints; a one-pixel axis samples its center.
-  Each dimension is an integer from 1 to 4096, with at most 4,194,304 pixels
-  per call. Rendering is synchronous. For large tiles in responsive Node
-  programs, use a worker rather than rendering inside a request loop.
+Use `app.toMUI()` for the source, or `await app.writeTo("export.mui")` to
+write a **new** file beside its assets. Keep a generated document with
+relative images or fonts beside those assets, then launch by file path;
+an in-memory `App` is materialized in a private temporary directory.
+Plain strings are literals, including dollar signs, quotes, and UTF-8.
+Use `template` with `ref()` for intentional interpolation and
+`set`, `add`, or `fromEvent` for MUI signal actions. JavaScript closures
+are not shipped into the other process.
 
-The tests check the real native binding, reduced transparency, coordinate
-and color validation, output layout, and the TypeScript declarations. The
-native tests passed on Windows x64 and Ubuntu x64 under WSL with Node
-22.18.0; neither addon imports SDL. The macOS build path is provided but
-has not been run. This package does not ship prebuilt addons.
+Import from the root or use Rust-style subpaths such as `mocida.js/app`,
+`mocida.js/window`, `mocida.js/widget`, `mocida.js/stack`,
+`mocida.js/container`, `mocida.js/chrome`, `mocida.js/text`,
+`mocida.js/controls`, and `mocida.js/event`. First-class factories provide
+typed options for everyday controls and layout. The checked
+`components` catalog supports all **56** dispatched widget names and aliases
+as document nodes; other properties can be supplied as MUI values through
+`components.Name({ props, positional, children })`. For parent-specific
+children or custom views, use `node()`. Catalog membership does not certify
+all properties or drivers. To update it after editing the MUI dispatcher,
+update and check [the inventory](../mocida/docs/mui-parity.json), then run
+`npm run gen:catalog`.
+
+## Run the same document on a real host
+
+```ts
+import { MuiRuntime } from "mocida.js";
+
+// Use the actual executable names and absolute paths on your computer.
+const native = new MuiRuntime({ host: "mui-native", executable: "/path/to/mui-native" });
+const probe = await native.probeNative(app); // OS UI; rejects unsupported forms.
+console.log(probe.backend, probe.nativeEvents);
+
+const compatibility = new MuiRuntime({
+  host: "mui-dev", executable: "/path/to/mui-dev", backend: "sdl",
+});
+await compatibility.script(app, [
+  { kind: "wait", ms: 350 },
+  { kind: "expect", selector: "Mode: 0" },
+  { kind: "click", target: "Reset" },
+  { kind: "expect", selector: "Mode: 0" },
+]);
+```
+
+On Windows, supply `mui-native.exe` or `mui-dev.exe`. The no-SDL executable
+uses the real OS event loop and has no fallback. With `mui-dev`, choose
+`"auto"`, `"native"`, or `"sdl"` explicitly; choosing native there does not
+remove the executable's SDL imports. Use `open()` for a long-lived session
+and await `session.done`, or use `run()` to await normal window closure.
+`session.close()` terminates **only that session's child**; it is not a
+simulated close button and can interrupt application work. Timeouts and
+AbortSignals are available.
+
+The SDL-only test method accepts a bounded list of structured steps such
+as click, scroll, hover, drag, text, key, expect, and resize. The engine's
+own script API dispatches the events; the wrapper appends quit, checks real
+assertions, bounds captured output, and cleans its private files. It does
+not invoke a shell or bind a public automation socket. The executable must resolve its
+libraries from its installation, bundled DLLs, or embedded runtime search path;
+the launcher strips inherited loader overrides. Native probing runs
+the host's existing one-shot test, not the SDL automation sequence. Run
+only documents and executables you trust: the asset loader is **not a
+sandbox**, despite the private working directory and bounded environment.
+
+To exercise real hosts as part of `npm test`, set
+`MOCIDA_TEST_MUI_NATIVE` and `MOCIDA_TEST_MUI_DEV` to their absolute paths
+(use `$env:` in PowerShell). Unavailable integration hosts are reported
+as skipped tests; the in-process appearance and authoring tests still run.
+On Linux, use an existing display or run tests under Xvfb.
+
+## Use the shared appearance addon
+
+```ts
+import { getAppearancePalette, renderBackdrop, sampleBackdrop } from "mocida.js/theme";
+
+const surface = {
+  material: "liquid-glass",
+  paper: getAppearancePalette("dark").paper,
+} as const;
+const rgb = sampleBackdrop(0.5, 0.5, surface);
+const rgba = renderBackdrop(640, 360, surface);
+```
+
+The materials are `"none"`, `"liquid-glass"`, `"liquid-metal"`, and
+`"vibrancy"`. Samples are packed `0xRRGGBB`; tiles are owned row-major
+`Uint8Array` RGBA8 values with opaque alpha. Coordinates are normalized
+from top-left; a one-pixel axis samples its center. Each side is 1 to 4096
+pixels with at most 4,194,304 total pixels. Reduced transparency returns
+the solid paper color. Rendering is synchronous; use a worker for large
+tiles in a responsive Node program. The addon neither captures the desktop
+nor creates real OS translucency.
+
+## What is and isn't at Rust parity
+
+| Surface | Available in TypeScript | Still separate in mocida.rs / the engine |
+| --- | --- | --- |
+| Document components | Every catalog name is authorable; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
+| App and window | Configuration, markup export, real host selection, subprocess lifecycle and typed SDL event replay | In-process `UIApp`/widget handles, native event listeners, imperative window mutation, borrowed pointer lifetimes, signal subscriptions |
+| Canvas and Scene3D | Real MUI `Canvas`, `TabBarCanvas`, `Scene3D`, and `Scene25D` document nodes | Direct Canvas drawing callbacks, painter contexts, shader libraries, mesh uploads, depth/picking/readback handles and native swapchains |
+| Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |
+| Strict SDL-free UI | Whatever the OS host accepts, such as supported scroll, tab and segmented forms | Full renderer on native hosts. Unsupported nodes or properties are rejected by strict native, not silently omitted. |
+
+The TypeScript package does not make all engine APIs or all native renderer
+features available. It distinguishes authoring a node, exercising the
+existing renderer, and using an in-process Rust ABI binding.
+
+### Gates for an in-process Rust replacement
+
+- Match the ownership contract of Rust's App::set_children, Children and
+  control into_widget flows. Test that destroying parents, children,
+  subscriptions, and windows in either allowed order frees them once.
+- Match Widget::on_key_down and Signal::subscribe, including unsubscribe,
+  event-loop thread ownership, IME, queued input, and exceptions.
+- Match Canvas::on_frame and CanvasDraw::fill_rect with real drawing,
+  clipping, paths, text, transforms, and a callback limited to its frame.
+- Match Scene3D::add_mesh plus device, texture, shader, indexed-buffer,
+  resize, present and readback lifetimes. Test depth, MSAA and device loss
+  on each actual backend; a generated Scene3D node is not this proof.
+- Match the direct platform and asset interfaces (file dialogs, clipboard,
+  sound, scoped resources and teardown), then compare the public exports
+  against the Rust modules and run the same client fixtures on both.

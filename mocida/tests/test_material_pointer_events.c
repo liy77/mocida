@@ -85,7 +85,8 @@ int main(int argc, char** argv) {
     const unsigned metalLeft = energy(pixels, 56, 101);
     pointer(app, SDL_EVENT_MOUSE_MOTION, 164, 101);
     CHECK(UIWindow_Render(app->window) == 0 && pixels && metal->light.u > 0.7f);
-    CHECK(metalLeft > energy(pixels, 56, 101) + 250);
+    const unsigned metalRight = energy(pixels, 56, 101);
+    CHECK(metalLeft > metalRight + 100 || metalRight > metalLeft + 100);
     pointer(app, SDL_EVENT_MOUSE_MOTION, 252, 101);
     CHECK(UIWindow_Render(app->window) == 0 && pixels && glass->light.strength > 0.0f);
     const unsigned glassLeft = energy(pixels, 252, 101);

@@ -20,7 +20,8 @@ enum {
     UI_NATIVE_CHECKBOX, /* 0/1, native check action */
     UI_NATIVE_SCROLL,   /* vertical native viewport with direct children */
     UI_NATIVE_TABS,     /* static labels, native single-selection tab bar */
-    UI_NATIVE_SEGMENTED /* static labels, native single-selection radio group */
+    UI_NATIVE_SEGMENTED, /* static labels, native single-selection radio group */
+    UI_NATIVE_SEGMENTED_SYSTEM_GLASS /* AppKit 26 glass; stock segmented elsewhere */
 };
 
 enum {

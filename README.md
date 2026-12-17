@@ -99,8 +99,13 @@ Wayland or a physical Linux GPU.
 
 ### Materials in motion
 
+[Watch Surface Lab](mocida/docs/MATERIAL_OPTICS.md#surface-lab) switch between
+Chrome, Gold, Gunmetal and Rose and drag a live Liquid Glass lens across a chart.
+
 Run the [Material optics](mui/examples/material_interaction.mui) view in the full renderer and
 see the [recorded Liquid Glass and Liquid Metal demos](mocida/docs/NATIVE_UI.md#material-studio-demos).
+The [material optics comparison](mocida/docs/MATERIAL_OPTICS.md) shows the
+Chrome update, portable lens test, and the separate Apple-native control.
 
 ```sh
 ./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/material_interaction.mui
@@ -117,7 +122,7 @@ properties and which host accepts them.
 | --- | --- |
 | **Mocida C** | [Toolkit, headers and C examples](mocida/README.md) |
 | **mocida.rs** | [Rust builders, FFI and MUI launchers](mocida-rs/README.md). The Cargo workspace remains at `mocida-rs/`. |
-| **mocida.js** | [TypeScript package](mocida.js/README.md) for the shared palette and material sampler. Local workspace package, not a JavaScript GUI runtime. |
+| **mocida.js** | [TypeScript authoring, host adapter and shared appearance](mocida.js/README.md). Rust-shaped builders, not the in-process Rust API. |
 | **MUI** | [Language and examples](mui/README.md) · [Styling reference](mui/STYLE.md) |
 
 ## Contributing

@@ -1,0 +1,87 @@
+// Surface Lab, a real Mocida MUI example. Run with the full SDL renderer.
+App() {
+  title: "Mocida Surface Lab"
+  width: 900
+  height: 560
+  minWidth: 900
+  minHeight: 560
+  background: #10141e
+  entry: SurfaceLab
+}
+
+view SurfaceLab() {
+  mut alloy = signal("Chrome")
+  mut lensX = signal(470)
+  mut lensY = signal(166)
+
+  Stack(freeLayout: true, width: 900, height: 560) {
+    Text("MOCIDA   /   MATERIAL WORKBENCH", x: 36, y: 23, size: 12, weight: bold, color: #90a8ef)
+    Text("Surface Lab", x: 36, y: 47, size: 33, weight: bold, color: #f6f8ff)
+    Text("Two live optical instruments", x: 648, y: 64, size: 15, color: #aab8d5)
+
+    Rectangle(x: 23, y: 99, width: 376, height: 236, radius: 22, background: #1c2637)
+    Text("01   REFLECTION STUDIO", x: 36, y: 114, size: 11, weight: bold, color: #c5d5f6)
+    if alloy == "Gold" {
+      Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+            effect: "liquid-metal", metalPreset: "gold", pointerLight: true) {}
+    } else {
+      if alloy == "Gunmetal" {
+        Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+              effect: "liquid-metal", metalPreset: "gunmetal", pointerLight: true) {}
+      } else {
+        if alloy == "Rose" {
+          Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+                effect: "liquid-metal", metalPreset: "rose", pointerLight: true) {}
+        } else {
+          Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+                effect: "liquid-metal", metalPreset: "chrome", pointerLight: true) {}
+        }
+      }
+    }
+    Text("Active alloy: ${alloy}", id: activeAlloy, x: 36, y: 314, size: 13, color: #c5d5f6)
+
+    Rectangle(x: 414, y: 99, width: 462, height: 236, radius: 22, background: #1c2637)
+    Text("02   LIQUID GLASS / DRAG THE LENS", x: 428, y: 114, size: 11, weight: bold, color: #c5d5f6)
+    Rectangle(x: 429, y: 139, width: 431, height: 166, radius: 14,
+              gradientFrom: #244654, gradientTo: #1e2b4d, gradientDir: diagonal)
+    Rectangle(x: 441, y: 258, width: 407, height: 2, background: #87b8ca)
+    Rectangle(x: 441, y: 222, width: 407, height: 2, background: #6d8fac)
+    Rectangle(x: 441, y: 186, width: 407, height: 2, background: #4b738d)
+    Rectangle(x: 457, y: 242, width: 22, height: 39, radius: 3, background: #7ccbc2)
+    Rectangle(x: 501, y: 228, width: 22, height: 53, radius: 3, background: #88dccf)
+    Rectangle(x: 545, y: 201, width: 22, height: 80, radius: 3, background: #a6f0df)
+    Rectangle(x: 589, y: 218, width: 22, height: 63, radius: 3, background: #84a6f3)
+    Rectangle(x: 633, y: 193, width: 22, height: 88, radius: 3, background: #88afff)
+    Rectangle(x: 677, y: 164, width: 22, height: 117, radius: 3, background: #9ab5ff)
+    Rectangle(x: 721, y: 194, width: 22, height: 87, radius: 3, background: #be9ded)
+    Rectangle(x: 765, y: 173, width: 22, height: 108, radius: 3, background: #cdb0fb)
+    Rectangle(x: 809, y: 204, width: 22, height: 77, radius: 3, background: #c5a1ec)
+    Text("A", x: 463, y: 285, size: 10, color: #c6dbe8)
+    Text("B", x: 551, y: 285, size: 10, color: #c6dbe8)
+    Text("C", x: 639, y: 285, size: 10, color: #c6dbe8)
+    Text("D", x: 727, y: 285, size: 10, color: #c6dbe8)
+    Text("E", x: 815, y: 285, size: 10, color: #c6dbe8)
+    Glass(id: glassLens, x: lensX, y: lensY, width: 164, height: 108, radius: 24,
+          effect: "liquid-glass", tint: #6796ba, tintOpacity: 0.13,
+          blur: 2, refraction: 1.0, noise: 0, pointerLight: true) {}
+    MouseArea(x: lensX, y: lensY, width: 164, height: 108, dragXSignal: "lensX",
+              dragYSignal: "lensY", propagatingEvents: true) {}
+    Text("Clear center  /  bent edges  /  live backdrop", x: 428, y: 314, size: 13, color: #c5d5f6)
+
+    Text("ALLOY LIBRARY   /   SELECT A PRESET", x: 36, y: 349, size: 12, weight: bold, color: #90a8ef)
+    Glass(x: 36, y: 375, width: 204, height: 74, radius: 23,
+          effect: "liquid-metal", metalPreset: "chrome", pointerLight: true) {}
+    Glass(x: 244, y: 375, width: 204, height: 74, radius: 23,
+          effect: "liquid-metal", metalPreset: "gold", pointerLight: true) {}
+    Glass(x: 452, y: 375, width: 204, height: 74, radius: 23,
+          effect: "liquid-metal", metalPreset: "gunmetal", pointerLight: true) {}
+    Glass(x: 660, y: 375, width: 204, height: 74, radius: 23,
+          effect: "liquid-metal", metalPreset: "rose", pointerLight: true) {}
+    Button("Chrome", id: selectChrome, x: 36, y: 470, width: 204, height: 45, onClick: { alloy = "Chrome" })
+    Button("Gold", id: selectGold, x: 244, y: 470, width: 204, height: 45, onClick: { alloy = "Gold" })
+    Button("Gunmetal", id: selectGunmetal, x: 452, y: 470, width: 204, height: 45, onClick: { alloy = "Gunmetal" })
+    Button("Rose", id: selectRose, x: 660, y: 470, width: 204, height: 45, onClick: { alloy = "Rose" })
+    Text("Move on a metal surface to tilt the reflection. Drag the glass to inspect the chart.", x: 36, y: 531,
+         size: 12, color: #aab8d5)
+  }
+}

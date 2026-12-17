@@ -1,6 +1,7 @@
 /* No SDL, display server, or native host required. Exercise the shared recipes
  * in Release builds as well: a disabled assert must never mask a regression. */
 #include <uikit/material.h>
+#include <uikit/material_glass.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -18,6 +19,22 @@ static int delta(uint32_t a, uint32_t b) {
 int main(void) {
     const uint32_t tint = 0x202c40u;
     const uint32_t back = 0x8042b6u;
+    /* Glass bends detail only inside a bounded rim. Keep zero controls
+     * exact and ensure the extra rim knots never fold or invert the mesh. */
+    const float band = UIMaterial_GlassEdgeBand(240.0f, 112.0f);
+    CHECK(band == 18.0f);
+    CHECK(UIMaterial_GlassEdgeBand(40.0f, 20.0f) < band);
+    CHECK(UIMaterial_GlassEdgeShift(0.0f, band, 0.0f) == 0.0f);
+    CHECK(UIMaterial_GlassEdgeShift(band, band, 1.0f) == 0.0f);
+    CHECK(UIMaterial_GlassEdgeShift(band * 2.0f, band, 1.0f) == 0.0f);
+    CHECK(UIMaterial_GlassEdgeShift(0.0f, band, 1.0f) >
+          UIMaterial_GlassEdgeShift(band * 0.5f, band, 1.0f));
+    CHECK(UIMaterial_GlassEdgeShift(0.0f, band, 1.0f) < band * 0.5f);
+    for (int j = 1; j <= 8; ++j)
+        CHECK(UIMaterial_GlassMeshAxis(j, 8, 240.0f, band) >
+              UIMaterial_GlassMeshAxis(j - 1, 8, 240.0f, band));
+    CHECK(UIMaterial_GlassMeshAxis(2, 8, 240.0f, band) == band);
+    CHECK(UIMaterial_GlassMeshAxis(6, 8, 240.0f, band) == 240.0f - band);
     CHECK(UIMaterial_MixRGB(0xff0099u, 0x00ff66u, 0.5f) == 0x808080u);
     CHECK(UIMaterial_MixRGB(0xffffffu, 0u, 0.0f) == 0xffffffu);
     CHECK(UIMaterial_MixRGB(0u, 0xffffffu, 1.0f) == 0xffffffu);

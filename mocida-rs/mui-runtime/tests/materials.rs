@@ -14,9 +14,15 @@ fn surface_names_live_blur_and_reduced_transparency() {
     assert_eq!(Material::from_raw(14), Material::LiquidMetal);
     assert_eq!(Material::from_raw(15), Material::PortableVibrancy);
     assert_eq!(Material::from_raw(16), Material::Auto);
-    assert_eq!(Material::from_effect("portable-vibrancy"), Material::PortableVibrancy);
+    assert_eq!(
+        Material::from_effect("portable-vibrancy"),
+        Material::PortableVibrancy
+    );
     assert_eq!(Material::from_effect("vibrancy"), Material::VibrancySidebar);
-    let alpha = WindowConfig { background: (15, 23, 35, 80), ..WindowConfig::default() };
+    let alpha = WindowConfig {
+        background: (15, 23, 35, 80),
+        ..WindowConfig::default()
+    };
     assert!(uses_portable_backdrop(&alpha, Material::PortableVibrancy));
     assert!(!uses_portable_backdrop(&alpha, Material::LiquidGlass));
     assert!(!uses_portable_backdrop(&alpha, Material::VibrancySidebar));
@@ -64,4 +70,41 @@ fn surface_names_live_blur_and_reduced_transparency() {
     signals.set_int("amount", 2);
     unsafe { sys::UIWidget_FlushOwned() };
     signals.set_int("amount", 19);
+}
+
+#[test]
+fn named_metal_presets_keep_optics_with_an_explicit_tint() {
+    use mocida::MetalPreset;
+    assert_eq!(
+        MetalPreset::from_name(" Gunmetal "),
+        Some(MetalPreset::Gunmetal)
+    );
+    assert_eq!(MetalPreset::from_name("silver"), None);
+    let doc = mui_syntax::parse(
+        r##"view Alloys() {
+            Glass(effect: "liquid-metal", width: 80, height: 40, metalPreset: "chrome") {}
+            Glass(effect: "liquid-metal", width: 80, height: 40, metalPreset: "gold") {}
+            Glass(effect: "liquid-metal", width: 80, height: 40, metalPreset: "gunmetal") {}
+            Glass(effect: "liquid-metal", width: 80, height: 40, metalPreset: "rose", tint: #123456) {}
+        }"##,
+    );
+    assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+    let (tree, _) = build_view(&doc.views[0]).expect("named alloy tree");
+    assert_eq!(tree.len(), 4);
+    let expected = [
+        (0xe9, 0xec, 0xf0),
+        (0xf3, 0xc5, 0x6b),
+        (0x8d, 0x94, 0x9e),
+        (0x12, 0x34, 0x56),
+    ];
+    // SAFETY: the fixed fixture owns four UIGlass widgets until tree drop.
+    unsafe {
+        let root = (*tree.as_ptr()).children;
+        for (i, color) in expected.into_iter().enumerate() {
+            let g = (**root.add(i)).data.cast::<sys::UIGlass>();
+            assert_eq!((*g).material.0, 14);
+            assert_eq!((*g).metalPreset, i as i32);
+            assert_eq!(((*g).tint.r, (*g).tint.g, (*g).tint.b), color);
+        }
+    }
 }

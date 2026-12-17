@@ -3,6 +3,7 @@
  * A fixed tessellation bounds CPU/stack use even for a HiDPI window; the GPU
  * interpolates color and UVs. No extra mask target or custom blend required. */
 #include <uikit/material.h>
+#include <uikit/material_glass.h>
 #include "window_round_coverage.inc"
 
 enum { MATERIAL_X = 24, MATERIAL_CAP = 32, MATERIAL_Y = 2 * MATERIAL_CAP + 6,
@@ -11,6 +12,33 @@ enum { MATERIAL_X = 24, MATERIAL_CAP = 32, MATERIAL_Y = 2 * MATERIAL_CAP + 6,
 static float MaterialSnap(float logical, float scale) {
     const float p = roundf(logical * scale);
     return (p + (p < 0.0f ? -0.001f : 0.001f)) / scale;
+}
+
+/* The sampled source is only the already-drawn in-app region. Use the
+ * rounded rectangle's outward normal, then sample slightly inward along
+ * its rim; pixels beyond the rim band keep their unwarped coordinates. */
+static SDL_FPoint MaterialGlassUV(float px, float py, float w, float h, float rad, float band, float lens) {
+    const float x = px - w * 0.5f, y = py - h * 0.5f;
+    const float qx = fabsf(x) - (w * 0.5f - rad);
+    const float qy = fabsf(y) - (h * 0.5f - rad);
+    const float signX = x < 0.0f ? -1.0f : 1.0f;
+    const float signY = y < 0.0f ? -1.0f : 1.0f;
+    float nx = 0.0f, ny = 0.0f, depth;
+    if (qx > 0.0f && qy > 0.0f) {
+        const float d = sqrtf(qx * qx + qy * qy);
+        nx = signX * (qx / d);
+        ny = signY * (qy / d);
+        depth = rad - d;
+    } else if (qx > qy) {
+        nx = signX;
+        depth = rad - qx;
+    } else {
+        ny = signY;
+        depth = rad - qy;
+    }
+    const float shift = UIMaterial_GlassEdgeShift(depth, band, lens);
+    return (SDL_FPoint){ UIMaterial_Unit((px - nx * shift) / w),
+                         UIMaterial_Unit((py - ny * shift) / h) };
 }
 
 static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
@@ -25,7 +53,8 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
     const SDL_FPoint density = RoundTargetScale(r);
     const bool software = RoundSoftware(r);
     const bool snap = tex && software;
-    const float lens = UIMaterial_Unit(refraction);
+    const float lens = tex ? UIMaterial_Unit(refraction) : 0.0f;
+    const float lensBand = lens > 0.0f ? UIMaterial_GlassEdgeBand(rect.w, rect.h) : 0.0f;
     const float alpha = UIMaterial_Unit(color.a);
     const bool curved = rad > 0.0f;
     // Software SDL quantizes vertices before interpolation. A wider local
@@ -48,7 +77,9 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
                         | ((uint32_t)(color.g & 255) << 8) | (uint32_t)(color.b & 255);
 
     for (int j = 0; j <= rows; ++j) {
-        float py = rect.h * (float)j / (float)rows;
+        float py = !curved && lens > 0.0f
+            ? UIMaterial_GlassMeshAxis(j, rows, rect.h, lensBand)
+            : rect.h * (float)j / (float)rows;
         float inset = 0.0f, normalX = 1.0f, normalY = 0.0f;
         if (curved) {
             const int step = SDL_min(j, rows - j);
@@ -66,7 +97,10 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
         }
         const float v = UIMaterial_Unit(py / rect.h);
         for (int i = 0; i <= cols; ++i) {
-            const float px = inset + (rect.w - 2.0f * inset) * (float)i / (float)cols;
+            const float span = rect.w - 2.0f * inset;
+            const float px = inset + (lens > 0.0f
+                ? UIMaterial_GlassMeshAxis(i, cols, span, lensBand)
+                : span * (float)i / (float)cols);
             const float u = UIMaterial_Unit(px / rect.w);
             SDL_Vertex* vert = &vertices[n];
             vert->position = (SDL_FPoint){ rect.x + px, rect.y + py };
@@ -100,11 +134,9 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
                 vert->color = (SDL_FColor){ a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t,
                                             a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t };
             } else if (tex) {
-                /* A cubic bend magnifies the edge without changing the center.
-                 * The destination never extends outside the panel corners. */
-                const float x = u - 0.5f, y = v - 0.5f;
-                vert->tex_coord = (SDL_FPoint){ u - 0.58f * lens * x * x * x,
-                                               v - 0.58f * lens * y * y * y };
+                vert->tex_coord = lens > 0.0f
+                    ? MaterialGlassUV(px, py, rect.w, rect.h, rad, lensBand, lens)
+                    : (SDL_FPoint){u, v};
                 vert->color = (SDL_FColor){ 1.0f, 1.0f, 1.0f, alpha };
             } else {
                 const uint32_t rgb = UIMaterial_SurfacePointerRGB(material, u, v, tint, light);

@@ -6,7 +6,9 @@ use super::*;
 use std::ptr;
 
 pub(super) fn is_index_bar(kind: i32) -> bool {
-    kind == ffi::UI_NATIVE_TABS.0 as i32 || kind == ffi::UI_NATIVE_SEGMENTED.0 as i32
+    kind == ffi::UI_NATIVE_TABS.0 as i32
+        || kind == ffi::UI_NATIVE_SEGMENTED.0 as i32
+        || kind == ffi::UI_NATIVE_SEGMENTED_SYSTEM_GLASS.0 as i32
 }
 
 pub(super) fn root_item() -> ffi::UINativeContainerInfo {
@@ -183,9 +185,30 @@ impl<'a> Form<'a> {
         y: i32,
         width: i32,
     ) -> Result<i32, String> {
-        only(el, &["height", "selected", "onChange"])?;
-        let count = el.children.len();
         let tabs = el.name == "TabBar";
+        if tabs {
+            only(el, &["height", "selected", "onChange"])?;
+        } else {
+            only(el, &["height", "selected", "onChange", "material"])?;
+        }
+        // The opt-in follows this authored node through layout and reload.
+        // It does not change a sibling or the window's portable backdrop.
+        let glass = match find_prop(el, "material").map(|p| &p.value) {
+            None => false,
+            Some(PropValue::Expr(e))
+                if matches!(&e.kind,
+                ExprKind::Literal(Literal::Str(s)) if s.parts.iter().all(|p| matches!(p, StrPart::Lit(_))))
+                    && render_label(e, &self.env) == "system-liquid-glass" =>
+            {
+                true
+            }
+            Some(_) => {
+                return Err(
+                    "native Segmented material must be the literal system-liquid-glass".into(),
+                )
+            }
+        };
+        let count = el.children.len();
         let component = el.name.as_str();
         if el.positional.is_some()
             || !(ffi::UI_NATIVE_TABS_MIN.0 as usize..=ffi::UI_NATIVE_TABS_MAX.0 as usize)
@@ -252,14 +275,28 @@ impl<'a> Form<'a> {
         let height = metric(
             el,
             "height",
-            if tabs { 56 } else { 36 },
-            if tabs { 40 } else { 30 },
+            if tabs {
+                56
+            } else if glass {
+                48
+            } else {
+                36
+            },
+            if tabs {
+                40
+            } else if glass {
+                42
+            } else {
+                30
+            },
             32767,
         )?;
         self.container(
             ffi::UINativeControl {
                 kind: if tabs {
                     ffi::UI_NATIVE_TABS
+                } else if glass {
+                    ffi::UI_NATIVE_SEGMENTED_SYSTEM_GLASS
                 } else {
                     ffi::UI_NATIVE_SEGMENTED
                 }
@@ -435,6 +472,56 @@ view Segments() {
             let doc = mui_syntax::parse(&src);
             assert!(doc.errors.is_empty(), "{:?}", doc.errors);
             assert!(Form::prepare(&doc, &crate::window_config(&doc, "Segments")).is_err());
+        }
+    }
+
+    #[test]
+    fn system_glass_follows_only_explicit_authored_segmented_controls() {
+        let source = r#"
+App() {
+  width: 400
+  height: 320
+  entry: GlassOptions
+}
+view GlassOptions() {
+  mut mode = signal(1)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 16) {
+    SegmentedControl(selected: mode) {
+      Segment("Day")
+      Segment("Night")
+    }
+    SegmentedControl(selected: mode, material: "system-liquid-glass") {
+      Segment("Day")
+      Segment("Night")
+    }
+    Segmented(selected: mode, material: "system-liquid-glass", height: 49) {
+      Segment("Day")
+      Segment("Night")
+    }
+  }
+}
+"#;
+        let doc = mui_syntax::parse(source);
+        let mut model = Form::prepare(&doc, &crate::window_config(&doc, "GlassOptions")).unwrap();
+        assert_eq!(model.material, ffi::UI_NATIVE_MATERIAL_NONE.0 as i32);
+        assert_eq!(model.controls[0].kind, ffi::UI_NATIVE_SEGMENTED.0 as i32);
+        assert_eq!(model.controls[0].height, 36);
+        for c in &model.controls[1..] {
+            assert_eq!(c.kind, ffi::UI_NATIVE_SEGMENTED_SYSTEM_GLASS.0 as i32);
+        }
+        assert_eq!(model.controls[1].height, 48);
+        assert_eq!(model.controls[2].height, 49);
+        model.event(1, 0, "").unwrap();
+        assert!(model.controls.iter().all(|c| c.value == 0));
+        for (old, new) in [
+            ("system-liquid-glass", "unknown"),
+            ("height: 49", "height: 40"),
+            ("system-liquid-glass", "${mode}"),
+        ] {
+            let unusable = mui_syntax::parse(&source.replace(old, new));
+            assert!(
+                Form::prepare(&unusable, &crate::window_config(&unusable, "GlassOptions")).is_err()
+            );
         }
     }
 

@@ -470,7 +470,7 @@ static void sync_controls(NativeGtk *host) {
             slot->h = c->height;
         }
 
-        if (c->kind == UI_NATIVE_SEGMENTED) {
+        if (mocida_native_is_segmented(c->kind)) {
             const int index = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
             if (!gtk_toggle_button_get_active(slot->segments[index]))
                 gtk_toggle_button_set_active(slot->segments[index], TRUE);
@@ -684,6 +684,7 @@ static void add_control(NativeGtk *host, int index) {
                                             gtk_scrolled_window_get_vadjustment(scroll));
         break;
     }
+    case UI_NATIVE_SEGMENTED_SYSTEM_GLASS:
     case UI_NATIVE_SEGMENTED: {
         slot->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_box_set_homogeneous(GTK_BOX(slot->widget), TRUE);

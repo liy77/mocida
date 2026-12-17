@@ -2,22 +2,44 @@
   "name": "mocida.js",
   "version": "0.1.0",
   "private": true,
-  "description": "The first SDL-free TypeScript binding for Mocida's shared desktop appearance",
+  "description": "TypeScript document and appearance bindings for Mocida",
   "license": "UNLICENSED",
   "type": "module",
   "engines": { "node": ">=22" },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./app": { "types": "./dist/app.d.ts", "import": "./dist/app.js" },
+    "./window": { "types": "./dist/window.d.ts", "import": "./dist/window.js" },
+    "./widget": { "types": "./dist/widget.d.ts", "import": "./dist/widget.js" },
+    "./stack": { "types": "./dist/stack.d.ts", "import": "./dist/stack.js" },
+    "./container": { "types": "./dist/container.d.ts", "import": "./dist/container.js" },
+    "./chrome": { "types": "./dist/chrome.d.ts", "import": "./dist/chrome.js" },
+    "./button": { "types": "./dist/button.d.ts", "import": "./dist/button.js" },
+    "./text": { "types": "./dist/text.d.ts", "import": "./dist/text.js" },
+    "./textfield": { "types": "./dist/textfield.d.ts", "import": "./dist/textfield.js" },
+    "./controls": { "types": "./dist/controls.d.ts", "import": "./dist/controls.js" },
+    "./image": { "types": "./dist/image.d.ts", "import": "./dist/image.js" },
+    "./color": { "types": "./dist/color.d.ts", "import": "./dist/color.js" },
+    "./event": { "types": "./dist/event.d.ts", "import": "./dist/event.js" },
+    "./theme": { "types": "./dist/theme.d.ts", "import": "./dist/theme.js" },
+    "./glass": { "types": "./dist/glass.d.ts", "import": "./dist/glass.js" },
+    "./canvas": { "types": "./dist/canvas.d.ts", "import": "./dist/canvas.js" },
+    "./scene3d": { "types": "./dist/scene3d.d.ts", "import": "./dist/scene3d.js" },
+    "./runtime": { "types": "./dist/runtime.d.ts", "import": "./dist/runtime.js" },
+    "./catalog": { "types": "./dist/catalog.generated.d.ts", "import": "./dist/catalog.generated.js" }
   },
   "files": [
     "dist/",
     "build/native/mocida_napi.node",
+    "build/native/Rune-MIT.txt",
     "README.md"
   ],
   "scripts": {
-    "build": "npm run build:native && tsc --project tsconfig.json",
+    "build": "npm run build:native && npm run build:ts",
+    "build:ts": "node scripts/generate-catalog.mjs --check && tsc --project tsconfig.json",
+    "gen:catalog": "node scripts/generate-catalog.mjs",
     "build:native": "node scripts/build-native.mjs",
-    "test": "tsc --noEmit --strict --target ES2022 --module NodeNext test/types.ts && node --test test/*.test.mjs"
+    "test": "tsc --noEmit --strict --target ES2022 --module NodeNext test/types.ts test/document.types.ts && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "22.18.0",

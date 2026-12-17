@@ -4,6 +4,10 @@
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#if __has_include(<AppKit/NSGlassEffectView.h>)
+#import <AppKit/NSGlassEffectView.h>
+#define MOCIDA_HAS_APPKIT_GLASS 1
+#endif
 
 #include "platform.h"
 #include "assets_posix.h"
@@ -202,6 +206,12 @@ static NSString *nativeString(const char *text) {
 - (instancetype)initWithSpec:(const UINativeView *)spec;
 @end
 
+static BOOL appkitReducesTransparency(void) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    return mocida_native_reduce() || workspace.accessibilityDisplayShouldReduceTransparency ||
+           workspace.accessibilityDisplayShouldIncreaseContrast;
+}
+
 @implementation MocidaMaterialView {
     NSImage *_tile;
     NSColor *_base;
@@ -214,10 +224,7 @@ static NSString *nativeString(const char *text) {
     _base = [NSColor colorWithSRGBRed:((base >> 16) & 255) / 255.0
                                 green:((base >> 8) & 255) / 255.0
                                  blue:(base & 255) / 255.0 alpha:1.0];
-    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-    if (!spec->material || mocida_native_reduce() ||
-        workspace.accessibilityDisplayShouldReduceTransparency ||
-        workspace.accessibilityDisplayShouldIncreaseContrast) return self;
+    if (!spec->material || appkitReducesTransparency()) return self;
 
     /* Cached material swatch, not a per-frame desktop readback. */
     const NSInteger n = 64;
@@ -310,6 +317,90 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     return [parent convertRectFromBacking:aligned];
 }
 
+static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
+
+/* A rounded fallback isn't opaque at its corners, unlike the root paint. */
+@interface MocidaRoundedMaterialView : MocidaMaterialView
+@end
+@implementation MocidaRoundedMaterialView
+- (BOOL)isOpaque { return NO; }
+@end
+
+/* The plate owns only the bounded material. The existing NSSegmentedControl
+ * still owns its captions, hit targets, responder chain and accessibility. */
+@interface MocidaSegmentPlate : NSView
+@property(nonatomic, readonly) const char *materialName;
+- (instancetype)initForControl:(NSSegmentedControl *)segments
+                          spec:(const UINativeControl *)control view:(const UINativeView *)view
+                          tint:(NSColor *)tint;
+@end
+
+@implementation MocidaSegmentPlate {
+    NSSegmentedControl *_segments;
+    NSView *_effect;
+    NSView *_inside;
+}
+
+- (instancetype)initForControl:(NSSegmentedControl *)segments
+                          spec:(const UINativeControl *)control view:(const UINativeView *)view
+                          tint:(NSColor *)tint {
+    const NSRect bounds = NSMakeRect(0, 0, control->width, control->height);
+    self = [super initWithFrame:bounds];
+    if (!self) return nil;
+    _segments = segments;
+    const BOOL reduced = appkitReducesTransparency();
+    const CGFloat radius = MIN(UI_APPEARANCE_PANEL_RADIUS, NSHeight(bounds) * 0.5);
+#if MOCIDA_HAS_APPKIT_GLASS
+    if (@available(macOS 26.0, *)) {
+        if (!reduced) {
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:bounds];
+            if (glass) {
+                glass.style = NSGlassEffectViewStyleRegular;
+                glass.cornerRadius = radius;
+                glass.tintColor = [tint colorWithAlphaComponent:0.14];
+                NSView *inside = [[NSView alloc] initWithFrame:bounds];
+                inside.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+                glass.contentView = inside;
+                _inside = inside;
+                _effect = glass;
+                _materialName = "NSGlassEffectView";
+            }
+        }
+    }
+#else
+    (void)tint;
+#endif
+    if (!_effect) {
+        UINativeView material = *view;
+        material.width = control->width;
+        material.height = control->height;
+        material.material = UI_NATIVE_MATERIAL_GLASS;
+        _effect = [[MocidaRoundedMaterialView alloc] initWithSpec:&material];
+        if (!_effect) return nil;
+        _effect.wantsLayer = YES;
+        _effect.layer.cornerRadius = radius;
+        _effect.layer.masksToBounds = YES;
+        _inside = _effect;
+        _materialName = reduced ? "solid-accessible" : "portable-rounded";
+    }
+    _effect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:_effect];
+    [_inside addSubview:_segments];
+    [self setNeedsLayout:YES];
+    return self;
+}
+
+- (void)layout {
+    [super layout];
+    if (!NSEqualRects(_effect.frame, self.bounds)) _effect.frame = self.bounds;
+    const NSRect inset = NSInsetRect(_inside.bounds,
+        MIN(glassInsetX, NSWidth(_inside.bounds) * 0.5),
+        MIN(glassInsetY, NSHeight(_inside.bounds) * 0.5));
+    const NSRect next = nativeFrame(_inside, inset);
+    if (!NSEqualRects(next, _segments.frame)) _segments.frame = next;
+}
+@end
+
 /* The AppKit switch still owns hit-testing, focus, accessibility and its
  * keyboard action. The wrapper only positions its caption and track. */
 @interface MocidaToggleRow : NSView
@@ -384,6 +475,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     const UINativeContainerInfo *_tree;
     NSWindow *_window;
     NSMutableArray<NSView *> *_controls;
+    NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
     NSMutableDictionary<NSString *, NSImage *> *_images;
     NSMutableDictionary<NSString *, id> *_fonts;
     BOOL _highContrast;
@@ -494,7 +586,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         scroll.documentView = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
         return scroll;
     }
-    case UI_NATIVE_SEGMENTED: {
+    case UI_NATIVE_SEGMENTED:
+    case UI_NATIVE_SEGMENTED_SYSTEM_GLASS: {
         NSSegmentedControl *segments = [[NSSegmentedControl alloc] initWithFrame:NSZeroRect];
         segments.segmentCount = _tree[index].itemCount;
         segments.trackingMode = NSSegmentSwitchTrackingSelectOne;
@@ -573,6 +666,14 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         const UINativeControl *c = &_spec->controls[i];
         NSView *view = _controls[i];
         NSRect rect = nativeFrame([self parentForControl:i], NSMakeRect(c->x, c->y, c->width, c->height));
+        if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS) {
+            MocidaSegmentPlate *plate = _glassPlates[@(i)];
+            if (!NSEqualRects(rect, plate.frame)) {
+                plate.frame = rect;
+                [plate setNeedsLayout:YES];
+            }
+            [plate layoutSubtreeIfNeeded];
+        }
         if (c->kind == UI_NATIVE_SCROLL) {
             NSScrollView *scroll = (NSScrollView *)view;
             if (!NSEqualRects(rect, scroll.frame)) scroll.frame = rect;
@@ -603,7 +704,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             if (progress.minValue != 0.0) progress.minValue = 0.0;
             if (progress.maxValue != 1.0) progress.maxValue = 1.0;
             if (progress.doubleValue != fraction) progress.doubleValue = fraction;
-        } else if (!NSEqualRects(rect, view.frame)) {
+        } else if (c->kind != UI_NATIVE_SEGMENTED_SYSTEM_GLASS && !NSEqualRects(rect, view.frame)) {
             view.frame = rect;
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
@@ -626,7 +727,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             continue;
         }
         NSControl *widget = (NSControl *)view;
-        if (c->kind == UI_NATIVE_SEGMENTED) {
+        if (mocida_native_is_segmented(c->kind)) {
             NSSegmentedControl *segments = (NSSegmentedControl *)widget;
             if (c->value >= 0 && c->value < segments.segmentCount && segments.selectedSegment != c->value)
                 segments.selectedSegment = c->value;
@@ -734,7 +835,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         if (@available(macOS 10.15, *)) state = ((NSSwitch *)widget).state;
         else state = ((NSButton *)widget).state;
         value = c->value = (state == NSControlStateValueOn);
-    } else if (c->kind == UI_NATIVE_SEGMENTED) {
+    } else if (mocida_native_is_segmented(c->kind)) {
         NSSegmentedControl *segments = (NSSegmentedControl *)widget;
         const NSInteger selected = segments.selectedSegment;
         if (selected < 0 || selected >= segments.segmentCount || c->value == selected) return;
@@ -821,8 +922,25 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         if (!firstButton && c->kind == UI_NATIVE_BUTTON) firstButton = (NSButton *)widget;
     }
     /* Preserve the caller's stable indices and sibling order in the key loop. */
-    for (int i = 0; i < spec->count; ++i)
-        [[self parentForControl:i] addSubview:_controls[i]];
+    for (int i = 0; i < spec->count; ++i) {
+        NSView *child = _controls[i];
+        const UINativeControl *control = &spec->controls[i];
+        if (control->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS) {
+            MocidaSegmentPlate *plate = [[MocidaSegmentPlate alloc]
+                initForControl:(NSSegmentedControl *)child spec:control view:spec
+                tint:nativeColor(_palette.accent)];
+            if (!plate) {
+                [_window close];
+                return UI_NATIVE_UNAVAILABLE;
+            }
+            if (!_glassPlates) _glassPlates = [NSMutableDictionary dictionary];
+            _glassPlates[@(i)] = plate;
+            child = plate;
+            if (spec->flags & UI_NATIVE_PROBE)
+                fprintf(stderr, "Mocida AppKit surface %d: %s\n", i, plate.materialName);
+        }
+        [[self parentForControl:i] addSubview:child];
+    }
     _window.autorecalculatesKeyViewLoop = YES;
 
     /* Reject a clipped native control before notifying the caller. Long
@@ -843,7 +961,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
                 return UI_NATIVE_UNAVAILABLE;
             }
         }
-        const CGFloat needed = _controls[i].intrinsicContentSize.height;
+        const CGFloat needed = _controls[i].intrinsicContentSize.height +
+            (control->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS ? 2 * glassInsetY : 0);
         if (needed > control->height) {
             if (spec->flags & UI_NATIVE_PROBE)
                 fprintf(stderr, "Mocida AppKit: control %d kind %d requires %.1f DIP; supplied %d DIP\n",

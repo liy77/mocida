@@ -368,7 +368,7 @@ static void sync_controls(NativeHost *h) {
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL) continue;
-        if (c->kind == UI_NATIVE_SEGMENTED) {
+        if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
                 break;
@@ -821,6 +821,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             ex = WS_EX_CONTROLPARENT;
             break;
         case UI_NATIVE_SEGMENTED:
+        case UI_NATIVE_SEGMENTED_SYSTEM_GLASS:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
             ex = WS_EX_CONTROLPARENT;
@@ -842,12 +843,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->index = i;
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (c->kind == UI_NATIVE_SEGMENTED && !add_segments(item, instance)) return 0;
+        if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
         if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
-            c->kind != UI_NATIVE_SEGMENTED &&
+            !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
              * subclasses also stop painting when the atlas is gone. */

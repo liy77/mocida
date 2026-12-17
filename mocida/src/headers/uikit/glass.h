@@ -117,6 +117,7 @@ typedef struct {
     int pointerLight;          /**< Opt-in portable lighting, no extra input callbacks. */
     int lightCaptured;         /**< Internal visual drag state. */
     UIMaterialPointer light;   /**< Internal panel-local input sample. */
+    int metalPreset;           /**< Internal Liquid Metal optics preset. */
 } UIGlass;
 
 /* ---- material helpers (pure logic; cross-platform, in glass.c) ---- */
@@ -139,6 +140,10 @@ int UIBackdropMaterial_IsWindowWide(UIBackdropMaterial m);
 
 UIGlass* UIGlass_Create(UIBackdropMaterial material);
 UIGlass* UIGlass_SetPointerLight(UIGlass* g, int enabled);
+/** Applies chrome (default), gold, gunmetal, or rose to Liquid Metal. Sets its
+ * default tint; an explicit subsequent SetTint may override it. Other Glass
+ * materials and unrecognized/null preset names are left unchanged. */
+UIGlass* UIGlass_SetMetalPreset (UIGlass* g, const char* preset);
 UIGlass* UIGlass_SetRadius      (UIGlass* g, float radius);
 UIGlass* UIGlass_SetTint        (UIGlass* g, UIColor tint);
 UIGlass* UIGlass_SetTintOpacity (UIGlass* g, float opacity);

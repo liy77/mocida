@@ -43,6 +43,10 @@ extern "C" {
 #endif
 
 int mocida_native_check_assets(const UINativeView *view);
+static inline int mocida_native_is_segmented(int32_t kind) {
+    return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
+}
+
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info);
 int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 
