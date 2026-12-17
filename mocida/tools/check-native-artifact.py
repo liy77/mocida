@@ -59,7 +59,7 @@ def check(executable, backend, pe_inspector):
         "native_studio", "native_textarea", "native_field_settings",
         "native_dynamic_tabs", "native_grids_and_lists", "native_dialog",
         "native_layers", "native_tab_canvas", "native_material_regions",
-        "native_gestures", "native_mouse_events",
+        "native_gestures", "native_mouse_events", "native_material_backdrop",
     ):
         output = run([str(executable), "--native-probe", f"mui/examples/{name}.mui"], env=env)
         if f"mui-native: ui-backend={backend}\n" not in output:
