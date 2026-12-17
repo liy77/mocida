@@ -221,7 +221,7 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
     }
 }
 
-static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+static void paint_child_or_host_backdrop(NativeHost *h, HDC dc, HWND child) {
     if (child && h->info && !h->highContrast) {
         int index = GetDlgCtrlID(child) - FIRST_ID;
         if (index >= 0 && index < h->view->count) {
@@ -240,6 +240,22 @@ static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
     POINT origin = {0, 0};
     if (child) MapWindowPoints(h->window, child, &origin, 1);
     paint_backdrop_at(h, dc, origin);
+}
+
+static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+    if (!child) {
+        paint_child_or_host_backdrop(h, dc, NULL);
+        return;
+    }
+    /* WM_CTLCOLOR and owner-draw can supply a translated parent or memory
+     * DC whose clip extends beyond the requesting control. */
+    RECT client;
+    if (!GetClientRect(child, &client)) return;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    int region = IntersectClipRect(dc, client.left, client.top, client.right, client.bottom);
+    if (region != ERROR && region != NULLREGION) paint_child_or_host_backdrop(h, dc, child);
+    RestoreDC(dc, saved);
 }
 
 static void drop_region(WinRegion *part) {

@@ -94,6 +94,14 @@ static int on_poll(void *p) {
     HWND slider = t->child[SLIDER], edit = t->child[FIELD];
     const UIAppearancePalette palette = UIAppearance_GetPalette(1);
     if (!t->systemMode) {
+        PatBlt(t->dc, 0, 0, 900, 200, BLACKNESS);
+        RECT client;
+        CHECK(t, GetClientRect(button, &client));
+        CHECK(t, SendMessageW(t->window, WM_CTLCOLORBTN, (WPARAM)t->dc, (LPARAM)button));
+        CHECK(t, GetPixel(t->dc, 0, 0) == color(palette.paper));
+        CHECK(t, GetPixel(t->dc, client.right + 1, 1) == RGB(0, 0, 0));
+        CHECK(t, GetPixel(t->dc, 1, client.bottom + 1) == RGB(0, 0, 0));
+        CHECK(t, PtVisible(t->dc, client.right + 1, 1));
         paint(t, button);
         /* Parent-DC controls must never erase siblings outside their client. */
         CHECK(t, GetPixel(t->dc, dip(t, 152), dip(t, 5)) == RGB(0, 0, 0));
