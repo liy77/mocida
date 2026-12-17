@@ -172,12 +172,16 @@ jobs:
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
             if [[ "$sample" == native_system_glass ]]; then
-              expected=portable-rounded
-              if [[ "$EXPECTED_GLASS" == system ]]; then expected=NSGlassEffectView; fi
+              expected="$(./build/native/native_appkit_glass --expected-host-route)"
+              test "$(grep -c '^Mocida AppKit surface ' build/probe.log)" -eq 1
               grep -E "^Mocida AppKit surface [0-9]+: $expected$" build/probe.log
+              if [[ "$EXPECTED_GLASS" == system && "$expected" == solid-accessible ]]; then
+                echo '::notice::Production AppKit honored hosted accessibility settings with the solid plate. The isolated NSGlassEffectView construction/focus probe is separate.'
+              fi
             fi
           done
           MOCIDA_REDUCE_TRANSPARENCY=1 "$runner" --native-probe mui/examples/native_system_glass.mui 2>&1 | tee build/glass-reduced.log
+          test "$(grep -c '^Mocida AppKit surface ' build/glass-reduced.log)" -eq 1
           grep -E '^Mocida AppKit surface [0-9]+: solid-accessible$' build/glass-reduced.log
           grep -F 'native-probe ok events=1' build/glass-reduced.log
           if "$runner" --native-probe mui/examples/materials.mui > build/unsupported.log 2>&1; then

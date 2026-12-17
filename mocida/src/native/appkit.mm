@@ -4,10 +4,7 @@
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
-#if __has_include(<AppKit/NSGlassEffectView.h>)
-#import <AppKit/NSGlassEffectView.h>
-#define MOCIDA_HAS_APPKIT_GLASS 1
-#endif
+#include "appkit_glass.h"
 
 #include "platform.h"
 #include "assets_posix.h"
@@ -350,26 +347,15 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     _segments = segments;
     const BOOL reduced = appkitReducesTransparency();
     const CGFloat radius = MIN(UI_APPEARANCE_PANEL_RADIUS, NSHeight(bounds) * 0.5);
-#if MOCIDA_HAS_APPKIT_GLASS
-    if (@available(macOS 26.0, *)) {
-        if (!reduced) {
-            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:bounds];
-            if (glass) {
-                glass.style = NSGlassEffectViewStyleRegular;
-                glass.cornerRadius = radius;
-                glass.tintColor = [tint colorWithAlphaComponent:0.14];
-                NSView *inside = [[NSView alloc] initWithFrame:bounds];
-                inside.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                glass.contentView = inside;
-                _inside = inside;
-                _effect = glass;
-                _materialName = "NSGlassEffectView";
-            }
+    if (!reduced && mocida_appkit_glass_available()) {
+        NSView *inside = [[NSView alloc] initWithFrame:bounds];
+        inside.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _effect = mocida_appkit_make_glass(bounds, inside, radius, tint);
+        if (_effect) {
+            _inside = inside;
+            _materialName = "NSGlassEffectView";
         }
     }
-#else
-    (void)tint;
-#endif
     if (!_effect) {
         UINativeView material = *view;
         material.width = control->width;

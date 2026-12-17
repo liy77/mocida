@@ -1,8 +1,5 @@
 #import <Cocoa/Cocoa.h>
-#if __has_include(<AppKit/NSGlassEffectView.h>)
-#import <AppKit/NSGlassEffectView.h>
-#define MOCIDA_TEST_APPKIT_GLASS 1
-#endif
+#include "../src/native/appkit_glass.h"
 
 #include <uikit/appearance.h>
 #include <uikit/native.h>
@@ -10,6 +7,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+@interface MocidaGlassProbeReceiver : NSObject
+@property(nonatomic) NSInteger selected;
+- (void)testSelection:(NSSegmentedControl *)sender;
+@end
+
+@implementation MocidaGlassProbeReceiver
+- (void)testSelection:(NSSegmentedControl *)sender { self.selected = sender.selectedSegment; }
+@end
 
 namespace {
 constexpr char title[] = "Mocida AppKit material control probe";
@@ -39,7 +45,7 @@ NSView *findAncestor(NSView *view, Class kind) {
 }
 
 bool nativeProperties(NSView *effect, NSSegmentedControl *segments) {
-#if MOCIDA_TEST_APPKIT_GLASS
+#if MOCIDA_HAS_APPKIT_GLASS
     if (@available(macOS 26.0, *)) {
         if (![effect isKindOfClass:NSGlassEffectView.class]) return false;
         NSGlassEffectView *glass = (NSGlassEffectView *)effect;
@@ -53,6 +59,40 @@ bool nativeProperties(NSView *effect, NSSegmentedControl *segments) {
     (void)effect;
     (void)segments;
     return false;
+}
+
+bool checkFactory() {
+    // Exercise the exact factory with a controlled, isolated test input.
+    // Do not override NSWorkspace or the actual host's material policy.
+    const auto frame = NSMakeRect(0, 0, 280, 48);
+    NSView *inside = [[NSView alloc] initWithFrame:frame];
+    NSColor *tint = [NSColor colorWithSRGBRed:0.18 green:0.34 blue:0.74 alpha:1.0];
+    NSView *glass = mocida_appkit_make_glass(frame, inside, UI_APPEARANCE_PANEL_RADIUS, tint);
+    auto receiver = [MocidaGlassProbeReceiver new];
+    NSSegmentedControl *segments = [NSSegmentedControl segmentedControlWithLabels:@[@"A", @"B"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:receiver action:@selector(testSelection:)];
+    segments.frame = NSInsetRect(frame, 8, 5);
+    [inside addSubview:segments];
+    if (!check(nativeProperties(glass, segments), "the production factory did not construct real Liquid Glass"))
+        return false;
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 280, 108)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    [window.contentView addSubview:glass];
+    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(8, 60, 264, 26)];
+    [window.contentView addSubview:input];
+    bool ok = check(input.acceptsFirstResponder && [window makeFirstResponder:input] && window.firstResponder &&
+                    (window.firstResponder == input || window.firstResponder == input.currentEditor),
+                    "direct Liquid Glass fixture blocked AppKit text focus");
+    if (segments.acceptsFirstResponder)
+        ok &= check([window makeFirstResponder:segments] && window.firstResponder == segments,
+                    "AppKit did not focus the native segment inside Apple's contentView");
+    segments.selectedSegment = 1;
+    ok &= check([NSApp sendAction:segments.action to:segments.target from:segments] && receiver.selected == 1,
+                "direct Liquid Glass fixture did not receive its stock control action");
+    [window close];
+    if (ok) std::puts("AppKit Glass factory: NSGlassEffectView, real contentView, radius/tint and focus/action verified");
+    return ok;
 }
 
 int event(void *opaque, int32_t index, int32_t value, const char *) {
@@ -111,27 +151,33 @@ int event(void *opaque, int32_t index, int32_t value, const char *) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        const bool routeOnly = argc == 2 && !std::strcmp(argv[1], "--expected-host-route");
+        if (argc != 1 && !routeOnly) return 2;
+        [NSApplication sharedApplication];
         const char *forced = std::getenv("MOCIDA_REDUCE_TRANSPARENCY");
         const bool forceReduced = forced && !std::strcmp(forced, "1");
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        const bool reduceTransparency = workspace.accessibilityDisplayShouldReduceTransparency;
+        const bool increaseContrast = workspace.accessibilityDisplayShouldIncreaseContrast;
+        const bool reduced = forceReduced || reduceTransparency || increaseContrast;
+        const bool available = mocida_appkit_glass_available();
+        const char *route = reduced ? "solid-accessible" : available ? "NSGlassEffectView" : "portable-rounded";
+        if (routeOnly) {
+            std::puts(route);
+            return 0;
+        }
         const char *requested = std::getenv("MOCIDA_EXPECT_SYSTEM_GLASS");
-        bool expectSystem = false;
-        if (!forceReduced && requested && *requested) {
+        if (requested && *requested) {
             if (std::strcmp(requested, "system") && std::strcmp(requested, "portable")) return 2;
-            expectSystem = !std::strcmp(requested, "system");
+            if (!check(available == !std::strcmp(requested, "system"),
+                       "the runtime/SDK does not match the requested Apple glass support")) return 1;
         }
-#if MOCIDA_TEST_APPKIT_GLASS
-        else if (!forceReduced) {
-            if (@available(macOS 26.0, *)) {
-                NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-                expectSystem = !workspace.accessibilityDisplayShouldReduceTransparency &&
-                               !workspace.accessibilityDisplayShouldIncreaseContrast;
-            }
-        }
-#endif
-
-        Probe state{expectSystem};
+        if (available && !forceReduced && !checkFactory()) return 1;
+        std::printf("AppKit observed policy: reduce=%d contrast=%d forced=%d; expected natural route: %s\n",
+                    int(reduceTransparency), int(increaseContrast), int(forceReduced), route);
+        Probe state{available && !reduced};
         UINativeControl controls[4]{};
         controls[0] = {UI_NATIVE_SEGMENTED_SYSTEM_GLASS, nullptr, 24, 24, 278, 48, 1, 0, 2};
         controls[1] = {UI_NATIVE_SEGMENTED, nullptr, 24, 84, 278, 36, 0, 0, 2};

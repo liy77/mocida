@@ -46,10 +46,12 @@ From the repository root, on macOS:
 )
 ```
 
-Two probes exercise native focus and the selected segment's real AppKit
-target/action: normal settings and forced reduced transparency. The macOS 26 CI
-lane requires a real `NSGlassEffectView`, its `contentView`, regular style,
-radius, tint and unchanged ordinary sibling. The macOS 15 lane checks the
-portable mount with the older SDK. The MUI sample runs through the standalone
-AppKit runner in both lanes. A class/interaction pass establishes the native
-API route, not a screen capture from a physical Mac.
+The macOS 26 lane directly exercises the shared native factory in an
+isolated AppKit fixture, checking the real class, contentView, regular
+style, radius, tint, focus and selection action without changing settings.
+The production C and MUI probes independently use the host's reported
+Accessibility settings and verify that an ordinary sibling is unchanged.
+The macOS 15 lane tests the older SDK and both lanes test forced reduced
+transparency. A host requiring the solid plate doesn't prove that the app
+displayed translucent glass. These tests don't replace a visual check on
+a physical Mac.
