@@ -850,6 +850,8 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
         value = (int)SendMessageW(w, TBM_GETPOS, 0, 0);
         if (value == c->value) return;
         c->value = value;
+        /* The stock dirty region does not cover Mocida's channel and focus ring. */
+        if (styled(h)) InvalidateRect(w, NULL, FALSE);
     } else if (mocida_native_is_tabs(c->kind) && code == TCN_SELCHANGE) {
         value = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
         if (value < 0 || value >= h->info[index].itemCount || value == c->value) return;

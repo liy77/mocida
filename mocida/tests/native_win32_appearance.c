@@ -160,6 +160,25 @@ static int on_poll(void *p) {
     SendMessageW(slider, WM_KEYDOWN, VK_RIGHT, 0);
     CHECK(t, SendMessageW(slider, TBM_GETPOS, 0, 0) == start + 1);
     CHECK(t, t->events[SLIDER] == 1);
+    if (!t->systemMode) {
+        RECT client, dirty;
+        /* Windows discards update regions for hidden controls. Show only
+         * this test window without activating it, then restore its state. */
+        const BOOL wasVisible = IsWindowVisible(t->window);
+        if (!wasVisible) ShowWindow(t->window, SW_SHOWNOACTIVATE);
+        CHECK(t, IsWindowVisible(slider) && GetClientRect(slider, &client));
+        /* Move the native thumb, then clear any redraw from TBM_SETPOS
+         * so only the trackbar notification path can invalidate the slider. */
+        SendMessageW(slider, TBM_SETPOS, FALSE, start - 10);
+        ValidateRect(slider, NULL);
+        SendMessageW(t->window, WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, start - 10), (LPARAM)slider);
+        CHECK(t, t->events[SLIDER] == 2 && t->controls[SLIDER].value == start - 10);
+        CHECK(t, GetUpdateRect(slider, &dirty, FALSE) && EqualRect(&dirty, &client));
+        ValidateRect(slider, NULL);
+        SendMessageW(t->window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)slider);
+        CHECK(t, t->events[SLIDER] == 2 && !GetUpdateRect(slider, NULL, FALSE));
+        if (!wasVisible) ShowWindow(t->window, SW_HIDE);
+    }
     CHECK(t, SetWindowTextW(edit, L"Caf\x00e9 / \x03b1"));
     CHECK(t, t->events[FIELD] == 1);
     RECT bounds;
