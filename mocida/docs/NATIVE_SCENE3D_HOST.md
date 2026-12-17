@@ -33,7 +33,12 @@ Textured OBJ geometry may author one shared `albedo: "assets/example.png"`
 per scene (8-bit opaque RGB/RGBA, max 512×512 and 2 MiB; every corner needs a
 valid normalized UV). Color-only meshes still work in the same GPU batch.
 Assets are decoded once before mount, kept local to the document, and uploaded
-with the mesh. Texture addressing follows the existing OBJ handedness.
+with the mesh. The renderer uses the authored OBJ texture coordinates.
+
+![The authored PNG on an OBJ, overlapping a color-only cube; native GTK Wayland form](images/native-scene3d/gtk-wayland-albedo.png)
+
+The four colored texels regions are the decoded PNG, not authored mesh
+vertex colors. This is another visible Weston/Vulkan capture at 4× MSAA.
 
 The backend does **not** accept arbitrary texture formats, multiple albedo
 images, GLB/glTF, MTL, lighting, shadows, sprites, simulation, blending,
