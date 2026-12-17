@@ -86,10 +86,22 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
         if (info) {
             const UINativeContainerInfo *m = &info[i];
             if (m->parent < -1 || m->parent >= i) return 0;
+            if (m->parent >= 0) {
+                const UINativeControl *parent = &v->controls[m->parent];
+                if (parent->kind != UI_NATIVE_SCROLL ||
+                    c->x + c->width > mocida_native_scroll_document_width(parent) ||
+                    c->y + c->height > info[m->parent].contentHeight)
+                    return 0;
+            }
             if (c->kind == UI_NATIVE_SCROLL) {
-                if (m->parent != -1 || m->items || m->itemCount ||
-                    c->width <= UI_NATIVE_SCROLL_GUTTER ||
-                    m->contentHeight <= 0 || m->contentHeight > 32767)
+                const int axes = mocida_native_scroll_axes(c);
+                if (m->items || m->itemCount || (axes & ~UI_NATIVE_SCROLL_BOTH) ||
+                    ((axes & UI_NATIVE_SCROLL_VERTICAL) && c->width <= UI_NATIVE_SCROLL_GUTTER) ||
+                    ((axes & UI_NATIVE_SCROLL_HORIZONTAL) &&
+                        (c->minimum < 1 || c->minimum > 32767 || c->height <= UI_NATIVE_SCROLL_GUTTER)) ||
+                    m->contentHeight <= 0 || m->contentHeight > 32767 ||
+                    (!(axes & UI_NATIVE_SCROLL_VERTICAL) &&
+                        m->contentHeight > c->height - UI_NATIVE_SCROLL_GUTTER))
                     return 0;
             } else if (c->kind == UI_NATIVE_TABS || mocida_native_is_segmented(c->kind)) {
                 if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->height < 42) return 0;
@@ -106,13 +118,6 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
                 }
             } else {
                 if (m->items || m->itemCount || m->contentHeight) return 0;
-                if (m->parent >= 0) {
-                    const UINativeControl *parent = &v->controls[m->parent];
-                    if (parent->kind != UI_NATIVE_SCROLL ||
-                        c->x + c->width > parent->width - UI_NATIVE_SCROLL_GUTTER ||
-                        c->y + c->height > info[m->parent].contentHeight)
-                        return 0;
-                }
             }
         }
         if ((c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) &&

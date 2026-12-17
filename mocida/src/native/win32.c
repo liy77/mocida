@@ -20,14 +20,15 @@ static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 
 typedef struct NativeHost NativeHost;
 
-typedef struct {
+typedef struct NativeItem {
     HWND hwnd;
     HWND *segments;
     HFONT font;
     char *lastText;
     wchar_t *label;
     NativeHost *host;
-    int index, hover, fontPx, scrollPos, wheelRemainder;
+    int index, hover, fontPx, scrollPos[2], wheelRemainder[2];
+    struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
 } NativeItem;
 
@@ -218,47 +219,82 @@ static int update_fonts(NativeHost *h) {
     return 1;
 }
 
-static void place(NativeHost *h, int index, int scrollPx) {
+/* Axis indices match the Win32 SB_HORZ/SB_VERT values. */
+static int scroll_enabled(NativeItem *item, int axis) {
+    return mocida_native_scroll_axes(&item->host->view->controls[item->index]) & (1 << axis);
+}
+
+static void place(NativeHost *h, int index, int scrollX, int scrollY) {
     const UINativeControl *c = &h->view->controls[index];
     const int x = pixels(h, c->x), y = pixels(h, c->y);
-    SetWindowPos(h->items[index].hwnd, NULL, x, y - scrollPx,
+    SetWindowPos(h->items[index].hwnd, NULL, x - scrollX, y - scrollY,
                  pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
                  SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
 }
 
-static void scroll_to(NativeItem *item, int position, BOOL resized) {
+static int scroll_extent(NativeItem *item, int axis) {
     NativeHost *h = item->host;
+    return pixels(h, axis == SB_HORZ ? h->view->controls[item->index].minimum
+                                     : h->info[item->index].contentHeight);
+}
+
+static int scroll_page(NativeItem *item, int axis) {
     RECT client;
     GetClientRect(item->hwnd, &client);
-    if (client.bottom < 1) return;
-    const int extent = pixels(h, h->info[item->index].contentHeight);
-    const int maximum = extent > client.bottom ? extent - client.bottom : 0;
-    if (position < 0) position = 0;
-    if (position > maximum) position = maximum;
-    if (!resized && position == item->scrollPos) return;
-    item->scrollPos = position;
-    item->scrollDpi = h->dpi;
-    SCROLLINFO si = { sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0,
-                      extent > 0 ? extent - 1 : 0, (UINT)client.bottom, position, 0 };
-    SetScrollInfo(item->hwnd, SB_VERT, &si, TRUE);
-    for (int i = item->index + 1; i < h->view->count; ++i)
-        if (h->info[i].parent == item->index) place(h, i, position);
-    RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    return axis == SB_HORZ ? client.right : client.bottom;
+}
+
+static int scroll_position(NativeItem *item, int axis, int requested, BOOL resized) {
+    if (!scroll_enabled(item, axis)) return 0;
+    const int page = scroll_page(item, axis);
+    if (page < 1) return 0;
+    const int extent = scroll_extent(item, axis);
+    const int maximum = extent > page ? extent - page : 0;
+    const int pos = requested < 0 ? 0 : requested > maximum ? maximum : requested;
+    if (resized || pos != item->scrollPos[axis]) {
+        SCROLLINFO si = { sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+                          0, extent > 0 ? extent - 1 : 0, (UINT)page, pos, 0 };
+        SetScrollInfo(item->hwnd, axis, &si, TRUE);
+    }
+    return pos;
+}
+
+static BOOL scroll_to(NativeItem *item, int x, int y, BOOL resized) {
+    x = scroll_position(item, SB_HORZ, x, resized);
+    y = scroll_position(item, SB_VERT, y, resized);
+    const BOOL moved = x != item->scrollPos[SB_HORZ] || y != item->scrollPos[SB_VERT];
+    if (!resized && !moved) return FALSE;
+    item->scrollPos[SB_HORZ] = x;
+    item->scrollPos[SB_VERT] = y;
+    item->scrollDpi = item->host->dpi;
+    if (!resized) {
+        for (NativeItem *child = item->firstChild; child; child = child->nextSibling)
+            place(item->host, child->index, x, y);
+        RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+    return moved;
+}
+
+static int reveal(int start, int end, int page, int current) {
+    if (start < current || end - start >= page) return start;
+    return end > current + page ? end - page : current;
 }
 
 static void scroll_focus(NativeItem *item) {
     NativeHost *h = item->host;
-    const int parent = h->info[item->index].parent;
-    if (parent < 0 || !h->ready) return;
-    NativeItem *viewport = &h->items[parent];
-    const UINativeControl *c = &h->view->controls[item->index];
-    RECT client;
-    GetClientRect(viewport->hwnd, &client);
-    const int top = pixels(h, c->y), bottom = pixels(h, c->y + c->height);
-    int next = viewport->scrollPos;
-    if (top < next || bottom - top >= client.bottom) next = top;
-    else if (bottom > next + client.bottom) next = bottom - client.bottom;
-    scroll_to(viewport, next, FALSE);
+    if (!h->ready) return;
+    /* Work outwards: a focused nested edit/button must be visible in every
+       ancestor viewport, rather than only in its immediate parent. */
+    for (int parent = h->info[item->index].parent; parent >= 0; parent = h->info[parent].parent) {
+        NativeItem *viewport = &h->items[parent];
+        const UINativeControl *c = &h->view->controls[item->index];
+        const int x = reveal(pixels(h, c->x), pixels(h, c->x + c->width),
+                             scroll_page(viewport, SB_HORZ), viewport->scrollPos[SB_HORZ]);
+        const int y = reveal(pixels(h, c->y), pixels(h, c->y + c->height),
+                             scroll_page(viewport, SB_VERT), viewport->scrollPos[SB_VERT]);
+        scroll_to(viewport, x, y, FALSE);
+        item = viewport;
+    }
 }
 
 static void layout_segments(NativeItem *item) {
@@ -281,14 +317,19 @@ static void layout(NativeHost *h) {
         h->view->onLayout(h->view->userData, MulDiv(bounds.right, 96, h->dpi),
                           MulDiv(bounds.bottom, 96, h->dpi));
     for (int i = 0; i < h->view->count; ++i) {
-        if (h->info && h->info[i].parent >= 0) continue;
-        place(h, i, 0);
-        if (h->items[i].segments) layout_segments(&h->items[i]);
+        NativeItem *item = &h->items[i];
+        const int parent = h->info ? h->info[i].parent : -1;
+        const NativeItem *viewport = parent >= 0 ? &h->items[parent] : NULL;
+        place(h, i, viewport ? viewport->scrollPos[SB_HORZ] : 0,
+                    viewport ? viewport->scrollPos[SB_VERT] : 0);
+        if (item->segments) layout_segments(item);
         if (h->view->controls[i].kind == UI_NATIVE_SCROLL) {
-            NativeItem *item = &h->items[i];
-            const int offset = item->scrollDpi && item->scrollDpi != h->dpi
-                ? MulDiv(item->scrollPos, (int)h->dpi, (int)item->scrollDpi) : item->scrollPos;
-            scroll_to(item, offset, TRUE);
+            int x = item->scrollPos[SB_HORZ], y = item->scrollPos[SB_VERT];
+            if (item->scrollDpi && item->scrollDpi != h->dpi) {
+                x = MulDiv(x, (int)h->dpi, (int)item->scrollDpi);
+                y = MulDiv(y, (int)h->dpi, (int)item->scrollDpi);
+            }
+            scroll_to(item, x, y, TRUE);
         }
     }
     RedrawWindow(h->window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -551,19 +592,38 @@ static NativeItem *find_viewport(NativeHost *h, HWND window) {
     return NULL;
 }
 
-static void scroll_wheel(NativeItem *item, int delta) {
+static BOOL scroll_step(NativeItem *item, int axis, int pos) {
+    return scroll_to(item, axis == SB_HORZ ? pos : item->scrollPos[SB_HORZ],
+                           axis == SB_VERT ? pos : item->scrollPos[SB_VERT], FALSE);
+}
+
+static BOOL scroll_wheel(NativeItem *item, int axis, int delta) {
     UINT lines = 3;
-    (void)SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-    item->wheelRemainder += delta;
-    const int steps = item->wheelRemainder / WHEEL_DELTA;
-    item->wheelRemainder %= WHEEL_DELTA;
-    RECT client;
-    GetClientRect(item->hwnd, &client);
-    const int lineHeight = pixels(item->host, 16);
-    const int distance = lines == WHEEL_PAGESCROLL || lines > (UINT)(INT_MAX / lineHeight)
-        ? client.bottom : (int)lines * lineHeight;
-    const int bounded = distance < client.bottom ? distance : client.bottom;
-    scroll_to(item, item->scrollPos - steps * bounded, FALSE);
+    (void)SystemParametersInfoW(axis == SB_VERT ? SPI_GETWHEELSCROLLLINES : SPI_GETWHEELSCROLLCHARS,
+                                0, &lines, 0);
+    if (!lines || !delta) return FALSE;
+    NativeHost *h = item->host;
+    while (item) {
+        if (scroll_enabled(item, axis)) {
+            const int page = scroll_page(item, axis);
+            const int max = scroll_extent(item, axis) - page;
+            const int current = item->scrollPos[axis];
+            if ((delta > 0 && current < max) || (delta < 0 && current > 0)) {
+                item->wheelRemainder[axis] += delta;
+                const int steps = item->wheelRemainder[axis] / WHEEL_DELTA;
+                item->wheelRemainder[axis] %= WHEEL_DELTA;
+                const int line = pixels(h, 16);
+                const int distance = lines > (UINT)(INT_MAX / line)
+                    ? page : (int)lines * line;
+                scroll_step(item, axis, current + steps * (distance < page ? distance : page));
+                return TRUE;
+            }
+            item->wheelRemainder[axis] = 0;
+        }
+        const int parent = h->info[item->index].parent;
+        item = parent >= 0 ? &h->items[parent] : NULL;
+    }
+    return FALSE;
 }
 
 static LRESULT CALLBACK scroll_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
@@ -572,34 +632,36 @@ static LRESULT CALLBACK scroll_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     NativeHost *h = item->host;
     switch (msg) {
     case WM_VSCROLL:
+    case WM_HSCROLL:
         if (!lp) {
+            const int axis = msg == WM_HSCROLL ? SB_HORZ : SB_VERT;
             SCROLLINFO si = { sizeof(si), SIF_TRACKPOS, 0, 0, 0, 0, 0 };
-            RECT client;
-            GetClientRect(w, &client);
-            int next = item->scrollPos;
+            int next = item->scrollPos[axis];
             switch (LOWORD(wp)) {
             case SB_LINEUP: next -= pixels(h, 16); break;
             case SB_LINEDOWN: next += pixels(h, 16); break;
-            case SB_PAGEUP: next -= client.bottom; break;
-            case SB_PAGEDOWN: next += client.bottom; break;
+            case SB_PAGEUP: next -= scroll_page(item, axis); break;
+            case SB_PAGEDOWN: next += scroll_page(item, axis); break;
             case SB_TOP: next = 0; break;
             case SB_BOTTOM: next = INT_MAX; break;
             case SB_THUMBTRACK:
             case SB_THUMBPOSITION:
-                if (GetScrollInfo(w, SB_VERT, &si)) next = si.nTrackPos;
+                if (GetScrollInfo(w, axis, &si)) next = si.nTrackPos;
                 break;
             default: return 0;
             }
-            scroll_to(item, next, FALSE);
+            scroll_step(item, axis, next);
             return 0;
         }
-        break;
+        return SendMessageW(h->window, msg, wp, lp);
     case WM_MOUSEWHEEL:
-        scroll_wheel(item, GET_WHEEL_DELTA_WPARAM(wp));
+        scroll_wheel(item, SB_VERT, -GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
+    case WM_MOUSEHWHEEL:
+        scroll_wheel(item, SB_HORZ, GET_WHEEL_DELTA_WPARAM(wp));
         return 0;
     case WM_COMMAND:
     case WM_NOTIFY:
-    case WM_HSCROLL:
     case WM_DRAWITEM:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
@@ -817,7 +879,9 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             break;
         case UI_NATIVE_SCROLL:
             name = L"STATIC";
-            style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL;
+            style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
+            if (mocida_native_scroll_axes(c) & UI_NATIVE_SCROLL_HORIZONTAL) style |= WS_HSCROLL;
+            if (mocida_native_scroll_axes(c) & UI_NATIVE_SCROLL_VERTICAL) style |= WS_VSCROLL;
             ex = WS_EX_CONTROLPARENT;
             break;
         case UI_NATIVE_SEGMENTED:
@@ -841,6 +905,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (parent >= 0) {
+            item->nextSibling = h->items[parent].firstChild;
+            h->items[parent].firstChild = item;
+        }
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
@@ -952,11 +1020,14 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                 else h.failed = 1;
                 break;
             }
-            if (info && msg.message == WM_MOUSEWHEEL) {
+            if (info && (msg.message == WM_MOUSEWHEEL || msg.message == WM_MOUSEHWHEEL)) {
                 const POINT screen = {GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
                 NativeItem *item = find_viewport(&h, WindowFromPoint(screen));
                 if (item) {
-                    scroll_wheel(item, GET_WHEEL_DELTA_WPARAM(msg.wParam));
+                    const int delta = GET_WHEEL_DELTA_WPARAM(msg.wParam);
+                    const int axis = msg.message == WM_MOUSEHWHEEL ||
+                                     (GET_KEYSTATE_WPARAM(msg.wParam) & MK_SHIFT) ? SB_HORZ : SB_VERT;
+                    scroll_wheel(item, axis, msg.message == WM_MOUSEHWHEEL ? delta : -delta);
                     continue;
                 }
             }

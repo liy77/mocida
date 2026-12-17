@@ -18,7 +18,7 @@ enum {
     UI_NATIVE_IMAGE,
     UI_NATIVE_PROGRESS, /* determinate and read-only; min/max fixed for each run */
     UI_NATIVE_CHECKBOX, /* 0/1, native check action */
-    UI_NATIVE_SCROLL,   /* vertical native viewport with direct children */
+    UI_NATIVE_SCROLL,   /* native viewport: see axis and document fields below */
     UI_NATIVE_TABS,     /* static labels, native single-selection tab bar */
     UI_NATIVE_SEGMENTED, /* static labels, native single-selection radio group */
     UI_NATIVE_SEGMENTED_SYSTEM_GLASS /* AppKit 26 glass; stock segmented elsewhere */
@@ -72,11 +72,19 @@ typedef struct UINativeControl {
 } UINativeControl;
 
 /* Optional immutable sidecar for each control, including top-level controls.
- * A parent precedes its child and denotes a top-level scroll viewport; child
- * coordinates are relative to its document, not the window. Containers cannot
- * nest. Reserve UI_NATIVE_SCROLL_GUTTER DIPs at the right of a document for the
- * system scrollbar. The document starts at (0,0) and its height is fixed for
- * the run. Tab and segmented labels are nonempty single-line UTF-8 and immutable. */
+ * A parent precedes its child and denotes a scroll viewport. Child coordinates
+ * are relative to its document, not the window. Scrolls may nest; index bars
+ * must be top-level. A scroll's value is an immutable UI_NATIVE_SCROLL_*
+ * direction (zero is the legacy vertical default). For horizontal scrolling,
+ * minimum is the fixed document width. contentHeight is the fixed document
+ * height. Reserve UI_NATIVE_SCROLL_GUTTER DIPs on fixed axes for any
+ * perpendicular system scrollbar. Tab/segmented labels are immutable. */
+enum {
+    UI_NATIVE_SCROLL_HORIZONTAL = 1,
+    UI_NATIVE_SCROLL_VERTICAL = 2,
+    UI_NATIVE_SCROLL_BOTH = UI_NATIVE_SCROLL_HORIZONTAL | UI_NATIVE_SCROLL_VERTICAL
+};
+
 enum {
     UI_NATIVE_SCROLL_GUTTER = 24,
     UI_NATIVE_TABS_MIN = 2,
