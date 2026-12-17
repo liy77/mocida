@@ -145,7 +145,9 @@ No MUI source, subprocess, or SDL library is involved. The addon uses the
 same Win32, GTK3, and AppKit host code as the native toolkit. Query the
 compiled host with `nativeWindowBackend()`; `"none"` means the build lacks a
 desktop backend. Use `kind: "tabs"` or `"segmented"` with 2 to 8 fixed items
-and an owned selection handle. The `"scroll"` control owns a fixed-height
+and an owned selection handle. Allow room for the system tab header and bezel
+(the portable test uses 64 DIPs); exact minimums depend on the host theme.
+The `"scroll"` control owns a fixed-height
 document; plain controls reference that owner using `parent` and use document
 coordinates. Keep 24 DIPs at the viewport edge for the scrollbar. This JS
 wrapper currently exposes one vertical level, not dynamic tab insertion or
