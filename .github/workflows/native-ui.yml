@@ -10,6 +10,7 @@ on:
       - "mocida/tools/check-mui-parity.py"
       - "mocida/tools/check-native-artifact.py"
       - "mocida/tools/verify-native-scene3d-host.py"
+      - "mocida/tools/verify-native-scene3d-x11.c"
       - "mocida/src/headers/uikit/native_surface.h"
       - "mocida/src/native/**"
       - "mocida/src/headers/uikit/native.h"
@@ -317,6 +318,13 @@ jobs:
           runner=build/mui-native/native/mui-native
           xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
           xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" --camera --model --host gtk3
+          cc mocida/tools/verify-native-scene3d-x11.c -O2 -lX11 -o build/scene-visible-x11
+          xvfb-run -a -s '-screen 0 1024x768x24' bash -c '
+            "$1" mui/examples/native_scene3d.mui &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
+            build/scene-visible-x11
+          ' bash "$runner"
 
   metal-offscreen:
     name: Metal / offscreen and AppKit presentation (no SDL)
