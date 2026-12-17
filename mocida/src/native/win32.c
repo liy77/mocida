@@ -1217,7 +1217,9 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         GetClientRect(w, &bounds);
         const int inside = PtInRect(&bounds, pt);
         const unsigned mask = mocida_mouse_mask(&item->host->view->controls[item->index]);
-        if (inside && !item->pointer.inside && (mask & (1u << UI_NATIVE_MOUSE_LEAVE))) {
+        const unsigned hoverMask = (1u << UI_NATIVE_MOUSE_ENTER) | (1u << UI_NATIVE_MOUSE_LEAVE);
+        // Even an enter-only subscription needs the OS leave notification to re-arm.
+        if (inside && !item->pointer.inside && (mask & hoverMask)) {
             TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, w, 0};
             TrackMouseEvent(&track);
         }
