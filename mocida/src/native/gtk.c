@@ -42,7 +42,7 @@ struct NativeGtk {
     char **aliases;
     GtkCssProvider *skin;
     UIAppearancePalette palette;
-    int width, height;
+    int width, height, dialogIndex;
     gboolean highContrast;
     gboolean syncing;
     gboolean closing, failed;
@@ -485,12 +485,32 @@ static void sync_tab_items(GtkNotebook *tabs, const UINativeContainerInfo *info)
     }
 }
 
+static int dialog_open(const NativeGtk *host) {
+    return host->dialogIndex >= 0 && host->view->controls[host->dialogIndex].value != 0;
+}
+
+static int accepts_input(const NativeGtk *host, int index) {
+    return host->dialogIndex < 0 ||
+           (host->tree[index].parent == host->dialogIndex) == dialog_open(host);
+}
+
+static void sync_modal(NativeGtk *host) {
+    if (host->dialogIndex < 0) return;
+    GtkWidget *dialog = host->slots[host->dialogIndex].widget;
+    if (dialog_open(host) && gtk_widget_get_visible(host->window)) {
+        if (!gtk_widget_get_visible(dialog)) gtk_window_present(GTK_WINDOW(dialog));
+    } else if (gtk_widget_get_visible(dialog)) {
+        gtk_widget_hide(dialog);
+    }
+}
+
 static void sync_controls(NativeGtk *host) {
     host->syncing = TRUE;
     for (int i = 0; i < host->view->count; ++i) {
         const UINativeControl *c = &host->view->controls[i];
         GtkSlot *slot = &host->slots[i];
         GtkWidget *w = slot->widget;
+        if (c->kind == UI_NATIVE_DIALOG) continue;
 
         if (slot->x != c->x || slot->y != c->y) {
             gtk_fixed_move(GTK_FIXED(slot_parent(host, i)), w, c->x, c->y);
@@ -569,6 +589,7 @@ static void sync_controls(NativeGtk *host) {
         }
         apply_text_style(slot, c);
     }
+    if (!host->failed) sync_modal(host);
     host->syncing = FALSE;
 }
 
@@ -578,6 +599,7 @@ static void sync_controls(NativeGtk *host) {
 static gboolean controls_fit(NativeGtk *host) {
     for (int i = 0; i < host->view->count; ++i) {
         const GtkSlot *slot = &host->slots[i];
+        if (host->view->controls[i].kind == UI_NATIVE_DIALOG) continue;
         GtkRequisition minimum;
         gtk_widget_get_preferred_size(slot->widget, &minimum, NULL);
         if (minimum.width > slot->w || minimum.height > slot->h) return FALSE;
@@ -709,7 +731,8 @@ static void dispatch(NativeGtk *host, int index, int value, const char *text) {
 static void selected_segment(GtkToggleButton *button, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
-    if (host->syncing || host->closing || !gtk_toggle_button_get_active(button)) return;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index) ||
+        !gtk_toggle_button_get_active(button)) return;
     UINativeControl *control = &host->view->controls[slot->index];
     for (int i = 0; i < host->tree[slot->index].itemCount; ++i) {
         if (slot->segments[i] != button) continue;
@@ -726,7 +749,7 @@ static void selected_tab(GtkNotebook *notebook, GtkWidget *page, guint index, gp
     (void)page;
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
-    if (host->syncing || host->closing) return;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index)) return;
     UINativeControl *c = &host->view->controls[slot->index];
     if (index >= (guint)host->tree[slot->index].itemCount || c->value == (int32_t)index) return;
     c->value = (int32_t)index;
@@ -736,7 +759,7 @@ static void selected_tab(GtkNotebook *notebook, GtkWidget *page, guint index, gp
 static void activated(GtkWidget *widget, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
-    if (host->syncing || host->closing) return;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index)) return;
     UINativeControl *c = &host->view->controls[slot->index];
     int value = 0;
     const char *text = NULL;
@@ -755,7 +778,7 @@ static void activated(GtkWidget *widget, gpointer data) {
 static void text_area_edited(GtkTextBuffer *buffer, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
-    if (host->syncing || host->closing) return;
+    if (host->syncing || host->closing || !accepts_input(host, slot->index)) return;
     char *text = buffer_text(buffer);
     /* Normalize line endings for a string pasted from a different OS. */
     char *out = text;
@@ -780,6 +803,13 @@ static gboolean poll_watcher(gpointer data) {
     NativeGtk *host = data;
     if (!host->closing && host->view->onPoll(host->view->userData)) request_close(host);
     return G_SOURCE_CONTINUE; /* unregistered synchronously after the loop */
+}
+
+static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    (void)widget;
+    (void)event;
+    (void)data;
+    return TRUE; /* only an authored action closes this modal */
 }
 
 static void add_control(NativeGtk *host, int index) {
@@ -828,6 +858,24 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_DIALOG: {
+        slot->widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        GtkWindow *dialog = GTK_WINDOW(slot->widget);
+        host->dialogIndex = index;
+        gtk_window_set_title(dialog, label_text(c));
+        gtk_window_set_transient_for(dialog, GTK_WINDOW(host->window));
+        gtk_window_set_modal(dialog, TRUE);
+        gtk_window_set_deletable(dialog, FALSE);
+        gtk_window_set_resizable(dialog, FALSE);
+        gtk_window_set_skip_taskbar_hint(dialog, TRUE);
+        gtk_window_set_position(dialog, GTK_WIN_POS_CENTER_ON_PARENT);
+        g_signal_connect(dialog, "delete-event", G_CALLBACK(keep_modal), NULL);
+        slot->document = gtk_fixed_new();
+        if (host->fontMap) gtk_widget_set_font_map(slot->document, host->fontMap);
+        gtk_widget_set_size_request(slot->document, c->width, c->height);
+        gtk_container_add(GTK_CONTAINER(dialog), slot->document);
+        return; /* separate owned top-level; not a child of the form's GtkFixed */
+    }
     case UI_NATIVE_TEXTAREA: {
         slot->widget = gtk_scrolled_window_new(NULL, NULL);
         const gboolean wrap = c->value == UI_NATIVE_TEXTAREA_WRAP;
@@ -955,6 +1003,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     host.view = view;
     host.tree = tree;
     host.surface = surface;
+    host.dialogIndex = -1;
     host.highContrast = high_contrast();
     if (!prepare_images(&host, TRUE) || !prepare_fonts(&host) || !font_requests_fit(&host)) {
         release_assets(&host);
@@ -991,6 +1040,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     for (int i = 0; i < view->count; ++i) add_control(&host, i);
     sync_controls(&host);
     gtk_widget_show_all(overlay);
+    if (host.dialogIndex >= 0) gtk_widget_show_all(host.slots[host.dialogIndex].document);
     int status = UI_NATIVE_UNAVAILABLE;
     if (!controls_fit(&host)) goto cleanup;
 #ifdef MOCIDA_NATIVE_SURFACE_X11
@@ -1002,13 +1052,16 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (view->flags & UI_NATIVE_PROBE) {
         gtk_widget_realize(host.window);
         for (int i = 0; i < view->count; ++i) {
-            if (view->controls[i].kind != UI_NATIVE_BUTTON) continue;
+            if (view->controls[i].kind != UI_NATIVE_BUTTON || !accepts_input(&host, i)) continue;
             gtk_button_clicked(GTK_BUTTON(host.slots[i].widget));
             break;
         }
     } else {
         if (view->flags & UI_NATIVE_HIDDEN) gtk_widget_realize(host.window);
-        else gtk_widget_show(host.window);
+        else {
+            gtk_widget_show(host.window);
+            sync_modal(&host);
+        }
         guint timer = view->onPoll ? g_timeout_add(200, poll_watcher, &host) : 0;
         if (!host.closing) g_main_loop_run(host.loop);
         if (timer) g_source_remove(timer);
@@ -1016,6 +1069,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
 cleanup:
     if (host.surfaceFailed) status = UI_NATIVE_ERROR;
     detach_surface(&host);
+    if (host.dialogIndex >= 0) gtk_widget_destroy(host.slots[host.dialogIndex].widget);
     if (host.window) gtk_widget_destroy(host.window);
     for (int i = 0; i < view->count; ++i) {
         g_free(host.slots[i].modelText);

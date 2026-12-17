@@ -358,6 +358,110 @@ impl<'a> Form<'a> {
         Ok(height)
     }
 
+    pub(super) fn push_dialog(&mut self, el: &'a Element) -> Result<(), String> {
+        only(
+            el,
+            &[
+                "title",
+                "visible",
+                "cardWidth",
+                "cardHeight",
+                "width",
+                "height",
+                "dismissOnBackdrop",
+            ],
+        )?;
+        if el.positional.is_some()
+            || el.children.is_empty()
+            || (find_prop(el, "dismissOnBackdrop").is_some()
+                && literal_flag(el, "dismissOnBackdrop") != Some(false))
+            || self
+                .controls
+                .iter()
+                .any(|c| c.kind == ffi::UI_NATIVE_DIALOG.0 as i32)
+        {
+            return Err("native forms support one modal card with explicit dismiss buttons".into());
+        }
+        let name = ident(el, "visible")?;
+        if !self.integers.contains(name) {
+            return Err("native Dialog visible needs a boolean signal".into());
+        }
+        let visible = self
+            .env
+            .get(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        let width = metric(
+            el,
+            "cardWidth",
+            metric(el, "width", 360, 64, 32767)?,
+            64,
+            32767,
+        )?;
+        let height = metric(
+            el,
+            "cardHeight",
+            metric(el, "height", 200, 64, 32767)?,
+            64,
+            32767,
+        )?;
+        let title = match find_prop(el, "title").map(|p| &p.value) {
+            None => CString::new("Dialog").unwrap(),
+            Some(PropValue::Expr(expr))
+                if matches!(&expr.kind, ExprKind::Literal(Literal::Str(s))
+                if s.parts.iter().all(|p| matches!(p, StrPart::Lit(_)))) =>
+            {
+                let label = render_label(expr, &self.env);
+                if label.is_empty() || label.len() > 256 || label.contains(['\r', '\n', '\0']) {
+                    return Err("native Dialog title must be a nonempty single line".into());
+                }
+                CString::new(label).map_err(|_| "NUL in dialog title")?
+            }
+            _ => return Err("native Dialog title must be a literal string".into()),
+        };
+        let index = self.container(
+            ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_DIALOG.0 as i32,
+                width,
+                height,
+                value: i32::from(visible != 0),
+                maximum: 1,
+                text: title.as_ptr(),
+                ..ffi::UINativeControl::default()
+            },
+            root_item(),
+            Binding::Number(name.to_owned()),
+        )?;
+        self.slots[index].text = title;
+        let mut row = 0i32;
+        let mut has_close = false;
+        for node in &el.children {
+            let Node::Element(child) = node else {
+                return Err("native Dialog needs static child controls".into());
+            };
+            if find_prop(child, "width").is_none() {
+                return Err("native Dialog children need fixed widths".into());
+            }
+            let slot = self.slots.len();
+            row += self.push(child, 0, row, width)?;
+            if row > height {
+                return Err("native Dialog content exceeds card height".into());
+            }
+            row += crate::layout::ROW_GAP as i32;
+            self.info[slot].parent = index as i32;
+            has_close |= matches!(&self.slots[slot].binding,
+                Binding::Click(HandlerAction::SetInt { name: target, value: 0 }) if target == name);
+        }
+        if !has_close {
+            return Err(
+                "native Dialog needs a Button that sets its visible signal to false".into(),
+            );
+        }
+        self.min_width = self.min_width.max(width);
+        self.min_height = self.min_height.max(height);
+        Ok(())
+    }
+
     pub(super) fn push_index_bar(
         &mut self,
         el: &'a Element,
@@ -815,6 +919,33 @@ view GlassOptions() {
         let oversized = source.replace("width: 148", "width: 180");
         let doc = mui_syntax::parse(&oversized);
         assert!(Form::prepare(&doc, &cfg).is_err());
+    }
+
+    #[test]
+    fn modal_dialog_centers_and_reacts_to_its_visibility_signal() {
+        let source = include_str!("../../../../mui/examples/native_dialog.mui");
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "PublishReview");
+        let mut model = Form::prepare(&doc, &cfg).unwrap();
+        let dialog = 3;
+        assert_eq!(model.controls[dialog].kind, ffi::UI_NATIVE_DIALOG.0 as i32);
+        assert_eq!(model.controls[dialog].value, 0);
+        assert_eq!(model.slots[dialog].text.to_bytes(), b"Review changes");
+        assert_eq!(model.info[dialog + 2].parent, dialog as i32);
+        assert_eq!(
+            (model.controls[dialog].x, model.controls[dialog].y),
+            (63, 53)
+        );
+        model.event(1, 1, "").unwrap();
+        assert_eq!(model.controls[dialog].value, 1);
+        model.layout(600, 400);
+        assert_eq!(
+            (model.controls[dialog].x, model.controls[dialog].y),
+            (132, 107)
+        );
+        model.event(dialog + 2, 1, "").unwrap();
+        assert_eq!(model.controls[dialog].value, 0);
     }
 
     #[test]

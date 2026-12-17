@@ -460,6 +460,12 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (BOOL)isOpaque { return YES; }
 @end
 
+@interface MocidaDialogPanel : NSPanel
+@end
+@implementation MocidaDialogPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
+
 @interface MocidaTextArea : NSTextView
 @property(nonatomic) int32_t mocidaIndex;
 @end
@@ -479,6 +485,9 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     const UINativeSurface *_surface;
     BOOL _surfaceAttached, _surfaceFailed;
     NSWindow *_window;
+    MocidaDialogPanel *_dialog;
+    NSResponder *_priorModalFocus;
+    int _dialogIndex;
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
     NSMutableDictionary<NSString *, NSImage *> *_images;
@@ -643,6 +652,21 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         }
         return slider;
     }
+    case UI_NATIVE_DIALOG: {
+        const NSRect rect = NSMakeRect(0, 0, control->width, control->height);
+        _dialog = [[MocidaDialogPanel alloc]
+            initWithContentRect:rect
+            styleMask:NSWindowStyleMaskTitled
+            backing:NSBackingStoreBuffered
+            defer:NO];
+        if (!_dialog) return nil;
+        _dialog.title = nativeString(control->text);
+        _dialog.releasedWhenClosed = NO;
+        _dialog.worksWhenModal = YES;
+        _dialog.contentView = [[MocidaScrollDocument alloc] initWithFrame:rect];
+        _dialog.autorecalculatesKeyViewLoop = YES;
+        return _dialog.contentView;
+    }
     case UI_NATIVE_TEXTAREA: {
         const BOOL wrap = control->value == UI_NATIVE_TEXTAREA_WRAP;
         const NSRect box = NSMakeRect(0, 0, control->width, control->height);
@@ -696,7 +720,45 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (NSView *)parentForControl:(int)index {
     const int parent = _tree ? _tree[index].parent : -1;
     if (parent < 0) return _window.contentView;
+    if (parent == _dialogIndex) return _dialog.contentView;
     return ((NSScrollView *)_controls[parent]).documentView;
+}
+
+- (BOOL)dialogOpen {
+    return _dialogIndex >= 0 && _spec->controls[_dialogIndex].value != 0;
+}
+
+- (BOOL)acceptsInput:(int32_t)index {
+    return _dialogIndex < 0 || (_tree[index].parent == _dialogIndex) == [self dialogOpen];
+}
+
+- (void)positionModal {
+    if (!_dialog) return;
+    const UINativeControl *c = &_spec->controls[_dialogIndex];
+    const NSRect content = [_window contentRectForFrameRect:_window.frame];
+    const NSRect frame = [_dialog frameRectForContentRect:NSMakeRect(
+        NSMinX(content) + c->x, NSMaxY(content) - c->y - c->height, c->width, c->height)];
+    if (!NSEqualRects(frame, _dialog.frame)) [_dialog setFrame:frame display:_dialog.visible];
+}
+
+- (void)syncModal {
+    if (!_dialog || _closing) return;
+    const BOOL showing = [self dialogOpen] && _window.visible;
+    if (showing && !_dialog.visible) {
+        _priorModalFocus = _window.firstResponder;
+        _window.ignoresMouseEvents = YES;
+        [self positionModal];
+        [_window addChildWindow:_dialog ordered:NSWindowAbove];
+        [_dialog makeKeyAndOrderFront:nil];
+        [_dialog selectNextKeyView:nil];
+    } else if (!showing && _dialog.visible) {
+        [_window removeChildWindow:_dialog];
+        [_dialog orderOut:nil];
+        _window.ignoresMouseEvents = NO;
+        [_window makeKeyWindow];
+        if (_priorModalFocus) [_window makeFirstResponder:_priorModalFocus];
+        _priorModalFocus = nil;
+    }
 }
 
 - (void)syncControls {
@@ -704,6 +766,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     for (int i = 0; i < _spec->count; ++i) {
         const UINativeControl *c = &_spec->controls[i];
         NSView *view = _controls[i];
+        if (c->kind == UI_NATIVE_DIALOG) {
+            [self positionModal];
+            continue;
+        }
         NSRect rect = nativeFrame([self parentForControl:i], NSMakeRect(c->x, c->y, c->width, c->height));
         if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS) {
             MocidaSegmentPlate *plate = _glassPlates[@(i)];
@@ -839,6 +905,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         else if (![widget.stringValue isEqualToString:text])
             widget.stringValue = text;
     }
+    if (!_failed) [self syncModal];
     _syncing = NO;
 }
 
@@ -900,7 +967,18 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     if (!_closing && _spec->onPoll(_spec->userData)) [self stop];
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    [self syncModal];
+}
+
+- (void)windowDidMove:(NSNotification *)notification {
+    (void)notification;
+    [self positionModal];
+}
+
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
+    if (![self acceptsInput:index]) return;
     if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
         [self stop];
     else if (!_closing) {
@@ -913,7 +991,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)tabView:(NSTabView *)tabs didSelectTabViewItem:(NSTabViewItem *)item {
     if (_closing || _syncing || !item) return;
     const NSUInteger index = [_controls indexOfObjectIdenticalTo:tabs];
-    if (index == NSNotFound) return;
+    if (index == NSNotFound || ![self acceptsInput:(int32_t)index]) return;
     const NSInteger selected = [tabs indexOfTabViewItem:item];
     UINativeControl *control = &_spec->controls[index];
     if (selected < 0 || selected >= _tree[index].itemCount || control->value == selected) return;
@@ -924,6 +1002,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)activate:(NSControl *)widget {
     if (_closing || _syncing) return;
     const int32_t index = (int32_t)widget.tag;
+    if (![self acceptsInput:index]) return;
     UINativeControl *c = &_spec->controls[index];
     int32_t value = 0;
     const char *text = NULL;
@@ -979,6 +1058,9 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     _spec = spec;
     _tree = tree;
     _surface = surface;
+    _dialogIndex = -1;
+    for (int i = 0; i < spec->count; ++i)
+        if (spec->controls[i].kind == UI_NATIVE_DIALOG) _dialogIndex = i;
     _syncing = YES;
     if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
@@ -1014,7 +1096,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
-                   c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA) {
+                   c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
@@ -1030,7 +1112,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         }
         [_controls addObject:widget];
         [_modelText addObject:@""];
-        if (!firstButton && c->kind == UI_NATIVE_BUTTON) firstButton = (NSButton *)widget;
+        if (!firstButton && c->kind == UI_NATIVE_BUTTON && [self acceptsInput:i])
+            firstButton = (NSButton *)widget;
     }
     /* Preserve the caller's stable indices and sibling order in the key loop. */
     for (int i = 0; i < spec->count; ++i) {
@@ -1050,7 +1133,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (spec->flags & UI_NATIVE_PROBE)
                 fprintf(stderr, "Mocida AppKit surface %d: %s\n", i, plate.materialName);
         }
-        [[self parentForControl:i] addSubview:child];
+        if (control->kind != UI_NATIVE_DIALOG)
+            [[self parentForControl:i] addSubview:child];
     }
     _window.autorecalculatesKeyViewLoop = YES;
 
@@ -1117,6 +1201,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         [watcher invalidate];
     }
     _closing = YES;
+    if (_dialog) {
+        if (_dialog.parentWindow) [_window removeChildWindow:_dialog];
+        [_dialog close];
+    }
     _window.delegate = nil;
     if (_surfaceAttached) {
         _surface->onDetach(_surface->userData);

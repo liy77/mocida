@@ -451,6 +451,10 @@ impl<'a> Form<'a> {
                 return Err("dynamic or conditional layout requires SDL".into());
             };
             let height = match el.name.as_str() {
+                "Dialog" if depth == 0 => {
+                    self.push_dialog(el)?;
+                    continue; // owned modal does not consume space in this column
+                }
                 "VStack" => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
@@ -881,6 +885,11 @@ impl<'a> Form<'a> {
             if self.info[i].parent >= 0 {
                 continue;
             }
+            if control.kind == ffi::UI_NATIVE_DIALOG.0 as i32 {
+                control.x = ((width - control.width) / 2).max(0);
+                control.y = ((height - control.height) / 2).max(0);
+                continue;
+            }
             if let Some(right) = slot.trailing {
                 control.x = (width - right).max(0);
             }
@@ -971,7 +980,9 @@ impl<'a> Form<'a> {
                         c.value = n;
                     }
                 } else {
-                    c.value = if c.kind == ffi::UI_NATIVE_TOGGLE.0 as i32 {
+                    c.value = if c.kind == ffi::UI_NATIVE_TOGGLE.0 as i32
+                        || c.kind == ffi::UI_NATIVE_DIALOG.0 as i32
+                    {
                         i32::from(n != 0)
                     } else {
                         n.clamp(c.minimum, c.maximum)

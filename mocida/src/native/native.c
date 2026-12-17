@@ -88,11 +88,12 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
+    int dialogs = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int isSurface = surface && i == surface->index;
         if ((!isSurface && c->kind != UI_NATIVE_TEXTAREA &&
-             !(info && c->kind == UI_NATIVE_TABS_DYNAMIC) &&
+             !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
@@ -113,10 +114,14 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             if (m->parent < -1 || m->parent >= i || (isSurface && m->parent != -1)) return 0;
             if (m->parent >= 0) {
                 const UINativeControl *parent = &v->controls[m->parent];
-                if (parent->kind != UI_NATIVE_SCROLL ||
-                    c->x + c->width > mocida_native_scroll_document_width(parent) ||
-                    c->y + c->height > info[m->parent].contentHeight)
+                if (parent->kind == UI_NATIVE_DIALOG) {
+                    if (c->kind == UI_NATIVE_SCROLL || c->x + c->width > parent->width ||
+                        c->y + c->height > parent->height) return 0;
+                } else if (parent->kind != UI_NATIVE_SCROLL ||
+                           c->x + c->width > mocida_native_scroll_document_width(parent) ||
+                           c->y + c->height > info[m->parent].contentHeight) {
                     return 0;
+                }
             }
             if (c->kind == UI_NATIVE_SCROLL) {
                 const int axes = mocida_native_scroll_axes(c);
@@ -128,6 +133,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                     (!(axes & UI_NATIVE_SCROLL_VERTICAL) &&
                         m->contentHeight > c->height - UI_NATIVE_SCROLL_GUTTER))
                     return 0;
+            } else if (c->kind == UI_NATIVE_DIALOG) {
+                if (++dialogs > 1 || m->parent != -1 || m->items || m->itemCount || m->contentHeight ||
+                    c->value < 0 || c->value > 1 || c->width > v->width || c->height > v->height ||
+                    (c->text && strpbrk(c->text, "\r\n"))) return 0;
             } else if (mocida_native_is_tabs(c->kind) || mocida_native_is_segmented(c->kind)) {
                 if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->height < 42) return 0;
                 if (!mocida_native_valid_tabs(c, m)) return 0;
