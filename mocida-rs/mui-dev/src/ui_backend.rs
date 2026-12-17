@@ -123,7 +123,23 @@ pub(super) fn try_launch(
         pending = Some(next);
         true
     };
-    let mut ready = |name: &str| eprintln!("mui-dev: ui-backend={name}");
+    let route = path
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "<built-in>".into());
+    let entry = mui_runtime::entry_view(doc)
+        .map(|view| view.name.as_str())
+        .unwrap_or("");
+    let fallback = if pref == Backend::Auto {
+        "auto"
+    } else {
+        "disabled"
+    };
+    let mut ready = |name: &str| {
+        eprintln!(
+            "mui-dev: ui-backend={name} route={route:?} entry={entry:?} host=full fallback={fallback}"
+        );
+    };
     let outcome = if let Some(reason) = sdl_only_reason(opts, path) {
         Outcome::Unsupported(reason)
     } else {

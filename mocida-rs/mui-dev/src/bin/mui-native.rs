@@ -51,7 +51,16 @@ fn run() -> Result<(), String> {
     let doc = mui_syntax::parse(&source);
     let entry = mui_runtime::entry_view(&doc).ok_or("missing entry view")?;
     let cfg = mui_runtime::window_config(&doc, &entry.name);
-    let mut ready = |name: &str| eprintln!("mui-native: ui-backend={name}");
+    let route = path
+        .file_name()
+        .ok_or("missing source filename")?
+        .to_string_lossy();
+    let mut ready = |name: &str| {
+        eprintln!(
+            "mui-native: ui-backend={name} route={route:?} entry={:?} host=standalone-native fallback=disabled",
+            entry.name
+        );
+    };
     let options = Options {
         base_dir: path.parent(),
         seed: None,

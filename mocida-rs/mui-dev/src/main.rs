@@ -736,7 +736,12 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
 
     let reactive_slot: Rc<RefCell<Option<Reactive>>> = Rc::new(RefCell::new(Some(reactive)));
     app.set_children(children);
-    eprintln!("mui-dev: ui-backend=sdl");
+    let route = path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "<built-in>".into());
+    eprintln!("mui-dev: ui-backend=sdl route={route:?} entry={view_name:?} host=full");
 
     // ── Hot-reload + simulator on_tick ───────────────────────────────────────
     // Browser: do NOT use App::on_tick — Rust function pointers passed into C

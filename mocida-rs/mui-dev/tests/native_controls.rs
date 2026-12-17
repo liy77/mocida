@@ -78,6 +78,9 @@ fn native_probe_strict_failures_and_sdl_automation() {
             "{log}"
         );
         assert!(!log.contains("SDL renderer:"), "{log}");
+        let route = Path::new(file).file_name().unwrap().to_string_lossy();
+        assert!(log.contains(&format!("route={route:?} entry=")), "{log}");
+        assert!(log.contains("host=full fallback=disabled"), "{log}");
     }
 
     // Never silently drop a material or route an explicit native request to SDL.
@@ -104,6 +107,8 @@ fn native_probe_strict_failures_and_sdl_automation() {
             true,
         );
         assert!(log.contains("ui-backend=sdl"), "{log}");
+        let route = Path::new(file).file_name().unwrap().to_string_lossy();
+        assert!(log.contains(&format!("route={route:?} entry=")), "{log}");
         assert!(log.contains("[mocida.script] bye"), "{log}");
         assert!(!log.contains("[mocida.script] FAIL"), "{log}");
         assert!(!log.contains("[mocida.script] error:"), "{log}");

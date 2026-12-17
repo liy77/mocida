@@ -138,6 +138,8 @@ def verify():
         rf"ui-backend={args.host}", rf"api={api} samples=[124] ",
         r"submitted=[1-9][0-9]*", r"native-probe ok events=1",
     ]
+    if 'route="native_scene3d.mui" entry="Demo" host=standalone-native fallback=disabled' not in out:
+        raise SystemExit("native launcher did not identify its route or strict fallback policy")
     if args.surface:
         required.append(rf"surface={args.surface} ")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
