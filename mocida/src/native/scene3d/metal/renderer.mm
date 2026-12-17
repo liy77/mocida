@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <dispatch/dispatch.h>
 #include "../backend.hpp"
 
@@ -9,6 +10,7 @@ constexpr unsigned char meshLibrary[] = {
 #include "mesh_metal.inc"
 };
 constexpr MTLPixelFormat colorFormat = MTLPixelFormatRGBA8Unorm;
+constexpr MTLPixelFormat windowColorFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat depthFormat = MTLPixelFormatDepth32Float;
 static_assert(offsetof(UINative3DVertex, r) == 12 && offsetof(UINative3DVertex, u) == 24,
               "Update Metal's packed mesh layout");
@@ -26,28 +28,35 @@ class MetalBackend final : public Backend {
     id<MTLCommandQueue> queue = nil;
     id<MTLFunction> vertex = nil, fragment = nil;
     id<MTLDepthStencilState> depthState = nil;
-    id<MTLRenderPipelineState> pipelines[3]{};
+    id<MTLRenderPipelineState> pipelines[3]{}, windowPipelines[3]{};
     id<MTLBuffer> geometry = nil, readback = nil;
     id<MTLTexture> albedo = nil, color = nil;
     MTLRenderPassDescriptor* pass = nil;
+    CAMetalLayer* layer = nil;
+    MTLRenderPassDescriptor* windowPass = nil;
+    id<MTLCommandBuffer> pending[2]{};
+    uint32_t windowWidth = 0, windowHeight = 0;
+    bool meshUsedByWindow = false;
     const uint8_t* mapped = nullptr;
     NSUInteger indexOffset = 0, indexCount = 0, pitch = 0;
     uint32_t samples = 1;
     bool appleGPU = false;
     ReadbackReuse cache;
 
-    void ensurePipeline(uint32_t count) {
+    id<MTLRenderPipelineState> pipeline(uint32_t count, bool window) {
         const auto slot = sampleSlot(count);
-        if (pipelines[slot]) return;
+        auto& states = window ? windowPipelines : pipelines;
+        if (states[slot]) return states[slot];
         MTLRenderPipelineDescriptor* state = [MTLRenderPipelineDescriptor new];
         state.vertexFunction = vertex;
         state.fragmentFunction = fragment;
-        state.colorAttachments[0].pixelFormat = colorFormat;
+        state.colorAttachments[0].pixelFormat = window ? windowColorFormat : colorFormat;
         state.depthAttachmentPixelFormat = depthFormat;
         state.rasterSampleCount = count;
         NSError* error = nil;
-        pipelines[slot] = [device newRenderPipelineStateWithDescriptor:state error:&error];
-        if (!pipelines[slot]) fail("creating mesh pipeline", error);
+        states[slot] = [device newRenderPipelineStateWithDescriptor:state error:&error];
+        if (!states[slot]) fail("creating mesh pipeline", error);
+        return states[slot];
     }
 
     id<MTLTexture> target(const Frame& frame, MTLPixelFormat format, uint32_t count) {
@@ -70,6 +79,29 @@ class MetalBackend final : public Backend {
         return texture;
     }
 
+    MTLRenderPassDescriptor* makePass(const Frame& frame, MTLPixelFormat format) {
+        auto descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+        auto attachment = descriptor.colorAttachments[0];
+        attachment.loadAction = MTLLoadActionClear;
+        if (samples > 1) {
+            attachment.texture = target(frame, format, samples);
+            attachment.storeAction = MTLStoreActionMultisampleResolve;
+        } else {
+            attachment.storeAction = MTLStoreActionStore;
+        }
+        descriptor.depthAttachment.texture = target(frame, depthFormat, samples);
+        descriptor.depthAttachment.loadAction = MTLLoadActionClear;
+        descriptor.depthAttachment.clearDepth = 1.0;
+        descriptor.depthAttachment.storeAction = MTLStoreActionDontCare;
+        return descriptor;
+    }
+
+    void setColorTarget(MTLRenderPassDescriptor* descriptor, id<MTLTexture> texture) {
+        auto attachment = descriptor.colorAttachments[0];
+        if (samples > 1) attachment.resolveTexture = texture;
+        else attachment.texture = texture;
+    }
+
     void ensurePass(const Frame& frame) {
         if (!color || color.width != frame.width || color.height != frame.height) {
             pass = nil;
@@ -83,33 +115,19 @@ class MetalBackend final : public Backend {
         }
         // The pass retains its transient attachments until resize or MSAA
         // change. Moving the camera needs no new descriptors or textures.
-        if (pass) return;
-        pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        auto attachment = pass.colorAttachments[0];
-        attachment.loadAction = MTLLoadActionClear;
-        if (samples > 1) {
-            attachment.texture = target(frame, colorFormat, samples);
-            attachment.resolveTexture = color;
-            attachment.storeAction = MTLStoreActionMultisampleResolve;
-        } else {
-            attachment.texture = color;
-            attachment.storeAction = MTLStoreActionStore;
+        if (!pass) {
+            pass = makePass(frame, colorFormat);
+            setColorTarget(pass, color);
         }
-        pass.depthAttachment.texture = target(frame, depthFormat, samples);
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.clearDepth = 1.0;
-        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
     }
 
-    void render(const Frame& frame) {
-        ensurePass(frame);
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(
+    void encode(const Frame& frame, id<MTLCommandBuffer> commands,
+                MTLRenderPassDescriptor* descriptor, id<MTLRenderPipelineState> state) {
+        descriptor.colorAttachments[0].clearColor = MTLClearColorMake(
             frame.clear[0], frame.clear[1], frame.clear[2], frame.clear[3]);
-        auto commands = [queue commandBuffer];
-        if (!commands) fail("creating command buffer");
-        auto encoder = [commands renderCommandEncoderWithDescriptor:pass];
+        auto encoder = [commands renderCommandEncoderWithDescriptor:descriptor];
         if (!encoder) fail("creating render encoder");
-        [encoder setRenderPipelineState:pipelines[sampleSlot(samples)]];
+        [encoder setRenderPipelineState:state];
         [encoder setDepthStencilState:depthState];
         [encoder setCullMode:MTLCullModeNone];
         [encoder setVertexBuffer:geometry offset:0 atIndex:0];
@@ -118,7 +136,22 @@ class MetalBackend final : public Backend {
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:indexCount
                  indexType:MTLIndexTypeUInt32 indexBuffer:geometry indexBufferOffset:indexOffset];
         [encoder endEncoding];
+    }
 
+    void reapWindowFrames() {
+        for (auto& buffer : pending) {
+            if (!buffer) continue;
+            const auto status = buffer.status;
+            if (status == MTLCommandBufferStatusError) fail("presenting mesh", buffer.error);
+            if (status == MTLCommandBufferStatusCompleted) buffer = nil;
+        }
+    }
+
+    void render(const Frame& frame) {
+        ensurePass(frame);
+        auto commands = [queue commandBuffer];
+        if (!commands) fail("creating command buffer");
+        encode(frame, commands, pass, pipeline(samples, false));
         // Render, hardware resolve and readback are ordered in one submission.
         auto blit = [commands blitCommandEncoder];
         if (!blit) fail("creating readback encoder");
@@ -156,7 +189,70 @@ public:
         desc.depthWriteEnabled = YES;
         depthState = [device newDepthStencilStateWithDescriptor:desc];
         if (!depthState) fail("creating depth state");
-        ensurePipeline(samples);
+    }
+
+    ~MetalBackend() override {
+        // The host may immediately reuse its layer in a different context.
+        // Retire at most two committed command buffers before giving it back.
+        // This waits for GPU work, not Core Animation's display callback.
+        @autoreleasepool {
+            for (auto& buffer : pending) {
+                if (buffer) [buffer waitUntilCompleted];
+            }
+        }
+    }
+
+    void attachWindow(UINative3DWindowKind kind, void* nativeWindow) override {
+        @autoreleasepool {
+            if (kind != UI_NATIVE_3D_WINDOW_METAL_LAYER || !nativeWindow)
+                fail("a CAMetalLayer is required for presentation");
+            if (![NSThread isMainThread]) fail("presentation requires the main thread");
+            auto candidate = (__bridge CAMetalLayer*)nativeWindow;
+            if (![candidate isKindOfClass:[CAMetalLayer class]])
+                fail("the native window handle is not a CAMetalLayer");
+            (void)pipeline(samples, true);
+            layer = candidate;
+            layer.device = device;
+            layer.pixelFormat = windowColorFormat;
+            layer.framebufferOnly = YES;
+            layer.presentsWithTransaction = NO;
+            layer.allowsNextDrawableTimeout = YES;
+        }
+    }
+
+    bool present(const Frame& frame) override {
+        @autoreleasepool {
+            if (!layer || ![NSThread isMainThread]) fail("presentation requires a layer on the main thread");
+            reapWindowFrames();
+            const unsigned slot = pending[0] ? 1 : 0;
+            if (pending[slot]) return false; // Both GPU slots are busy.
+
+            const CGSize size = layer.drawableSize;
+            if (size.width != frame.width || size.height != frame.height)
+                layer.drawableSize = CGSizeMake(frame.width, frame.height);
+            if (!windowPass || windowWidth != frame.width || windowHeight != frame.height) {
+                windowPass = makePass(frame, windowColorFormat);
+                windowWidth = frame.width;
+                windowHeight = frame.height;
+            }
+
+            // Acquire late and release local references promptly. Core
+            // Animation owns the drawable pool; the command buffer retains
+            // what it needs until completion.
+            auto drawable = [layer nextDrawable];
+            if (!drawable || drawable.texture.width != frame.width ||
+                drawable.texture.height != frame.height) return false;
+            auto commands = [queue commandBuffer];
+            if (!commands) fail("creating window command buffer");
+            setColorTarget(windowPass, drawable.texture);
+            encode(frame, commands, windowPass, pipeline(samples, true));
+            setColorTarget(windowPass, nil);
+            [commands presentDrawable:drawable];
+            [commands commit];
+            pending[slot] = commands;
+            meshUsedByWindow = true;
+            return true;
+        }
     }
 
     bool supportsSampleCount(uint32_t count) const override {
@@ -166,21 +262,25 @@ public:
     void setSampleCount(uint32_t count) override {
         if (samples == count) return;
         @autoreleasepool {
-            ensurePipeline(count);
+            (void)pipeline(count, layer != nil);
             samples = count;
             pass = nil;
+            windowPass = nil;
             cache.invalidate();
         }
     }
 
     void upload(const UINative3DMesh& mesh) override {
         @autoreleasepool {
-            // Draws complete synchronously: reuse buffers and texture storage
-            // without overwriting an in-flight mesh or borrowing caller data.
+            // Offscreen draws have already completed. If an asynchronous
+            // window frame still references this exact upload, allocate new
+            // storage rather than racing it or stalling the caller.
+            reapWindowFrames();
+            const bool busy = meshUsedByWindow && (pending[0] || pending[1]);
             indexOffset = NSUInteger(mesh.vertexCount) * sizeof(UINative3DVertex);
             indexCount = mesh.indexCount;
             const NSUInteger size = indexOffset + indexCount * sizeof(uint32_t);
-            if (!geometry || geometry.length < size) {
+            if (busy || !geometry || geometry.length < size) {
                 MTLResourceOptions options = MTLResourceCPUCacheModeWriteCombined;
                 if (@available(macOS 10.15, *)) {
                     if (!device.hasUnifiedMemory) options |= MTLResourceStorageModeManaged;
@@ -195,7 +295,7 @@ public:
             if (geometry.storageMode == MTLStorageModeManaged)
                 [geometry didModifyRange:NSMakeRange(0, size)];
 
-            if (!albedo || albedo.width != mesh.texWidth || albedo.height != mesh.texHeight) {
+            if (busy || !albedo || albedo.width != mesh.texWidth || albedo.height != mesh.texHeight) {
                 auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:colorFormat
                              width:mesh.texWidth height:mesh.texHeight mipmapped:NO];
                 desc.usage = MTLTextureUsageShaderRead;
@@ -207,6 +307,7 @@ public:
             const NSUInteger stride = NSUInteger(mesh.texWidth) * 4;
             [albedo replaceRegion:MTLRegionMake2D(0, 0, mesh.texWidth, mesh.texHeight)
                      mipmapLevel:0 withBytes:mesh.rgba bytesPerRow:stride];
+            meshUsedByWindow = false;
             cache.uploaded();
         }
     }

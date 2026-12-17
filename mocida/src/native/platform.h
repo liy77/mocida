@@ -42,7 +42,7 @@ extern "C" {
 #endif
 
 int mocida_native_check_assets(const UINativeView *view);
-int mocida_native_platform_run(const UINativeView *view);
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info);
 int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 
 #ifdef __cplusplus

@@ -116,8 +116,10 @@ AppKit window nor successful shader compilation proves hardware pixel output.
 For the existing SDL-linked Scene3D, build the full C tests in Release
 (`python build.py c --tests --config release`). On Windows, run the following
 from `mocida/` with your test executable and matching toolkit DLLs. This
-draws the same receiver, caster and light with software fallback disallowed;
-the SDL window renderer and Scene3D GPU driver are not the same selector:
+pins the Scene3D GPU driver for the receiver, caster and light test. The SDL
+window renderer is selected separately. Check the effective sample count and
+actual edge coverage; driver selection alone does not prove every frame used
+the intended material pipeline:
 
 ```powershell
 $probe = "path/to/test_virtual_shadows.exe" # from your Release build
@@ -128,7 +130,8 @@ $env:MOCIDA_MSAA = '4'
 & $probe --scene-probe direct3d12 120 scene-4x.bmp
 ```
 
-Check the reported
+A device without all required material render-target formats can stay at 1×
+to preserve the existing reduced feature path. Check the reported
 driver and actual sample count. Use separate processes to compare settings,
 and use the same scene, camera, drawable size, SDK, hardware, and matching
 runtime libraries for timings. [The capture verifier](../tools/verify-scene3d-aa.py) can inspect

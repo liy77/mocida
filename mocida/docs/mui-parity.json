@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "scope": "Concrete application component routes in build_element. Aliases count separately; Canvas has two dispatch routes. A route is not an assurance for every driver, property or OS.",
+  "hosts": {
+    "sdl": "Existing full MUI dispatcher; runtime dependencies and rendering features vary by platform.",
+    "win32": "MUI native controls subset over Win32.",
+    "appkit": "MUI native controls subset over AppKit.",
+    "gtk3": "MUI native controls subset over GTK 3."
+  },
+  "native_policy": "A native_subset name is only eligible inside supported documents and property limits. An unsupported control/style rejects the entire strict native view; auto may use SDL. No component is marked complete.",
+  "routes": [
+    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [], "limits": "Native controls don't accept these primitives." },
+    { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "HStack", "VStack" ], "limits": "Bounded stretch columns and explicit leaf rows. Custom/floating/overlapping stacks, wrap and general constraints are not equivalent." },
+    { "handler": "stack_layout::spacer", "category": "layout", "components": [ "Spacer" ], "native_subset": [ "Spacer" ], "limits": "Fixed spaces and one permitted flexible gap per supported container; not the full SDL layout contract." },
+    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [], "limits": "" },
+    { "handler": "build_glass", "category": "material", "components": [ "Glass" ], "native_subset": [], "limits": "SDL per-region composition. The native App backdrop is a separate simpler recipe, not this widget." },
+    { "handler": "build_grid", "category": "layout", "components": [ "Grid" ], "native_subset": [], "limits": "" },
+    { "handler": "build_scroll", "category": "layout", "components": [ "Scroll" ], "native_subset": [ "Scroll" ], "limits": "Vertical fixed-height viewport in a stretch stack and static direct-child controls only; no drag-to-pan, reactive X/Y offsets, custom bar or nested scroll." },
+    { "handler": "build_listview", "category": "layout", "components": [ "ListView" ], "native_subset": [], "limits": "" },
+    { "handler": "build_gridview", "category": "layout", "components": [ "GridView" ], "native_subset": [], "limits": "" },
+    { "handler": "build_text", "category": "text", "components": [ "Text" ], "native_subset": [ "Text" ], "limits": "Plain positional label, simple interpolation, typography and opaque color; rich/styled text, wrapping and selection differ." },
+    { "handler": "build_button", "category": "control", "components": [ "Button" ], "native_subset": [ "Button" ], "limits": "One plain label and an integer signal assignment or increment; custom visual and handler semantics not complete." },
+    { "handler": "build_link", "category": "control", "components": [ "Link", "A", "Hyperlink" ], "native_subset": [], "limits": "" },
+    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField" ], "limits": "Single-line two-way string signal with limited typography; aliases and styled fields remain SDL-only." },
+    { "handler": "build_textarea", "category": "control", "components": [ "TextArea" ], "native_subset": [], "limits": "" },
+    { "handler": "build_checkbox", "category": "control", "components": [ "Checkbox" ], "native_subset": [ "Checkbox" ], "limits": "Plain label, boolean or integer-signal state and narrow callbacks; stock drawing differs." },
+    { "handler": "build_radio", "category": "control", "components": [ "RadioButton", "Radio" ], "native_subset": [], "limits": "" },
+    { "handler": "build_switch", "category": "control", "components": [ "Switch", "Toggle" ], "native_subset": [ "Toggle" ], "limits": "Integer signal isOn; no SDL styling or Switch alias." },
+    { "handler": "build_segmented", "category": "navigation", "components": [ "SegmentedControl", "Segmented" ], "native_subset": [], "limits": "" },
+    { "handler": "build_tabbar", "category": "navigation", "components": [ "TabBar" ], "native_subset": [ "TabBar" ], "limits": "Static plain-text selection strip; not pages, Canvas tabs, icon/symbol tabs, or full callback/style support." },
+    { "handler": "build_navbar", "category": "navigation", "components": [ "NavBar", "NavigationBar" ], "native_subset": [], "limits": "" },
+    { "handler": "build_slider", "category": "control", "components": [ "Slider" ], "native_subset": [ "Slider" ], "limits": "Finite integer range and direct signal; SDL float/visual surface is broader." },
+    { "handler": "build_progressbar", "category": "control", "components": [ "ProgressBar" ], "native_subset": [ "ProgressBar" ], "limits": "Determinate progress with numeric maximum and direct integer signal; no indeterminate or custom tracks." },
+    { "handler": "build_spinner", "category": "control", "components": [ "Spinner" ], "native_subset": [], "limits": "" },
+    { "handler": "build_image", "category": "media", "components": [ "Image" ], "native_subset": [ "Image" ], "limits": "Local complete PNG/JPEG still images; bounded resolution, native fit modes; no responsive srcset or arbitrary sources." },
+    { "handler": "build_icon", "category": "media", "components": [ "Icon" ], "native_subset": [], "limits": "" },
+    { "handler": "build_video", "category": "media", "components": [ "Video" ], "native_subset": [], "limits": "" },
+    { "handler": "build_painted_canvas", "category": "graphics2d", "components": [ "Canvas" ], "native_subset": [], "limits": "id without tabs selects the full SDL painter. The native Canvas ABI is separate." },
+    { "handler": "build_canvas", "category": "graphics2d", "components": [ "Canvas", "TabBarCanvas" ], "native_subset": [], "limits": "Canvas/tabs/chrome MUI composition remains SDL, even with a native experimental painter." },
+    { "handler": "build_scene3d", "category": "graphics3d", "components": [ "Scene3D", "Scene25D" ], "native_subset": [], "limits": "Production composited SDL Scene3D; native offscreen mesh is a separate API, not a MUI backend selection." },
+    { "handler": "build_webview", "category": "platform", "components": [ "WebView", "Webview" ], "native_subset": [], "limits": "SDL dispatch can still require OS-specific web components." },
+    { "handler": "build_dialog", "category": "overlay", "components": [ "Dialog" ], "native_subset": [], "limits": "" },
+    { "handler": "build_popup", "category": "overlay", "components": [ "Popup" ], "native_subset": [], "limits": "" },
+    { "handler": "build_mouse_area", "category": "input", "components": [ "MouseArea" ], "native_subset": [], "limits": "" },
+    { "handler": "build_gesture_area", "category": "input", "components": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "native_subset": [], "limits": "" },
+    { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [], "limits": "" }
+  ],
+  "property_classes": {
+    "layout": "Native logical boxes, compatible explicit dimensions/anchors and bounded stacks; no overlapping or free-layout composition, general grid, style cascade or arbitrary transforms.",
+    "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
+    "style": "Shared appearance/material tokens and bounded typography. Universal tint, gradient, filter/blur, advanced shadows, masks, blend, animation and regional effects remain SDL.",
+    "input": "Native underlying controls supply focus/input and accessibility semantics. Application-wide key handlers, general mouse/gesture hit regions, file drop and automation scripts are SDL routes.",
+    "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
+    "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
+  },
+  "experimental_graphics": [
+    {
+      "surface": "Portable CPU-side material backdrop",
+      "windows": "native window backdrop",
+      "macos": "native window backdrop",
+      "linux": "native window backdrop",
+      "integrated_mui": true,
+      "limits": "Per-region Glass/refraction is SDL."
+    },
+    {
+      "surface": "Canvas painter API",
+      "windows": "Direct2D + DirectWrite API pixel/resize proof",
+      "macos": "no MUI Canvas integration",
+      "linux": "no MUI Canvas integration",
+      "integrated_mui": false,
+      "limits": "Direct drawing demo does not implement existing Canvas, TabBarCanvas, or rich painter semantics."
+    },
+    {
+      "surface": "Opaque offscreen 3D",
+      "windows": "D3D12 and Vulkan hardware pixels/MSAA",
+      "macos": "Metal compile/runtime gates; require a device for pixel certification",
+      "linux": "Vulkan CPU ICD pixels/MSAA; not a physical Linux GPU proof",
+      "integrated_mui": false,
+      "limits": "No production materials, lighting, full alpha/composition, editor picking or animated assets."
+    },
+    {
+      "surface": "Opaque mesh window presentation",
+      "windows": "D3D12 Win32 flip swapchain with accepted hidden-window hardware submissions",
+      "macos": "Metal CAMetalLayer/AppKit preview; real presentation timestamps gated in CI",
+      "linux": "Opt-in Vulkan Xlib/XWayland swapchain; 43,200/43,200 initial and 62,449/62,449 resized drawable pixels matched on WSLg Lavapipe; Xvfb CI smoke",
+      "integrated_mui": false,
+      "limits": "No direct Wayland path, production Scene3D composition, physical monitor certification, or frame rate comparison."
+    }
+  ]
+}

@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/workflows/native-ui.yml"
       - "mocida/cmake/native.cmake"
+      - "mocida/docs/mui-parity.json"
+      - "mocida/tools/check-mui-parity.py"
       - "mocida/src/native/**"
       - "mocida/src/headers/uikit/native.h"
       - "mocida/src/headers/uikit/appearance.h"
@@ -17,6 +19,9 @@ on:
       - "mocida/tests/native_win32_*.c"
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
+      - "mocida/tests/test_native_scene3d_xlib.cpp"
+      - "mocida/tests/native_scene3d_win32.cpp"
+      - "mocida/tests/native_scene3d_fixture.hpp"
       - "mocida/tests/native_scene3d_mesh.c"
       - "mocida/tests/test_material.c"
       - "mocida/tests/test_appearance.c"
@@ -126,7 +131,7 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows native_anchors native_studio native_progress appearance; do
+          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
@@ -137,7 +142,7 @@ jobs:
           grep -F 'native UI unavailable' build/unsupported.log
 
   vulkan-offscreen:
-    name: Vulkan / Mesa CPU offscreen pixels (no SDL)
+    name: Vulkan / Mesa CPU offscreen and X11 pixels (no SDL)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -145,14 +150,23 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Check the MUI component parity inventory
+        run: python3 mocida/tools/check-mui-parity.py --json
       - name: Install Vulkan headers, shader compiler and software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers
-      - name: Build the standalone Vulkan mesh target
+          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth
+      - name: Build the standalone Vulkan mesh and opt-in X11 presenter
+        shell: bash
         run: |
-          (cd mocida/src/native/scene3d && cmake --preset scene3d-vulkan && cmake --build --preset scene3d-vulkan --parallel 2)
-          ldd build/scene3d-vulkan/test_native_scene3d | tee build/scene3d-vulkan/linked.txt
+          set -euo pipefail
+          (
+            cd mocida/src/native/scene3d
+            cmake --preset scene3d-vulkan -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+            cmake --build --preset scene3d-vulkan --parallel 2
+          )
+          ldd build/scene3d-vulkan/test_native_scene3d \
+            build/scene3d-vulkan/test_native_scene3d_xlib | tee build/scene3d-vulkan/linked.txt
           if grep -Ei 'libSDL|libmocida\.' build/scene3d-vulkan/linked.txt; then exit 1; fi
       - name: Verify offscreen pixels and MSAA using only Lavapipe
         shell: bash
@@ -163,11 +177,24 @@ jobs:
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icds[0]}"
           export VK_ICD_FILENAMES="${icds[0]}"
-          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V) | tee build/scene3d-vulkan/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-(aa-)?vulkan$') | tee build/scene3d-vulkan/pixels.log
           grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d-vulkan/pixels.log
+      - name: Verify actual Vulkan X11 pixels across resize under Xvfb
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          (
+            cd mocida/src/native/scene3d
+            xvfb-run -a -s '-screen 0 1024x768x24' \
+              ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-xlib$'
+          ) | tee build/scene3d-vulkan/xlib.log
+          grep -F 'event received' build/scene3d-vulkan/xlib.log
 
   metal-offscreen:
-    name: Metal / compile shader + check pixels if available (no SDL)
+    name: Metal / offscreen and AppKit presentation (no SDL)
     runs-on: macos-15
     timeout-minutes: 10
     env:
@@ -187,16 +214,31 @@ jobs:
           test -s build/scene3d-metal/mesh_metal.metallib
           otool -L build/scene3d-metal/test_native_scene3d | tee build/scene3d-metal/linked.txt
           grep -F 'Metal.framework/' build/scene3d-metal/linked.txt
-          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan' build/scene3d-metal/linked.txt; then exit 1; fi
+          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan|AppKit\.framework/' build/scene3d-metal/linked.txt; then exit 1; fi
+          otool -L build/scene3d-metal/test_native_scene3d_metal_present | tee build/scene3d-metal/present-linked.txt
+          grep -F 'AppKit.framework/' build/scene3d-metal/present-linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan' build/scene3d-metal/present-linked.txt; then exit 1; fi
       - name: Test Metal pixels and MSAA, skip only for no system device
         shell: bash
         env:
           MOCIDA_REQUIRE_MSAA: "1"
         run: |
           set -euo pipefail
-          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V) | tee build/scene3d-metal/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-(aa-)?metal$') | tee build/scene3d-metal/pixels.log
           if grep -Fq 'Metal: no system default device' build/scene3d-metal/pixels.log; then
             echo '::notice::Metal compiled. No GPU exposed: pixel and MSAA checks skipped, not validated.'
           else
             grep -F 'Scene3D fixture:' build/scene3d-metal/pixels.log
+          fi
+      - name: Present the same mesh in AppKit across resize and layer reuse
+        shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-metal-present$') | tee build/scene3d-metal/present.log
+          if grep -Eq 'Metal: no system default device|Metal viewport: no WindowServer screen' build/scene3d-metal/present.log; then
+            echo '::notice::Metal compiled. No GPU/display available: AppKit presentation not validated.'
+          else
+            test "$(grep -c 'Metal presented:' build/scene3d-metal/present.log)" -eq 3
           fi

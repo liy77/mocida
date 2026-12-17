@@ -15,6 +15,8 @@ namespace mocida3d {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Resource = ComPtr<ID3D12Resource>;
+constexpr auto outputFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr UINT swapBufferCount = 2;
 
 void check(HRESULT result, const char* operation) {
     if (SUCCEEDED(result)) return;
@@ -61,6 +63,17 @@ class Direct3D final : public Backend {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT resultLayout{};
     const uint8_t* mappedReadback = nullptr;
     ReadbackReuse reuse;
+    HWND window = nullptr;
+    ComPtr<IDXGISwapChain3> swapchain;
+    ComPtr<ID3D12DescriptorHeap> swapRtvs;
+    struct SwapFrame {
+        Resource target;
+        ComPtr<ID3D12CommandAllocator> allocator;
+        uint64_t submitted = 0;
+    };
+    std::array<SwapFrame, swapBufferCount> swapFrames;
+    uint32_t swapWidth = 0, swapHeight = 0, swapSamples = 0;
+    UINT swapRtvStride = 0;
 
     void openDevice() {
         ComPtr<IDXGIFactory4> factory;
@@ -145,7 +158,7 @@ class Direct3D final : public Backend {
         state.SampleMask = UINT_MAX;
         state.SampleDesc.Count = sampleCount;
         state.NumRenderTargets = 1;
-        state.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        state.RTVFormats[0] = outputFormat;
         state.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -165,9 +178,9 @@ class Direct3D final : public Backend {
         return pipeline.Get();
     }
 
-    ComPtr<ID3D12DescriptorHeap> descriptor(D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    ComPtr<ID3D12DescriptorHeap> descriptor(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count = 1) {
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
-        desc.NumDescriptors = 1;
+        desc.NumDescriptors = count;
         desc.Type = type;
         if (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
             desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -238,22 +251,36 @@ class Direct3D final : public Backend {
                                     upload ? &linear : &tex, nullptr);
     }
 
-    void begin(ID3D12PipelineState* pipeline = nullptr) {
-        check(allocator->Reset(), "reset allocator");
-        check(commands->Reset(allocator.Get(), pipeline), "reset command list");
+    void begin(ID3D12PipelineState* pipeline = nullptr, ID3D12CommandAllocator* slot = nullptr) {
+        if (!slot) slot = allocator.Get();
+        check(slot->Reset(), "reset allocator");
+        check(commands->Reset(slot, pipeline), "reset command list");
     }
 
-    void submit() {
+    void execute() {
         check(commands->Close(), "close command list");
         ID3D12CommandList* lists[] = {commands.Get()};
         queue->ExecuteCommandLists(1, lists);
-        check(queue->Signal(fence.Get(), ++tick), "submit fence");
-        if (fence->GetCompletedValue() < tick) {
-            check(fence->SetEventOnCompletion(tick, completed.handle), "completion event");
+    }
+
+    uint64_t signal() {
+        check(queue->Signal(fence.Get(), tick + 1), "submit fence");
+        return ++tick;
+    }
+
+    void waitFor(uint64_t submitted) {
+        if (fence->GetCompletedValue() < submitted) {
+            check(dev->GetDeviceRemovedReason(), "device status before fence");
+            check(fence->SetEventOnCompletion(submitted, completed.handle), "completion event");
             if (WaitForSingleObject(completed.handle, INFINITE) != WAIT_OBJECT_0)
                 throw std::runtime_error("D3D12 fence wait failed");
         }
         check(dev->GetDeviceRemovedReason(), "device status");
+    }
+
+    void submit() {
+        execute();
+        waitFor(signal());
     }
 
     // Single persistently mapped RGBA8 allocation. Use one contiguous copy
@@ -277,23 +304,26 @@ class Direct3D final : public Backend {
         }
     }
 
-    void resize(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
-        reuse.invalidate();
-        width = frame.width;
-        height = frame.height;
-        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
-        color = image(width, height, rgba, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                      D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
+    Resource makeDepth(uint32_t w, uint32_t h) {
         D3D12_CLEAR_VALUE depthClear{};
         depthClear.Format = DXGI_FORMAT_D32_FLOAT;
         depthClear.DepthStencil.Depth = 1;
         const auto depthFlags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
                                 D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-        depth = image(width, height, depthClear.Format, depthFlags,
-                      D3D12_RESOURCE_STATE_DEPTH_WRITE, sampleCount, &depthClear);
+        return image(w, h, depthClear.Format, depthFlags,
+                     D3D12_RESOURCE_STATE_DEPTH_WRITE, sampleCount, &depthClear);
+    }
+
+    void resize(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+        reuse.invalidate();
+        width = frame.width;
+        height = frame.height;
+        color = image(width, height, outputFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                      D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
+        depth = makeDepth(width, height);
         dev->CreateRenderTargetView(color.Get(), nullptr, rtv);
         dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
-        if (sampleCount > 1) resolved = image(width, height, rgba, D3D12_RESOURCE_FLAG_NONE,
+        if (sampleCount > 1) resolved = image(width, height, outputFormat, D3D12_RESOURCE_FLAG_NONE,
                                                D3D12_RESOURCE_STATE_RESOLVE_DEST);
         else resolved.Reset();
         unmapReadback();
@@ -301,6 +331,82 @@ class Direct3D final : public Backend {
         void* pixels = nullptr;
         check(readback->Map(0, nullptr, &pixels), "map framebuffer");
         mappedReadback = static_cast<const uint8_t*>(pixels);
+    }
+
+    D3D12_CPU_DESCRIPTOR_HANDLE swapRtv(UINT index) const {
+        auto rtv = swapRtvs->GetCPUDescriptorHandleForHeapStart();
+        rtv.ptr += SIZE_T(index) * swapRtvStride;
+        return rtv;
+    }
+
+    void createSwapchain(uint32_t w, uint32_t h) {
+        ComPtr<IDXGIFactory4> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "swapchain factory");
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.Format = outputFormat;
+        desc.SampleDesc.Count = 1; // flip swapchains are always single-sampled
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = swapBufferCount;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        ComPtr<IDXGISwapChain1> base;
+        check(factory->CreateSwapChainForHwnd(queue.Get(), window, &desc, nullptr, nullptr, &base),
+              "create HWND swapchain");
+        check(base.As(&swapchain), "swapchain interface");
+        check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "window association");
+    }
+
+    void resizeSwapchain(const Frame& frame) {
+        const bool resizeBuffers = swapWidth != frame.width || swapHeight != frame.height;
+        if (!resizeBuffers && swapSamples == sampleCount) return;
+        // Prior frames may still be queued; no target or RTV can be replaced
+        // until their last graphics submission has finished.
+        waitFor(tick);
+        if (!swapchain) {
+            createSwapchain(frame.width, frame.height);
+        } else if (resizeBuffers) {
+            for (auto& slot : swapFrames) slot.target.Reset();
+            check(swapchain->ResizeBuffers(swapBufferCount, frame.width, frame.height, outputFormat, 0),
+                  "resize HWND swapchain");
+        }
+        if (resizeBuffers) {
+            for (UINT i = 0; i < swapBufferCount; ++i) {
+                auto& slot = swapFrames[i];
+                check(swapchain->GetBuffer(i, IID_PPV_ARGS(&slot.target)), "swapchain backbuffer");
+                dev->CreateRenderTargetView(slot.target.Get(), nullptr, swapRtv(i));
+                slot.submitted = 0;
+            }
+        }
+        if (sampleCount > 1) {
+            color = image(frame.width, frame.height, outputFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                          D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
+            dev->CreateRenderTargetView(color.Get(), nullptr, colors->GetCPUDescriptorHandleForHeapStart());
+        } else color.Reset();
+        depth = makeDepth(frame.width, frame.height);
+        dev->CreateDepthStencilView(depth.Get(), nullptr, depths->GetCPUDescriptorHandleForHeapStart());
+        swapWidth = frame.width;
+        swapHeight = frame.height;
+        swapSamples = sampleCount;
+    }
+
+    void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+        D3D12_VIEWPORT port{0, 0, float(frame.width), float(frame.height), 0, 1};
+        D3D12_RECT rect{0, 0, LONG(frame.width), LONG(frame.height)};
+        commands->RSSetViewports(1, &port);
+        commands->RSSetScissorRects(1, &rect);
+        commands->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+        commands->ClearRenderTargetView(rtv, frame.clear, 0, nullptr);
+        commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        commands->SetGraphicsRootSignature(root.Get());
+        ID3D12DescriptorHeap* heaps[] = {samples.Get()};
+        commands->SetDescriptorHeaps(1, heaps);
+        commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
+        commands->SetGraphicsRootDescriptorTable(1, samples->GetGPUDescriptorHandleForHeapStart());
+        commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        commands->IASetVertexBuffers(0, 1, &vertices);
+        commands->IASetIndexBuffer(&indices);
+        commands->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
     }
 
 public:
@@ -323,7 +429,61 @@ public:
         getPipeline();
     }
 
-    ~Direct3D() override { unmapReadback(); }
+    ~Direct3D() override {
+        if (window) {
+            // Device loss is already reported at the API boundary.
+            try { waitFor(tick); } catch (...) {}
+        }
+        unmapReadback();
+    }
+
+    void attachWindow(UINative3DWindowKind kind, void* nativeWindow) override {
+        if (kind != UI_NATIVE_3D_WINDOW_WIN32)
+            throw std::runtime_error("D3D12 requires a Win32 HWND");
+        HWND hwnd = static_cast<HWND>(nativeWindow);
+        DWORD process = 0;
+        if (!GetWindowThreadProcessId(hwnd, &process) || process != GetCurrentProcessId())
+            throw std::runtime_error("D3D12 requires a live HWND owned by this process");
+        swapRtvs = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, swapBufferCount);
+        swapRtvStride = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        for (auto& slot : swapFrames)
+            check(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.allocator)),
+                  "window frame allocator");
+        window = hwnd;
+    }
+
+    bool present(const Frame& frame) override {
+        RECT current{};
+        if (!GetClientRect(window, &current)) throw std::runtime_error("D3D12 HWND is no longer valid");
+        if (IsIconic(window) || current.right != LONG(frame.width) || current.bottom != LONG(frame.height))
+            return false;
+        resizeSwapchain(frame);
+        const UINT index = swapchain->GetCurrentBackBufferIndex();
+        auto& slot = swapFrames[index];
+        waitFor(slot.submitted); // wait only to reuse this in-flight slot
+        begin(getPipeline(), slot.allocator.Get());
+        // A single direct queue orders reuse of the shared depth/MSAA targets.
+        auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
+        auto* back = slot.target.Get();
+        if (sampleCount > 1) {
+            recordScene(frame, colors->GetCPUDescriptorHandleForHeapStart(), dsv);
+            transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+            transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            commands->ResolveSubresource(back, 0, color.Get(), 0, outputFormat);
+            transition(back, D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_PRESENT);
+            transition(color.Get(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        } else {
+            transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            recordScene(frame, swapRtv(index), dsv);
+            transition(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        }
+        execute();
+        const HRESULT result = swapchain->Present(1, 0); // VSync, windowed flip
+        // Track this submission even if Present reports a surface/device error.
+        slot.submitted = signal();
+        check(result, "present HWND");
+        return result != DXGI_STATUS_OCCLUDED;
+    }
 
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
     void setSampleCount(uint32_t count) override {
@@ -334,6 +494,7 @@ public:
     }
 
     void upload(const UINative3DMesh& mesh) override {
+        if (window) waitFor(tick);
         reuse.uploaded();
         UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
         UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
@@ -377,22 +538,7 @@ public:
         auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
         if (width != frame.width || height != frame.height) resize(frame, rtv, dsv);
         begin(getPipeline());
-        D3D12_VIEWPORT port{0, 0, float(width), float(height), 0, 1};
-        D3D12_RECT rect{0, 0, LONG(width), LONG(height)};
-        commands->RSSetViewports(1, &port);
-        commands->RSSetScissorRects(1, &rect);
-        commands->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
-        commands->ClearRenderTargetView(rtv, frame.clear, 0, nullptr);
-        commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-        commands->SetGraphicsRootSignature(root.Get());
-        ID3D12DescriptorHeap* heaps[] = {samples.Get()};
-        commands->SetDescriptorHeaps(1, heaps);
-        commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
-        commands->SetGraphicsRootDescriptorTable(1, samples->GetGPUDescriptorHandleForHeapStart());
-        commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        commands->IASetVertexBuffers(0, 1, &vertices);
-        commands->IASetIndexBuffer(&indices);
-        commands->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+        recordScene(frame, rtv, dsv);
         if (resolved) {
             transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
             commands->ResolveSubresource(resolved.Get(), 0, color.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);

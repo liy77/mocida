@@ -73,6 +73,37 @@ The integration test requires a usable native desktop and SDL renderer.
 Native checkbox and progress drawing is platform-owned; a matched state does
 not mean its graphics are pixel-identical to SDL.
 
+### Bounded scroll and tab selection
+
+[Activity log](../../mui/examples/native_scroll_tabs.mui) demonstrates a
+vertical `Scroll` and a plain-text selection strip in the same file on both
+hosts. Give `Scroll` explicit numeric width and height, use `dragScroll: false`,
+and keep the native scrollbar. The enclosing stretch stack sizes the outer
+viewport on resize; the authored width constrains its fixed-width children.
+Direct child controls cannot contain other containers and must leave room for
+a 24-point scrollbar gutter. Horizontal scroll, nested content, styled bars, drag-to-pan
+and programmatic offset bindings stay on SDL.
+
+`TabBar(selected: channel)` takes two to eight static single-line labels and a
+zero-based integer signal. An optional `onChange: { |v| channel = v }` can only
+write that signal. This is a selection strip, not a tab page container.
+Canvas tabs, icons, and custom tab styles still require the full renderer.
+
+```sh
+./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_scroll_tabs.mui
+./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_scroll_tabs.mui
+```
+
+The compatibility script checks that the first and last entries respond only
+when reachable, tab selection updates the caption, and scroll position and
+selection survive a resize. Win32 has a separate hidden test for its keyboard
+tab selection, wheel, clipped child hit path and focus reveal. The
+[layout verifier](../tools/verify-ui-layout.py) accepts
+`--scene native_scroll_tabs` and compares both hosts across three client sizes:
+the tabs and viewport stretch together, while viewport height stays at 132.
+See
+[the inventory](PARITY.md) for gaps beyond this fixture.
+
 ## Current coverage
 
 **Native controls are not the same as an SDL-free scene renderer.** The native host asks the OS to create desktop controls. It does not translate arbitrary SDL draw calls, shaders or game scenes to a platform GPU API. The full `mui-dev` executable still links the SDL-capable toolkit, including when it chooses native controls at runtime. A strict native selection prohibits fallback; it does not remove linked libraries.
@@ -84,6 +115,7 @@ not mean its graphics are pixel-identical to SDL.
 | Checkbox and determinate progress | Platform check state and read-only progress indicator, with MUI signal updates | Styled controls, animations and richer layouts |
 | Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
 | MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
+| Scroll and tab strip | Native vertical viewport with fixed leaf children and static signal-bound tab labels | Two-axis scroll, custom styles, drag/programmatic offsets, dynamic/tab-page and Canvas composition |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
 | Custom painting, overlapping layers, rich layout and animation | No general-purpose native scene renderer | [Material studio](../../mui/examples/materials.mui), [stack inspector](../../mui/examples/swift_stacks.mui) |
 | Canvas, shaders, sprites, 2.5D and editor viewports | Not provided by the native control ABI | Existing graphics and game APIs |

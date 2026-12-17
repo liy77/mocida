@@ -1,0 +1,380 @@
+//! The first native tree subset is deliberately small: a vertical viewport
+//! wraps regular fixed-width controls; a TabBar renders static selections,
+//! not page content or the dynamic Canvas tab strip.
+
+use super::*;
+use std::ptr;
+
+pub(super) fn root_item() -> ffi::UINativeContainerInfo {
+    ffi::UINativeContainerInfo {
+        parent: -1,
+        contentHeight: 0,
+        items: ptr::null(),
+        itemCount: 0,
+    }
+}
+
+/// Own both tables passed to C. Moving this struct cannot move either table
+/// or mutate its C string pointers.
+pub(super) struct TabLabels {
+    _text: Box<[CString]>,
+    pointers: Box<[*const c_char]>,
+}
+
+impl TabLabels {
+    fn new(labels: Vec<CString>) -> Self {
+        let pointers = labels.iter().map(|label| label.as_ptr()).collect();
+        Self {
+            _text: labels.into_boxed_slice(),
+            pointers,
+        }
+    }
+
+    fn info(&self) -> ffi::UINativeContainerInfo {
+        ffi::UINativeContainerInfo {
+            items: self.pointers.as_ptr(),
+            itemCount: self.pointers.len() as i32,
+            ..root_item()
+        }
+    }
+}
+
+fn literal_flag(el: &Element, prop: &str) -> Option<bool> {
+    match find_prop(el, prop).map(|p| &p.value) {
+        Some(PropValue::Expr(e)) => match &e.kind {
+            ExprKind::Literal(Literal::Bool(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn label_expr(item: &Element) -> Result<&Expr, String> {
+    only(item, &["title", "label"])?;
+    if !item.children.is_empty() {
+        return Err("native TabBar labels cannot contain page content".into());
+    }
+    let props = ["title", "label"]
+        .into_iter()
+        .filter_map(|key| find_prop(item, key));
+    let mut value = item.positional.as_ref();
+    for prop in props {
+        if value.is_some() {
+            return Err("native TabItem requires exactly one title".into());
+        }
+        value = match &prop.value {
+            PropValue::Expr(expr) => Some(expr),
+            _ => return Err("native TabItem title must be a string".into()),
+        };
+    }
+    let label = value.ok_or("native TabItem requires a title")?;
+    if !matches!(&label.kind, ExprKind::Literal(Literal::Str(template))
+        if template.parts.iter().all(|p| matches!(p, StrPart::Lit(_))))
+    {
+        return Err("native TabItem requires a static title".into());
+    }
+    Ok(label)
+}
+
+impl<'a> Form<'a> {
+    fn container(
+        &mut self,
+        control: ffi::UINativeControl,
+        info: ffi::UINativeContainerInfo,
+        binding: Binding,
+    ) -> Result<usize, String> {
+        let index = self.controls.len();
+        if index >= 1024 {
+            return Err("native forms support at most 1024 controls".into());
+        }
+        self.controls.push(control);
+        self.info.push(info);
+        self.slots.push(Slot {
+            label: None,
+            depends_on: Vec::new(),
+            binding,
+            fixed_width: None, // containing stretch column controls the actual viewport
+            trailing: None,
+            bottom: None,
+            text: CString::default(),
+        });
+        self.has_tree = true;
+        Ok(index)
+    }
+
+    pub(super) fn push_scroll(
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        width: i32,
+    ) -> Result<i32, String> {
+        only(
+            el,
+            &[
+                "width",
+                "height",
+                "gap",
+                "dragScroll",
+                "direction",
+                "scrollbar",
+            ],
+        )?;
+        if el.positional.is_some()
+            || el.children.is_empty()
+            || literal_flag(el, "dragScroll") != Some(false)
+            || (find_prop(el, "scrollbar").is_some() && literal_flag(el, "scrollbar") != Some(true))
+            || (find_prop(el, "direction").is_some()
+                && style::enum_member(el, "direction").as_deref() != Some("vertical"))
+            || find_prop(el, "width").is_none()
+            || find_prop(el, "height").is_none()
+        {
+            return Err("native Scroll needs explicit dimensions, vertical scrolling, a scrollbar and dragScroll: false".into());
+        }
+        let gutter = ffi::UI_NATIVE_SCROLL_GUTTER.0 as i32;
+        let authored = metric(el, "width", 0, gutter + 1, width)?;
+        let height = metric(el, "height", 0, 36, 32767)?;
+        let gap = metric(el, "gap", 8, 0, 32767)?;
+        let index = self.container(
+            ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_SCROLL.0 as i32,
+                x,
+                y,
+                width,
+                height,
+                ..ffi::UINativeControl::default()
+            },
+            root_item(),
+            Binding::None,
+        )?;
+        let mut top = 0i32;
+        let mut widest = 0;
+        for node in &el.children {
+            let Node::Element(child) = node else {
+                return Err("native Scroll content must be static controls".into());
+            };
+            if find_prop(child, "width").is_none() || !child.children.is_empty() {
+                return Err(
+                    "native Scroll children need fixed widths and no nested containers".into(),
+                );
+            }
+            let leaf = self.controls.len();
+            let child_height = self.push(child, 0, top, authored - gutter)?;
+            widest = widest.max(self.controls[leaf].width);
+            self.info[leaf].parent = index as i32;
+            top += child_height + gap;
+            if top - gap > 32767 {
+                return Err("native Scroll document is too tall".into());
+            }
+        }
+        self.info[index].contentHeight = top - gap;
+        self.min_width = self.min_width.max(2 * x + widest + gutter);
+        Ok(height)
+    }
+
+    pub(super) fn push_tabbar(
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        width: i32,
+    ) -> Result<i32, String> {
+        only(el, &["height", "selected", "onChange"])?;
+        let count = el.children.len();
+        if el.positional.is_some()
+            || !(ffi::UI_NATIVE_TABS_MIN.0 as usize..=ffi::UI_NATIVE_TABS_MAX.0 as usize)
+                .contains(&count)
+        {
+            return Err("native TabBar needs two to eight static TabItem labels".into());
+        }
+        let name = ident(el, "selected")?;
+        if !self.integers.contains(name) {
+            return Err("native TabBar selected needs a declared integer signal".into());
+        }
+        if find_prop(el, "onChange").is_some() {
+            let h = handler(el, "onChange")?;
+            if h.params.len() != 1
+                || !matches!(parse_str_actions(h).as_slice(), [StrAction::TwoWay { name: n }] if n == name)
+            {
+                return Err("native TabBar onChange can only assign its selected signal".into());
+            }
+        }
+        let value = self
+            .env
+            .get(name)
+            .and_then(|s| s.parse::<i32>().ok())
+            .ok_or("native TabBar selected needs an integer value")?;
+        // UITabBar_Create starts at zero; its setter ignores invalid
+        // indices without changing the backing MUI signal.
+        let value = if (0..count as i32).contains(&value) {
+            value
+        } else {
+            0
+        };
+        let mut titles = Vec::with_capacity(count);
+        for node in &el.children {
+            let Node::Element(item) = node else {
+                return Err("native TabBar choices must be literal TabItems".into());
+            };
+            if !matches!(item.name.as_str(), "TabItem" | "Tab" | "Item") {
+                return Err("native TabBar does not support pages or arbitrary children".into());
+            }
+            let title = render_label(label_expr(item)?, &self.env);
+            if title.is_empty() || title.len() > 256 || title.contains(['\r', '\n', '\0']) {
+                return Err("native TabItem title must be a nonempty single line".into());
+            }
+            titles.push(CString::new(title).map_err(|_| "NUL in tab title")?);
+        }
+        let labels = TabLabels::new(titles);
+        let minimum_width = count as i32 * 48;
+        if width < minimum_width {
+            return Err("native TabBar does not fit the window".into());
+        }
+        let height = metric(el, "height", 56, 40, 32767)?;
+        self.container(
+            ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_TABS.0 as i32,
+                x,
+                y,
+                width,
+                height,
+                value,
+                minimum: 0,
+                maximum: count as i32 - 1,
+                ..ffi::UINativeControl::default()
+            },
+            labels.info(),
+            Binding::Number(name.to_owned()),
+        )?;
+        self.tab_labels.push(labels);
+        self.min_width = self.min_width.max(2 * x + minimum_width);
+        Ok(height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str = include_str!("../../../../mui/examples/native_scroll_tabs.mui");
+
+    fn form(doc: &Document) -> Result<Form<'_>, String> {
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        Form::prepare(doc, &crate::window_config(doc, "ActivityLog"))
+    }
+
+    #[test]
+    fn scroll_preserves_document_coordinates_and_tab_signal() {
+        let doc = mui_syntax::parse(DOCUMENT);
+        let mut model = form(&doc).unwrap();
+        assert!(model.has_tree);
+        let tabs = model
+            .controls
+            .iter()
+            .position(|c| c.kind == ffi::UI_NATIVE_TABS.0 as i32)
+            .unwrap();
+        let scroll = model
+            .controls
+            .iter()
+            .position(|c| c.kind == ffi::UI_NATIVE_SCROLL.0 as i32)
+            .unwrap();
+        let first = scroll + 1;
+        let last = scroll + 6;
+        assert_eq!(model.info[tabs].itemCount, 2);
+        assert_eq!(model.controls[tabs].value, 0);
+        // The existing SDL TabBar ignores out-of-range programmatic values;
+        // other consumers still read the changed signal.
+        model.update("channel".into(), "3".into()).unwrap();
+        assert_eq!(model.env.get("channel"), Some("3"));
+        assert_eq!(model.controls[tabs].value, 0);
+        assert_eq!(model.info[scroll].contentHeight, 272);
+        assert_eq!(model.info[last].parent, scroll as i32);
+        assert_eq!((model.controls[first].x, model.controls[first].y), (0, 0));
+        assert_eq!(
+            (model.controls[last].width, model.controls[last].y),
+            (296, 236)
+        );
+        let parent_y = model.controls[scroll].y;
+        model.layout(640, 420);
+        assert_eq!(
+            (model.controls[scroll].width, model.controls[scroll].y),
+            (592, parent_y)
+        );
+        assert_eq!(
+            (model.controls[last].width, model.controls[last].y),
+            (296, 236)
+        );
+        model.event(tabs, 1, "").unwrap();
+        assert_eq!(model.controls[tabs].value, 1);
+        assert!(model
+            .slots
+            .iter()
+            .any(|s| s.text.as_bytes() == b"Channel: 1"));
+        model.event(last, 1, "").unwrap();
+        assert!(model
+            .slots
+            .iter()
+            .any(|s| s.text.as_bytes() == b"Opened: 1"));
+    }
+
+    #[test]
+    fn tab_bars_sharing_a_signal_keep_their_own_valid_selection() {
+        let source = r#"
+App() {
+  title: "Tab selection"
+  width: 440
+  height: 320
+  entry: Selection
+}
+view Selection() {
+  mut channel = signal(5)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24) {
+    TabBar(selected: channel) {
+      TabItem("First")
+      TabItem("Second")
+    }
+    TabBar(selected: channel, onChange: { |v| channel = v }) {
+      TabItem("First")
+      TabItem("Second")
+      TabItem("Third")
+    }
+    Text("Channel: ${channel}")
+  }
+}
+"#;
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut model = Form::prepare(&doc, &crate::window_config(&doc, "Selection")).unwrap();
+        assert_eq!(model.env.get("channel"), Some("5"));
+        assert_eq!([model.controls[0].value, model.controls[1].value], [0, 0]);
+        model.event(0, 1, "").unwrap();
+        assert_eq!([model.controls[0].value, model.controls[1].value], [1, 1]);
+        model.event(1, 2, "").unwrap();
+        assert_eq!(model.env.get("channel"), Some("2"));
+        assert_eq!([model.controls[0].value, model.controls[1].value], [1, 2]);
+        model.event(0, 0, "").unwrap();
+        assert_eq!([model.controls[0].value, model.controls[1].value], [0, 0]);
+    }
+
+    #[test]
+    fn unsupported_scroll_and_tab_behavior_fail_closed() {
+        for (before, after) in [
+            ("dragScroll: false", "dragScroll: true"),
+            (
+                "dragScroll: false",
+                "dragScroll: false, direction: horizontal",
+            ),
+            ("dragScroll: false", "dragScroll: false, scrollbar: false"),
+            ("width: 296", "width: 430"),
+            (
+                "TabItem(\"History\")",
+                "TabItem(\"History\", symbol: \"H\")",
+            ),
+        ] {
+            let src = DOCUMENT.replace(before, after);
+            assert_ne!(src, DOCUMENT);
+            let doc = mui_syntax::parse(&src);
+            assert!(form(&doc).is_err(), "{after}");
+        }
+    }
+}

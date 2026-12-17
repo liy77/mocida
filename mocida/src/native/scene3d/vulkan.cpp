@@ -1,5 +1,9 @@
 #include "backend.hpp"
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+#define VK_USE_PLATFORM_XLIB_KHR
+#endif
 #include <vulkan/vulkan.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <vector>
@@ -42,6 +46,15 @@ class Vulkan final : public Backend {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkFence fence{};
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+    VkSurfaceKHR surface{};
+    VkSwapchainKHR swapchain{};
+    VkExtent2D presentExtent{};
+    VkSemaphore acquired{};
+    std::vector<VkImage> presentImages;
+    std::vector<VkSemaphore> readyToPresent;
+    bool recreateSwapchain = false;
+#endif
     VkDescriptorPool descriptorPool{};
     VkDescriptorSetLayout setLayout{};
     VkDescriptorSet descriptors{};
@@ -108,13 +121,31 @@ class Vulkan final : public Backend {
         }
     }
 
-    void openDevice() {
+    void openDevice(const void* xlib) {
         auto application = init<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
         application.pApplicationName = "Mocida native mesh";
         application.apiVersion = VK_API_VERSION_1_1;
         auto setup = init<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
         setup.pApplicationInfo = &application;
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+        const char* instanceExt[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
+        if (xlib) {
+            setup.enabledExtensionCount = 2;
+            setup.ppEnabledExtensionNames = instanceExt;
+        }
+#else
+        (void)xlib;
+#endif
         check(vkCreateInstance(&setup, nullptr, &instance), "create instance");
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+        if (xlib) {
+            const auto& host = *static_cast<const UINative3DXlibWindow*>(xlib);
+            auto window = init<VkXlibSurfaceCreateInfoKHR>(VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR);
+            window.dpy = static_cast<Display*>(host.display);
+            window.window = static_cast<Window>(host.window);
+            check(vkCreateXlibSurfaceKHR(instance, &window, nullptr, &surface), "create Xlib surface");
+        }
+#endif
         uint32_t count = 0;
         check(vkEnumeratePhysicalDevices(instance, &count, nullptr), "count adapters");
         if (!count) throw std::runtime_error("No Vulkan adapters");
@@ -142,6 +173,14 @@ class Vulkan final : public Backend {
                               props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 1;
             for (uint32_t i = 0; score > rank && i < n; ++i) {
                 if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !families[i].queueCount) continue;
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+                if (surface) {
+                    VkBool32 supported = VK_FALSE;
+                    if (!(rgba.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+                        vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface, &supported) != VK_SUCCESS ||
+                        !supported || !supportsSwapchain(candidate)) continue;
+                }
+#endif
                 adapter = props.deviceName;
                 gpu = candidate;
                 limits = props.limits;
@@ -160,6 +199,13 @@ class Vulkan final : public Backend {
         auto device = init<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
         device.queueCreateInfoCount = 1;
         device.pQueueCreateInfos = &q;
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+        const char* deviceExt = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        if (surface) {
+            device.enabledExtensionCount = 1;
+            device.ppEnabledExtensionNames = &deviceExt;
+        }
+#endif
         check(vkCreateDevice(gpu, &device, nullptr, &dev), "create device");
         vkGetDeviceQueue(dev, family, 0, &queue);
         auto commands = init<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
@@ -171,6 +217,12 @@ class Vulkan final : public Backend {
         check(vkAllocateCommandBuffers(dev, &alloc, &cmd), "allocate commands");
         auto sync = init<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
         check(vkCreateFence(dev, &sync, nullptr, &fence), "create fence");
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+        if (surface) {
+            const auto semaphore = init<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+            check(vkCreateSemaphore(dev, &semaphore, nullptr, &acquired), "Xlib acquire semaphore");
+        }
+#endif
     }
 
     void createPass(VkRenderPass& pass) {
@@ -405,7 +457,7 @@ class Vulkan final : public Backend {
         check(vkCreateImageView(dev, &view, nullptr, &image.view), "image view");
     }
 
-    void resize(VkExtent2D target) {
+    void resize(VkExtent2D target, bool hostReadback) {
         if (target.width > limits.maxFramebufferWidth || target.height > limits.maxFramebufferHeight ||
             target.width > limits.maxViewportDimensions[0] || target.height > limits.maxViewportDimensions[1])
             throw std::runtime_error("Vulkan target exceeds framebuffer or viewport limits");
@@ -426,7 +478,10 @@ class Vulkan final : public Backend {
         desc.height = size.height;
         desc.layers = 1;
         check(vkCreateFramebuffer(dev, &desc, nullptr, &framebuffer), "framebuffer");
-        makeBuffer(readback, size.width * size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+        if (hostReadback)
+            makeBuffer(readback, VkDeviceSize(size.width) * size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+        else
+            readback.reset();
     }
 
     void begin() {
@@ -436,19 +491,169 @@ class Vulkan final : public Backend {
         check(vkBeginCommandBuffer(cmd, &info), "begin commands");
     }
 
-    void submit() {
+    void submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE) {
         check(vkEndCommandBuffer(cmd), "end commands");
         auto work = init<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
         work.commandBufferCount = 1;
         work.pCommandBuffers = &cmd;
+        const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        if (wait) {
+            work.waitSemaphoreCount = 1;
+            work.pWaitSemaphores = &wait;
+            work.pWaitDstStageMask = &stage;
+            work.signalSemaphoreCount = 1;
+            work.pSignalSemaphores = &signal;
+        }
         check(vkResetFences(dev, 1, &fence), "reset fence");
         check(vkQueueSubmit(queue, 1, &work, fence), "submit");
         check(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX), "wait for GPU");
     }
 
+
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+    static bool supportsSwapchain(VkPhysicalDevice device) {
+        uint32_t count = 0;
+        if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS)
+            return false;
+        std::vector<VkExtensionProperties> extensions(count);
+        if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions.data()) != VK_SUCCESS)
+            return false;
+        for (const auto& ext : extensions)
+            if (std::strcmp(ext.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) return true;
+        return false;
+    }
+
+    void dropSwapchain() {
+        for (VkSemaphore signal : readyToPresent)
+            if (signal) vkDestroySemaphore(dev, signal, nullptr);
+        readyToPresent.clear();
+        presentImages.clear();
+        if (swapchain) vkDestroySwapchainKHR(dev, swapchain, nullptr);
+        swapchain = VK_NULL_HANDLE;
+    }
+
+    bool ensureSwapchain(VkExtent2D requested) {
+        if (swapchain && !recreateSwapchain && requested.width == presentExtent.width &&
+            requested.height == presentExtent.height) return true;
+        VkSurfaceCapabilitiesKHR caps{};
+        check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps), "Xlib surface capabilities");
+        const VkExtent2D extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{
+            std::clamp(requested.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+            std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height)
+        };
+        if (!extent.width || !extent.height || requested.width != extent.width || requested.height != extent.height)
+            return false; // Await the host's next ConfigureNotify and drawable size.
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+            throw std::runtime_error("Xlib surface does not support GPU transfer presentation");
+        uint32_t count = 0;
+        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr), "count Xlib surface formats");
+        std::vector<VkSurfaceFormatKHR> formats(count);
+        check(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, formats.data()), "Xlib surface formats");
+        VkSurfaceFormatKHR selected{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        // Keep the same UNORM byte convention as offscreen Scene3D.
+        for (const auto& format : formats) {
+            const VkFormat candidate = format.format == VK_FORMAT_UNDEFINED ? colorFormat : format.format;
+            if (format.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
+                (candidate != VK_FORMAT_B8G8R8A8_UNORM && candidate != colorFormat)) continue;
+            VkFormatProperties features{};
+            vkGetPhysicalDeviceFormatProperties(gpu, candidate, &features);
+            if (!(features.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) continue;
+            selected = {candidate, format.colorSpace};
+            if (candidate == colorFormat) break;
+        }
+        if (selected.format == VK_FORMAT_UNDEFINED)
+            throw std::runtime_error("No UNORM Vulkan Xlib presentation format with blit support");
+        auto config = init<VkSwapchainCreateInfoKHR>(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
+        config.surface = surface;
+        config.minImageCount = caps.minImageCount + 1;
+        if (caps.maxImageCount) config.minImageCount = std::min(config.minImageCount, caps.maxImageCount);
+        config.imageFormat = selected.format;
+        config.imageColorSpace = selected.colorSpace;
+        config.imageExtent = extent;
+        config.imageArrayLayers = 1;
+        config.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        config.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        config.preTransform = caps.currentTransform;
+        for (auto alpha : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+                           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR}) {
+            if (caps.supportedCompositeAlpha & alpha) { config.compositeAlpha = alpha; break; }
+        }
+        config.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        config.clipped = VK_TRUE;
+        if (swapchain) {
+            // Only resize/retire requires an idle drain, never a normal frame.
+            check(vkDeviceWaitIdle(dev), "retire Xlib swapchain");
+            dropSwapchain();
+        }
+        try {
+            check(vkCreateSwapchainKHR(dev, &config, nullptr, &swapchain), "create Xlib swapchain");
+            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, nullptr), "count Xlib swapchain images");
+            presentImages.resize(count);
+            check(vkGetSwapchainImagesKHR(dev, swapchain, &count, presentImages.data()), "Xlib swapchain images");
+            readyToPresent.resize(count);
+            const auto semaphore = init<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+            for (auto& signal : readyToPresent)
+                check(vkCreateSemaphore(dev, &semaphore, nullptr, &signal), "Xlib image semaphore");
+        } catch (...) {
+            dropSwapchain();
+            throw;
+        }
+        presentExtent = extent;
+        recreateSwapchain = false;
+        return true;
+    }
+
+    void recordPresentCopy(VkImage target) {
+        auto change = init<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+        change.srcQueueFamilyIndex = change.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        change.image = target;
+        change.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        change.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        change.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        change.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &change);
+        VkImageBlit blit{};
+        blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = blit.dstOffsets[1] = {int32_t(size.width), int32_t(size.height), 1};
+        vkCmdBlitImage(cmd, color.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+        change.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        change.dstAccessMask = 0;
+        change.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        change.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &change);
+    }
+#endif
+
+    void recordFrame(const Frame& frame) {
+        VkClearValue clears[2]{};
+        std::memcpy(clears[0].color.float32, frame.clear, sizeof frame.clear);
+        clears[1].depthStencil.depth = 1.f;
+        auto render = init<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+        render.renderPass = raster().pass;
+        render.framebuffer = framebuffer;
+        render.renderArea.extent = size;
+        render.clearValueCount = 2;
+        render.pClearValues = clears;
+        vkCmdBeginRenderPass(cmd, &render, VK_SUBPASS_CONTENTS_INLINE);
+        VkViewport port{0, 0, float(size.width), float(size.height), 0, 1};
+        vkCmdSetViewport(cmd, 0, 1, &port);
+        vkCmdSetScissor(cmd, 0, 1, &render.renderArea);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, raster().pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptors, 0, nullptr);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof frame.rows, frame.rows);
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.handle, &offset);
+        vkCmdBindIndexBuffer(cmd, geometry.handle, indexOffset, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    }
+
 public:
-    void initialize() {
-        openDevice();
+    void initialize(const void* xlib = nullptr) {
+        openDevice(xlib);
         createDescriptors();
         prepareRaster();
     }
@@ -456,6 +661,10 @@ public:
     ~Vulkan() override {
         if (dev) {
             vkDeviceWaitIdle(dev);
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+            dropSwapchain();
+            if (acquired) vkDestroySemaphore(dev, acquired, nullptr);
+#endif
             if (pool) vkDestroyCommandPool(dev, pool, nullptr);
             if (framebuffer) vkDestroyFramebuffer(dev, framebuffer, nullptr);
             if (descriptorPool) vkDestroyDescriptorPool(dev, descriptorPool, nullptr);
@@ -475,6 +684,9 @@ public:
             if (fence) vkDestroyFence(dev, fence, nullptr);
             vkDestroyDevice(dev, nullptr);
         }
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+        if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
+#endif
         if (instance) vkDestroyInstance(instance, nullptr);
     }
 
@@ -542,36 +754,51 @@ public:
         vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
     }
 
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+    bool present(const Frame& frame) override {
+        if (!surface) throw std::runtime_error("Vulkan scene is not bound to an Xlib window");
+        if (!ensureSwapchain({frame.width, frame.height})) return false;
+        prepareRaster();
+        if (!framebuffer || presentExtent.width != size.width || presentExtent.height != size.height)
+            resize(presentExtent, false);
+        reuse.invalidate();
+        uint32_t image = 0;
+        // A compositor that is not making progress must not block the UI indefinitely.
+        const VkResult receipt = vkAcquireNextImageKHR(dev, swapchain, 0, acquired, VK_NULL_HANDLE, &image);
+        if (receipt == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapchain = true; return false; }
+        if (receipt == VK_TIMEOUT || receipt == VK_NOT_READY) return false;
+        if (receipt != VK_SUBOPTIMAL_KHR) check(receipt, "acquire Xlib image");
+        begin();
+        recordFrame(frame);
+        recordPresentCopy(presentImages.at(image));
+        // One render-finished semaphore per image, not per frame. Acquire of
+        // this image orders reuse after the previous compositor wait.
+        submit(acquired, readyToPresent.at(image));
+        auto info = init<VkPresentInfoKHR>(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR);
+        info.waitSemaphoreCount = 1;
+        info.pWaitSemaphores = &readyToPresent[image];
+        info.swapchainCount = 1;
+        info.pSwapchains = &swapchain;
+        info.pImageIndices = &image;
+        const VkResult queued = vkQueuePresentKHR(queue, &info);
+        recreateSwapchain = queued == VK_ERROR_OUT_OF_DATE_KHR || queued == VK_SUBOPTIMAL_KHR ||
+                            receipt == VK_SUBOPTIMAL_KHR;
+        if (queued == VK_ERROR_OUT_OF_DATE_KHR) return false;
+        if (queued != VK_SUBOPTIMAL_KHR) check(queued, "present Xlib image");
+        return true;
+    }
+#endif
+
     void draw(const Frame& frame, uint8_t* out) override {
         if (reuse.matches(frame, sampleCount)) {
             std::memcpy(out, readback.mapped, size_t(size.width) * size.height * 4);
             return;
         }
         prepareRaster();
-        if (frame.width != size.width || frame.height != size.height)
-            resize({frame.width, frame.height});
+        if (!framebuffer || frame.width != size.width || frame.height != size.height || !readback.mapped)
+            resize({frame.width, frame.height}, true);
         begin();
-        VkClearValue clears[2]{};
-        std::memcpy(clears[0].color.float32, frame.clear, sizeof frame.clear);
-        clears[1].depthStencil.depth = 1.f;
-        auto render = init<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
-        render.renderPass = raster().pass;
-        render.framebuffer = framebuffer;
-        render.renderArea.extent = size;
-        render.clearValueCount = 2;
-        render.pClearValues = clears;
-        vkCmdBeginRenderPass(cmd, &render, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport port{0, 0, float(size.width), float(size.height), 0, 1};
-        vkCmdSetViewport(cmd, 0, 1, &port);
-        vkCmdSetScissor(cmd, 0, 1, &render.renderArea);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, raster().pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptors, 0, nullptr);
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof frame.rows, frame.rows);
-        const VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.handle, &offset);
-        vkCmdBindIndexBuffer(cmd, geometry.handle, indexOffset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
-        vkCmdEndRenderPass(cmd);
+        recordFrame(frame);
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {size.width, size.height, 1};
@@ -599,4 +826,15 @@ std::unique_ptr<Backend> createVulkan() {
     backend->initialize();
     return backend;
 }
+#if defined(MOCIDA_HAS_VULKAN_XLIB)
+std::unique_ptr<Backend> createVulkanForWindow(UINative3DWindowKind kind, void* native) {
+    if (kind != UI_NATIVE_3D_WINDOW_XLIB || !native)
+        throw std::runtime_error("Vulkan presentation requires an Xlib display and window");
+    const auto& host = *static_cast<const UINative3DXlibWindow*>(native);
+    if (!host.display || !host.window) throw std::runtime_error("Invalid Xlib display/window");
+    auto backend = std::make_unique<Vulkan>();
+    backend->initialize(native);
+    return backend;
+}
+#endif
 } // namespace mocida3d

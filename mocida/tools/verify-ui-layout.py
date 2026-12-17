@@ -61,6 +61,14 @@ FORMATS = {
         "trailing": ("button", "Trailing"),
         "bottom": ("button", "Bottom 0"),
     }, ["top", "bottom"], ["trailing"]),
+    "native_scroll_tabs": (24, {480: 380, 600: 420, 700: 500}, [480, 600, 700], {
+        "title": ("text", "Activity log"),
+        "tabs": ("tabbar", None),
+        "channel": ("text", "Channel: 0"),
+        "viewport": ("scroll", None),
+        "first": ("button", "Open first entry"),
+        "footer": ("text", "Opened: 0"),
+    }, ["title", "tabs", "channel", "viewport", "footer"], []),
     "native_controls": (26, 444, [480, 368, 680], {
         "title": ("text", "Scene settings"),
         "field": ("textfield", "Glasshouse"),
@@ -247,7 +255,11 @@ class Win32:
             role = {
                 "edit": "textfield",
                 "msctls_trackbar32": "slider",
-                "static": "text" if label.value else "image",
+                "systabcontrol32": "tabbar",
+                "static": (
+                    "scroll" if self.GetWindowLongW(child, -16) & 0x00200000
+                    else "text" if label.value else "image"
+                ),
                 "button": "toggle" if label.value == "Snap to grid" else "button",
             }.get(kind.value.lower())
             if role is None:
@@ -262,7 +274,8 @@ class Win32:
 
 def check_native(exe, sample, widths, height, specs):
     title = re.search(r'\btitle:\s*"([^"]+)"', sample.read_text(encoding="utf-8")).group(1)
-    with sp.Popen([str(exe), "--ui-backend", "native", str(sample)], cwd=sample.parent,
+    select = [] if exe.name.lower() == "mui-native.exe" else ["--ui-backend", "native"]
+    with sp.Popen([str(exe), *select, str(sample)], cwd=sample.parent,
                   env=environment(), stdout=sp.PIPE, stderr=sp.STDOUT,
                   creationflags=sp.CREATE_NO_WINDOW) as child:
         host = Win32(child)
@@ -282,11 +295,11 @@ def check_native(exe, sample, widths, height, specs):
                 child.wait(timeout=8)
 
 
-def check(exe, name, epsilon):
+def check(exe, name, epsilon, native_exe=None):
     pad, height, widths, specs, stretch, trailing = FORMATS[name]
     sample = EXAMPLES / (name + ".mui")
     sdl, renderer = check_sdl(exe, sample, widths, height, specs)
-    native, scale = check_native(exe, sample, widths, height, specs)
+    native, scale = check_native(native_exe or exe, sample, widths, height, specs)
     differences = []
     for w in widths:
         for key in specs:
@@ -295,6 +308,11 @@ def check(exe, name, epsilon):
             if max(slots) > epsilon:
                 differences.append({"width": w, "control": key, "native": a, "sdl": b, "delta": slots})
         for host, boxes in (("Win32", native[w]), ("SDL", sdl[w])):
+            if name == "native_scroll_tabs":
+                if abs(boxes["viewport"][3] - 132) > epsilon:
+                    differences.append(
+                        {"width": w, "host": host, "control": "viewport", "anchor": "fixed height"}
+                    )
             if name == "native_anchors":
                 h = viewport_height(height, w)
                 top_y = boxes["top"][1]
@@ -325,12 +343,16 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("mui_dev", type=Path)
     args.add_argument("--scene", choices=FORMATS, action="append")
+    args.add_argument("--native-exe", type=Path, help="optional SDL-free mui-native.exe for Win32")
     args.add_argument("--report-only", action="store_true")
     ns = args.parse_args()
     require(os.name == "nt", "Win32 layout proof requires Windows")
     exe = ns.mui_dev.resolve(strict=True)
     require(exe.name.lower() == "mui-dev.exe", "expected the released mui-dev.exe")
-    result = [check(exe, scene, 1.0) for scene in (ns.scene or FORMATS)]
+    native_exe = ns.native_exe.resolve(strict=True) if ns.native_exe else None
+    require(native_exe is None or native_exe.name.lower() == "mui-native.exe",
+            "--native-exe must point to mui-native.exe")
+    result = [check(exe, scene, 1.0, native_exe) for scene in (ns.scene or FORMATS)]
     print(json.dumps(result, indent=2))
     return int(not ns.report_only and any(row["differences"] for row in result))
 

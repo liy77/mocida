@@ -62,6 +62,8 @@ The `ui-backend=` line identifies the host. Use `--ui-backend native` to require
 
 See [how the project is organized](mocida/docs/EXPERIMENTAL_GRAPHICS.md#pick-the-layer-you-need): platform controls, the portable Canvas painter, and the experimental offscreen 3D API are separate layers. The graphics experiments do not replace the SDL game renderer.
 
+[Native MUI coverage and release gates](mocida/docs/PARITY.md) tracks the remaining SDL-only components, properties and graphics paths.
+
 [Shared appearance and anchors](mocida/docs/NATIVE_UI.md#shared-appearance-and-responsive-layout) shows which controls share visual defaults and how to verify their positions on both hosts.
 
 ## Capabilities

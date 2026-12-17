@@ -257,9 +257,24 @@ static NSString *nativeString(const char *text) {
 
 /* A CLI host may have no NSMenu. Leave the application's menu and delegate
  * alone, but keep the usual editing shortcuts in its text fields. */
+@interface MocidaScrollDocument : NSView
+@end
+@implementation MocidaScrollDocument
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface MocidaControlWindow : NSWindow
 @end
 @implementation MocidaControlWindow
+- (BOOL)makeFirstResponder:(NSResponder *)responder {
+    const BOOL accepted = [super makeFirstResponder:responder];
+    if (accepted && [responder isKindOfClass:NSView.class]) {
+        NSView *view = (NSView *)responder;
+        if (view.enclosingScrollView) [view scrollRectToVisible:view.bounds];
+    }
+    return accepted;
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (NSApp.mainMenu || !(event.modifierFlags & NSEventModifierFlagCommand) ||
         (event.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagControl)))
@@ -359,13 +374,14 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
 }
 @end
 
-@interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate>
+@interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTabViewDelegate>
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
-- (int)runView:(const UINativeView *)spec;
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree;
 @end
 
 @implementation MocidaControlHost {
     const UINativeView *_spec;
+    const UINativeContainerInfo *_tree;
     NSWindow *_window;
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSString *, NSImage *> *_images;
@@ -443,7 +459,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     return font;
 }
 
-- (NSView *)createControl:(const UINativeControl *)control {
+- (NSView *)createControl:(const UINativeControl *)control index:(int)index {
     switch (control->kind) {
     case UI_NATIVE_TEXT: {
         NSTextField *label = [NSTextField labelWithString:@""];
@@ -466,6 +482,30 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             ((_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u);
         return [[MocidaToggleRow alloc] initWithTarget:self action:@selector(activate:)
                                               color:nativeColor(rgb)];
+    }
+    case UI_NATIVE_SCROLL: {
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+        scroll.borderType = NSNoBorder;
+        scroll.drawsBackground = NO;
+        scroll.hasVerticalScroller = YES;
+        scroll.hasHorizontalScroller = NO;
+        scroll.autohidesScrollers = YES;
+        scroll.scrollerStyle = NSScrollerStyleOverlay;
+        scroll.documentView = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
+        return scroll;
+    }
+    case UI_NATIVE_TABS: {
+        NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSZeroRect];
+        tabs.tabViewType = NSTopTabsBezelBorder;
+        tabs.allowsTruncatedLabels = YES;
+        for (int j = 0; j < _tree[index].itemCount; ++j) {
+            NSTabViewItem *item = [[NSTabViewItem alloc] initWithIdentifier:@(j)];
+            item.label = nativeString(_tree[index].items[j]);
+            item.view = [[NSView alloc] initWithFrame:NSZeroRect];
+            [tabs addTabViewItem:item];
+        }
+        tabs.delegate = self;
+        return tabs;
     }
     case UI_NATIVE_PROGRESS:
         return [[MocidaProgressIndicator alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
@@ -509,12 +549,40 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     }
 }
 
+- (NSView *)parentForControl:(int)index {
+    const int parent = _tree ? _tree[index].parent : -1;
+    if (parent < 0) return _window.contentView;
+    return ((NSScrollView *)_controls[parent]).documentView;
+}
+
 - (void)syncControls {
     _syncing = YES;
     for (int i = 0; i < _spec->count; ++i) {
         const UINativeControl *c = &_spec->controls[i];
         NSView *view = _controls[i];
-        NSRect rect = nativeFrame(_window.contentView, NSMakeRect(c->x, c->y, c->width, c->height));
+        NSRect rect = nativeFrame([self parentForControl:i], NSMakeRect(c->x, c->y, c->width, c->height));
+        if (c->kind == UI_NATIVE_SCROLL) {
+            NSScrollView *scroll = (NSScrollView *)view;
+            if (!NSEqualRects(rect, scroll.frame)) scroll.frame = rect;
+            NSClipView *clip = scroll.contentView;
+            const NSRect document = NSMakeRect(0, 0, NSWidth(clip.bounds),
+                                                fmax(NSHeight(clip.bounds), _tree[i].contentHeight));
+            if (!NSEqualRects(document, scroll.documentView.frame)) {
+                scroll.documentView.frame = document;
+                const NSPoint offset = [clip constrainBoundsRect:clip.bounds].origin;
+                [clip scrollToPoint:offset];
+                [scroll reflectScrolledClipView:clip];
+            }
+            continue;
+        }
+        if (c->kind == UI_NATIVE_TABS) {
+            NSTabView *tabs = (NSTabView *)view;
+            if (!NSEqualRects(rect, tabs.frame)) tabs.frame = rect;
+            const NSInteger selected = [tabs indexOfTabViewItem:tabs.selectedTabViewItem];
+            if (c->value >= 0 && c->value < _tree[i].itemCount && selected != c->value)
+                [tabs selectTabViewItemAtIndex:c->value];
+            continue;
+        }
         if (c->kind == UI_NATIVE_PROGRESS) {
             MocidaProgressIndicator *progress = (MocidaProgressIndicator *)view;
             [progress applyAuthoredFrame:rect];
@@ -619,6 +687,24 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     if (!_closing && _spec->onPoll(_spec->userData)) [self stop];
 }
 
+- (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
+    if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
+        [self stop];
+    else if (!_closing)
+        [self syncControls];
+}
+
+- (void)tabView:(NSTabView *)tabs didSelectTabViewItem:(NSTabViewItem *)item {
+    if (_closing || _syncing || !item) return;
+    const NSUInteger index = [_controls indexOfObjectIdenticalTo:tabs];
+    if (index == NSNotFound) return;
+    const NSInteger selected = [tabs indexOfTabViewItem:item];
+    UINativeControl *control = &_spec->controls[index];
+    if (selected < 0 || selected >= _tree[index].itemCount || control->value == selected) return;
+    control->value = (int32_t)selected;
+    [self dispatchIndex:(int32_t)index value:control->value text:NULL];
+}
+
 - (void)activate:(NSControl *)widget {
     if (_closing || _syncing) return;
     const int32_t index = (int32_t)widget.tag;
@@ -638,10 +724,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         text = widget.stringValue.UTF8String;
     else value = 1;
 
-    if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
-        [self stop];
-    else if (!_closing)
-        [self syncControls];
+    [self dispatchIndex:index value:value text:text];
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
@@ -659,8 +742,10 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     return YES;
 }
 
-- (int)runView:(const UINativeView *)spec {
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree {
     _spec = spec;
+    _tree = tree;
+    _syncing = YES;
     if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     _styled = !_highContrast && !UIAppearance_UsesSystem();
@@ -684,7 +769,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     NSButton *firstButton = nil;
     for (int i = 0; i < spec->count; ++i) {
         const UINativeControl *c = &spec->controls[i];
-        NSView *widget = [self createControl:c];
+        NSView *widget = [self createControl:c index:i];
         if (!widget) {
             [_window close];
             return UI_NATIVE_UNAVAILABLE;
@@ -693,7 +778,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             MocidaToggleRow *row = (MocidaToggleRow *)widget;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
-        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS) {
+        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
+                   c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
@@ -707,11 +793,15 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
                 control.font = font;
             }
         }
-        [_window.contentView addSubview:widget];
         [_controls addObject:widget];
         [_modelText addObject:@""];
         if (!firstButton && c->kind == UI_NATIVE_BUTTON) firstButton = (NSButton *)widget;
     }
+    /* Preserve the caller's stable indices and sibling order in the key loop. */
+    for (int i = 0; i < spec->count; ++i)
+        [[self parentForControl:i] addSubview:_controls[i]];
+    _window.recalculatesKeyViewLoop = YES;
+
     /* Reject a clipped native control before notifying the caller. Long
      * labels truncate within their assigned width; vertical clipping loses
      * entire text rows or the clickable bezel. */
@@ -719,6 +809,17 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     for (int i = 0; i < spec->count; ++i) {
         const UINativeControl *control = &spec->controls[i];
         if (control->kind == UI_NATIVE_PROGRESS) continue; /* fitted above */
+        if (control->kind == UI_NATIVE_TABS) {
+            const NSSize minimum = ((NSTabView *)_controls[i]).minimumSize;
+            if (minimum.width > control->width || minimum.height > control->height) {
+                if (spec->flags & UI_NATIVE_PROBE)
+                    fprintf(stderr, "Mocida AppKit: tabs %d require %.1f × %.1f DIP; supplied %d × %d DIP\n",
+                            i, (double)minimum.width, (double)minimum.height,
+                            (int)control->width, (int)control->height);
+                [_window close];
+                return UI_NATIVE_UNAVAILABLE;
+            }
+        }
         const CGFloat needed = _controls[i].intrinsicContentSize.height;
         if (needed > control->height) {
             if (spec->flags & UI_NATIVE_PROBE)
@@ -761,7 +862,7 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
     }
 }
 
-extern "C" int mocida_native_platform_run(const UINativeView *view) {
+extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;
     @autoreleasepool {
         static BOOL needsLaunch;
@@ -779,6 +880,6 @@ extern "C" int mocida_native_platform_run(const UINativeView *view) {
             }
         }
         MocidaControlHost *host = [[MocidaControlHost alloc] init];
-        return [host runView:view];
+        return [host runView:view tree:tree];
     }
 }

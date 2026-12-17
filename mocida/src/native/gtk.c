@@ -14,6 +14,7 @@ typedef struct {
     GtkWidget *widget;
     GtkWidget *switchControl;
     GtkWidget *caption;
+    GtkWidget *document; /* for a real GtkScrolledWindow */
     char *modelText;
     cairo_surface_t *image;
     int index;
@@ -22,6 +23,7 @@ typedef struct {
 
 struct NativeGtk {
     const UINativeView *view;
+    const UINativeContainerInfo *tree;
     GtkWidget *window;
     GtkWidget *fixed;
     GtkSlot *slots;
@@ -431,6 +433,11 @@ static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     pango_attr_list_unref(attrs);
 }
 
+static GtkWidget *slot_parent(const NativeGtk *host, int index) {
+    const int parent = host->tree ? host->tree[index].parent : -1;
+    return parent < 0 ? host->fixed : host->slots[parent].document;
+}
+
 static void sync_controls(NativeGtk *host) {
     host->syncing = TRUE;
     for (int i = 0; i < host->view->count; ++i) {
@@ -439,17 +446,26 @@ static void sync_controls(NativeGtk *host) {
         GtkWidget *w = slot->widget;
 
         if (slot->x != c->x || slot->y != c->y) {
-            gtk_fixed_move(GTK_FIXED(host->fixed), w, c->x, c->y);
+            gtk_fixed_move(GTK_FIXED(slot_parent(host, i)), w, c->x, c->y);
             slot->x = c->x;
             slot->y = c->y;
         }
         if (slot->w != c->width || slot->h != c->height) {
             gtk_widget_set_size_request(w, c->width, c->height);
+            /* The viewport expands the document to its available width.
+             * Keep its minimum smaller when persistent scrollbars use space. */
+            if (slot->document)
+                gtk_widget_set_size_request(slot->document, c->width - UI_NATIVE_SCROLL_GUTTER,
+                                            host->tree[i].contentHeight);
             slot->w = c->width;
             slot->h = c->height;
         }
 
-        if (c->kind == UI_NATIVE_SLIDER) {
+        if (c->kind == UI_NATIVE_TABS) {
+            GtkNotebook *tabs = GTK_NOTEBOOK(w);
+            const int page = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
+            if (gtk_notebook_get_current_page(tabs) != page) gtk_notebook_set_current_page(tabs, page);
+        } else if (c->kind == UI_NATIVE_SLIDER) {
             GtkRange *range = GTK_RANGE(w);
             GtkAdjustment *a = gtk_range_get_adjustment(range);
             if (gtk_adjustment_get_lower(a) != c->minimum || gtk_adjustment_get_upper(a) != c->maximum)
@@ -531,6 +547,25 @@ static void window_destroyed(GtkWidget *window, gpointer data) {
     request_close(host);
 }
 
+static void dispatch(NativeGtk *host, int index, int value, const char *text) {
+    if (host->view->onEvent && host->view->onEvent(host->view->userData, index, value, text))
+        request_close(host);
+    else if (!host->closing)
+        sync_controls(host);
+}
+
+static void selected_tab(GtkNotebook *notebook, GtkWidget *page, guint index, gpointer data) {
+    (void)notebook;
+    (void)page;
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (host->syncing || host->closing) return;
+    UINativeControl *c = &host->view->controls[slot->index];
+    if (index >= (guint)host->tree[slot->index].itemCount || c->value == (int32_t)index) return;
+    c->value = (int32_t)index;
+    dispatch(host, slot->index, c->value, NULL);
+}
+
 static void activated(GtkWidget *widget, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -547,12 +582,7 @@ static void activated(GtkWidget *widget, gpointer data) {
     else if (c->kind == UI_NATIVE_INPUT) text = gtk_entry_get_text(GTK_ENTRY(widget));
     else value = 1;
 
-    if (host->view->onEvent &&
-        host->view->onEvent(host->view->userData, slot->index, value, text)) {
-        request_close(host);
-    } else if (!host->closing) {
-        sync_controls(host);
-    }
+    dispatch(host, slot->index, value, text);
 }
 
 static void activated_switch(GObject *widget, GParamSpec *property, gpointer data) {
@@ -612,6 +642,38 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_SCROLL: {
+        slot->widget = gtk_scrolled_window_new(NULL, NULL);
+        GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(slot->widget);
+        gtk_scrolled_window_set_policy(scroll, GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_overlay_scrolling(scroll, TRUE);
+        gtk_scrolled_window_set_propagate_natural_width(scroll, FALSE);
+        gtk_scrolled_window_set_propagate_natural_height(scroll, FALSE);
+        slot->document = gtk_fixed_new();
+        if (host->fontMap) gtk_widget_set_font_map(slot->document, host->fontMap);
+        gtk_container_add(GTK_CONTAINER(scroll), slot->document);
+        gtk_container_set_focus_vadjustment(GTK_CONTAINER(slot->document),
+                                            gtk_scrolled_window_get_vadjustment(scroll));
+        break;
+    }
+    case UI_NATIVE_TABS: {
+        slot->widget = gtk_notebook_new();
+        GtkNotebook *tabs = GTK_NOTEBOOK(slot->widget);
+        gtk_notebook_set_show_border(tabs, FALSE);
+        /* Use the host's overflow arrows, keyboard paths, and accessible tabs. */
+        gtk_notebook_set_scrollable(tabs, TRUE);
+        for (int j = 0; j < host->tree[index].itemCount; ++j) {
+            GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            GtkWidget *name = gtk_label_new(host->tree[index].items[j]);
+            /* Bound visual width without discarding the full accessible label. */
+            gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+            gtk_label_set_max_width_chars(GTK_LABEL(name), 24);
+            gtk_notebook_append_page(tabs, page, name);
+            gtk_widget_show(page);
+        }
+        g_signal_connect_after(tabs, "switch-page", G_CALLBACK(selected_tab), slot);
+        break;
+    }
     case UI_NATIVE_PROGRESS:
         slot->widget = gtk_progress_bar_new();
         break;
@@ -626,7 +688,7 @@ static void add_control(NativeGtk *host, int index) {
         g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_image), slot);
         break;
     }
-    gtk_fixed_put(GTK_FIXED(host->fixed), slot->widget, c->x, c->y);
+    gtk_fixed_put(GTK_FIXED(slot_parent(host, index)), slot->widget, c->x, c->y);
     if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_SLIDER ||
         c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS)
         apply_skin(host, slot->widget);
@@ -641,10 +703,11 @@ int mocida_native_check_assets(const UINativeView *view) {
     return valid;
 }
 
-int mocida_native_platform_run(const UINativeView *view) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
     NativeGtk host = {0};
     host.view = view;
+    host.tree = tree;
     host.highContrast = high_contrast();
     if (!prepare_images(&host, TRUE) || !prepare_fonts(&host) || !font_requests_fit(&host)) {
         release_assets(&host);
@@ -675,6 +738,8 @@ int mocida_native_platform_run(const UINativeView *view) {
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), host.fixed);
     g_signal_connect(area, "draw", G_CALLBACK(draw_material), &host);
     host.slots = g_new0(GtkSlot, view->count);
+    /* The validated sidecar always puts scroll parents before their leaves. */
+    host.syncing = TRUE;
     for (int i = 0; i < view->count; ++i) add_control(&host, i);
     sync_controls(&host);
     gtk_widget_show_all(overlay);

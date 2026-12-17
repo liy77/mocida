@@ -17,7 +17,9 @@ enum {
     UI_NATIVE_INPUT,
     UI_NATIVE_IMAGE,
     UI_NATIVE_PROGRESS, /* determinate and read-only; min/max fixed for each run */
-    UI_NATIVE_CHECKBOX  /* 0/1, native check action */
+    UI_NATIVE_CHECKBOX, /* 0/1, native check action */
+    UI_NATIVE_SCROLL,   /* vertical native viewport with direct children */
+    UI_NATIVE_TABS      /* static labels, native single-selection tab bar */
 };
 
 enum {
@@ -66,6 +68,25 @@ typedef struct UINativeControl {
     uint32_t textColor; /* UI_NATIVE_TEXT only: 0 = theme; otherwise 0xFFRRGGBB */
 } UINativeControl;
 
+/* Optional immutable sidecar for each control, including top-level controls.
+ * A parent precedes its child and denotes a top-level scroll viewport; child
+ * coordinates are relative to its document, not the window. Containers cannot
+ * nest. Reserve UI_NATIVE_SCROLL_GUTTER DIPs at the right of a document for the
+ * system scrollbar. The document starts at (0,0) and its height is fixed for
+ * the run. Tab labels are nonempty single-line UTF-8 and immutable. */
+enum {
+    UI_NATIVE_SCROLL_GUTTER = 24,
+    UI_NATIVE_TABS_MIN = 2,
+    UI_NATIVE_TABS_MAX = 8
+};
+
+typedef struct UINativeContainerInfo {
+    int32_t parent;           /* -1 = top level */
+    int32_t contentHeight;    /* scroll only; 0 elsewhere */
+    const char *const *items; /* tabs only; NULL elsewhere */
+    int32_t itemCount;        /* tabs only; 0 elsewhere */
+} UINativeContainerInfo;
+
 typedef struct UINativeView {
     const char *title;
     int32_t width, height, minWidth, minHeight;
@@ -74,7 +95,8 @@ typedef struct UINativeView {
     int32_t count;
     void *userData;
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
-     * text (valid during this call only). Update controls to change the UI.
+     * text (valid during this call only), tabs = zero-based selected index.
+     * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
     /* May update geometry. Called on resize, before repositioning controls. */
@@ -91,11 +113,14 @@ typedef struct UINativeView {
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
 int UINative_Run(const UINativeView *view);
+/* Tree uses the same callbacks and result codes; info has view->count entries. */
+int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info);
 /* UI thread only. Validate and decode a proposed view's assets without
  * opening a window or invoking callbacks. May be called inside onPoll.
  * Returns 1 if assets are usable now; 0 on invalid input or failure.
  * This does not reserve files or guarantee future window creation. */
 int UINative_CheckAssets(const UINativeView *view);
+int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info);
 /* Check intrinsic dimensions before decoding pixels. Returns 1 on success,
  * 0 on a missing/unsupported/oversized image or a native-disabled build. */
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height);

@@ -17,6 +17,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 mod assets;
+mod containers;
 mod indicators;
 pub use assets::image_dimensions;
 use assets::Assets;
@@ -102,11 +103,14 @@ struct Slot<'a> {
     text: CString,
 }
 
-/// No native callback may outlive this object. Its two vectors stay at
-/// fixed capacity after preflight; each slot owns its control's text.
+/// No native callback may outlive this object. Its control/slot/sidecar
+/// vectors stay fixed after preflight; each slot owns the corresponding text.
 struct Form<'a> {
     controls: Vec<ffi::UINativeControl>,
     slots: Vec<Slot<'a>>,
+    info: Vec<ffi::UINativeContainerInfo>,
+    tab_labels: Vec<containers::TabLabels>,
+    has_tree: bool,
     env: Env,
     integers: HashSet<String>,
     min_width: i32,
@@ -287,6 +291,9 @@ impl<'a> Form<'a> {
         let mut form = Form {
             controls: Vec::new(),
             slots: Vec::new(),
+            info: Vec::new(),
+            tab_labels: Vec::new(),
+            has_tree: false,
             env: Env::default(),
             integers: HashSet::new(),
             min_width: cfg.min_width,
@@ -395,6 +402,8 @@ impl<'a> Form<'a> {
             let height = match el.name.as_str() {
                 "VStack" => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
+                "Scroll" => self.push_scroll(el, x, y, available)?,
+                "TabBar" => self.push_tabbar(el, x, y, available)?,
                 "Spacer" => {
                     let (length, flexible) = spacer(el, "height")?;
                     if flexible
@@ -419,8 +428,10 @@ impl<'a> Form<'a> {
         }
         let bottom = y - gap + pad;
         if let Some(first) = bottom_start {
-            for (control, slot) in self.controls[first..].iter().zip(&mut self.slots[first..]) {
-                slot.bottom = Some(bottom - control.y);
+            for i in first..self.controls.len() {
+                if self.info[i].parent < 0 {
+                    self.slots[i].bottom = Some(bottom - self.controls[i].y);
+                }
             }
         }
         Ok(bottom - top)
@@ -732,6 +743,7 @@ impl<'a> Form<'a> {
             text,
         });
         self.controls.push(c);
+        self.info.push(containers::root_item());
         Ok(c.height)
     }
 
@@ -753,7 +765,10 @@ impl<'a> Form<'a> {
     }
 
     fn layout(&mut self, width: i32, height: i32) {
-        for (control, slot) in self.controls.iter_mut().zip(&self.slots) {
+        for (i, (control, slot)) in self.controls.iter_mut().zip(&self.slots).enumerate() {
+            if self.info[i].parent >= 0 {
+                continue;
+            }
             if let Some(right) = slot.trailing {
                 control.x = (width - right).max(0);
             }
@@ -804,6 +819,7 @@ impl<'a> Form<'a> {
                     .zip(&self.controls)
                     .any(|(slot, control)| {
                         matches!(&slot.binding, Binding::Number(binding) if binding == name)
+                            && control.kind != ffi::UI_NATIVE_TABS.0 as i32
                             && !(control.minimum..=control.maximum).contains(&n)
                     })
                 {
@@ -824,11 +840,17 @@ impl<'a> Form<'a> {
                     .get(&name)
                     .and_then(|s| s.parse::<i32>().ok())
                     .ok_or("invalid state")?;
-                c.value = if c.kind == ffi::UI_NATIVE_TOGGLE.0 as i32 {
-                    i32::from(n != 0)
+                if c.kind == ffi::UI_NATIVE_TABS.0 as i32 {
+                    if (c.minimum..=c.maximum).contains(&n) {
+                        c.value = n;
+                    }
                 } else {
-                    n.clamp(c.minimum, c.maximum)
-                };
+                    c.value = if c.kind == ffi::UI_NATIVE_TOGGLE.0 as i32 {
+                        i32::from(n != 0)
+                    } else {
+                        n.clamp(c.minimum, c.maximum)
+                    };
+                }
             }
             match &slot.binding {
                 Binding::Progress(n, max) if n == &name => {
@@ -977,7 +999,14 @@ pub unsafe fn check_reload(
     let view = form.view(cfg);
     // SAFETY: caller provides the UI thread. All borrowed allocations stay
     // live; this synchronous operation does not dispatch view callbacks.
-    if unsafe { ffi::UINative_CheckAssets(&view) } != 1 {
+    let valid = unsafe {
+        if form.has_tree {
+            ffi::UINative_CheckTreeAssets(&view, form.info.as_ptr())
+        } else {
+            ffi::UINative_CheckAssets(&view)
+        }
+    };
+    if valid != 1 {
         return Err("cannot decode the proposed images or fonts".into());
     }
     Ok(())
@@ -1036,7 +1065,13 @@ pub unsafe fn try_run(
     }
     // SAFETY: every pointer refers to a stable allocation or a local kept
     // alive until this synchronous call exits. No callback resizes controls.
-    let result = unsafe { ffi::UINative_Run(&view) };
+    let result = unsafe {
+        if session.form.has_tree {
+            ffi::UINative_RunTree(&view, session.form.info.as_ptr())
+        } else {
+            ffi::UINative_Run(&view)
+        }
+    };
     if session.failed {
         return Err("native callback failed".into());
     }

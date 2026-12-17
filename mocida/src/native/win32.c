@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <limits.h>
@@ -25,11 +26,13 @@ typedef struct {
     char *lastText;
     wchar_t *label;
     NativeHost *host;
-    int index, hover, fontPx;
+    int index, hover, fontPx, scrollPos, wheelRemainder;
+    UINT scrollDpi;
 } NativeItem;
 
 struct NativeHost {
     const UINativeView *view;
+    const UINativeContainerInfo *info;
     HWND window;
     UINT dpi;
     NativeItem *items;
@@ -184,7 +187,7 @@ static int update_fonts(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS || c->kind == UI_NATIVE_SCROLL) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -211,6 +214,49 @@ static int update_fonts(NativeHost *h) {
     return 1;
 }
 
+static void place(NativeHost *h, int index, int scrollPx) {
+    const UINativeControl *c = &h->view->controls[index];
+    const int x = pixels(h, c->x), y = pixels(h, c->y);
+    SetWindowPos(h->items[index].hwnd, NULL, x, y - scrollPx,
+                 pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
+                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+}
+
+static void scroll_to(NativeItem *item, int position, BOOL resized) {
+    NativeHost *h = item->host;
+    RECT client;
+    GetClientRect(item->hwnd, &client);
+    if (client.bottom < 1) return;
+    const int extent = pixels(h, h->info[item->index].contentHeight);
+    const int maximum = extent > client.bottom ? extent - client.bottom : 0;
+    if (position < 0) position = 0;
+    if (position > maximum) position = maximum;
+    if (!resized && position == item->scrollPos) return;
+    item->scrollPos = position;
+    item->scrollDpi = h->dpi;
+    SCROLLINFO si = { sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0,
+                      extent > 0 ? extent - 1 : 0, (UINT)client.bottom, position, 0 };
+    SetScrollInfo(item->hwnd, SB_VERT, &si, TRUE);
+    for (int i = item->index + 1; i < h->view->count; ++i)
+        if (h->info[i].parent == item->index) place(h, i, position);
+    RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+static void scroll_focus(NativeItem *item) {
+    NativeHost *h = item->host;
+    const int parent = h->info[item->index].parent;
+    if (parent < 0 || !h->ready) return;
+    NativeItem *viewport = &h->items[parent];
+    const UINativeControl *c = &h->view->controls[item->index];
+    RECT client;
+    GetClientRect(viewport->hwnd, &client);
+    const int top = pixels(h, c->y), bottom = pixels(h, c->y + c->height);
+    int next = viewport->scrollPos;
+    if (top < next || bottom - top >= client.bottom) next = top;
+    else if (bottom > next + client.bottom) next = bottom - client.bottom;
+    scroll_to(viewport, next, FALSE);
+}
+
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
@@ -219,11 +265,14 @@ static void layout(NativeHost *h) {
         h->view->onLayout(h->view->userData, MulDiv(bounds.right, 96, h->dpi),
                           MulDiv(bounds.bottom, 96, h->dpi));
     for (int i = 0; i < h->view->count; ++i) {
-        const UINativeControl *c = &h->view->controls[i];
-        const int x = pixels(h, c->x), y = pixels(h, c->y);
-        SetWindowPos(h->items[i].hwnd, NULL, x, y,
-                     pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
-                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+        if (h->info && h->info[i].parent >= 0) continue;
+        place(h, i, 0);
+        if (h->view->controls[i].kind == UI_NATIVE_SCROLL) {
+            NativeItem *item = &h->items[i];
+            const int offset = item->scrollDpi && item->scrollDpi != h->dpi
+                ? MulDiv(item->scrollPos, (int)h->dpi, (int)item->scrollDpi) : item->scrollPos;
+            scroll_to(item, offset, TRUE);
+        }
     }
     RedrawWindow(h->window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
@@ -285,7 +334,16 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
-        if (c->kind == UI_NATIVE_IMAGE) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL) continue;
+        if (c->kind == UI_NATIVE_TABS) {
+            if (c->value < 0 || c->value >= h->info[i].itemCount) {
+                h->failed = 1;
+                break;
+            }
+            if ((int)SendMessageW(w, TCM_GETCURSEL, 0, 0) != c->value)
+                SendMessageW(w, TCM_SETCURSEL, (WPARAM)c->value, 0);
+            continue;
+        }
         if (c->kind == UI_NATIVE_PROGRESS) {
             if ((int)SendMessageW(w, PBM_GETPOS, 0, 0) != c->value) {
                 SendMessageW(w, PBM_SETPOS, (WPARAM)(INT_PTR)c->value, 0);
@@ -323,6 +381,10 @@ static void dispatch(NativeHost *h, HWND w, int code) {
         value = (int)SendMessageW(w, TBM_GETPOS, 0, 0);
         if (value == c->value) return;
         c->value = value;
+    } else if (c->kind == UI_NATIVE_TABS && code == TCN_SELCHANGE) {
+        value = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
+        if (value < 0 || value >= h->info[index].itemCount || value == c->value) return;
+        c->value = value;
     } else if (c->kind == UI_NATIVE_INPUT && code == EN_CHANGE) {
         text = input_text(w);
         if (!text) {
@@ -340,6 +402,129 @@ static void dispatch(NativeHost *h, HWND w, int code) {
     free(text);
 }
 
+static NativeItem *find_viewport(NativeHost *h, HWND window) {
+    if (!h->info) return NULL;
+    while (window && window != h->window) {
+        const int index = GetDlgCtrlID(window) - FIRST_ID;
+        if (index >= 0 && index < h->view->count && h->items[index].hwnd == window &&
+            h->view->controls[index].kind == UI_NATIVE_SCROLL)
+            return &h->items[index];
+        window = GetAncestor(window, GA_PARENT);
+    }
+    return NULL;
+}
+
+static void scroll_wheel(NativeItem *item, int delta) {
+    UINT lines = 3;
+    (void)SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    item->wheelRemainder += delta;
+    const int steps = item->wheelRemainder / WHEEL_DELTA;
+    item->wheelRemainder %= WHEEL_DELTA;
+    RECT client;
+    GetClientRect(item->hwnd, &client);
+    const int lineHeight = pixels(item->host, 16);
+    const int distance = lines == WHEEL_PAGESCROLL || lines > (UINT)(INT_MAX / lineHeight)
+        ? client.bottom : (int)lines * lineHeight;
+    const int bounded = distance < client.bottom ? distance : client.bottom;
+    scroll_to(item, item->scrollPos - steps * bounded, FALSE);
+}
+
+static LRESULT CALLBACK scroll_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                     UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *h = item->host;
+    switch (msg) {
+    case WM_VSCROLL:
+        if (!lp) {
+            SCROLLINFO si = { sizeof(si), SIF_TRACKPOS, 0, 0, 0, 0, 0 };
+            RECT client;
+            GetClientRect(w, &client);
+            int next = item->scrollPos;
+            switch (LOWORD(wp)) {
+            case SB_LINEUP: next -= pixels(h, 16); break;
+            case SB_LINEDOWN: next += pixels(h, 16); break;
+            case SB_PAGEUP: next -= client.bottom; break;
+            case SB_PAGEDOWN: next += client.bottom; break;
+            case SB_TOP: next = 0; break;
+            case SB_BOTTOM: next = INT_MAX; break;
+            case SB_THUMBTRACK:
+            case SB_THUMBPOSITION:
+                if (GetScrollInfo(w, SB_VERT, &si)) next = si.nTrackPos;
+                break;
+            default: return 0;
+            }
+            scroll_to(item, next, FALSE);
+            return 0;
+        }
+        break;
+    case WM_MOUSEWHEEL:
+        scroll_wheel(item, GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
+    case WM_COMMAND:
+    case WM_NOTIFY:
+    case WM_HSCROLL:
+    case WM_DRAWITEM:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+        return SendMessageW(h->window, msg, wp, lp);
+    case WM_ERASEBKGND:
+        paint_backdrop(h, (HDC)wp, w);
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(w, &paint);
+        paint_backdrop(h, dc, w);
+        EndPaint(w, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        paint_backdrop(h, (HDC)wp, w);
+        return 0;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, scroll_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                   UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    NativeHost *h = item->host;
+    const int kind = h->view->controls[item->index].kind;
+    if (msg == WM_SETFOCUS) scroll_focus(item);
+    if (kind == UI_NATIVE_TABS && msg == WM_GETDLGCODE)
+        return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTARROWS;
+    if (kind == UI_NATIVE_TABS && msg == WM_KEYDOWN) {
+        const int previous = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
+        const int count = h->info[item->index].itemCount;
+        int next;
+        switch (wp) {
+        case VK_LEFT: next = previous > 0 ? previous - 1 : 0; break;
+        case VK_RIGHT: next = previous + 1 < count ? previous + 1 : count - 1; break;
+        case VK_HOME: next = 0; break;
+        case VK_END: next = count - 1; break;
+        default: return DefSubclassProc(w, msg, wp, lp);
+        }
+        if (next != previous) {
+            /* TCM_SETCURFOCUS can synchronously emit TCN_SELCHANGE. Finish
+             * updating the native control before delivering one callback,
+             * which is allowed to restore the former selection. */
+            const int wasSyncing = h->syncing;
+            h->syncing = 1;
+            SendMessageW(w, TCM_SETCURFOCUS, (WPARAM)next, 0);
+            if ((int)SendMessageW(w, TCM_GETCURSEL, 0, 0) != next)
+                SendMessageW(w, TCM_SETCURSEL, (WPARAM)next, 0);
+            h->syncing = wasSyncing;
+            dispatch(h, w, TCN_SELCHANGE);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, tree_keys, token);
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
 static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     NativeHost *h = (NativeHost *)GetWindowLongPtrW(window, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
@@ -353,6 +538,12 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (lp) dispatch(h, (HWND)lp, HIWORD(wp));
         else if (LOWORD(wp) == IDCANCEL) h->done = 1;
         return 0;
+    case WM_NOTIFY: {
+        const NMHDR *header = (const NMHDR *)lp;
+        if (header && header->code == (UINT)TCN_SELCHANGE)
+            dispatch(h, header->hwndFrom, TCN_SELCHANGE);
+        return 0;
+    }
     case WM_HSCROLL:
         dispatch(h, (HWND)lp, -1);
         return 0;
@@ -487,16 +678,32 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             style |= ES_AUTOHSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+        case UI_NATIVE_SCROLL:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL;
+            ex = WS_EX_CONTROLPARENT;
+            break;
+        case UI_NATIVE_TABS:
+            name = WC_TABCONTROLW;
+            style |= TCS_SINGLELINE | TCS_FOCUSONBUTTONDOWN;
+            break;
         default: return 0;
         }
-        HWND w = CreateWindowExW(ex, name, L"", style, 0, 0, 1, 1, h->window,
+        const int parent = h->info ? h->info[i].parent : -1;
+        HWND owner = parent >= 0 ? h->items[parent].hwnd : h->window;
+        HWND w = CreateWindowExW(ex, name, L"", style, 0, 0, 1, 1, owner,
                                  (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
         if (!w) return 0;
         NativeItem *item = &h->items[i];
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (c->kind == UI_NATIVE_SCROLL &&
+            !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
+        if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
+            !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+            c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
              * subclasses also stop painting when the atlas is gone. */
@@ -508,6 +715,17 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             SendMessageW(w, TBM_SETRANGEMAX, TRUE, c->maximum);
         } else if (c->kind == UI_NATIVE_PROGRESS) {
             SendMessageW(w, PBM_SETRANGE32, (WPARAM)(INT_PTR)c->minimum, (LPARAM)c->maximum);
+        } else if (c->kind == UI_NATIVE_TABS) {
+            const UINativeContainerInfo *info = &h->info[i];
+            for (int j = 0; j < info->itemCount; ++j) {
+                TCITEMW tab = {0};
+                tab.mask = TCIF_TEXT;
+                tab.pszText = utf16(info->items[j]);
+                if (!tab.pszText) return 0;
+                const LRESULT inserted = SendMessageW(w, TCM_INSERTITEMW, (WPARAM)j, (LPARAM)&tab);
+                free(tab.pszText);
+                if (inserted != j) return 0;
+            }
         }
     }
     if (!update_fonts(h)) return 0;
@@ -515,11 +733,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
     return !h->failed;
 }
 
-int mocida_native_platform_run(const UINativeView *view) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info) {
     NativeHost h = {0};
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
-    INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS };
+    INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_TAB_CLASSES };
     if (!InitCommonControlsEx(&common)) return result;
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
@@ -530,6 +748,7 @@ int mocida_native_platform_run(const UINativeView *view) {
     if (!RegisterClassExW(&wc)) return result;
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     h.view = view;
+    h.info = info;
     h.palette = UIAppearance_GetPalette(view->flags & UI_NATIVE_DARK);
     if (!UIAppearance_UsesSystem()) {
         h.editBrush = CreateSolidBrush(mocida_win_color(h.palette.surface));
@@ -587,6 +806,14 @@ int mocida_native_platform_run(const UINativeView *view) {
                 if (read == 0) PostQuitMessage((int)msg.wParam);
                 else h.failed = 1;
                 break;
+            }
+            if (info && msg.message == WM_MOUSEWHEEL) {
+                const POINT screen = {GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
+                NativeItem *item = find_viewport(&h, WindowFromPoint(screen));
+                if (item) {
+                    scroll_wheel(item, GET_WHEEL_DELTA_WPARAM(msg.wParam));
+                    continue;
+                }
             }
             if (!IsDialogMessageW(h.window, &msg)) {
                 TranslateMessage(&msg);

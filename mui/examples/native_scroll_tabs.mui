@@ -1,0 +1,31 @@
+// Model is deliberately shared by strict native and SDL; no OS-specific styles.
+App() {
+  title: "Mocida - Activity log"
+  width: 480
+  height: 380
+  minWidth: 480
+  minHeight: 380
+  entry: ActivityLog
+}
+
+view ActivityLog() {
+  mut channel = signal(0)
+  mut opened = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Activity log", size: 24, weight: bold)
+    TabBar(selected: channel) {
+      TabItem("Overview")
+      TabItem("History")
+    }
+    Text("Channel: ${channel}")
+    Scroll(width: 432, height: 132, gap: 8, dragScroll: false) {
+      Button("Open first entry", width: 296, height: 36, onClick: { opened += 1 })
+      Text("Package checked", width: 296, height: 40)
+      Text("Manifest verified", width: 296, height: 40)
+      Text("Archive prepared", width: 296, height: 40)
+      Text("Report completed", width: 296, height: 40)
+      Button("Open last entry", width: 296, height: 36, onClick: { opened += 1 })
+    }
+    Text("Opened: ${opened}")
+  }
+}

@@ -40,6 +40,10 @@ if(MOCIDA_BUILD_TESTS)
         add_test(NAME native-win32-system-appearance COMMAND ${CMAKE_COMMAND} -E env
             MOCIDA_UI_APPEARANCE=system $<TARGET_FILE:native_win32_appearance>)
         set_tests_properties(native-win32-appearance native-win32-system-appearance PROPERTIES TIMEOUT 20)
+        add_executable(native_win32_scroll_tabs ../../tests/native_win32_scroll_tabs.c)
+        target_link_libraries(native_win32_scroll_tabs PRIVATE mocida_native comctl32 user32)
+        add_test(NAME native-win32-scroll-tabs COMMAND native_win32_scroll_tabs)
+        set_tests_properties(native-win32-scroll-tabs PROPERTIES TIMEOUT 20)
         add_executable(native_win32_images ../../tests/native_win32_images.c)
         target_link_libraries(native_win32_images PRIVATE mocida_native gdi32 user32)
         add_test(NAME native-win32-images COMMAND native_win32_images

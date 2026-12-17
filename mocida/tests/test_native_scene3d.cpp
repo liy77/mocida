@@ -1,4 +1,4 @@
-#include <uikit/native_scene3d.h>
+#include "native_scene3d_fixture.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -13,10 +13,9 @@
 #include <vector>
 
 namespace {
-using Vertex = UINative3DVertex;
+using namespace mocida3d_test;
 using Bytes = std::vector<uint8_t>;
 using Context = std::unique_ptr<UINative3D, decltype(&UINative3D_Destroy)>;
-constexpr uint8_t sky[] = {16, 25, 41, 255};
 
 #define CHECK(expr) do { if (!(expr)) { \
     std::fprintf(stderr, "Failed at line %d: %s [%s]\n", __LINE__, #expr, UINative3D_Error()); \
@@ -42,37 +41,6 @@ Context makeContext(UINative3DBackend backend) {
     return scene;
 }
 
-struct Mesh {
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-
-    void quad(const float (&xyz)[12], float r, float g, float b) {
-        uint32_t first = uint32_t(vertices.size());
-        for (unsigned i = 0; i < 4; ++i) {
-            vertices.push_back({xyz[3*i], xyz[3*i+1], xyz[3*i+2], r, g, b,
-                                float(i == 1 || i == 2), float(i < 2)});
-        }
-        for (unsigned i : {0, 1, 2, 0, 2, 3}) indices.push_back(first + i);
-    }
-
-    UINative3DMesh view() const {
-        return {vertices.data(), uint32_t(vertices.size()),
-                indices.data(), uint32_t(indices.size()), nullptr, 0, 0, 0};
-    }
-};
-
-Mesh cubeFixture() {
-    Mesh cube;
-    cube.quad({-260,120,-120, 260,120,-120, 260,120,-520, -260,120,-520}, .42f,.52f,.66f);
-    cube.quad({-45,120,-275, 45,120,-275, 45,10,-275, -45,10,-275}, .22f,.73f,.91f);
-    cube.quad({-45,120,-365, 45,120,-365, 45,10,-365, -45,10,-365}, .13f,.44f,.62f);
-    cube.quad({-45,120,-275, -45,120,-365, -45,10,-365, -45,10,-275}, .18f,.54f,.74f);
-    cube.quad({45,120,-275, 45,120,-365, 45,10,-365, 45,10,-275}, .16f,.44f,.58f);
-    cube.quad({-45,10,-275, 45,10,-275, 45,10,-365, -45,10,-365}, .54f,.94f,.98f);
-    cube.quad({-45,120,-275, 45,120,-275, 45,120,-365, -45,120,-365}, .12f,.32f,.45f);
-    return cube;
-}
-
 void benchmark(UINative3DBackend backend, const char* sampleArg) {
     using Clock = std::chrono::steady_clock;
     auto scene = makeContext(backend);
@@ -92,7 +60,7 @@ void benchmark(UINative3DBackend backend, const char* sampleArg) {
                 UINative3D_Adapter(scene.get()), w, h, samples);
     for (bool moving : {false, true}) {
         constexpr size_t frames = 240, warmup = 24;
-        UINative3DCamera eye{150, -80, -70, -31, -28, 54, 1, 2000};
+        auto eye = cubeEye;
         std::array<double, frames> ms{};
         for (size_t i = 0; i < frames + warmup; ++i) {
             if (moving) eye.yaw = -31.f + float(i % 120) * .025f;
@@ -148,13 +116,9 @@ std::array<Bytes, 5> exerciseAA(UINative3DBackend backend, const char* path) {
     auto* gpu = ctx.get();
     const uint8_t clear[] = {16,25,41,0};
     const uint8_t otherClear[] = {10,20,30,0};
-    UINative3DCamera eye{150, -80, -70, -31, -28, 54, 1, 2000};
+    auto eye = cubeEye;
     auto cube = cubeFixture();
-    auto mesh = cube.view();
-    const uint8_t tex[] = {255,255,255,255, 180,195,210,255, 225,215,205,255, 255,225,230,255};
-    mesh.rgba = tex;
-    mesh.texWidth = mesh.texHeight = 2;
-    mesh.texBytes = sizeof tex;
+    auto mesh = cube.texturedView();
     CHECK(UINative3D_Upload(gpu, &mesh));
     CHECK(UINative3D_SupportsSampleCount(gpu, 1));
     CHECK(!UINative3D_SupportsSampleCount(gpu, 0));
@@ -301,7 +265,7 @@ Bytes exercise(UINative3DBackend backend, const char* image) {
     input = cube.view();
     CHECK(UINative3D_Upload(gpu, &input));
     auto front = draw(gpu, eye);
-    eye = {150, -80, -70, -31, -28, 54, 1, 2000};
+    eye = cubeEye;
     auto final = draw(gpu, eye);
     CHECK(front != final && countChanged(final) > 30000);
     CHECK(final == draw(gpu, eye));

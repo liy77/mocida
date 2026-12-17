@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Experimental, synchronous, SDL-free opaque mesh target. Not a replacement
+/* Experimental, SDL-free opaque mesh target. Not a replacement
  * for UIScene3D or its material/shadow passes. No implicit driver fallback. */
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +17,27 @@ typedef enum UINative3DBackend {
     UI_NATIVE_3D_VULKAN = 2,
     UI_NATIVE_3D_METAL = 3
 } UINative3DBackend;
+
+typedef enum UINative3DWindowKind {
+    UI_NATIVE_3D_WINDOW_WIN32 = 1,        /* borrowed HWND in this process */
+    UI_NATIVE_3D_WINDOW_METAL_LAYER = 2,  /* attached CAMetalLayer*, not NSView */
+    UI_NATIVE_3D_WINDOW_XLIB = 3          /* UINative3DXlibWindow* */
+} UINative3DWindowKind;
+
+/* Optional Vulkan/Xlib host. Descriptor is borrowed during creation; the
+ * actual X11 connection and window must outlive the presenter. Call
+ * XInitThreads before the first Xlib call, even in a single-threaded host:
+ * a Vulkan implementation is permitted to use Xlib from internal threads. */
+typedef struct UINative3DXlibWindow {
+    void* display;
+    uintptr_t window;
+} UINative3DXlibWindow;
+
+typedef enum UINative3DPresentResult {
+    UI_NATIVE_3D_PRESENT_ERROR = 0,
+    UI_NATIVE_3D_PRESENT_SUBMITTED = 1,
+    UI_NATIVE_3D_PRESENT_SKIPPED = 2
+} UINative3DPresentResult;
 
 /* Same attribute order as UI_GPU_LEGACY_VERTEX_FLOATS; positions here are
  * WORLD space, not the legacy preprojected screen positions. */
@@ -49,10 +70,26 @@ typedef struct UINative3DCamera {
  * Optional error strings are per-thread, valid until the next API call.
  * Readback starts at the top left; RGBA8, stride width * 4, no padding. */
 UINative3D* UINative3D_Create(UINative3DBackend backend);
+/* Opt in to GPU presentation on a separate context. The host owns the
+ * native window, its event loop and resize/lifetime; destroy this context
+ * first. All calls on a single thread (the main thread for Apple). A Metal
+ * context configures the attached layer; no simultaneous presentation to
+ * the same target by other renderers. Xlib hosts must satisfy the
+ * UINative3DXlibWindow initialization contract before calling this API.
+ * No implicit backend or SDL fallback. */
+UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
+                                     void* nativeWindow);
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh);
+/* Offscreen contexts only. Synchronous RGBA8 CPU readback. */
 int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
                       uint32_t width, uint32_t height, const uint8_t clear[4],
                       uint8_t* rgba, size_t outputBytes);
+/* Window contexts only, no CPU readback. Dimensions are physical drawable
+ * pixels. Zero extent, stale resize or unavailable drawable may be skipped
+ * without losing the context. SUBMITTED is not proof of visible scanout.
+ * May wait for frame throttling or resource reuse; not a nonblocking API. */
+UINative3DPresentResult UINative3D_Present(UINative3D* scene, const UINative3DCamera* camera,
+                                         uint32_t width, uint32_t height, const uint8_t clear[4]);
 const char* UINative3D_Error(void);
 const char* UINative3D_Adapter(const UINative3D* scene);
 /* Query/request hardware MSAA. Default is 1; supported counts may include 2

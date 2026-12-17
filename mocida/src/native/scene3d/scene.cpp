@@ -6,6 +6,7 @@ using namespace mocida3d;
 struct UINative3D {
     std::unique_ptr<Backend> driver;
     bool uploaded = false;
+    bool window = false;
 };
 
 static_assert(sizeof(UINative3DVertex) == sizeof(float) * 8, "packed xyz/rgb/uv required");
@@ -60,9 +61,37 @@ UINative3D* UINative3D_Create(UINative3DBackend backend) {
     }
 }
 
+UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
+                                     void* nativeWindow) {
+    lastError[0] = 0;
+    if (!nativeWindow) { fail("Missing native window"); return nullptr; }
+    try {
+        std::unique_ptr<UINative3D> scene;
+#ifdef MOCIDA_HAS_VULKAN_XLIB
+        if (backend == UI_NATIVE_3D_VULKAN) {
+            scene = std::make_unique<UINative3D>();
+            scene->driver = createVulkanForWindow(kind, nativeWindow);
+        } else
+#endif
+        {
+            scene.reset(UINative3D_Create(backend));
+            if (!scene) return nullptr;
+            scene->driver->attachWindow(kind, nativeWindow);
+        }
+        scene->window = true;
+        return scene.release();
+    } catch (const std::exception& e) {
+        fail(e.what());
+        return nullptr;
+    }
+}
+
+static bool validExtent(uint32_t w, uint32_t h) {
+    return w && h && w <= 8192 && h <= 8192 && uint64_t(w) * h <= 16777216;
+}
+
 static bool validArea(uint32_t w, uint32_t h, size_t bytes) {
-    return w && h && w <= 8192 && h <= 8192 &&
-           uint64_t(w) * h <= 16777216 && size_t(w) * h * 4 <= bytes;
+    return validExtent(w, h) && size_t(w) * h * 4 <= bytes;
 }
 
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
@@ -99,13 +128,8 @@ int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
     }
 }
 
-int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
-                      uint32_t width, uint32_t height, const uint8_t clear[4],
-                      uint8_t* rgba, size_t outputBytes) {
-    lastError[0] = 0;
-    if (!scene || !scene->driver || !scene->uploaded || !camera || !clear || !rgba ||
-        !validArea(width, height, outputBytes)) return fail("Missing mesh or invalid target");
-    const auto& c = *camera;
+static bool project(const UINative3DCamera& c, uint32_t width, uint32_t height,
+                    const uint8_t clear[4], Frame& frame) {
     if (!(c.verticalFov > 1 && c.verticalFov < 179 && c.nearZ > 0 &&
           c.farZ > c.nearZ && std::isfinite(c.farZ))) return fail("Invalid frustum");
 
@@ -118,7 +142,8 @@ int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
     const float fy = 1.f / std::tan(0.5f * c.verticalFov * radians);
     const float fx = fy * float(height) / float(width);
     const float q = c.farZ / (c.farZ - c.nearZ);
-    Frame frame = {width, height, {}, {}};
+    frame.width = width;
+    frame.height = height;
     for (unsigned i = 0; i < 4; ++i) frame.clear[i] = clear[i] / 255.f;
     auto row = [&](int n, float x, float y, float z, float bias) {
         float* dest = frame.rows[n];
@@ -131,11 +156,45 @@ int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
     row(3, sy * cp, -sp, -cy * cp, 0);
     for (const auto& vector : frame.rows)
         for (float x : vector) if (!std::isfinite(x)) return fail("Non-finite camera");
+    return true;
+}
+
+int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
+                      uint32_t width, uint32_t height, const uint8_t clear[4],
+                      uint8_t* rgba, size_t outputBytes) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || scene->window || !scene->uploaded || !camera || !clear || !rgba ||
+        !validArea(width, height, outputBytes)) return fail("Missing mesh or invalid offscreen target");
+    Frame frame{};
+    if (!project(*camera, width, height, clear, frame)) return 0;
     try {
         scene->driver->draw(frame, rgba);
         return 1;
     } catch (const std::exception& e) {
         scene->driver.reset();
         return fail(e.what());
+    }
+}
+
+UINative3DPresentResult UINative3D_Present(UINative3D* scene, const UINative3DCamera* camera,
+                                         uint32_t width, uint32_t height, const uint8_t clear[4]) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || !scene->window || !scene->uploaded || !camera || !clear) {
+        fail("Missing mesh or invalid window target");
+        return UI_NATIVE_3D_PRESENT_ERROR;
+    }
+    if (!width || !height) return UI_NATIVE_3D_PRESENT_SKIPPED;
+    if (!validExtent(width, height)) {
+        fail("Invalid window extent");
+        return UI_NATIVE_3D_PRESENT_ERROR;
+    }
+    Frame frame{};
+    if (!project(*camera, width, height, clear, frame)) return UI_NATIVE_3D_PRESENT_ERROR;
+    try {
+        return scene->driver->present(frame) ? UI_NATIVE_3D_PRESENT_SUBMITTED : UI_NATIVE_3D_PRESENT_SKIPPED;
+    } catch (const std::exception& e) {
+        scene->driver.reset();
+        fail(e.what());
+        return UI_NATIVE_3D_PRESENT_ERROR;
     }
 }

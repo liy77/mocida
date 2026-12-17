@@ -1,0 +1,61 @@
+# Native renderer parity: coverage and release gates
+
+Mocida does **not** yet have full SDL-free MUI parity. `auto` prefers platform
+controls for supported forms; `native` rejects unsupported content; `sdl`
+continues to use the full dispatcher. The portable native C and MUI runners
+are useful for forms without shipping the full SDL renderer.
+
+## What the inventory measures
+
+[`mui-parity.json`](mui-parity.json) inventories the concrete widget branches
+in [`build_element`](../../mocida-rs/mui-runtime/src/lib.rs), including aliases.
+It records the native component **subsets**, property families with remaining
+gaps, and standalone graphics experiments. It is a source inventory and test
+plan, not an assertion that every listed SDL feature works on every OS.
+
+```sh
+python3 mocida/tools/check-mui-parity.py --json
+```
+
+The checker fails if an explicit SDL widget route is missing or stale in the
+catalog. A routed name can still have unsupported props, missing OS
+dependencies or a different keyboard/visual contract. Win32, AppKit and GTK
+use the same strict MUI eligibility rules; each OS needs independent runtime
+evidence. Native standalone graphics experiments are not counted as MUI
+widgets.
+
+| Layer | Native now or staged | Still missing for parity |
+| --- | --- | --- |
+| Forms | Text, button, slider, toggle, checkbox, determinate progress, single-line entry, local still images, shared appearance and bounded stacks | Aliases and style/handler breadth, multiline, segmented and radio controls, collection views, navigation and dialogs |
+| Scrolling and tabs | Bounded vertical scroll with direct children; static plain-text tab selection, distinct from Canvas tabs | Nested and two-axis scroll, drag and scripted offsets, styled bars, pages/Canvas tabs, icons and advanced event patterns |
+| Styling, composition, input | Platform controls, shared color/type tokens and portable window backdrop | Shapes/overlays and custom hit regions, general layout and transforms, per-region glass/metal, text wrapping, arbitrary input and drawing |
+| Custom 2D | Experimental Win32 Direct2D/DirectWrite painter | AppKit and GTK adapters, general draw/clip/input parity, presentation and integration into MUI Canvas/TabBarCanvas |
+| 2.5D/3D | Experimental GPU offscreen meshes and native window presenters, separate from MUI | Complete material/sprite/shadow/lighting/post passes, transparency order, custom shaders, editor picking, production GPU-to-GPU scene composition and actual `Scene3D` widget routing |
+| Media/platform | Local still images and scoped fonts | Responsive/network images, video, web content, file drop, optional OS services and full accessible interaction |
+
+See [native controls](NATIVE_UI.md) for the supported form grammar and tests,
+or [graphics routing](EXPERIMENTAL_GRAPHICS.md) for the differences between
+rendering experiments and the SDL production path.
+
+## A feature is done when the same app passes
+
+1. **Choose a feature and one reusable fixture.** Keep the exact source,
+   resources, initial state and actions fixed. Check state, focus order,
+   keyboard and pointer behavior, hit testing, overflow/clipping, DPI,
+   resize/anchors and accessibility. Include at least one unsupported case
+   that must fail in strict native mode rather than disappear or start SDL.
+2. **Prove real runtime coverage.** Run on Windows, Linux and macOS, using
+   each platform's physical display and GPU where relevant. Distinguish
+   compile-only, missing device, software GPU emulation, and hardware pixels.
+   Keep the SDL compatibility test running. Record tolerances and inspect
+   same-frame captures rather than requiring glyph rasters to be identical.
+3. **Prove the SDL-free artifact.** Check runtime imports and launch
+   representative forms, Canvas and a real Scene3D view on clean systems
+   without SDL libraries. Compare state, output pixels, startup/memory and
+   frame-time distributions. Report CPU submit/readback and GPU performance
+   separately. A portable mesh or painter probe is not sufficient.
+4. **Gate downstream ports on their actual requirements.** Audit the
+   target application's UI, resources, input and graphics dependencies
+   read-only first. Confirm all required features in strict mode on the
+   targeted OSs before modifying the application. Do not hide missing engine
+   behavior with a silent SDL fallback.

@@ -1,15 +1,15 @@
-# Experimental native 3D: offscreen opaque meshes
+# Experimental native 3D: opaque meshes and window presentation
 
-This is an **opt-in** raster target, not a replacement for `UIScene3D_Render`.
+These **opt-in** raster targets are not a replacement for `UIScene3D_Render`.
 The existing SDL scene renderer remains available and unchanged on all three
 desktop platforms. Choosing native UI does **not** select a different 3D API.
 
 | Backend | Tested configuration | What ran |
 | --- | --- | --- |
-| Direct3D 12 | Windows, GeForce RTX 3060 | Hardware draw, D32 depth, RGBA8 readback |
+| Direct3D 12 | Windows, GeForce RTX 3060 | Hardware draw, D32 depth, RGBA8 readback and native Win32 flip-swapchain submissions |
 | Vulkan 1.1 | Windows, same GPU | Same scene, plus cross-API pixel checks |
 | Vulkan 1.1 | Linux, Mesa 25.0.7 Lavapipe (LLVM 19.1.7) | Headless software Vulkan, not a physical Linux GPU |
-| Metal | macOS, experimental | Native indexed mesh pipeline, depth, texture, MSAA and readback. Hardware pixel and performance results pending. No SDL, MoltenVK or AppKit dependency. |
+| Metal | macOS hosted runner; AppKit viewport experimental | Offscreen pixels, depth, textures and MSAA. Also offers direct presentation to a caller's `CAMetalLayer`. The renderer links neither SDL, MoltenVK nor AppKit. |
 
 ![Actual native offscreen test: cyan mesh above a slate floor](fixture.png)
 
@@ -42,6 +42,41 @@ Run the executable with `vulkan vulkan.ppm` to save the other capture or
 layer is installed, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
 before running to get diagnostics.
 
+### Open the native Windows viewport
+
+```powershell
+ctest --test-dir build/scene3d -C Release -V -R '^scene3d-present-d3d12$'
+./build/scene3d/Release/test_native_scene3d_win32.exe --show
+```
+
+The first command creates a hidden HWND, uploads the same textured indexed
+cube and floor as the MSAA fixture, and requires actual DXGI submissions.
+It tests camera updates, resize to 317 × 199, stale/zero size handling,
+validation errors, MSAA when supported and replacement of the uploaded mesh.
+An accepted submission on a hidden window is not proof of visible scanout.
+The `--show` sample opens a resizable Win32 preview, picks 4× when available
+and closes after 480 render attempts or on window close.
+
+In your own Win32 app, create a presenter with
+`UINative3D_CreateForWindow(UI_NATIVE_3D_D3D12, UI_NATIVE_3D_WINDOW_WIN32, hwnd)`.
+The HWND must belong to your process and outlive the context; the host keeps
+its usual message loop. Set up DPI awareness and pass the current physical
+client pixel size to `UINative3D_Present`. The flip-discard swapchain uses
+two backbuffers and VSync. At 1× it draws directly to a backbuffer; at 2×/4×
+it resolves to that backbuffer on the GPU. It has no staging readback buffer
+and does not wait for the just-submitted frame to return pixels. Present
+and fence-controlled allocator reuse can still throttle; resizing and mesh
+replacement wait before releasing resources referenced by pending frames.
+
+Window and offscreen contexts use the same upload, camera and MSAA APIs but
+are deliberately separate. For an uploaded window context,
+`UINative3D_Present` returns `UI_NATIVE_3D_PRESENT_SUBMITTED`,
+`UI_NATIVE_3D_PRESENT_SKIPPED` (e.g. minimized or stale extent) or
+`UI_NATIVE_3D_PRESENT_ERROR`. Ignore a skipped frame and retry after the
+next successful resize/window tick. Check `UINative3D_Error()` on errors;
+recreate the context after a device or surface failure. Do not call the
+CPU readback `UINative3D_Render` API on a window context.
+
 **Linux**, Vulkan loader + development headers, `glslc` and a Vulkan ICD
 (e.g. Ubuntu packages `libvulkan-dev glslc mesa-vulkan-drivers`):
 
@@ -70,7 +105,7 @@ xcrun -sdk macosx --find metallib
   cd mocida/src/native/scene3d &&
   cmake --preset scene3d-metal &&
   cmake --build --preset scene3d-metal --parallel 2 &&
-  MOCIDA_REQUIRE_MSAA=1 ctest --preset scene3d-metal -V
+  MOCIDA_REQUIRE_MSAA=1 ctest --preset scene3d-metal -V -R '^scene3d-(aa-)?metal$'
 )
 ```
 
@@ -104,8 +139,44 @@ open "$out/aa-1x.png" "$out/aa-msaa.png"
 embeds the library before linking, including on GPU-less CI machines.
 The [renderer](metal/renderer.mm) reuses pipelines, geometry and targets.
 Depth and discarded MSAA samples use tile memory on supported Apple GPUs,
-private textures otherwise. A changed frame uses one submission for the
-draw, resolve and readback. This is offscreen only, not an AppKit surface.
+private textures otherwise. An offscreen frame that changes uses one
+submission for the draw, resolve and readback.
+
+### Open the native Mac viewport
+
+After building the same preset, run this from the repository root:
+
+```sh
+./build/scene3d-metal/test_native_scene3d_metal_present --preview
+```
+
+The AppKit window shows the same textured indexed cube and floor as the
+MSAA fixture. Drag the window edges to resize it. The preview picks 4×,
+then 2×, then 1×, depending on the GPU. Close the window to exit.
+
+The app supplies a dedicated `CAMetalLayer*` on its main thread, calls
+`UINative3D_CreateForWindow(UI_NATIVE_3D_METAL, UI_NATIVE_3D_WINDOW_METAL_LAYER, layer)`
+using a bridged pointer, uploads a mesh and calls `UINative3D_Present`
+with the view's pixel dimensions from `convertRectToBacking:`. The renderer
+sets the layer's device, framebuffer-only BGRA8 format and drawable size.
+Keep the layer alive and don't change those properties while attached.
+When minimized, avoid submissions or pass zero dimensions. If acquisition
+times out, resize is in progress, or two GPU command buffers are pending,
+the function can return `UI_NATIVE_3D_PRESENT_SKIPPED`; retry on the next
+window tick. The queue renders (and, at MSAA, resolves) into the drawable
+without a CPU copy or a synchronous GPU wait. The OS manages display sync.
+Destroy the presenter before closing or reusing the layer: destruction
+retires the presenter's remaining command buffers.
+
+Run `MOCIDA_REQUIRE_MSAA=1 ctest --preset scene3d-metal -V -R '^scene3d-metal-present$'`
+from `mocida/src/native/scene3d` to exercise real presentation. The probe
+requires three nonzero `CAMetalDrawable` presentation timestamps: before
+resize, at the new backing size with MSAA, and after reusing the layer with
+an independent context. A genuine absence of Metal
+or a WindowServer screen is reported as a skip, not a displayed frame. This
+does not measure interactive FPS or validate a physical Mac configuration.
+Presenters still draw opaque meshes only; they are not the full SDL scene
+renderer or a native port of a particular game.
 
 ## Contract
 
@@ -137,7 +208,7 @@ clipping, D32 depth and the white/photographic albedo treatment from
 new draws wait for the GPU; unchanged frames only copy the last valid output.
 This is useful for thumbnails
 and deterministic checks, not a zero-copy swapchain or a frame-rate benchmark.
-There is no window presentation, editor picking, sprite pass, PBR, per-light
+The offscreen API does not present. Neither path implements editor picking, a sprite pass, PBR, per-light
 shading, VSM, blending, deformation, post-processing or custom shader support.
 
 ## Regression coverage

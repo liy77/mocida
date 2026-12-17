@@ -42,11 +42,20 @@ struct Backend {
     virtual ~Backend() = default;
     virtual void upload(const UINative3DMesh&) = 0;
     virtual void draw(const Frame&, uint8_t*) = 0;
+    virtual void attachWindow(UINative3DWindowKind, void*) {
+        throw std::runtime_error("Window presentation unsupported by the requested backend");
+    }
+    virtual bool present(const Frame&) {
+        throw std::runtime_error("Window presentation unsupported by the requested backend");
+    }
     virtual bool supportsSampleCount(uint32_t count) const { return count == 1; }
     virtual void setSampleCount(uint32_t) {}
 };
 
 std::unique_ptr<Backend> createD3D12();
 std::unique_ptr<Backend> createVulkan();
+#ifdef MOCIDA_HAS_VULKAN_XLIB
+std::unique_ptr<Backend> createVulkanForWindow(UINative3DWindowKind, void*);
+#endif
 std::unique_ptr<Backend> createMetal();
 } // namespace mocida3d

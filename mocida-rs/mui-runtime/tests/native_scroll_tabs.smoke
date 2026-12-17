@@ -1,0 +1,32 @@
+# Same bounded Activity Log form in the SDL compatibility host.
+wait 350
+expect "Activity log"
+expect "Channel: 0"
+expect "Opened: 0"
+expect "Open first entry"
+expect-not "Open last entry"
+# The later action cannot be hit at its eventual in-viewport position yet.
+click 170 290
+expect "Opened: 0"
+click 360 100
+wait 160
+expect "Channel: 1"
+click "Open first entry"
+wait 150
+expect "Opened: 1"
+scroll type:scroll -10
+wait 180
+expect-not "Open first entry"
+expect "Open last entry"
+resize 600 420
+wait 250
+expect "Channel: 1"
+expect "Open last entry"
+click "Open last entry"
+wait 150
+expect "Opened: 2"
+scroll type:scroll 10
+wait 180
+expect "Open first entry"
+expect-not "Open last entry"
+quit

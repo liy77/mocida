@@ -52,7 +52,7 @@ int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
 #endif
 }
 
-static int valid_view(const UINativeView *v) {
+static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
         v->minWidth < 0 || v->minWidth > v->width ||
@@ -72,7 +72,7 @@ static int valid_view(const UINativeView *v) {
     }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > UI_NATIVE_CHECKBOX ||
+        if (c->kind < UI_NATIVE_TEXT || c->kind > (info ? UI_NATIVE_TABS : UI_NATIVE_CHECKBOX) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
@@ -83,6 +83,37 @@ static int valid_view(const UINativeView *v) {
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if (info) {
+            const UINativeContainerInfo *m = &info[i];
+            if (m->parent < -1 || m->parent >= i) return 0;
+            if (c->kind == UI_NATIVE_SCROLL) {
+                if (m->parent != -1 || m->items || m->itemCount ||
+                    c->width <= UI_NATIVE_SCROLL_GUTTER ||
+                    m->contentHeight <= 0 || m->contentHeight > 32767)
+                    return 0;
+            } else if (c->kind == UI_NATIVE_TABS) {
+                if (m->parent != -1 || m->contentHeight || !m->items ||
+                    m->itemCount < UI_NATIVE_TABS_MIN || m->itemCount > UI_NATIVE_TABS_MAX ||
+                    c->minimum != 0 || c->maximum != m->itemCount - 1 ||
+                    c->value < 0 || c->value >= m->itemCount)
+                    return 0;
+                for (int j = 0; j < m->itemCount; ++j) {
+                    const char *label = m->items[j];
+                    if (!label || !*label || !valid_utf8(label) ||
+                        strpbrk(label, "\r\n") || strlen(label) > 256)
+                        return 0;
+                }
+            } else {
+                if (m->items || m->itemCount || m->contentHeight) return 0;
+                if (m->parent >= 0) {
+                    const UINativeControl *parent = &v->controls[m->parent];
+                    if (parent->kind != UI_NATIVE_SCROLL ||
+                        c->x + c->width > parent->width - UI_NATIVE_SCROLL_GUTTER ||
+                        c->y + c->height > info[m->parent].contentHeight)
+                        return 0;
+                }
+            }
+        }
         if ((c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) &&
             (c->minimum >= c->maximum || c->value < c->minimum || c->value > c->maximum))
             return 0;
@@ -90,26 +121,43 @@ static int valid_view(const UINativeView *v) {
     return 1;
 }
 
-int UINative_CheckAssets(const UINativeView *view) {
+static int check_assets(const UINativeView *view, const UINativeContainerInfo *info) {
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
-    return valid_view(view) && mocida_native_check_assets(view);
+    return valid_view(view, info) && mocida_native_check_assets(view);
 #else
     (void)view;
+    (void)info;
     return 0;
 #endif
 }
 
-int UINative_Run(const UINativeView *view) {
-    if (!valid_view(view)) return UI_NATIVE_INVALID;
+int UINative_CheckAssets(const UINativeView *view) {
+    return check_assets(view, NULL);
+}
+
+int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info) {
+    return info && check_assets(view, info);
+}
+
+static int run_view(const UINativeView *view, const UINativeContainerInfo *info) {
+    if (!valid_view(view, info)) return UI_NATIVE_INVALID;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
     /* The public contract restricts Run to the application UI thread. */
     static int running;
     if (running) return UI_NATIVE_ERROR;
     running = 1;
-    const int result = mocida_native_platform_run(view);
+    const int result = mocida_native_platform_run(view, info);
     running = 0;
     return result;
 #else
     return UI_NATIVE_UNAVAILABLE;
 #endif
+}
+
+int UINative_Run(const UINativeView *view) {
+    return run_view(view, NULL);
+}
+
+int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info) {
+    return info ? run_view(view, info) : UI_NATIVE_INVALID;
 }
