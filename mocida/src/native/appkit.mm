@@ -800,7 +800,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
     /* Preserve the caller's stable indices and sibling order in the key loop. */
     for (int i = 0; i < spec->count; ++i)
         [[self parentForControl:i] addSubview:_controls[i]];
-    _window.recalculatesKeyViewLoop = YES;
+    _window.autorecalculatesKeyViewLoop = YES;
 
     /* Reject a clipped native control before notifying the caller. Long
      * labels truncate within their assigned width; vertical clipping loses
