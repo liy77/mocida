@@ -95,6 +95,7 @@ static inline int mocida_native_is_segmented(int32_t kind) {
     return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
 }
 
+int mocida_native_platform_open_link(const char *url);
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info,
                                const UINativeSurface *surface,
                                const UINativeCanvasBinding *canvases);

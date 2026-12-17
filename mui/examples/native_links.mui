@@ -1,0 +1,18 @@
+App() {
+    title: "Native links"
+    width: 450
+    height: 295
+    entry: NativeLinks
+}
+
+view NativeLinks() {
+    mut actions = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 8, alignment: stretch) {
+        Text("Documentation", size: 22)
+        Link("Read guide", to: "https://example.test/guide")
+        A("Release notes", href: "http://example.test:8080/?page=2&lang=pt")
+        Hyperlink("https://example.test/reference")
+        Button("Acknowledge", onClick: { actions += 1 })
+        Text("Local acknowledgements: ${actions}")
+    }
+}
