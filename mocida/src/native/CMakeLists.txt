@@ -69,6 +69,11 @@ if(MOCIDA_BUILD_TESTS)
             add_test(NAME native-win32-webview COMMAND native_win32_webview)
             set_tests_properties(native-win32-webview PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
         endif()
+        add_executable(native_win32_video ../../tests/native_win32_video.c)
+        target_link_libraries(native_win32_video PRIVATE mocida_native)
+        add_test(NAME native-win32-video COMMAND native_win32_video
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../mui/examples/assets/native-video/bounce.mp4")
+        set_tests_properties(native-win32-video PROPERTIES TIMEOUT 25)
         add_executable(native_win32_appearance ../../tests/native_win32_appearance.c)
         target_link_libraries(native_win32_appearance PRIVATE mocida_native oleacc oleaut32 uuid user32 gdi32)
         add_test(NAME native-win32-appearance COMMAND ${CMAKE_COMMAND} -E env

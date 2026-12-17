@@ -64,3 +64,27 @@ Run the last command on a Mac with a WindowServer display. It checks a
 real ready-for-display AVPlayerLayer, moving playback time and looping;
 the decode test does not claim visible playback. The AppKit route is
 experimental until a macOS build and window check have been verified.
+
+## Windows Win32
+
+For local MP4, M4V and MOV, Win32 uses the Media Foundation
+[Media Engine](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nn-mfmediaengine-imfmediaengineex)
+inside a child HWND. It reads a local byte stream and verifies that it
+can decode a video frame before showing the form. Windows Media
+Foundation and an appropriate codec must be installed. Its DLLs are
+loaded only for Video; systems without the media stack can still run
+ordinary native controls. Playback has no additional process and does
+not copy frames to the application CPU. The child HWND is not a
+DirectComposition overlay or a benchmark of hardware decode.
+
+```powershell
+cmake -S mocida/src/native -B build/native -DMOCIDA_BUILD_TESTS=ON
+cmake --build build/native --config Release
+ctest --test-dir build/native -C Release -V -R '^native-win32-video$'
+& ./build/native/Release/native_win32_video.exe (Resolve-Path mui/examples/assets/native-video/bounce.mp4) --visible
+```
+
+The hidden test verifies native decode and that the embedded Media Engine
+loads video metadata without starting playback. Use the optional real-window run
+to check playback timing and repeat. The --offscreen option checks the same timing outside the desktop. Neither test measures display
+latency.

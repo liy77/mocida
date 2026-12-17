@@ -21,7 +21,7 @@ const char *UINative_Backend(void) {
 }
 
 int UINative_VideoAvailable(void) {
-#if defined(MOCIDA_NATIVE_GTK_VIDEO) || defined(MOCIDA_NATIVE_APPKIT)
+#if defined(MOCIDA_NATIVE_GTK_VIDEO) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_WIN32)
     return 1;
 #else
     return 0;

@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "platform.h"
+#include "video/win32.h"
 #include "material_region.h"
 #include "gesture_input.h"
 #ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
@@ -399,6 +400,10 @@ int mocida_native_check_assets(const UINativeView *view) {
     int okay = 1;
     for (int i = 0; i < view->count; ++i) {
         const UINativeControl *c = &view->controls[i];
+        if (c->kind == UI_NATIVE_VIDEO && !mocida_win_video_check(c)) {
+            okay = 0;
+            break;
+        }
         if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
         HFONT font = control_font(assets, i, c, 96);
         if (!font) {
@@ -1465,6 +1470,11 @@ static LRESULT CALLBACK webview_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
 }
 #endif
 
+static void video_failed(void *data) {
+    NativeHost *host = (NativeHost *)data;
+    host->failed = 1;
+    PostMessageW(host->window, WM_CLOSE, 0, 0);
+}
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -1494,6 +1504,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         case UI_NATIVE_MATERIAL_REGION:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE;
+            break;
+        case UI_NATIVE_VIDEO:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
             break;
         case UI_NATIVE_IMAGE:
             name = L"STATIC";
@@ -1609,6 +1623,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             item->nextSibling = h->items[parent].firstChild;
             h->items[parent].firstChild = item;
         }
+        if (c->kind == UI_NATIVE_VIDEO && !mocida_win_video_attach(w, c,
+                !(h->view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)), video_failed, h)) return 0;
         if (c->kind == UI_NATIVE_CANVAS) {
             item->canvas = UIWin32Canvas_Create();
             if (!item->canvas || !SetWindowSubclass(w, canvas_proc, (UINT_PTR)3, (DWORD_PTR)item))
@@ -1628,7 +1644,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
         if ((parent >= 0 || mocida_native_is_tabs(c->kind)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
+        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+            c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
