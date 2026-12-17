@@ -1,0 +1,30 @@
+// No custom drawing: a responsive row and a nested full-width column.
+App() {
+  title: "Mocida - Publish"
+  width: 468
+  height: 284
+  minWidth: 392
+  minHeight: 268
+  background: #f5f7fa
+  entry: Publish
+}
+
+view Publish() {
+  mut name = signal("Orchard")
+  mut revisions = signal(0)
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 14) {
+    Text("Publish scene", size: 22, weight: bold, height: 32)
+    VStack(alignment: stretch, spacing: 6) {
+      Text("Scene name", size: 14, height: 22)
+      TextField(value: name, onChange: { |value| name = value }, height: 36)
+    }
+    Spacer(height: 4)
+    HStack(alignment: center, spacing: 8) {
+      Text("Revision ${revisions}", size: 14, width: 112, height: 22)
+      Spacer(minLength: 12)
+      Button("Publish", width: 120, height: 36, onClick: { revisions += 1 })
+    }
+    Text("${name} / revision ${revisions}", size: 14, height: 22)
+  }
+}

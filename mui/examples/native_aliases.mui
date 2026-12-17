@@ -1,0 +1,22 @@
+App() {
+  title: "Mocida - Scene metadata"
+  width: 420
+  height: 300
+  minWidth: 360
+  minHeight: 268
+  entry: SceneMetadata
+}
+
+view SceneMetadata() {
+  mut title = signal("Orchard")
+  mut author = signal("Studio")
+  mut edits = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Scene metadata", size: 22, weight: bold)
+    Input(value: title, onChange: { |value| title = value })
+    Divider(thickness: 2, color: #64748b)
+    TextInput(value: author, onChange: { |value| author = value })
+    Text("${title} / ${author}")
+    Button("Apply", onClick: { edits += 1 })
+  }
+}

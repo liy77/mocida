@@ -1,0 +1,14 @@
+App() {
+  title: "Mocida - Unsupported form"
+  width: 320
+  height: 240
+  entry: UnsupportedForm
+}
+
+view UnsupportedForm() {
+  mut clicks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch) {
+    Button("Would mount if built", onClick: { clicks += 1 })
+    UnknownNativeParityWidget()
+  }
+}

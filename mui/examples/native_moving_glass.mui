@@ -1,0 +1,31 @@
+// Real draggable Glass over the same authored shapes in both backends.
+App() {
+    title: "Mocida - Moving Glass"
+    width: 490
+    height: 386
+    background: #0f1723
+    entry: MovingGlass
+}
+
+view MovingGlass() {
+    mut lensX = signal(14)
+    mut lensY = signal(38)
+    mut takes = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 10, alignment: stretch) {
+        Text("Moving Glass", size: 22, weight: bold)
+        Text("Drag the lens across the colored shapes.")
+        ZStack(height: 160, alignment: center) {
+            Rectangle(width: 410, height: 148, radius: 24, fill: #253a5c)
+            Rectangle(width: 262, height: 122, radius: 18, fill: #e49b63)
+            Rectangle(width: 192, height: 104, radius: 16, fill: #7bc1b2)
+            Rectangle(width: 104, height: 128, radius: 14, fill: #4165a2)
+            MouseArea(x: lensX, y: lensY, width: 152, height: 78,
+                      draggable: true, dragXSignal: "lensX", dragYSignal: "lensY") {
+                Glass(effect: "liquid-glass", width: 152, height: 78, radius: 22,
+                      refraction: 1, blur: 0, tint: #c8ddff, tintOpacity: 0.12)
+            }
+        }
+        Text("Lens: ${lensX},${lensY}")
+        Button("Takes: ${takes}", onClick: { takes += 1 })
+    }
+}

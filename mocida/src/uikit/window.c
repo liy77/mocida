@@ -515,6 +515,38 @@ static void SyncTextSupersample(UIWindow* window, float density) {
     }
 }
 
+static void PaintAppearanceBackdrop(UIWindow* window, int width, int height) {
+    if (!window->appearanceBackdrop || window->backdropNative || !UIGlass_GetGlobalEnabled()
+        || (window->appearanceBackdrop != UI_BACKDROP_PORTABLE_VIBRANCY &&
+            window->backgroundColor.a < 0.999f) || width <= 0 || height <= 0) return;
+    const uint32_t paper = UITheme_PackRGB(window->backgroundColor);
+    if (!window->__appearanceTile || window->__appearanceTilePaper != paper) {
+        enum { TILE = 64 };
+        uint32_t pixels[TILE * TILE];
+        for (int y = 0; y < TILE; ++y) {
+            for (int x = 0; x < TILE; ++x) {
+                const float u = (x + 0.5f) / TILE, v = (y + 0.5f) / TILE;
+                pixels[(size_t)y * TILE + x] = 0xff000000u |
+                    UIAppearance_SampleBackdrop(paper, window->appearanceBackdrop, u, v, 0);
+            }
+        }
+        if (window->__appearanceTile) SDL_DestroyTexture(window->__appearanceTile);
+        window->__appearanceTile = SDL_CreateTexture(window->sdlRenderer, SDL_PIXELFORMAT_ARGB8888,
+                                                      SDL_TEXTUREACCESS_STATIC, TILE, TILE);
+        if (!window->__appearanceTile) return;
+        if (!SDL_UpdateTexture(window->__appearanceTile, NULL, pixels, TILE * (int)sizeof(uint32_t))) {
+            SDL_DestroyTexture(window->__appearanceTile);
+            window->__appearanceTile = NULL;
+            return;
+        }
+        window->__appearanceTilePaper = paper;
+        SDL_SetTextureBlendMode(window->__appearanceTile, SDL_BLENDMODE_NONE);
+        SDL_SetTextureScaleMode(window->__appearanceTile, SDL_SCALEMODE_LINEAR);
+    }
+    const SDL_FRect box = { 0, 0, (float)width, (float)height };
+    SDL_RenderTexture(window->sdlRenderer, window->__appearanceTile, NULL, &box);
+}
+
 // Main rendering function - optimized for high performance
 int UIWindow_Render(UIWindow* window) {
     if (!window || !window->sdlRenderer) return -1;
@@ -593,39 +625,39 @@ int UIWindow_Render(UIWindow* window) {
     g_glassBlurSeen = 0;
     const int needsOffscreen = (g_aaMode >= 2) || glassWantsOffscreen;
 
-    // The offscreen target is sized in LOGICAL units (rw×rh). On a HiDPI /
-    // Retina / phone display the real drawable is `density`× larger. Rendering
-    // offscreen below that density (classic SSAA_2X on a 3× DPR canvas) and
-    // then letting logical presentation upscale throws away sharpness — the
-    // whole frame looks soft. Always bump aaScale up to the live pixel density
-    // so glass and SSAA resolve at least 1:1 with the drawable.
-    if (needsOffscreen) {
-        int pw = rw, ph = rh;
-        SDL_GetWindowSizeInPixels(window->sdlWindow, &pw, &ph);
-        const int density = (rw > 0) ? (pw + rw / 2) / rw : 1;
-        if (density > aaScale) aaScale = density;
-    }
-
+    // Resolve at the requested supersample size or the actual drawable
+    // size, whichever is larger. Rounding a 125% / 150% display to an
+    // integer density either blurred the whole UI or overspent fillrate.
     SDL_Texture* simTarget = sim ? UIWindow_DeviceSimulatorGetRenderTarget(window) : NULL;
+    int pw = rw, ph = rh;
+    if (sim) {
+        pw = (int)ceilf((float)rw * simDensity);
+        ph = (int)ceilf((float)rh * simDensity);
+    } else {
+        SDL_GetWindowSizeInPixels(window->sdlWindow, &pw, &ph);
+    }
+    const int offW = SDL_max(rw * aaScale, pw);
+    const int offH = SDL_max(rh * aaScale, ph);
+    const float offSX = rw > 0 ? (float)offW / (float)rw : 1.0f;
+    const float offSY = rh > 0 ? (float)offH / (float)rh : 1.0f;
 
-    // Device pixels per logical point for this frame's target. Coverage caches
-    // are keyed by device-pixel size, so a density change just misses the cache.
+    // Device pixels per logical point. Glyph and legacy raster caches use
+    // the higher axis; rounded geometry reads both target axes directly.
     if (needsOffscreen) {
-        g_drawDensity = (float)aaScale;
+        g_drawDensity = SDL_max(offSX, offSY);
     } else if (sim) {
         g_drawDensity = simDensity;
-    } else if (rw <= 0) {
+    } else if (rw <= 0 || rh <= 0) {
         g_drawDensity = 1.0f;
     } else {
-        int pw = rw, ph = rh;
-        SDL_GetWindowSizeInPixels(window->sdlWindow, &pw, &ph);
-        g_drawDensity = SDL_clamp((float)pw / (float)rw, 1.0f, 4.0f);
+        g_drawDensity = SDL_clamp(SDL_max((float)pw / (float)rw,
+                                          (float)ph / (float)rh), 1.0f, 4.0f);
     }
     SyncTextSupersample(window, g_drawDensity);
 
     if (needsOffscreen) {
-        const int tw = rw * aaScale;
-        const int th = rh * aaScale;
+        const int tw = offW;
+        const int th = offH;
         if (!g_smoothTexture || g_smoothW != tw || g_smoothH != th) {
             if (g_smoothTexture) SDL_DestroyTexture(g_smoothTexture);
             // RGBA32 = R,G,B,A in memory on any endian. Matches what
@@ -644,7 +676,7 @@ int UIWindow_Render(UIWindow* window) {
             g_taaHistoryReady = 0;
         }
         SDL_SetRenderTarget(window->sdlRenderer, g_smoothTexture);
-        SDL_SetRenderScale(window->sdlRenderer, (float)aaScale, (float)aaScale);
+        SDL_SetRenderScale(window->sdlRenderer, offSX, offSY);
     } else {
         SDL_SetRenderTarget(window->sdlRenderer, simTarget);
         SDL_SetRenderScale(window->sdlRenderer, simDensity, simDensity);
@@ -652,7 +684,8 @@ int UIWindow_Render(UIWindow* window) {
     
     // Configure blending and clear buffer.
     SDL_SetRenderDrawBlendMode(window->sdlRenderer, SDL_BLENDMODE_BLEND);
-    const Uint8 clearA = (Uint8)SDL_clamp((int)(window->backgroundColor.a * 255), 0, 255);
+    const Uint8 clearA = window->appearanceBackdrop == UI_BACKDROP_PORTABLE_VIBRANCY ? 255 :
+        (Uint8)SDL_clamp((int)(window->backgroundColor.a * 255), 0, 255);
     // Premultiplied-correct transparent clear. When the window is
     // transparent (a native backdrop zeroed backgroundColor.a so the
     // OS vibrancy / liquid glass shows through), the clear MUST be
@@ -672,6 +705,8 @@ int UIWindow_Render(UIWindow* window) {
             clearA);
     }
     SDL_RenderClear(window->sdlRenderer);
+
+    PaintAppearanceBackdrop(window, rw, rh);
 
     // Render all UI elements
     g_logicalClipDepth = 0;
@@ -988,7 +1023,7 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     memset(window, 0, sizeof(UIWindow));
     window->width = width;
     window->height = height;
-    window->backgroundColor = UI_COLOR_WHITE;
+    window->backgroundColor = UITheme_GetGlobal()->background;
     window->visible = 1;
     
     // Initialize UI properties
@@ -1392,9 +1427,37 @@ UIWindow* UIWindow_Create(const char* title, int width, int height) {
     return window;
 }
 
+int UIWindow_SetAppearanceBackdrop(UIWindow* window, UIBackdropMaterial material) {
+    if (!window) return 0;
+    if (material == UI_BACKDROP_PORTABLE_VIBRANCY) {
+        /* Even the system-control style does not turn this explicit in-app
+         * material into an OS request. Detach an old native effect if needed. */
+        if (window->backdropNative)
+            UIWindow_SetBackdrop(window, UI_BACKDROP_NONE, UI_COLOR_TRANSPARENT, 0.0f);
+        window->backdrop = UI_BACKDROP_NONE;
+    } else if (material != UI_BACKDROP_NONE) {
+        if (window->backdropNative || UIAppearance_UsesSystem() ||
+            (material != UI_BACKDROP_LIQUID_GLASS && material != UI_BACKDROP_LIQUID_METAL))
+            return 0;
+    }
+    if (window->appearanceBackdrop == material) return 1;
+    window->appearanceBackdrop = material;
+    if (window->__appearanceTile) {
+        SDL_DestroyTexture(window->__appearanceTile);
+        window->__appearanceTile = NULL;
+    }
+    return 1;
+}
+
 void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
                           UIColor tint, float tintOpacity) {
     if (!window) return;
+    if (material == UI_BACKDROP_PORTABLE_VIBRANCY) {
+        UIWindow_SetAppearanceBackdrop(window, material);
+        return;
+    }
+
+    UIWindow_SetAppearanceBackdrop(window, UI_BACKDROP_NONE);
 
     if (material == UI_BACKDROP_AUTO) {
         material = UIBackdrop_ResolveAuto();
@@ -1528,6 +1591,7 @@ void UIWindow_Destroy(UIWindow* window) {
         free(window->__ui_props.props);
     }
 
+    UIWindow_SetAppearanceBackdrop(window, UI_BACKDROP_NONE);
     if (window->sdlRenderer) {
         SDL_DestroyRenderer(window->sdlRenderer);
         window->sdlRenderer = NULL;

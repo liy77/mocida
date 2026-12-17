@@ -2,6 +2,7 @@
 #define UIKIT_THEME_H
 
 #include <uikit/color.h>
+#include <uikit/appearance.h>
 
 /**
  * Global design tokens. Widgets that don't have explicit colours set
@@ -39,5 +40,22 @@ void UITheme_FillLight(UITheme* out);
 
 /** Populates `out` with the default dark theme. */
 void UITheme_FillDark(UITheme* out);
+
+/** Select a contrasting light/dark control palette for an authored paper. */
+void UITheme_FillForBackground(UITheme* out, UIColor background);
+
+static inline uint32_t UITheme_PackRGB(UIColor c) {
+    return ((uint32_t)(c.r & 255) << 16) | ((uint32_t)(c.g & 255) << 8) | (uint32_t)(c.b & 255);
+}
+
+static inline UIColor UITheme_ColorRGB(uint32_t rgb) {
+    const UIColor color = { (int)((rgb >> 16) & 255u), (int)((rgb >> 8) & 255u),
+                            (int)(rgb & 255u), 1.0f };
+    return color;
+}
+
+static inline UIAppearancePalette UITheme_Appearance(const UITheme* theme) {
+    return UIAppearance_GetPalette(UIAppearance_DarkBackground(UITheme_PackRGB(theme->background)));
+}
 
 #endif // UIKIT_THEME_H

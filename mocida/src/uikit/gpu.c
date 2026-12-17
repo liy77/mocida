@@ -472,21 +472,12 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
     pci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     const char* postVertex = UIGpuMesh_FindShader("fullscreen.vert.spv");
     if (!postVertex) postVertex = UIGpuMesh_FindShader("fsr1_fullscreen.vert.spv");
-    p->samples = SDL_GPU_SAMPLECOUNT_1;
-    {
-        const char* wantMsaa = SDL_getenv("MOCIDA_MSAA");
-        SDL_GPUSampleCount requested = wantMsaa && wantMsaa[0] == '1' ? SDL_GPU_SAMPLECOUNT_4
-            : !wantMsaa && p->reverseDepth ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
-        if (requested != SDL_GPU_SAMPLECOUNT_1 && postVertex
-            && SDL_GPUTextureSupportsSampleCount(dev, p->colorFmt, requested)
-            && SDL_GPUTextureSupportsSampleCount(dev, p->depthFmt, requested)
-            && SDL_GPUTextureSupportsSampleCount(dev, ctd[1].format, requested)
-            && (!p->materialPipeline || (SDL_GPUTextureSupportsSampleCount(dev, ctd[2].format, requested)
-                && SDL_GPUTextureSupportsSampleCount(dev, ctd[3].format, requested)))) {
-            p->samples = requested;
-        }
-    }
-    pci.multisample_state.sample_count = p->samples;
+    // MOCIDA_MSAA=1 historically meant "enable 4x"; retain that spelling.
+    const char* aa = SDL_getenv("MOCIDA_MSAA");
+    int requestedSamples = p->reverseDepth ? 2 : 1;
+    if (aa && SDL_strcmp(aa, "0") == 0) requestedSamples = 1;
+    if (aa && SDL_strcmp(aa, "2") == 0) requestedSamples = 2;
+    if (aa && (SDL_strcmp(aa, "4") == 0 || SDL_strcmp(aa, "1") == 0)) requestedSamples = 4;
     pci.depth_stencil_state.enable_depth_test = true;
     pci.depth_stencil_state.enable_depth_write = true;
     pci.depth_stencil_state.compare_op = p->reverseDepth ? SDL_GPU_COMPAREOP_GREATER_OR_EQUAL
@@ -505,11 +496,30 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
     pci.target_info.has_depth_stencil_target = true;
     pci.target_info.depth_stencil_format = p->depthFmt;
 
-    p->pipeline = SDL_CreateGPUGraphicsPipeline(dev, &pci);
-    if (!p->pipeline && p->samples != SDL_GPU_SAMPLECOUNT_1) {
-        p->samples = SDL_GPU_SAMPLECOUNT_1;
-        pci.multisample_state.sample_count = p->samples;
+    /* The degraded material layout predates MSAA; do not request samples
+       for attachments that are not represented by its pipeline layout. */
+    const bool degradedMaterial = p->materialPipeline && (!p->gbufReady || !p->depthLinReady);
+    if (degradedMaterial && requestedSamples > 1) {
+        UI_WARN(UI_CAT_RENDER, "Scene AA: incomplete material MRT support; limiting to 1x");
+    }
+    for (int count = degradedMaterial ? 1 : requestedSamples; count > 0; count /= 2) {
+        const SDL_GPUSampleCount candidate = count == 4 ? SDL_GPU_SAMPLECOUNT_4
+            : count == 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+        bool supported = count == 1 ||
+            SDL_GPUTextureSupportsSampleCount(dev, p->depthFmt, candidate);
+        for (Uint32 target = 0; supported && count > 1 &&
+                target < pci.target_info.num_color_targets; ++target) {
+            supported = SDL_GPUTextureSupportsSampleCount(dev, ctd[target].format, candidate);
+        }
+        if (!supported) continue;
+        pci.multisample_state.sample_count = candidate;
         p->pipeline = SDL_CreateGPUGraphicsPipeline(dev, &pci);
+        if (p->pipeline) {
+            p->samples = candidate;
+            UI_INFO(UI_CAT_RENDER, "Scene AA: %s requested %dx, using %dx",
+                UIGpu_DriverName(p->gpu), requestedSamples, count);
+            break;
+        }
     }
     if (postVertex && p->pipeline) {
         SDL_GPUShader* vertex = UIGpuMesh_LoadSpirv(dev, postVertex, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
@@ -524,9 +534,7 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
             p->postReady = p->postFx && p->depthLinReady ? 1 : 0;
             SDL_ReleaseGPUShader(dev, vertex);
         }
-        UI_INFO(UI_CAT_RENDER, "Scene AA: %s; FSR 1: %s; post-FX: %s",
-                p->samples == SDL_GPU_SAMPLECOUNT_4 ? "MSAA 4x"
-                    : p->samples == SDL_GPU_SAMPLECOUNT_2 ? "MSAA 2x" : "single sample",
+        UI_INFO(UI_CAT_RENDER, "Scene FSR 1: %s; post-FX: %s",
                 p->fsrEasu && p->fsrRcas ? "ready" : "unavailable",
                 p->postReady ? "SSAO/SSR/bloom/DOF/tonemap" : "unavailable");
     }
@@ -1403,7 +1411,7 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
     }
     SDL_ReleaseGPUFence(dev, fence);
 
-    void* pixels = SDL_MapGPUTransferBuffer(dev, pass->download, true);
+    void* pixels = SDL_MapGPUTransferBuffer(dev, pass->download, false);
     if (!pixels) return 0;
     /* Soft PackRGBA8 is R in low byte; GPU R8G8B8A8 download matches on LE.
        If a driver returns BGRA, swap here — detected via MOCIDA_GPU_BGRA=1. */
@@ -1493,7 +1501,8 @@ int UIGpuMesh_RasterShadowDepth(UIGpuMeshPass* pass, int size,
 int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     if (!fragSpvPath || !fragSpvPath[0] || !g_meshPass || !g_meshPass->ready) return 0;
     UIGpuMeshPass* p = g_meshPass;
-    if (!p->materialPipeline) return 0;
+    /* Reload only the complete material layout; never replace live targets. */
+    if (!p->materialPipeline || !p->gbufReady || !p->depthLinReady) return 0;
     SDL_GPUDevice* dev = (SDL_GPUDevice*)UIGpu_Device(p->gpu);
     if (!dev) return 0;
     SDL_GPUShader* frag = UIGpuMesh_LoadSpirv(dev, fragSpvPath, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
@@ -1501,8 +1510,7 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     /* Rebuild graphics pipeline with the new fragment shader. */
     SDL_GPUGraphicsPipeline* oldPipe = p->pipeline;
     SDL_GPUShader* oldFrag = p->frag;
-    p->frag = frag;
-    /* Recreate via Ensure by cloning create path: release old pipeline after new succeeds. */
+    /* Reuse every live attachment, including its sample count. */
     SDL_GPUColorTargetDescription ctd[4];
     SDL_zero(ctd);
     ctd[0].format = p->colorFmt;
@@ -1540,7 +1548,7 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     SDL_GPUGraphicsPipelineCreateInfo pci;
     SDL_zero(pci);
     pci.vertex_shader = p->vert;
-    pci.fragment_shader = p->frag;
+    pci.fragment_shader = frag;
     pci.vertex_input_state.vertex_buffer_descriptions = &vbd;
     pci.vertex_input_state.num_vertex_buffers = 1;
     pci.vertex_input_state.vertex_attributes = attrs;
@@ -1549,7 +1557,7 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     pci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     pci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     pci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-    pci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    pci.multisample_state.sample_count = p->samples;
     pci.depth_stencil_state.enable_depth_test = true;
     pci.depth_stencil_state.enable_depth_write = true;
     pci.depth_stencil_state.compare_op = p->reverseDepth ? SDL_GPU_COMPAREOP_GREATER_OR_EQUAL
@@ -1562,11 +1570,10 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     if (!pipe) {
         UI_WARN(UI_CAT_RENDER, "ReloadMaterialFrag pipeline failed: %s", SDL_GetError());
         SDL_ReleaseGPUShader(dev, frag);
-        p->frag = oldFrag;
         return 0;
     }
     p->pipeline = pipe;
-    p->samples = SDL_GPU_SAMPLECOUNT_1;
+    p->frag = frag;
     if (oldPipe) SDL_ReleaseGPUGraphicsPipeline(dev, oldPipe);
     if (oldFrag) SDL_ReleaseGPUShader(dev, oldFrag);
     UI_INFO(UI_CAT_RENDER, "Material frag hot-reload: %s", fragSpvPath);

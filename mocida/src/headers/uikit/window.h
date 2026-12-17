@@ -77,6 +77,9 @@ typedef struct UIWindow {
     float   backdropTintOpacity;     /**< 0..1 strength of backdropTint. */
     int     backdropNative;          /**< 1 when a native compositor effect is active (window made transparent). */
     void*   __deviceSimulator;       /**< Internal device simulator state. */
+    UIBackdropMaterial appearanceBackdrop; /**< Portable paint, independent of the OS compositor. */
+    SDL_Texture* __appearanceTile;   /**< Cached 64x64 texture, window/renderer owned. */
+    uint32_t __appearanceTilePaper;   /**< RGB cache key. */
 } UIWindow;
 
 /**
@@ -91,6 +94,12 @@ typedef struct UIWindow {
  */
 void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
                           UIColor tint, float tintOpacity);
+
+/** Paint an in-app material without capturing desktop pixels. NONE clears it.
+ * Liquid Glass/Metal reject active OS backdrops and system appearance.
+ * Explicit Portable Vibrancy instead detaches an active OS backdrop and
+ * paints opaque authored RGB, including under system or reduced appearance. */
+int UIWindow_SetAppearanceBackdrop(UIWindow* window, UIBackdropMaterial material);
 
 /**
  * Sets how many samples-per-side the analytic-coverage AA pipeline uses

@@ -1,0 +1,19 @@
+App() {
+  title: "Native skeletal glTF animation"
+  width: 500
+  height: 380
+  minWidth: 420
+  minHeight: 350
+  entry: AnimatedModel
+}
+
+view AnimatedModel() {
+  mut frameMs = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Skeletal pose: ${frameMs} ms", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", height: 240, background: #101828) {
+      Mesh3D(model: "assets/native_scene3d_skinned.glb", clip: "Walk", timeMs: frameMs, x: -88, y: -35, z: -210, scale: 46)
+    }
+    Button("Sample halfway to 1 second", onClick: { frameMs = 500 })
+  }
+}

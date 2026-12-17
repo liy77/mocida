@@ -941,6 +941,7 @@ static int   g_hoverRefreshPending = 0;
 
 static void DispatchHoverMotion(UIApp* app, float rx, float ry) {
     OcclusionBegin(app->window->children, rx, ry);
+    UIWidget_DispatchMaterialPointer(app->window->children, rx, ry, 0);
     UIMouseArea_DispatchMouseMotion(app->window->children, rx, ry);
     UIGestureArea_DispatchMouseMotion(app->window->children, rx, ry);
     UIButton_DispatchMouseMotion   (app->window->children, rx, ry);
@@ -1006,6 +1007,7 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             // loop - forward mouse motion via SendMouseInput.
             UIWebView_DispatchMouseMotion  (app->window->children, rx, ry);
             UICanvas_DispatchMouseMove     (app->window->children, rx, ry);
+            UIWidget_DispatchMaterialPointer(app->window->children, rx, ry, 0);
             UIWidget_DispatchPointerState(app->window->children, rx, ry,
                 (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) ? 1 : 0);
             UICursor_Apply(PickHoverCursor(app->window->children, rx, ry));
@@ -1021,6 +1023,8 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             OcclusionBegin(app->window->children, rx, ry);
             // UIMouseArea handles every button (its callbacks see the
             // button index). The rest are left-only by design.
+            if (event->button.button == SDL_BUTTON_LEFT)
+                UIWidget_DispatchMaterialPointer(app->window->children, rx, ry, 1);
             UIMouseArea_DispatchMouseDown(app->window->children, rx, ry, event->button.button);
             UIGestureArea_DispatchMouseDown(app->window->children, rx, ry, event->button.button);
             // Forward to webview unconditionally - the webview itself
@@ -1107,6 +1111,8 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             ScrollbarDragEnd(app->window->children);
             const int panMoved = ContentPanEnd();
             OcclusionBegin(app->window->children, rx, ry);
+            if (event->button.button == SDL_BUTTON_LEFT)
+                UIWidget_DispatchMaterialPointer(app->window->children, rx, ry, 2);
             if (panMoved) {
                 /* Drag was a pan — clear presses without firing clicks. */
                 UIButton_DispatchMouseUp(app->window->children, -1.0e6f, -1.0e6f);
@@ -1189,6 +1195,11 @@ void HandleEvent(UIApp* app, SDL_Event* event) {
             }
             break;
         }
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            g_lastMouseValid = 0;
+            UIWidget_DispatchMaterialPointer(app->window->children, 0, 0, 3);
+            break;
         case SDL_EVENT_WINDOW_RESIZED: {
             // The actual resize work was already done from the event
             // watch (so it fires live during Windows' modal sizing
@@ -1377,7 +1388,7 @@ UIApp* UIApp_Create(const char* title, int width, int height) {
     // Initialize properties before creating the window, to avoid accessing uninitialized memory
     app->mainWidget = NULL;
     app->window = NULL;
-    app->backgroundColor = UI_COLOR_WHITE;
+    app->backgroundColor = UITheme_GetGlobal()->background;
     app->targetFps = 60;                       // 60 FPS by default; SetTargetFPS(app, 0) unlocks.
     app->msaaSamples = UI_QUALITY_LOW;         // analytic 1 px edge, smooth and cheap.
     app->aaMode = UI_AA_COVERAGE;              // No full-frame postfx by default.
@@ -1429,7 +1440,7 @@ UIApp* UIApp_Create(const char* title, int width, int height) {
         UI_INFO(UI_CAT_CORE, "light profile: target FPS capped to 30 (no GPU accel)");
     }
 
-    UIApp_SetBackgroundColor(app, UI_COLOR_WHITE);
+    UIApp_SetBackgroundColor(app, UITheme_GetGlobal()->background);
 
     // iOS (and any case where app.bundle wasn't in the CWD): retry from the
     // app bundle dir now that SDL is initialised and SDL_GetBasePath works.

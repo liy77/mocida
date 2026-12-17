@@ -1,12 +1,12 @@
 //! `mui-dev` — render a `.mui` / `.crm` file in a mocida window, with
-//! **hot-reload**: edit the file and the window updates in place (no close,
-//! no restart). This is M2 (live design) on top of the M1/M3 runtime.
+//! **hot-reload**. SDL replaces the widget tree in place; native remounts
+//! its window while keeping compatible named signal values.
 //!
 //! ```text
 //! cargo run -p mui-dev -- path/to/hello.mui
 //! ```
 //!
-//! How hot-reload works (no perf cost on the render path):
+//! How SDL hot-reload works (no perf cost on the render path):
 //! - A background thread polls the file's modified-time (~every 150 ms) and
 //!   flips an `AtomicBool` when it changes. That's off the UI thread.
 //! - `App::on_tick` runs once per frame on the UI thread; it does a single
@@ -15,6 +15,8 @@
 //!   subscriptions) is dropped as the new one replaces it.
 //!
 //! With no argument it renders a small built-in sample (no file to watch).
+
+mod ui_backend;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -175,6 +177,8 @@ view Hello(name: string = "world") {
 
 #[derive(Debug, Clone)]
 struct CliOptions {
+    ui_backend: Option<String>,
+    native_probe: bool,
     /// When set, minimize the window right after show so it doesn't steal
     /// focus from the desktop session the user is currently using. The
     /// process keeps running (the SDL event loop is alive) and the per-frame
@@ -203,6 +207,8 @@ struct CliOptions {
 impl Default for CliOptions {
     fn default() -> Self {
         Self {
+            ui_backend: None,
+            native_probe: false,
             minimize: false,
             display: None,
             device: None,
@@ -220,6 +226,8 @@ fn parse_args() -> CliOptions {
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--ui-backend" => opts.ui_backend = Some(require_arg(&a, &mut it)),
+            "--native-probe" => opts.native_probe = true,
             "--minimized" | "-m" => opts.minimize = true,
             "--display" | "-d" => {
                 let v = require_arg(&a, &mut it);
@@ -258,6 +266,8 @@ fn parse_args() -> CliOptions {
                 eprintln!(
                     "usage: mui-dev [options] <file.mui>
 
+                       --ui-backend NAME     auto (prefer experimental native), native (strict) or sdl
+                       --native-probe        create hidden native controls, click first button, exit
                        --minimized, -m       start minimized (don't steal focus)
                        --display N, -d N     place window on display N (0 = primary)
                        --device <name>       simulate a device: iphone-17-pro, iphone-16,
@@ -269,7 +279,7 @@ fn parse_args() -> CliOptions {
                        --device-frame <png>  frame PNG for a placeholder profile ({})
                        --landscape           start in landscape orientation
 
-                     hot-reload: edit + save <file.mui> and the window updates in place.
+                     hot-reload: save to update SDL in place or reopen the native preview.
 
                      simulator controls (when --device is active):
                        CmdOrCtrl+Shift+R     rotate device
@@ -386,6 +396,7 @@ fn build_seeded(
     let entry_path = path
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("<sample>.mui"));
+    mui_runtime::validate_source(source)?;
     let loaded = mui_syntax::loader::load_from(source, &entry_path);
     for w in &loaded.warnings {
         eprintln!("mui-dev: import: {w}");
@@ -404,7 +415,11 @@ fn build_seeded(
     // Instantiate against the full registry (imported components + this file's
     // own sibling views), so a view can render another view defined alongside it.
     let components = loaded.registry();
-    let (children, reactive) = mui_runtime::build_view_seeded(view, &components, seed)?;
+    let image_root = path
+        .and_then(|_| entry_path.parent())
+        .filter(|dir| !dir.as_os_str().is_empty());
+    let (children, reactive) =
+        mui_runtime::build_view_seeded_with_image_root(view, &components, seed, image_root)?;
     Ok(Built {
         children,
         reactive,
@@ -473,7 +488,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     // On the web listen host, `boot.js` mounts the entry + import graph into
     // MEMFS from `/manifest.json` (same relative layout as on disk). Prefer the
     // manifest entry path so `import { X } from "../y.mui"` resolves like desktop.
-    let mut path = opts.path;
+    let mut path = opts.path.clone();
     let (label, source) = match &path {
         Some(p) => (p.clone(), std::fs::read_to_string(p)?),
         None => {
@@ -510,11 +525,24 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     // Resolve window + bundle config from the document's `App() { }` block, then
     // create the window FIRST — so the view build (which may read `Screen.*` or
     // call `Screen.alwaysOnTop = …`) sees a live window/display, not zeros.
-    let doc = mui_syntax::parse(&source);
-    let view_name = mui_runtime::entry_view(&doc)
-        .map(|v| v.name.clone())
-        .unwrap_or_else(|| "MUI".to_string());
-    let cfg = mui_runtime::window_config(&doc, &view_name);
+    let mut source = source;
+    let mut native_state = None;
+    let (doc, view_name, cfg) = loop {
+        mui_runtime::validate_source(&source)?;
+        let doc = mui_syntax::parse(&source);
+        let view_name = mui_runtime::entry_view(&doc)
+            .map(|v| v.name.clone())
+            .unwrap_or_else(|| "MUI".to_string());
+        let cfg = mui_runtime::window_config(&doc, &view_name);
+        match ui_backend::try_launch(&opts, path.as_deref(), &source, &doc, &cfg, native_state.as_ref())? {
+            ui_backend::Launch::Done => return Ok(()),
+            ui_backend::Launch::Reload(next, state) => {
+                source = next;
+                native_state = Some(state);
+            }
+            ui_backend::Launch::Sdl => break (doc, view_name, cfg),
+        }
+    };
 
     // Renderer backend must be chosen BEFORE *any* SDL call.
     mui_runtime::prefer_renderer(&cfg);
@@ -536,7 +564,9 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
     if cfg.backdrop.is_some() {
         use mocida::BackdropMaterial as M;
         let material = M::from_effect(cfg.backdrop.as_deref().unwrap_or("auto"));
-        let wants_transparent = if material == M::None {
+        let wants_transparent = if material == M::None
+            || mui_runtime::uses_portable_backdrop(&cfg, material)
+        {
             false
         } else if cfg!(target_os = "windows") {
             !matches!(material, M::Mica | M::MicaAlt)
@@ -548,6 +578,9 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let (br, bg_, bb, ba) = cfg.background;
+    let background = Color::rgba(br as i32, bg_ as i32, bb as i32, f32::from(ba) / 255.0);
+    mocida::Theme::for_background(background).install();
     let mut app = App::new(&cfg.title, cfg.width, cfg.height)?;
     if let Ok(requested) = std::env::var("MOCIDA_TARGET_FPS") {
         let light = unsafe { mocida::sys::UIWindow_IsLightProfile() != 0 };
@@ -561,8 +594,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let (br, bg_, bb, _ba) = cfg.background;
-    app.set_background_color(Color::rgb(br as i32, bg_ as i32, bb as i32));
+    app.set_background_color(Color::rgb(background.r, background.g, background.b));
     if let Some(name) = &cfg.name {
         mocida::bundle::set_name(name);
         let _ = app.set_name(name);
@@ -695,11 +727,21 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         children,
         reactive,
         sources,
-    } = build(&source, path.as_deref())?;
+    } = if let Some(state) = native_state {
+        build_seeded(&source, path.as_deref(), &with_platform(state.values_for(&doc)))?
+    } else {
+        build(&source, path.as_deref())?
+    };
     println!("mui-dev: rendering view `{view_name}` from {label}");
 
     let reactive_slot: Rc<RefCell<Option<Reactive>>> = Rc::new(RefCell::new(Some(reactive)));
     app.set_children(children);
+    let route = path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "<built-in>".into());
+    eprintln!("mui-dev: ui-backend=sdl\nmui-dev: route={route:?} entry={view_name:?} host=full");
 
     // ── Hot-reload + simulator on_tick ───────────────────────────────────────
     // Browser: do NOT use App::on_tick — Rust function pointers passed into C

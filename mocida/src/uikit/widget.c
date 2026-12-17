@@ -390,6 +390,73 @@ void UIWidget_DispatchPointerState(void* childrenRaw, float x, float y, int butt
     }
 }
 
+/* Use the laid-out paint bounds, never query global cursor state from draw.
+ * Capture here is visual-only; normal MouseArea/control routing is unchanged.
+ * The owner lives in the Glass object, so a tree rebuild cannot retain a
+ * dangling captured pointer. */
+typedef struct {
+    float x, y;
+    int phase;
+    UIGlass* captured;
+    int claimed;
+} UIMaterialInput;
+extern int UIGlass__HasPointerLight(void);
+static void MaterialInputWalk(UIWidget* w, UIMaterialInput* input, int scan) {
+    if (!w || !w->data) return;
+    if (scan && (!w->visible || input->captured)) return;
+    UIWidgetBase* base = (UIWidgetBase*)w->data;
+    UIMaterialInput hidden = {0, 0, 3, NULL, 0};
+    UIMaterialInput* subtree = w->visible ? input : &hidden;
+    UIChildren* kids = UIWidget_DirectChildren(w);
+    if (kids) {
+        for (int i = kids->count - 1; i >= 0; --i)
+            MaterialInputWalk(kids->children[i], subtree, scan);
+    }
+    if (UIWidget_TypeIs(base->__widget_type, UI_WIDGET_SCROLL))
+        MaterialInputWalk(((UIScroll*)base)->content, subtree, scan);
+    if (!UIWidget_TypeIs(base->__widget_type, UI_WIDGET_GLASS)) return;
+    UIGlass* glass = (UIGlass*)base;
+    if (!glass->pointerLight) return;
+    if (scan) {
+        if (glass->lightCaptured) input->captured = glass;
+        return;
+    }
+    if (!w->visible || input->phase == 3 || !w->width || !w->height ||
+        !(*w->width > 0.0f && *w->height > 0.0f)) {
+        glass->lightCaptured = 0;
+        glass->light.strength = 0.0f;
+        return;
+    }
+    const float u = (input->x - w->x) / *w->width;
+    const float v = (input->y - w->y) / *w->height;
+    const float radius = SDL_clamp(glass->radius, 0.0f, SDL_min(*w->width, *w->height) * 0.5f);
+    const float cornerX = SDL_max(0.0f, radius - SDL_min(u, 1.0f - u) * *w->width);
+    const float cornerY = SDL_max(0.0f, radius - SDL_min(v, 1.0f - v) * *w->height);
+    const int hit = u >= 0.0f && u < 1.0f && v >= 0.0f && v < 1.0f &&
+                    cornerX * cornerX + cornerY * cornerY <= radius * radius &&
+                    UIWidget_EventOcclusionAllows(w);
+    if (input->phase == 2) glass->lightCaptured = 0;
+    const int active = glass->lightCaptured || (hit && !input->captured && !input->claimed);
+    if (active) {
+        input->claimed = 1;
+        if (input->phase == 1) glass->lightCaptured = 1;
+        glass->light = (UIMaterialPointer){UIMaterial_Unit(u), UIMaterial_Unit(v),
+                                         glass->lightCaptured ? 1.0f : 0.68f};
+    } else {
+        glass->light.strength = 0.0f;
+    }
+}
+void UIWidget_DispatchMaterialPointer(void* rawChildren, float x, float y, int phase) {
+    UIChildren* children = (UIChildren*)rawChildren;
+    if (!children || !UIGlass__HasPointerLight()) return;
+    UIMaterialInput input = {x, y, phase, NULL, 0};
+    if (phase < 2)
+        for (int i = children->count - 1; i >= 0 && !input.captured; --i)
+            MaterialInputWalk(children->children[i], &input, 1);
+    for (int i = children->count - 1; i >= 0; --i)
+        MaterialInputWalk(children->children[i], &input, 0);
+}
+
 UIWidget* UIWidget_SetFillGradient(UIWidget* widget, UIColor c1, UIColor c2, int mode) {
     if (!widget) return NULL;
     widget->hasFillGradient = 1;
@@ -768,6 +835,15 @@ void UIWidget_AttachOwned(const void* owner, void* userdata, UIOwnedFreeFn freeF
     n->next = s_owned[k];
     s_owned[k] = n;
     s_ownedCount++;
+}
+
+int UIWidget_HasOwned(const void* owner, const void* userdata) {
+    if (!owner || !userdata || !s_ownedCount) return 0;
+    const UIOwnedNode* node = s_owned[OwnedSlot(owner, s_ownedCap)];
+    for (; node; node = node->next) {
+        if (node->owner == owner && node->userdata == userdata) return 1;
+    }
+    return 0;
 }
 
 // Released state is parked here and freed by UIWidget_FlushOwned at the top of

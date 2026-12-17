@@ -1,0 +1,539 @@
+name: Desktop native UI
+
+# The standalone C library needs no SDL checkout, Rust toolchain or release token.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-ui.yml"
+      - "mocida/cmake/native.cmake"
+      - "mocida/docs/mui-parity.json"
+      - "mocida/tools/check-mui-parity.py"
+      - "mocida/tools/check-native-artifact.py"
+      - "mocida/tools/verify-native-navigation.py"
+      - "mocida/tools/verify-ui-layout.py"
+      - "mocida/tools/verify-native-scene3d-host.py"
+      - "mocida/tools/verify-native-scene3d-x11.c"
+      - "mocida/src/headers/uikit/native_surface.h"
+      - "mocida/src/native/**"
+      - "mocida/src/headers/uikit/native.h"
+      - "mocida/src/headers/uikit/appearance.h"
+      - "mocida/src/headers/uikit/canvas_painter*.h"
+      - "mocida/src/headers/uikit/native_canvas_win32.h"
+      - "mocida/src/headers/uikit/native_scene3d*.h"
+      - "mocida/src/headers/uikit/material*.h"
+      - "mocida/tests/test_native_ui.c"
+      - "mocida/tests/native_appkit_glass.mm"
+      - "mocida/tests/native_win32_*.c"
+      - "mocida/tests/native_gtk_*.c"
+      - "mocida/tests/native_appkit_*.mm"
+      - "mocida/tests/canvas*.h"
+      - "mocida/tests/test_native_scene3d.cpp"
+      - "mocida/tests/test_native_scene3d_materials.cpp"
+      - "mocida/tests/test_native_scene3d_pbr.cpp"
+      - "mocida/tests/test_native_scene3d_repeat.cpp"
+      - "mocida/tests/test_native_triangle_sort.cpp"
+      - "mui/examples/assets/native_scene3d_*.hlsl"
+      - "mui/examples/assets/native_scene3d_*.glb"
+      - "mui/examples/assets/native_scene3d_roughness*"
+      - "mui/examples/assets/native-scene-gltf/**"
+      - "mui/examples/assets/native_sprite3d_alpha.png"
+      - "mocida/tests/test_native_custom_pixel_*.cpp"
+      - "mocida/tests/test_native_scene3d_xlib.cpp"
+      - "mocida/tests/test_native_scene3d_wayland.cpp"
+      - "mocida/tests/native_scene3d_win32.cpp"
+      - "mocida/tests/native_scene3d_fixture.hpp"
+      - "mocida/tests/native_scene3d_mesh.c"
+      - "mocida/tests/test_material.c"
+      - "mocida/tests/test_liquid_metal_reference.c"
+      - "mocida/tests/test_appearance.c"
+      - "mocida/src/headers/uikit/theme.h"
+      - "mocida/src/uikit/theme.c"
+      - "mocida/tests/test_native_assets.c"
+      - "mocida/tests/fixtures/**"
+      - "mui/examples/assets/native-studio/**"
+      - "mocida-rs/Cargo.toml"
+      - "mocida-rs/*/Cargo.toml"
+      - "mocida-rs/mocida-sys/build.rs"
+      - "mocida-rs/mui-dev/build.rs"
+      - "mocida-rs/mui-dev/src/**"
+      - "mocida-rs/mui-runtime/src/**"
+      - "mui/examples/native_*.mui"
+      - "mui/examples/assets/native_scene3d_*.hlsl"
+      - "mui/examples/appearance.mui"
+      - "mui/examples/materials.mui"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ui-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: ${{ matrix.label || matrix.backend }} / C ABI + materials
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            backend: win32
+          - os: macos-15
+            backend: appkit
+            glass: portable
+          - os: macos-26
+            backend: appkit
+            label: appkit-26
+            glass: system
+            webview: "ON"
+          - os: ubuntu-latest
+            backend: gtk3
+            webview: "ON"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+          submodules: false
+      - name: Install GTK and a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libclang-dev pkg-config xvfb xauth \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libwebkit2gtk-4.1-dev
+      - name: Verify the selected macOS SDK and runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_GLASS: ${{ matrix.glass }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_GLASS" == system ]]; then
+            developer=/Applications/Xcode_26.6.app/Contents/Developer
+          else
+            developer=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          export DEVELOPER_DIR="$developer"
+          xcodebuild -version
+          os_version="$(sw_vers -productVersion)"
+          sdk="$(xcrun -sdk macosx --show-sdk-version)"
+          printf 'macOS %s SDK %s\n' "$os_version" "$sdk"
+          if [[ "$EXPECTED_GLASS" == system ]]; then
+            test "${os_version%%.*}" -ge 26
+            test "${sdk%%.*}" -ge 26
+          else
+            test "${os_version%%.*}" -lt 26
+            test "${sdk%%.*}" -lt 26
+          fi
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+      - name: Configure native controls
+        working-directory: source/mocida/src/native
+        run: cmake --preset native -DMOCIDA_NATIVE_WEBVIEW=${{ matrix.webview || 'OFF' }}
+      - name: Compile
+        working-directory: source/mocida/src/native
+        run: cmake --build --preset native --parallel 2
+      - name: Activate a real platform button in a hidden window
+        if: runner.os != 'Linux'
+        env:
+          MOCIDA_EXPECT_BACKEND: ${{ matrix.backend }}
+          MOCIDA_EXPECT_SYSTEM_GLASS: ${{ matrix.glass }}
+        working-directory: source/mocida/src/native
+        run: ctest --preset native
+      - name: Activate a GTK button under Xvfb
+        if: runner.os == 'Linux'
+        env:
+          MOCIDA_EXPECT_BACKEND: gtk3
+          GDK_BACKEND: x11
+        working-directory: source/mocida/src/native
+        run: xvfb-run -a ctest --preset native
+      - name: Compile the native-disabled configuration
+        working-directory: source/mocida/src/native
+        run: |
+          cmake --preset native-stub
+          cmake --build --preset native-stub --parallel 2
+      - name: Verify unavailable host and portable materials without a display
+        env:
+          MOCIDA_EXPECT_BACKEND: none
+        working-directory: source/mocida/src/native
+        run: ctest --preset native-stub
+      - name: Fetch pinned public parser sources for standalone MUI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: liy77/mikasa
+          ref: adcacbfd8226a7ccef1bf99a3f3b939ea747096b
+          path: mikasa
+          persist-credentials: false
+          sparse-checkout: |
+            crates/mikasa-syntax
+            crates/mui-syntax
+      - name: Build and probe standalone MUI on Win32
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          $env:LIBCLANG_PATH = $llvm
+          $env:MOCIDA_INCLUDE_DIR = "$PWD/mocida/src/headers"
+          $env:MOCIDA_LIB_DIR = "$PWD/build/native/Release"
+          $env:MOCIDA_LIB_NAME = 'mocida_native'
+          cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native `
+            --profile native -p mui-dev --features standalone-native --bin mui-native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mocida/tools/check-native-artifact.py build/mui-native/native/mui-native.exe `
+            --backend win32 --pe-inspector (Join-Path $llvm 'llvm-readobj.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mocida/tools/verify-native-navigation.py build/mui-native/native/mui-native.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./build/mui-native/native/mui-native.exe --native-probe mui/examples/native_video.mui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and probe standalone MUI on GTK
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GDK_BACKEND: x11
+          MOCIDA_NATIVE_WEBVIEW: "1"
+        run: |
+          set -euo pipefail
+          cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
+            "MOCIDA_LIB_DIR=$PWD/build/native" MOCIDA_LIB_NAME=mocida_native \
+            cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native --bin mui-native
+          xvfb-run -a python3 mocida/tools/check-native-artifact.py \
+            build/mui-native/native/mui-native --backend gtk3
+          GST_PLUGIN_FEATURE_RANK=avdec_h264:1024 xvfb-run -a build/mui-native/native/mui-native \
+            --native-probe mui/examples/native_video.mui 2>&1 | tee build/native-video.log
+          grep -F 'ui-backend=gtk3' build/native-video.log
+          grep -F 'native-probe ok events=1' build/native-video.log
+          xvfb-run -a build/mui-native/native/mui-native \
+            --native-probe mui/examples/native_webview.mui 2>&1 | tee build/native-webview.log
+          grep -F 'ui-backend=gtk3' build/native-webview.log
+          grep -F 'native-probe ok events=1' build/native-webview.log
+      - name: Build and probe standalone MUI on AppKit
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_GLASS: ${{ matrix.glass }}
+          MOCIDA_NATIVE_WEBVIEW: ${{ matrix.webview == 'ON' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          BINDGEN_EXTRA_CLANG_ARGS="-isysroot $(xcrun --show-sdk-path)"
+          export LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
+          cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
+            "MOCIDA_LIB_DIR=$PWD/build/native" MOCIDA_LIB_NAME=mocida_native \
+            cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native --bin mui-native
+          runner=./build/mui-native/native/mui-native
+          python3 mocida/tools/check-native-artifact.py "$runner" --backend appkit
+          for sample in native_controls native_rows native_anchors native_studio native_progress native_scroll_tabs native_dynamic_tabs native_nested_scroll native_textarea native_grids_and_lists native_dialog native_gestures native_segmented native_system_glass native_material_regions native_material_backdrop native_moving_glass native_video appearance; do
+            "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
+            grep -F 'ui-backend=appkit' build/probe.log
+            grep -F 'native-probe ok events=1' build/probe.log
+            if [[ "$sample" == native_system_glass ]]; then
+              expected="$(./build/native/native_appkit_glass --expected-host-route)"
+              test "$(grep -c '^Mocida AppKit surface ' build/probe.log)" -eq 1
+              grep -E "^Mocida AppKit surface [0-9]+: $expected$" build/probe.log
+              if [[ "$EXPECTED_GLASS" == system && "$expected" == solid-accessible ]]; then
+                echo '::notice::Production AppKit honored hosted accessibility settings with the solid plate. The isolated NSGlassEffectView construction/focus probe is separate.'
+              fi
+            fi
+          done
+          MOCIDA_REDUCE_TRANSPARENCY=1 "$runner" --native-probe mui/examples/native_system_glass.mui 2>&1 | tee build/glass-reduced.log
+          test "$(grep -c '^Mocida AppKit surface ' build/glass-reduced.log)" -eq 1
+          grep -E '^Mocida AppKit surface [0-9]+: solid-accessible$' build/glass-reduced.log
+          grep -F 'native-probe ok events=1' build/glass-reduced.log
+          if [[ "$MOCIDA_NATIVE_WEBVIEW" == 1 ]]; then
+            "$runner" --native-probe mui/examples/native_webview.mui 2>&1 | tee build/native-webview.log
+            grep -F 'ui-backend=appkit' build/native-webview.log
+            grep -F 'native-probe ok events=1' build/native-webview.log
+          fi
+          if "$runner" --native-probe mui/examples/materials.mui > build/unsupported.log 2>&1; then
+            exit 1
+          fi
+          grep -F 'native UI unavailable' build/unsupported.log
+      - name: Compile the SDL-free MUI host with the AppKit Metal viewport
+        if: runner.os == 'macOS' && matrix.glass == 'portable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && cmake --preset scene3d-metal && cmake --build --preset scene3d-metal --parallel 2)
+          export LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $(xcrun --show-sdk-path)"
+          export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/native"
+          export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d-metal"
+          cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
+          otool -L build/mui-native/native/mui-native | tee build/metal-host-linked.txt
+          grep -F 'Metal.framework/' build/metal-host-linked.txt
+          grep -F 'AppKit.framework/' build/metal-host-linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.' build/metal-host-linked.txt; then exit 1; fi
+          # Hosted frames do not prove scanout. The Metal presentation job
+          # separately exercises device/offscreen and virtual-display behavior.
+
+  d3d12-offscreen:
+    name: Direct3D 12 / WARP pixel regression (no SDL)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Compile the standalone D3D12 renderer and Win32 presenter
+        shell: pwsh
+        run: |
+          cmake -S mocida/src/native/scene3d -B build/d3d12-warp -A x64 `
+            -DMOCIDA_NATIVE_D3D12=ON -DMOCIDA_BUILD_TESTS=ON -DMOCIDA_D3D12_TEST_WARP=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/d3d12-warp --config Release --parallel 2
+      - name: Check the test binaries link Direct3D 12, not SDL
+        shell: pwsh
+        run: |
+          $inspector = Join-Path $env:ProgramFiles 'LLVM/bin/llvm-readobj.exe'
+          foreach ($name in 'test_native_scene3d', 'test_native_scene3d_win32', 'test_native_custom_pixel_d3d12', 'test_native_scene3d_repeat') {
+            $imports = & $inspector --coff-imports "build/d3d12-warp/Release/$name.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not ($imports -match '(?i)Name:\s*d3d12\.dll\b') -or
+                ($imports -match '(?i)Name:\s*(SDL[^\s]*|mocida)\.dll\b')) {
+              throw "Unexpected D3D12 test binary imports: $name"
+            }
+          }
+      - name: Check D3D12 pixels, index formats and custom shading on WARP
+        shell: pwsh
+        run: |
+          ctest --test-dir build/d3d12-warp -C Release --no-tests=error -V `
+            -R '^scene3d-(d3d12|aa-d3d12|materials-d3d12|pbr-d3d12|repeat-d3d12|pixel-d3d12|pixel-expression|triangle-sort)$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Quiet -SimpleMatch 'WARP (software test adapter)' `
+              build/d3d12-warp/Testing/Temporary/LastTest.log)) {
+            throw "D3D12 WARP adapter was not observed"
+          }
+
+  vulkan-offscreen:
+    name: Vulkan / Mesa CPU offscreen, X11 and Wayland (no SDL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Check the MUI component parity inventory
+        run: python3 mocida/tools/check-mui-parity.py --json
+      - name: Install Vulkan headers, shader compiler and software ICD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth \
+            libwayland-dev libwayland-bin wayland-protocols weston vulkan-validationlayers
+      - name: Build the standalone Vulkan mesh and both Linux presenters
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd mocida/src/native/scene3d
+            cmake --preset scene3d-vulkan -DMOCIDA_NATIVE_VULKAN_XLIB=ON \
+              -DMOCIDA_NATIVE_VULKAN_WAYLAND=ON
+            cmake --build --preset scene3d-vulkan --parallel 2
+          )
+          ldd build/scene3d-vulkan/test_native_scene3d \
+            build/scene3d-vulkan/test_native_scene3d_xlib \
+            build/scene3d-vulkan/test_native_scene3d_wayland | tee build/scene3d-vulkan/linked.txt
+          if grep -Ei 'libSDL|libmocida\.' build/scene3d-vulkan/linked.txt; then exit 1; fi
+      - name: Verify offscreen pixels and MSAA using only Lavapipe
+        shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-((aa-|materials-|pbr-|repeat-)?vulkan|triangle-sort)$') | tee build/scene3d-vulkan/pixels.log
+          grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d-vulkan/pixels.log
+      - name: Verify actual Vulkan X11 pixels across resize under Xvfb
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          (
+            cd mocida/src/native/scene3d
+            xvfb-run -a -s '-screen 0 1024x768x24' \
+              ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-xlib$'
+          ) | tee build/scene3d-vulkan/xlib.log
+          grep -F 'event received' build/scene3d-vulkan/xlib.log
+      - name: Verify direct Vulkan Wayland frames under private Weston
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WAYLAND_DISPLAY=mocida-native-test
+          unset DISPLAY WAYLAND_SOCKET
+          weston --backend=headless --renderer=pixman --shell=kiosk --no-config \
+            --socket="$WAYLAND_DISPLAY" --idle-time=0 --width=900 --height=650 \
+            --log=build/scene3d-vulkan/weston.log &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" 2>/dev/null || true' EXIT
+          for _ in {1..50}; do
+            test ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || break
+            kill -0 "$compositor" 2>/dev/null || break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat build/scene3d-vulkan/weston.log; exit 1; }
+          (
+            cd mocida/src/native/scene3d
+            ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-wayland$'
+          ) 2>&1 | tee build/scene3d-vulkan/wayland.log
+          grep -E 'Vulkan Wayland \[(llvmpipe|lavapipe).* 4 compositor frame callbacks, 240x180 then 317x197 \(4x\)' \
+            build/scene3d-vulkan/wayland.log
+          if grep -Ei 'Validation Error|VUID-|failed to load layer|cannot open shared object|VK_ERROR_LAYER_NOT_PRESENT' \
+            build/scene3d-vulkan/wayland.log; then exit 1; fi
+
+  gtk-scene3d:
+    name: GTK / declarative Scene3D + native controls (Mesa CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: liy77/mikasa
+          ref: adcacbfd8226a7ccef1bf99a3f3b939ea747096b
+          path: mikasa
+          persist-credentials: false
+          sparse-checkout: |
+            crates/mikasa-syntax
+            crates/mui-syntax
+      - name: Build SDL-free MUI with Vulkan viewport support
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libclang-dev pkg-config \
+            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev libwayland-dev weston xvfb xauth
+          cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release \
+            -DMOCIDA_NATIVE_SURFACE_X11=ON -DMOCIDA_NATIVE_SURFACE_WAYLAND=ON
+          cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release \
+            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON -DMOCIDA_NATIVE_VULKAN_WAYLAND=ON
+          cmake --build build/host --parallel 2
+          cmake --build build/scene3d --parallel 2
+          export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/host"
+          export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d"
+          export MOCIDA_NATIVE_SCENE3D_WAYLAND=1
+          cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
+      - name: Verify camera-driven Vulkan submission from a real GTK button
+        working-directory: source
+        shell: bash
+        env:
+          GDK_BACKEND: x11
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          runner=build/mui-native/native/mui-native
+          xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
+          xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" \
+            --camera --model --texture --lighting --materials --advanced --host gtk3
+          xvfb-run -a "$runner" --native-probe mui/examples/native_scene_canvas.mui 2>&1 | tee build/scene-canvas.log
+          grep -E 'native Scene3D: submitted=[1-9][0-9]*' build/scene-canvas.log
+          grep -F 'native-probe ok events=1' build/scene-canvas.log
+          cc mocida/tools/verify-native-scene3d-x11.c -O2 -lX11 -o build/scene-visible-x11
+          xvfb-run -a -s '-screen 0 1024x768x24' bash -c '
+            "$1" mui/examples/native_scene3d.mui &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
+            build/scene-visible-x11
+          ' bash "$runner"
+      - name: Require direct Vulkan Wayland on a private Weston compositor
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          export XDG_RUNTIME_DIR="$(mktemp -d)" WAYLAND_DISPLAY=mocida-ci GDK_BACKEND=wayland
+          unset DISPLAY WAYLAND_SOCKET
+          weston --no-config --backend=headless-backend.so --use-pixman \
+            --socket="$WAYLAND_DISPLAY" --idle-time=0 > build/weston.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat build/weston.log' EXIT
+          for attempt in {1..50}; do
+            if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
+            kill -0 "$pid"
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          python3 mocida/tools/verify-native-scene3d-host.py \
+            build/mui-native/native/mui-native --host gtk3 --surface wayland --model --texture --lighting
+
+  metal-offscreen:
+    name: Metal / offscreen and AppKit presentation (no SDL)
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      # Xcode 16 ships the compiler. Never fetch additional toolchains in CI.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Compile Metal library and ObjC++ renderer, verify linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          (cd mocida/src/native/scene3d && cmake --preset scene3d-metal && cmake --build --preset scene3d-metal --parallel 2)
+          test -s build/scene3d-metal/mesh_metal.metallib
+          otool -L build/scene3d-metal/test_native_scene3d | tee build/scene3d-metal/linked.txt
+          grep -F 'Metal.framework/' build/scene3d-metal/linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan|AppKit\.framework/' build/scene3d-metal/linked.txt; then exit 1; fi
+          otool -L build/scene3d-metal/test_native_scene3d_metal_present | tee build/scene3d-metal/present-linked.txt
+          grep -F 'AppKit.framework/' build/scene3d-metal/present-linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan' build/scene3d-metal/present-linked.txt; then exit 1; fi
+      - name: Test Metal pixels and MSAA, skip only for no system device
+        shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-(aa-|materials-|repeat-)?metal$') | tee build/scene3d-metal/pixels.log
+          if grep -Fq 'Metal: no system default device' build/scene3d-metal/pixels.log; then
+            echo '::notice::Metal compiled. No GPU exposed: pixel and MSAA checks skipped, not validated.'
+          else
+            grep -F 'Scene3D fixture:' build/scene3d-metal/pixels.log
+          fi
+      - name: Present the same mesh in AppKit across resize and layer reuse
+        shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
+          MOCIDA_ALLOW_UNVERIFIED_VIRTUAL_DISPLAY: "1"
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-metal-present$') | tee build/scene3d-metal/present.log
+          if grep -Eq 'Metal: no system default device|Metal viewport: no WindowServer screen' build/scene3d-metal/present.log; then
+            echo '::notice::Metal compiled. No GPU/display available: AppKit presentation not validated.'
+          elif grep -Fq 'Metal viewport: hosted virtual scanout unverified' build/scene3d-metal/present.log; then
+            echo '::notice::Metal drew and received zero-timestamp callbacks on the hosted virtual display. No independently verified window scanout.'
+          else
+            test "$(grep -c 'Metal presented:' build/scene3d-metal/present.log)" -eq 3
+          fi

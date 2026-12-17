@@ -1,0 +1,286 @@
+/* Appearance-only layer. Do not intercept focus/keyboard/mouse dispatch,
+ * native value changes, IME, accessibility or WM_GETOBJECT. */
+static int styled(const NativeHost *h) {
+    return h->paint && !h->highContrast;
+}
+
+static RECT inset(RECT r, int x, int y) {
+    r.left += x; r.right -= x;
+    r.top += y; r.bottom -= y;
+    return r;
+}
+
+static void outline(NativeHost *h, HDC dc, RECT box, int radius, int stroke,
+                    uint32_t edge, uint32_t fill) {
+    if (stroke > 0) {
+        mocida_win_round_fill(h->paint, dc, box, radius, edge);
+        box = inset(box, stroke, stroke);
+        radius -= stroke;
+    }
+    mocida_win_round_fill(h->paint, dc, box, radius, fill);
+}
+
+static void face_label(NativeItem *item, HDC dc, RECT box,
+                       DWORD alignment, uint32_t fg) {
+    if (!item->label || box.right <= box.left || box.bottom <= box.top) return;
+    HGDIOBJ previous = item->font ? SelectObject(dc, item->font) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, mocida_win_color(fg));
+    DrawTextW(dc, item->label, -1, &box,
+              alignment | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+}
+
+static void paint_control(NativeItem *item, HDC dc) {
+    NativeHost *h = item->host;
+    HWND child = item->hwnd;
+    const UINativeControl *c = &h->view->controls[item->index];
+    RECT box;
+    GetClientRect(child, &box);
+    const int w = box.right, height = box.bottom;
+    if (w <= 0 || height <= 0) return;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    /* A stock button can inherit a parent-sized DC. The backdrop uses
+     * window coordinates, so clip it before painting in child coordinates. */
+    IntersectClipRect(dc, box.left, box.top, box.right, box.bottom);
+    paint_backdrop(h, dc, child);
+    UIAppearancePalette p = h->palette;
+    BOOL enabled = IsWindowEnabled(child);
+    BOOL focused = enabled && GetFocus() == child;
+    const int focus = pixels(h, UI_APPEARANCE_FOCUS_WIDTH);
+    const int radius = pixels(h, UI_APPEARANCE_CONTROL_RADIUS);
+    const int gap = pixels(h, UI_APPEARANCE_INPUT_INSET);
+    const int tip = pixels(h, UI_APPEARANCE_SLIDER_THUMB);
+    const int hairline = pixels(h, 1) > 0 ? pixels(h, 1) : 1;
+    if (c->kind == UI_NATIVE_BUTTON) {
+        UINT state = (UINT)SendMessageW(child, BM_GETSTATE, 0, 0);
+        uint32_t fill = !enabled ? p.disabledBackground : (state & BST_PUSHED) ? p.accentPressed :
+                        item->hover ? p.accentHover : p.accent;
+        uint32_t text = enabled ? p.onAccent : p.disabledText;
+        if (focused) {
+            mocida_win_round_fill(h->paint, dc, box, radius, p.focus);
+            box = inset(box, focus, focus);
+            mocida_win_round_fill(h->paint, dc, box, radius - focus, p.paper);
+            box = inset(box, hairline, hairline);
+        }
+        mocida_win_round_fill(h->paint, dc, box, radius, fill);
+        face_label(item, dc, inset(box, gap, 0), DT_CENTER, text);
+    } else if (c->kind == UI_NATIVE_TOGGLE) {
+        const BOOL on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const int sw = min(w, pixels(h, UI_APPEARANCE_SWITCH_WIDTH));
+        const int sh = min(height, pixels(h, UI_APPEARANCE_SWITCH_HEIGHT));
+        const int padding = pixels(h, UI_APPEARANCE_SWITCH_INSET);
+        RECT track = {w - sw, (height - sh) / 2, w, (height - sh) / 2 + sh};
+        UINT state = (UINT)SendMessageW(child, BM_GETSTATE, 0, 0);
+        uint32_t fill = !enabled ? p.disabledBackground : !on ? p.switchOff :
+                        (state & BST_PUSHED) ? p.accentPressed : item->hover ? p.accentHover : p.accent;
+        if (focused) {
+            outline(h, dc, track, sh / 2, focus, p.focus, p.paper);
+            mocida_win_round_fill(h->paint, dc, inset(track, focus + hairline, focus + hairline),
+                                  sh / 2 - focus - hairline, fill);
+        } else {
+            mocida_win_round_fill(h->paint, dc, track, sh / 2, fill);
+        }
+        int d = sh - 2 * padding;
+        if (d > sw - 2 * padding) d = sw - 2 * padding;
+        if (d > 0) {
+            int x = on ? track.right - padding - d : track.left + padding;
+            RECT thumb = {x, track.top + padding, x + d, track.top + padding + d};
+            mocida_win_round_fill(h->paint, dc, thumb, d / 2, enabled ? p.knob : p.disabledText);
+        }
+        box.right = track.left - gap;
+        face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
+    } else if (c->kind == UI_NATIVE_PROGRESS) {
+        const double fraction = ((double)c->value - c->minimum) / ((double)c->maximum - c->minimum);
+        const int filled = fraction >= 1.0 ? w : fraction > 0.0 ? (int)(w * fraction + 0.5) : 0;
+        mocida_win_round_fill(h->paint, dc, box, height / 2, p.track);
+        if (filled > 0) {
+            box.right = filled;
+            mocida_win_round_fill(h->paint, dc, box, height / 2, p.accent);
+        }
+    } else if (c->kind == UI_NATIVE_CHECKBOX) {
+        const int side = min(min(w, height), pixels(h, 24));
+        const int top = (height - side) / 2;
+        RECT mark = {0, top, side, top + side};
+        const BOOL on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const int stroke = focused ? focus : hairline;
+        uint32_t fill = !enabled ? p.disabledBackground : on ? p.accent : p.surface;
+        outline(h, dc, mark, pixels(h, 6), stroke, focused ? p.focus : p.border, fill);
+        if (on && side >= 8) {
+            HGDIOBJ previous = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, mocida_win_color(enabled ? p.onAccent : p.disabledText));
+            for (int shift = 0; shift < pixels(h, 2); ++shift) {
+                MoveToEx(dc, side / 4, top + side / 2 + shift, NULL);
+                LineTo(dc, side * 2 / 5, top + side * 2 / 3 + shift);
+                LineTo(dc, side * 3 / 4, top + side / 3 + shift);
+            }
+            if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+        }
+        box.left = side + pixels(h, 8);
+        face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
+    } else if (c->kind == UI_NATIVE_SLIDER) {
+        RECT channel = {0}, thumb = {0};
+        SendMessageW(child, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+        SendMessageW(child, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+        int x = (thumb.left + thumb.right) / 2;
+        int y = height / 2;
+        const int trackH = pixels(h, UI_APPEARANCE_SLIDER_TRACK);
+        if (channel.left < 0 || channel.right > w || channel.right <= channel.left) {
+            channel.left = 0;
+            channel.right = w;
+        }
+        RECT track = {channel.left, y - trackH / 2, channel.right, y - trackH / 2 + trackH};
+        mocida_win_round_fill(h->paint, dc, track, trackH / 2, p.track);
+        if (enabled && x > track.left) {
+            RECT active = track;
+            active.right = min(x, track.right);
+            mocida_win_round_fill(h->paint, dc, active, trackH / 2, p.accent);
+        }
+        x = max(0, min(w, x));
+        RECT dot = {x - tip / 2, y - tip / 2, x - tip / 2 + tip, y - tip / 2 + tip};
+        if (focused) {
+            mocida_win_round_fill(h->paint, dc, inset(dot, -focus, -focus), tip / 2 + focus, p.focus);
+        }
+        outline(h, dc, dot, tip / 2, hairline, p.border, enabled ? p.knob : p.disabledBackground);
+    }
+    RestoreDC(dc, saved);
+}
+
+static void edit_outer(NativeItem *item, HDC dc, int exclude_client) {
+    NativeHost *h = item->host;
+    RECT outer, client;
+    POINT origin = {0, 0}, offset = {0, 0};
+    if (!GetWindowRect(item->hwnd, &outer) || !GetClientRect(item->hwnd, &client) ||
+        !ClientToScreen(item->hwnd, &origin) || !ClientToScreen(h->window, &offset)) return;
+    offset.x -= outer.left;
+    offset.y -= outer.top;
+    OffsetRect(&client, origin.x - outer.left, origin.y - outer.top);
+    OffsetRect(&outer, -outer.left, -outer.top);
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    IntersectClipRect(dc, outer.left, outer.top, outer.right, outer.bottom);
+    if (exclude_client)
+        ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+    paint_backdrop_at(h, dc, offset);
+    BOOL enabled = IsWindowEnabled(item->hwnd);
+    BOOL focused = enabled && GetFocus() == item->hwnd;
+    UIAppearancePalette p = h->palette;
+    outline(h, dc, outer, pixels(h, UI_APPEARANCE_CONTROL_RADIUS),
+            pixels(h, focused ? UI_APPEARANCE_FOCUS_WIDTH : 1),
+            focused ? p.focus : p.border, enabled ? p.surface : p.disabledBackground);
+    RestoreDC(dc, saved);
+}
+
+static LRESULT CALLBACK themed_control(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                       UINT_PTR id, DWORD_PTR user) {
+    NativeItem *item = (NativeItem *)user;
+    NativeHost *h = item->host;
+    int edit = h->view->controls[item->index].kind == UI_NATIVE_INPUT;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(w, themed_control, id);
+        return DefSubclassProc(w, msg, wp, lp);
+    }
+    if (!styled(h)) return DefSubclassProc(w, msg, wp, lp);
+
+    if (!edit) {
+        switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT:
+            if (wp) paint_control(item, (HDC)wp);
+            else {
+                PAINTSTRUCT ps;
+                HDC dc = BeginPaint(w, &ps);
+                if (dc) paint_control(item, dc);
+                EndPaint(w, &ps);
+            }
+            return 0;
+        case WM_PRINT:
+            if (!(lp & PRF_CLIENT) || ((lp & PRF_CHECKVISIBLE) && !IsWindowVisible(w))) return 0;
+            /* The paint is in child coordinates for both print messages. */
+            /* fall through */
+        case WM_PRINTCLIENT:
+            if (wp) paint_control(item, (HDC)wp);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (!item->hover) {
+                TRACKMOUSEEVENT watch = {sizeof(watch), TME_LEAVE, w, 0};
+                if (TrackMouseEvent(&watch)) item->hover = 1;
+                InvalidateRect(w, NULL, FALSE);
+            }
+            break;
+        case WM_MOUSELEAVE:
+            item->hover = 0;
+            InvalidateRect(w, NULL, FALSE);
+            break;
+        }
+    } else {
+        switch (msg) {
+        case WM_NCCALCSIZE: {
+            /* Keep a true EDIT client for text/IME; the padded non-client
+             * shell owns only style, independent of native input logic. */
+            RECT *rect = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
+            const int width = rect->right - rect->left, height = rect->bottom - rect->top;
+            int x = min(pixels(h, UI_APPEARANCE_INPUT_INSET), (width - 1) / 2);
+            int y = min((height - 1) / 2, (height - item->fontPx - pixels(h, 2)) / 2);
+            if (x > 0) { rect->left += x; rect->right -= x; }
+            if (y > 0) { rect->top += y; rect->bottom -= y; }
+            return 0;
+        }
+        case WM_NCPAINT: {
+            HDC dc = GetWindowDC(w);
+            if (dc) {
+                edit_outer(item, dc, 1);
+                ReleaseDC(w, dc);
+            }
+            return 0;
+        }
+        case WM_NCHITTEST: {
+            /* The entire outlined field still focuses the real editor. */
+            LRESULT hit = DefSubclassProc(w, msg, wp, lp);
+            return hit == HTNOWHERE ? hit : HTCLIENT;
+        }
+        case WM_PRINT: {
+            if (!wp || ((lp & PRF_CHECKVISIBLE) && !IsWindowVisible(w))) return 0;
+            HDC dc = (HDC)wp;
+            if (lp & PRF_NONCLIENT) edit_outer(item, dc, 1);
+            if (lp & PRF_CLIENT) {
+                POINT pos = {0, 0};
+                RECT outer, client;
+                if (GetWindowRect(w, &outer) && ClientToScreen(w, &pos) && GetClientRect(w, &client)) {
+                    int saved = SaveDC(dc);
+                    if (saved) {
+                        OffsetViewportOrgEx(dc, pos.x - outer.left, pos.y - outer.top, NULL);
+                        IntersectClipRect(dc, client.left, client.top, client.right, client.bottom);
+                        DefSubclassProc(w, WM_PRINTCLIENT, wp, PRF_CLIENT | PRF_ERASEBKGND);
+                        RestoreDC(dc, saved);
+                    }
+                }
+            }
+            return 0;
+        }
+        }
+    }
+
+    LRESULT result = DefSubclassProc(w, msg, wp, lp);
+    switch (msg) {
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_ENABLE:
+        if (edit) RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
+        else InvalidateRect(w, NULL, FALSE);
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+    case WM_KEYUP:
+    case WM_KEYDOWN:
+    case WM_SETTEXT:
+    case BM_SETSTATE:
+    case BM_SETCHECK:
+    case TBM_SETPOS:
+        if (!edit) InvalidateRect(w, NULL, FALSE);
+        break;
+    }
+    return result;
+}

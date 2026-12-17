@@ -1,0 +1,22 @@
+App() {
+  title: "Mocida - Native 3D Sprites"
+  width: 480
+  height: 360
+  minWidth: 320
+  minHeight: 360
+  background: #f5f7fa
+  entry: Sprites
+}
+
+view Sprites() {
+  mut yaw = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Native 3D sprites", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", height: 240, background: #101828, yaw: yaw, msaa: 1) {
+      Sprite3D("assets/native_sprite3d_alpha.png", x: -34, y: 43, z: -185, width: 94, height: 94, billboard: yAxis)
+      Sprite(source: "assets/native_sprite3d_alpha.png", x: 29, y: 52, depth: -150, width: 82, height: 82, billboard: spherical, opacity: 0.65)
+      Mesh3D(shape: "box", x: -16, z: -171, scale: 34, color: #33b383)
+    }
+    Button("Rotate camera", onClick: { yaw = 12 })
+  }
+}

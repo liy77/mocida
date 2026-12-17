@@ -1,0 +1,31 @@
+// From mocida-rs: cargo run -p mui-dev -- ../mui/examples/native_controls.mui
+// Compare the same file with --ui-backend sdl.
+App() {
+  title: "Mocida - Studio controls"
+  width: 480
+  height: 444
+  minWidth: 368
+  minHeight: 434
+  background: #f5f7fa
+  backdrop: "liquid-glass"
+  entry: Studio
+}
+
+view Studio() {
+  mut name = signal("Glasshouse")
+  mut exposure = signal(68)
+  mut snap = signal(1)
+  mut takes = signal(0)
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 26, spacing: 12) {
+    Text("Scene settings", size: 24, weight: bold, height: 36)
+    Text("Project name", size: 14, height: 22)
+    TextField(value: name, onChange: { |v| name = v }, height: 36)
+    Text("Exposure: ${exposure} %", size: 14, height: 22)
+    Slider(min: 0, max: 100, bind: exposure, height: 36)
+    Text("Alignment", size: 14, height: 22)
+    Toggle("Snap to grid", isOn: snap, height: 28)
+    Button("Record take", onClick: { takes += 1 }, height: 36)
+    Text("${name} / Takes: ${takes}", size: 14, height: 24)
+  }
+}

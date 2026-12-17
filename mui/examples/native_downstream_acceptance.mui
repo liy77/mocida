@@ -1,0 +1,44 @@
+// Fictional preview/settings workflow. No game, storage or audio service is used.
+App() {
+  title: "Mocida - Range Lab acceptance"
+  width: 640
+  height: 784
+  minWidth: 560
+  minHeight: 784
+  background: #f5f7fa
+  fonts: [FontFace("Range", "assets/native-studio/Orbitron-Medium.ttf")]
+  entry: RangeLab
+}
+
+view RangeLab() {
+  mut profile = signal("Field")
+  mut page = signal(0)
+  mut heading = signal(0)
+  mut calibrated = signal(0)
+  mut applied = signal(0)
+  mut tabs = signal("a\ni")
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 10) {
+    Text("Range Lab", font: "Range", size: 24, height: 40)
+    Image("assets/native-studio/orbit.png", fillMode: fit, height: 74)
+    Button("Look right", onClick: { heading = 12 })
+    TabBar(selected: page) {
+      TabItem("Audio")
+      TabItem("Controls")
+      TabItem("Accessibility")
+    }
+    Scroll(width: 500, height: 112, gap: 8, dragScroll: false) {
+      Text("Calibration", width: 380, height: 36)
+      Text("Mouse, input and camera", width: 380, height: 36)
+      Text("Open the last item below", width: 380, height: 36)
+      Button("Calibrate input", width: 230, height: 40, onClick: { calibrated += 1 })
+    }
+    TextField(value: profile, onChange: { |v| profile = v }, height: 36)
+    Button("Apply profile", onClick: { applied += 1 })
+    Text("STATE: ${profile} | tab ${page} | yaw ${heading} | calibrated ${calibrated} | applied ${applied}", height: 32)
+    TabBarCanvas(tabs: tabs, scrollX: heading, tabWidth: 130, height: 37)
+    Scene3D(mode: "3d", shader: "unlit", yaw: heading, height: 190, background: #101828) {
+      Mesh3D(source: "assets/native_scene3d_probe.obj", z: -205, scale: 94, color: #ae78f5)
+      Mesh3D(shape: "box", x: -38, z: -275, scale: 90, yaw: 24, color: #1cc68f)
+    }
+  }
+}

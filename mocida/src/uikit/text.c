@@ -1,4 +1,6 @@
 #include <uikit/text.h>
+#include <uikit/theme.h>
+#include <uikit/material.h>
 #include <uikit/textfield.h>
 #include <uikit/textarea.h>
 #include <uikit/window.h>
@@ -29,7 +31,8 @@ UIText* UIText_Create(char* text, float fontSize) {
     const char* defFont = UIGetDefaultFontPath();
     uiText->fontFamily = defFont ? _strdup(defFont) : NULL;
     uiText->fontStyle = Normal; // Default style
-    uiText->color = UI_COLOR_BLACK; // Default color (black)
+    const UITheme* theme = UITheme_GetGlobal();
+    uiText->color = theme->onSurface;
     UIRectangle* UIRecN = UIRectangle_Create(); // Default rectangle
     if (!UIRecN || (defFont && !uiText->fontFamily)) {
         if (UIRecN) UIRectangle_Destroy(UIRecN);
@@ -54,7 +57,8 @@ UIText* UIText_Create(char* text, float fontSize) {
     uiText->selAnchor       = -1;
     uiText->selCaret        = 0;
     uiText->lastClickPos    = -1;
-    uiText->selectionColor  = (UIColor){ 191, 219, 254, 1.0f };
+    uiText->selectionColor = UITheme_ColorRGB(UIMaterial_MixRGB(UITheme_PackRGB(theme->background),
+                                                            UITheme_PackRGB(theme->primary), 0.23f));
     uiText->cursor          = UI_CURSOR_TEXT;
     uiText->__cachedTextLen  = -1;
     uiText->__cachedWrapMode = -1;

@@ -1,0 +1,68 @@
+// From mocida-rs: cargo run -p mui-dev -- ../mui/examples/swift_stacks.mui
+App() {
+  title: "Mocida - Scene inspector"
+  width: 560
+  height: 394
+  minWidth: 480
+  minHeight: 394
+  background: #11141c
+  entry: Inspector
+}
+
+view Inspector() {
+  mut light = signal(68)
+  mut grid = signal(1)
+
+  VStack(alignment: leading, width: Window.width, height: Window.height, padding: 26, spacing: 20,
+         gradientFrom: #1c2437, gradientTo: #10131c) {
+    HStack(spacing: 14) {
+      ZStack(width: 50, height: 50, radius: 15, background: #5875ef) {
+        Rectangle(width: 23, height: 23, radius: 7, background: #b1c6ff, marginRight: 5, marginBottom: 4)
+        Rectangle(width: 23, height: 23, radius: 7, background: #f8faff, marginLeft: 5, marginTop: 4)
+      }
+      VStack(alignment: leading, spacing: 2) {
+        Text("Scene inspector", size: 21, color: #f4f6ff, weight: bold)
+        Text("Glasshouse / Courtyard", size: 13, color: #a4adc2)
+      }
+      Spacer(minLength: 12)
+      HStack(spacing: 7, padding: [6, 11], radius: 15, background: #173a37) {
+        Rectangle(width: 7, height: 7, radius: 4, background: #62dfb1)
+        Text("Preview", size: 12, weight: bold, color: #88f0ca)
+      }
+    }
+
+    VStack(alignment: stretch, padding: 20, spacing: 15,
+           background: #222939, radius: 18, borderColor: #354053, borderWidth: 1) {
+      HStack(spacing: 10) {
+        Text("Ambient light", size: 16, weight: bold, color: #f4f6ff)
+        Spacer()
+        Text("${light} %", width: 60, align: right, size: 15, color: #9ebaff)
+      }
+      Slider(id: ambient, min: 0, max: 100, bind: light,
+             trackColor: #414d63, fillColor: #84a6ff, knobColor: #ffffff)
+      Divider(color: #384357)
+      HStack(spacing: 12) {
+        VStack(alignment: leading, spacing: 4) {
+          Text("Snap to grid", size: 15, weight: bold, color: #f4f6ff)
+          if grid == 1 {
+            Text("Objects snap to 16 px increments", size: 13, color: #a4adc2)
+          } else {
+            Text("Objects move freely", size: 13, color: #a4adc2)
+          }
+        }
+        Spacer()
+        Toggle(id: snap, isOn: grid,
+               onColor: #5885ff, offColor: #4c556c, knobColor: #ffffff, cursor: pointer)
+      }
+    }
+
+    Spacer(minLength: 4)
+    HStack(spacing: 10) {
+      Text("Mocida", size: 13, color: #c3cbdb, weight: bold)
+      Divider(height: 14, color: #485368)
+      Text("Native layout", size: 13, color: #8f9bb3)
+      Spacer()
+      Text("MUI", size: 12, color: #8f9bb3)
+    }
+  }
+}

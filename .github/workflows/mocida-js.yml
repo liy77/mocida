@@ -1,0 +1,79 @@
+name: Mocida TypeScript
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/mocida-js.yml"
+      - "mocida.js/**"
+      - "mocida/cmake/native.cmake"
+      - "mocida/docs/mui-parity.json"
+      - "mocida/src/headers/uikit/**"
+      - "mocida/src/native/**"
+      - "mocida/src/uikit/theme.c"
+      - "mocida/licenses/Rune-MIT.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mocida-js-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  addon:
+    name: ${{ matrix.backend }} / Node-API and typed catalog
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            backend: win32
+            gpu: "off"
+          - os: ubuntu-latest
+            backend: gtk3
+            gpu: vulkan
+          - os: macos-15
+            backend: appkit
+            gpu: "off"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: mocida.js
+    env:
+      MOCIDA_NODE_SCENE: ${{ matrix.gpu }}
+      MOCIDA_TEST_IN_PROCESS_UI: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.18.0"
+          package-manager-cache: false
+      - name: Install the matching SDK on Windows
+        if: runner.os == 'Windows'
+        run: npx --yes node-gyp@11.5.0 install --ensure 22.18.0
+      - name: Install Linux desktop and Vulkan software test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev pkg-config xvfb xauth glslc libvulkan-dev mesa-vulkan-drivers
+          lvp="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
+          test -n "$lvp"
+          echo "VK_ICD_FILENAMES=$lvp" >> "$GITHUB_ENV"
+          echo "MOCIDA_TEST_IN_PROCESS_3D=vulkan" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+        env:
+          MOCIDA_NODE_TEST_HELPERS: ${{ runner.os == 'Windows' && '1' || '0' }}
+      - name: Typecheck and test on Win32 or AppKit
+        if: runner.os != 'Linux'
+        run: npm test
+      - name: Typecheck and test GTK3 and Vulkan using Xvfb and lavapipe
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          MOCIDA_TEST_NODE_WINDOW_CANVAS: "1"
+        run: xvfb-run -a npm test

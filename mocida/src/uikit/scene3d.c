@@ -3120,15 +3120,21 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
         gpuFillLogged = 1;
     }
     enum { GPU_VERT_MAX = UI_SCENE_MAX_GLOBAL_TRIS * 3 };
-    /* Heap scratch — avoids a permanent ~44 MiB BSS reservation; freed on shutdown. */
-    const size_t gpuVertsNeed = (size_t)GPU_VERT_MAX * (size_t)UI_GPU_MATERIAL_VERTEX_FLOATS;
+    /* A clipped input triangle is fanned from at most 12 polygon vertices.
+       Reserve only what this visible batch can need, rounded geometrically
+       to avoid repeated allocations when the camera crosses culling bounds. */
+    const size_t maxFloats = (size_t)GPU_VERT_MAX * (size_t)stride;
+    const size_t gpuVertsNeed = SDL_min((size_t)nTri * 30u * (size_t)stride, maxFloats);
     if (tryGpuFill && g_gpuVertsCap < gpuVertsNeed) {
-        float* grown = (float*)realloc(g_gpuVerts, gpuVertsNeed * sizeof(float));
+        size_t capacity = SDL_max(g_gpuVertsCap, (size_t)1024);
+        while (capacity < gpuVertsNeed) capacity *= 2;
+        capacity = SDL_min(capacity, maxFloats);
+        float* grown = (float*)realloc(g_gpuVerts, capacity * sizeof(float));
         if (!grown) {
             tryGpuFill = 0;
         } else {
             g_gpuVerts = grown;
-            g_gpuVertsCap = gpuVertsNeed;
+            g_gpuVertsCap = capacity;
         }
     }
     float* gpuVerts = g_gpuVerts;

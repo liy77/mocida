@@ -1,0 +1,24 @@
+App() {
+  title: "Mocida - Native 3D Materials"
+  width: 500
+  height: 360
+  minWidth: 420
+  minHeight: 360
+  entry: Materials
+}
+
+view Materials() {
+  mut angle = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("glTF, GLB, sprites and transparency", size: 20, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", msaa: 1, height: 240, background: #101828, yaw: angle) {
+      Mesh3D(model: "assets/native-scene-gltf/external.gltf", x: -87, z: -200, scale: 92)
+      Mesh3D(source: "assets/native-scene-gltf/embedded.glb", x: 54, z: -202, scale: 102)
+      Sprite3D("assets/native_sprite3d_alpha.png", x: -26, y: 46, z: -155,
+        width: 76, height: 88, billboard: spherical)
+      Mesh3D(source: "assets/native_scene3d_uv.obj", x: 55, z: -150, scale: 58,
+        color: #94e7ff70, alphaMode: "blend")
+    }
+    Button("Rotate", onClick: { angle = 12 })
+  }
+}

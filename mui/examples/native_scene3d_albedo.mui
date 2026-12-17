@@ -1,0 +1,21 @@
+App() {
+  title: "Mocida - Native Albedo"
+  width: 480
+  height: 360
+  minWidth: 320
+  minHeight: 360
+  background: #f5f7fa
+  entry: TexturedScene
+}
+
+view TexturedScene() {
+  mut clicks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Native albedo and opaque mesh", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", height: 240, background: #101828) {
+      Mesh3D(source: "assets/native_scene3d_uv.obj", albedo: "assets/native_scene3d_tiles.png", z: -180, scale: 100, color: #ffffff)
+      Mesh3D(shape: "box", x: -97, z: -232, scale: 85, yaw: 10, color: #38ce65)
+    }
+    Button("Select texture ${clicks}", onClick: { clicks = 1 })
+  }
+}

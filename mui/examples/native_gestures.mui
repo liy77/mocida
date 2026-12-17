@@ -1,0 +1,26 @@
+// Use the blank zones below the labels to exercise the native pointer action.
+App() {
+  title: "Mocida - Pointer Lab"
+  width: 496
+  height: 446
+  entry: PointerLab
+}
+
+view PointerLab() {
+  mut taps = signal(0)
+  mut tap_x = signal(0)
+  mut tap_y = signal(0)
+  mut drag_x = signal(0)
+  mut drag_y = signal(0)
+  mut drags = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Pointer Lab", size: 22, weight: bold)
+    Text("Tap the empty area below.")
+    SpatialTapGesture(height: 70, tapXSignal: "tap_x", tapYSignal: "tap_y", onTap: { taps += 1 })
+    Text("Taps: ${taps} at ${tap_x}, ${tap_y}")
+    Text("Drag anywhere in the next empty area.")
+    DragGesture(height: 74, dragXSignal: "drag_x", dragYSignal: "drag_y", onDragEnded: { drags += 1 })
+    Text("Drags: ${drags}; delta ${drag_x}, ${drag_y}")
+    Button("Reset tap counter", onClick: { taps = 0 })
+  }
+}

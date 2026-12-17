@@ -409,6 +409,9 @@ else()
     message(STATUS "Mocida: building as static library")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/native.cmake")
+mocida_add_native_ui(mocida "${CMAKE_CURRENT_SOURCE_DIR}/src/native")
+
 if(MOCIDA_WEB)
     set(CMAKE_EXECUTABLE_SUFFIX ".html")
     target_sources(mocida PRIVATE

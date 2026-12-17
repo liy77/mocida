@@ -1,4 +1,5 @@
 #include <uikit/glass.h>
+#include <uikit/material_metal.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -31,7 +32,10 @@ UIBackdropMaterial UIBackdrop_FromString(const char* effect) {
     if (!strcmp(buf, "mica-alt"))         return UI_BACKDROP_MICA_ALT;
     if (!strcmp(buf, "acrylic"))          return UI_BACKDROP_ACRYLIC;
     if (!strcmp(buf, "acrylic-legacy"))   return UI_BACKDROP_ACRYLIC_LEGACY;
-    if (!strcmp(buf, "liquid") ||
+    if (!strcmp(buf, "metal") || !strcmp(buf, "liquid-metal") ||
+        !strcmp(buf, "liquidmetal"))       return UI_BACKDROP_LIQUID_METAL;
+    if (!strcmp(buf, "liquidglass") ||
+        !strcmp(buf, "liquid") ||
         !strcmp(buf, "liquid-glass") ||
         !strcmp(buf, "glass") ||
         !strcmp(buf, "web-glass"))        return UI_BACKDROP_LIQUID_GLASS;
@@ -42,6 +46,7 @@ UIBackdropMaterial UIBackdrop_FromString(const char* effect) {
     // and still use effect: for the broader material picker.
     if (!strcmp(buf, "method-liquid") ||
         !strcmp(buf, "method-liquid-glass")) return UI_BACKDROP_LIQUID_GLASS;
+    if (!strcmp(buf, "portable-vibrancy")) return UI_BACKDROP_PORTABLE_VIBRANCY;
     // Bare "vibrancy" / "frost" aliases — useful on web where the in-app
     // simulation is the only path and authors want a short token.
     if (!strcmp(buf, "vibrancy") ||
@@ -68,6 +73,9 @@ uint32_t UIBackdropMaterial_SupportedProps(UIBackdropMaterial m) {
         case UI_BACKDROP_ACRYLIC:
         case UI_BACKDROP_ACRYLIC_LEGACY:
             return UI_GLASS_PROP_TINT | UI_GLASS_PROP_BLUR | UI_GLASS_PROP_NOISE;
+
+        case UI_BACKDROP_LIQUID_METAL:
+            return UI_GLASS_PROP_TINT;
 
         case UI_BACKDROP_LIQUID_GLASS:
             // In-app / web simulation paints blur + refraction + light grain.
@@ -137,11 +145,16 @@ UIGlass* UIGlass_Create(UIBackdropMaterial material) {
     // the in-app + web simulation of each type reads differently — liquid has
     // refraction + lighter tint, acrylic is grainier, vibrancy sits between.
     switch (material) {
+        case UI_BACKDROP_LIQUID_METAL:
+            g->blurPx      = 0.0f;
+            g->tint        = (UIColor){ 233, 236, 240, 1.0f };
+            g->tintOpacity = 1.0f;
+            break;
         case UI_BACKDROP_LIQUID_GLASS:
-            g->blurPx      = 24.0f;
-            g->refraction  = 0.45f;
-            g->tintOpacity = 0.28f;
-            g->noise       = 0.06f;
+            g->blurPx      = 8.0f;
+            g->refraction  = 0.75f;
+            g->tintOpacity = 0.16f;
+            g->noise       = 0.02f;
             break;
         case UI_BACKDROP_ACRYLIC:
         case UI_BACKDROP_ACRYLIC_LEGACY:
@@ -169,8 +182,37 @@ UIGlass* UIGlass_Create(UIBackdropMaterial material) {
     return g;
 }
 
+static unsigned g_pointerLitGlass;
+int UIGlass__HasPointerLight(void) { return g_pointerLitGlass != 0; }
+UIGlass* UIGlass_SetPointerLight(UIGlass* g, int enabled) {
+    if (g) {
+        if (enabled && !g->pointerLight) ++g_pointerLitGlass;
+        if (!enabled && g->pointerLight) --g_pointerLitGlass;
+        g->pointerLight = enabled != 0;
+        if (!enabled) {
+            g->lightCaptured = 0;
+            g->light.strength = 0.0f;
+        }
+    }
+    return g;
+}
 UIGlass* UIGlass_SetRadius(UIGlass* g, float radius) {
     if (g) g->radius = radius;
+    return g;
+}
+
+UIGlass* UIGlass_SetMetalPreset(UIGlass* g, const char* preset) {
+    if (!g || g->material != UI_BACKDROP_LIQUID_METAL || !preset) return g;
+    UIMetalPreset value;
+    if (!strcmp(preset,"chrome")) value=UI_METAL_CHROME;
+    else if (!strcmp(preset,"gold")) value=UI_METAL_GOLD;
+    else if (!strcmp(preset,"gunmetal")) value=UI_METAL_GUNMETAL;
+    else if (!strcmp(preset,"rose")) value=UI_METAL_ROSE;
+    else return g;
+    g->metalPreset=value;
+    const uint32_t tint=UIMetal_Preset(value).tint;
+    const float alpha=g->tint.a;
+    g->tint=(UIColor){ tint>>16, (tint>>8)&255u, tint&255u, alpha };
     return g;
 }
 
@@ -273,17 +315,25 @@ void UIGlass_GetContentSize(UIGlass* g, float* outW, float* outH) {
 
 void UIGlass_Destroy(UIGlass* g) {
     if (!g) return;
+    if (g->pointerLight) --g_pointerLitGlass;
     if (g->items) UIChildren_Destroy(g->items);
     free(g);
 }
 
 // ---- global glass controls (live) ----
-static int   g_glassGlobalEnabled   = 1;
+static int   g_glassGlobalEnabled   = -1;
 static float g_glassGlobalBlurScale = 1.0f;
 static float g_glassGlobalTintScale = 1.0f;
 
 void  UIGlass_SetGlobalEnabled(int on)         { g_glassGlobalEnabled = on ? 1 : 0; }
-int   UIGlass_GetGlobalEnabled(void)           { return g_glassGlobalEnabled; }
+int UIGlass_GetGlobalEnabled(void) {
+    /* Resolve the startup preference once. The live switch still wins. */
+    if (g_glassGlobalEnabled < 0) {
+        const char* reduce = getenv("MOCIDA_REDUCE_TRANSPARENCY");
+        g_glassGlobalEnabled = !(reduce && strcmp(reduce, "1") == 0);
+    }
+    return g_glassGlobalEnabled;
+}
 void  UIGlass_SetGlobalBlurScale(float scale)  { g_glassGlobalBlurScale = (scale < 0.0f) ? 0.0f : scale; }
 float UIGlass_GetGlobalBlurScale(void)         { return g_glassGlobalBlurScale; }
 void  UIGlass_SetGlobalTintScale(float scale)  { g_glassGlobalTintScale = (scale < 0.0f) ? 0.0f : scale; }

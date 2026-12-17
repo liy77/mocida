@@ -14,6 +14,104 @@ cargo run -p mui-dev -- examples/glass.mui        # Glass / backdrop materials
 
 ---
 
+## Surface hierarchy
+
+**No decorative top bars.** Begin with the content. Do not paint fake
+title ribbons, horizontal gloss strips or a second heading above every
+panel. Keep actual window controls, menu actions, focus and drag behavior.
+Use type size, alignment and spacing to show what belongs together.
+
+### Shared default appearance
+
+`mui-dev` uses the shared Mocida desktop appearance on supported native hosts
+and SDL. The light/dark colors, focus strokes, control radii, font sizes and
+control dimensions come from [`uikit/appearance.h`](../mocida/src/headers/uikit/appearance.h).
+Use the defaults unless a control needs a semantically meaningful override.
+An authored window color selects the nearer SDL palette; native forms use
+the supported light and dark papers. The built-in contrast checks apply to
+those papers and surfaces; check contrast separately for authored colors. Text with a single line is centered
+in its box; wrapping and explicit alignment remain available in SDL.
+
+The styled Button, TextField and Slider use 36 logical points by default.
+A labeled Toggle puts the label first and a 40 × 24 pill at the end of its
+28-point row. Keep platform controls' native keyboard behavior, focus,
+text editing and accessibility. Glyph rasterization, IME, and window
+title controls still belong to the selected host; matching visual tokens
+do not mean pixel-identical OS rendering. Use `MOCIDA_UI_APPEARANCE=system`
+to opt out of styled native controls without forcing an SDL backend.
+
+Try the default surface from `mocida-rs`:
+
+```sh
+cargo run -p mui-dev -- ../mui/examples/appearance.mui
+cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/appearance.mui
+```
+
+### Liquid Glass and Liquid Metal
+
+From `mocida-rs`, select `MOCIDA_UI_BACKEND=sdl` and run
+`cargo run -p mui-dev -- ../mui/examples/materials.mui`. The interactive
+scene combines rounded linear gradients, two metals and a live glass lens.
+
+```mui
+view Surfaces() {
+  mut frost = signal(12)
+  VStack(alignment: leading, spacing: 16) {
+    Glass(width: 240, height: 96, radius: 24,
+          effect: "liquid-glass", tint: #172236, tintOpacity: 0.80,
+          blur: frost, refraction: 0.4, noise: 0, padding: 20) {
+      Text("Preview", color: #f3f7ff)
+    }
+    Slider(width: 240, min: 0, max: 28, bind: frost)
+    Glass(width: 120, height: 32, radius: 16,
+          effect: "liquid-metal", tint: #b5c6d5) {}
+  }
+}
+```
+
+- **Glass** (`liquid`, `liquid-glass`) samples the content painted behind
+  that panel, not the desktop. Put the backdrop earlier in the tree.
+  `blur: 0` skips capture; `refraction: 0` and `noise: 0` disable those effects.
+  A direct integer signal in `blur:` updates without rebuilding the panel.
+- **Metal** (`metal`, `liquid-metal`) uses a curved reflection field with
+  no capture or blur. It defaults to opaque. Tint the alloy instead of
+  laying a translucent bar on top. Keep body text off highly reflective areas.
+- `App() { backdrop: "liquid-glass" }` or `"liquid-metal"` uses the same
+  portable **window background** in the styled native and opaque SDL paths.
+  SDL uploads a 64 × 64 tile on material/color changes and draws one textured
+  quad, not a backdrop capture or blur. These effects never sample the
+  desktop. System appearance on SDL preserves the prior compositor path.
+  Native controls do not imply support for arbitrary SDL scene widgets. See [native UI](../mocida/docs/NATIVE_UI.md).
+- Set `MOCIDA_REDUCE_TRANSPARENCY=1` at launch for solid surfaces. The
+  SDL C API can also switch this live with `UIGlass_SetGlobalEnabled(0)`.
+  Verify text contrast, corners, keyboard focus and input at both settings.
+
+Run `cargo test -p mui-runtime --test materials` to check material IDs and
+bindings. With a graphics device, run
+`cargo test -p mui-dev --test swift_stacks material_studio -- --ignored`
+for scripted slider, switch and resize checks.
+
+The QA loop takes inspiration from [Rune](https://github.com/anomalyco/rune):
+inspect the element tree and a real rendered frame, then replay input.
+For a visual check, copy `mui-runtime/tests/materials.smoke` to a writable
+temporary location and insert `shot studio.png` after the first `tree`.
+Set `MOCIDA_SCRIPT` to that copy's absolute path and `MOCIDA_WINDOW_HIDDEN=1`,
+then launch the same scene with `mui-dev`. Inspect the PNG in the working
+directory and check the log for `[mocida.script] bye` and no `FAIL` lines.
+Hidden SDL windows still need a usable display driver.
+
+For a local frame-time comparison, configure the full toolkit with
+`-DMOCIDA_BUILD_TESTS=ON` and build `test_material_frames` in Release.
+Set `MOCIDA_WINDOW_HIDDEN=1`, `MOCIDA_VSYNC=0` and unset
+`MOCIDA_REDUCE_TRANSPARENCY`. The program renders six 232 x 160 glass
+panels over colored circles at 800 x 500. It discards 16 warmup frames
+and reports median and p95 wall time for 160 calls to `UIWindow_Render`
+(including present). Keep the GPU, driver and settings fixed, alternate
+revisions, and avoid competing builds. This is not a startup, memory
+or whole-engine benchmark.
+
+---
+
 ## 1. Colors & units
 
 | Form | Example | Notes |
@@ -31,6 +129,56 @@ Strings with units need quotes: `width: "50%"`. Bare numbers are always px.
 ---
 
 ## 2. Layout
+
+### Swift-style composition in the native MUI runtime
+
+From `mocida-rs`, run `cargo run -p mui-dev -- ../mui/examples/swift_stacks.mui`.
+No additional renderer or dependency is required. These are runtime shorthands;
+they do not change the separate Mikasa release code generator.
+
+```mui
+view Inspector() {
+  mut snap = signal(true)
+  mut brightness = signal(70)
+  VStack(width: 340, alignment: stretch, spacing: 12, padding: 16) {
+    HStack(spacing: 8) {
+      Text("Snap to grid")
+      Spacer(minLength: 8)
+      Toggle(isOn: snap)
+    }
+    Divider()
+    Slider(bind: brightness, min: 0, max: 100)
+    Text("Light: ${brightness}%")
+  }
+}
+```
+
+- `HStack` and `VStack` lay out a row and a column. They center their
+  children on the cross axis by default and hug their content. Use
+  `alignment: leading`, `trailing`, `top`, `bottom`, `center` or `stretch`.
+  With `stretch`, children fill the space inside the padding without any
+  window-size arithmetic. Legacy `align` / `gap` take priority over
+  `alignment` / `spacing`.
+- `ZStack(alignment: topTrailing)` layers its children back to front in
+  source order (last on top), sized to the largest occupied extents. The
+  default is center; combine top/bottom with leading/trailing for corners.
+  A child's explicit `anchor` or local `x` / `y` takes precedence.
+- A direct `Spacer()` shares available space along the stack axis, respecting
+  `minLength`. Use an explicit main-axis width/height for a fixed gap.
+  `Divider(color: #384357, thickness: 1)` stretches across the other axis
+  unless its length is given. Both allow pointer events through.
+- `Toggle(isOn: flag)` writes 0/1 to a boolean or integer signal.
+  Add a caption inline with `Toggle("Snap to grid", isOn: flag)`.
+  `Slider(bind: level)` writes the rounded value to an integer signal.
+  Changes from the host also update the native controls. Use one writer:
+  for explicit event handling, use `value:` with `onChange:` instead.
+- A component registered under a new shorthand name still wins over the
+  runtime fallback. Classic `Stack(orientation: ...)` remains available.
+
+From `mocida-rs`, run `cargo test -p mui-dev --test swift_stacks -- --ignored`
+to check input and resize in a hidden native window (graphics device needed).
+The repeatable build/teardown benchmark
+is `cargo test --release -p mui-runtime --test stack_layout -- --ignored --nocapture`.
 
 ### Stack
 

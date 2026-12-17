@@ -12,6 +12,7 @@ links = "mocida"
 build = "build.rs"
 
 [features]
+native-scene3d = []
 default = []
 # Skip running bindgen and link-time wiring. Useful when you only want to
 # inspect/edit the pre-generated bindings.rs without a local mocida install.

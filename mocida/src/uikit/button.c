@@ -1,4 +1,5 @@
 #include <uikit/button.h>
+#include <uikit/theme.h>
 #include <uikit/container.h>
 #include <uikit/stack.h>
 #include <uikit/glass.h>
@@ -83,11 +84,12 @@ UIButton* UIButton_Create(const char* text, float fontSize) {
     btn->enabled       = 1;
     btn->cursor        = UI_CURSOR_POINTER;
     btn->textAlign     = 0;       // center
-    btn->textInset     = 8.0f;
+    btn->textInset     = UI_APPEARANCE_INPUT_INSET;
+    const UITheme* theme = UITheme_GetGlobal();
 
     btn->background = UIRectangle_Create();
     if (!btn->background) { free(btn); return NULL; }
-    UIRectangle_SetRadius(btn->background, 6.0f);
+    UIRectangle_SetRadius(btn->background, theme->radius);
     UIRectangle_SetBorderWidth(btn->background, 0.0f);
 
     btn->label = UIText_Create((char*)(text ? text : ""), fontSize);
@@ -101,9 +103,14 @@ UIButton* UIButton_Create(const char* text, float fontSize) {
     // the texture.
     UIText_SetColor(btn->label, UI_COLOR_WHITE);
 
-    // Default theme: primary-blue with white text.
-    const UIColor primary = { 59, 130, 246, 1.0f }; // tailwind blue-500-ish
-    UIButton_SetColors(btn, primary, UI_COLOR_WHITE);
+    UIButton_SetColors(btn, theme->primary, theme->onPrimary);
+    const UIAppearancePalette p = UITheme_Appearance(theme);
+    if (UITheme_PackRGB(theme->primary) == p.accent && theme->primary.a == 1.0f) {
+        btn->styles[UI_BUTTON_STATE_HOVER].background = UITheme_ColorRGB(p.accentHover);
+        btn->styles[UI_BUTTON_STATE_PRESSED].background = UITheme_ColorRGB(p.accentPressed);
+    }
+    btn->styles[UI_BUTTON_STATE_DISABLED].background = UITheme_ColorRGB(p.disabledBackground);
+    btn->styles[UI_BUTTON_STATE_DISABLED].text = theme->disabled;
 
     return btn;
 }

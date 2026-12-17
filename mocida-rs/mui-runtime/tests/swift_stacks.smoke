@@ -1,0 +1,23 @@
+# Run mui/examples/swift_stacks.mui with MOCIDA_SCRIPT pointing here and
+# MOCIDA_WINDOW_HIDDEN=1. Exercise real input, structural rebuild and resize.
+wait 250
+expect "Scene inspector"
+expect "Objects snap to 16 px increments"
+expect "68 %"
+drag 364 163 160 163
+wait 150
+expect "24 %"
+expect-not "68 %"
+click id:snap
+wait 300
+expect "Objects move freely"
+expect-not "Objects snap to 16 px increments"
+resize 680 440
+wait 350
+expect "Objects move freely"
+expect "24 %"
+expect-not "68 %"
+click id:snap
+wait 250
+expect "Objects snap to 16 px increments"
+quit

@@ -1,0 +1,20 @@
+App() {
+  title: "Native glTF / GLB albedo"
+  width: 480
+  height: 360
+  minWidth: 420
+  minHeight: 360
+  entry: ImportedModels
+}
+
+view ImportedModels() {
+  mut angle = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Native glTF and GLB", size: 22, height: 32)
+    Scene3D(mode: "3d", shader: "unlit", height: 240, background: #101828, yaw: angle) {
+      Mesh3D(source: "assets/native-scene-gltf/external.gltf", x: -62, z: -200, scale: 96)
+      Mesh3D(source: "assets/native-scene-gltf/embedded.glb", x: 40, z: -195, scale: 92)
+    }
+    Button("Rotate", onClick: { angle = 12 })
+  }
+}

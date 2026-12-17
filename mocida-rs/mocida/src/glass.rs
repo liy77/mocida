@@ -2,7 +2,7 @@
 //! KDE blur), plus the [`BackdropMaterial`] family shared with the window-level
 //! backdrop ([`Window::set_backdrop`](crate::window::Window::set_backdrop)).
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 use mocida_sys as sys;
 
@@ -23,12 +23,15 @@ use crate::widget::Widget;
 ///
 /// # Platform availability
 ///
+/// Liquid surfaces below refer to in-app `Glass` elements. Platform-specific
+/// window compositor support is separate from their portable material recipe.
+///
 /// | Material | Windows | macOS | Linux |
 /// |---|:---:|:---:|:---:|
 /// | `None` / `Auto` | ✓ | ✓ | ✓ |
 /// | `Mica`, `MicaAlt` | Win 11+ | — | — |
 /// | `Acrylic`, `AcrylicLegacy` | Win 10+ | — | — |
-/// | `LiquidGlass` | — | macOS/iOS 26+ | — |
+/// | `LiquidGlass`, `LiquidMetal` | yes | yes | yes |
 /// | `Vibrancy*` | — | ✓ | — |
 /// | `KdeBlurWindow`, `KdeBlurRegion` | — | — | KWin |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +53,8 @@ pub enum BackdropMaterial {
     Acrylic = 5,
     /// Windows 10 acrylic blur-behind (legacy API, less smooth than Win11 Acrylic).
     AcrylicLegacy = 6,
-    /// macOS / iOS 26+ Liquid Glass — adaptive material with refraction and
-    /// specular highlights. Falls back to the closest vibrancy on older OSes.
+    /// Portable in-app glass with optional blur, refraction and light grain.
+    /// A platform's window compositor is separate from this region effect.
     LiquidGlass = 7,
     /// macOS sidebar vibrancy (`NSVisualEffectMaterialSidebar`).
     VibrancySidebar = 8,
@@ -65,6 +68,10 @@ pub enum BackdropMaterial {
     VibrancyHud = 12,
     /// KWin per-region blur (Linux/KDE). Use on a [`Glass`] widget.
     KdeBlurRegion = 13,
+    /// Portable curved alloy with studio reflections. No backdrop capture.
+    LiquidMetal = 14,
+    /// Portable authored-background vibrancy; no OS compositor required.
+    PortableVibrancy = 15,
 }
 
 impl BackdropMaterial {
@@ -105,6 +112,8 @@ impl BackdropMaterial {
             11 => Self::VibrancyPopover,
             12 => Self::VibrancyHud,
             13 => Self::KdeBlurRegion,
+            14 => Self::LiquidMetal,
+            15 => Self::PortableVibrancy,
             _ => Self::Auto,
         }
     }
@@ -117,6 +126,43 @@ impl BackdropMaterial {
     /// True for window-wide materials (Mica / Mica Alt / KDE blur-window).
     pub fn is_window_wide(self) -> bool {
         matches!(self, Self::Mica | Self::MicaAlt | Self::KdeBlurWindow)
+    }
+}
+
+/// Optical preset for the portable Liquid Metal surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetalPreset {
+    /// Neutral chrome with a bright studio reflection.
+    Chrome,
+    /// Warm yellow gold.
+    Gold,
+    /// Cool blue-gray gunmetal.
+    Gunmetal,
+    /// Warm rose-toned alloy.
+    Rose,
+}
+
+impl MetalPreset {
+    /// Parse one of the four named presets, ignoring case and outer whitespace.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        [
+            ("chrome", Self::Chrome),
+            ("gold", Self::Gold),
+            ("gunmetal", Self::Gunmetal),
+            ("rose", Self::Rose),
+        ]
+        .into_iter()
+        .find_map(|(label, preset)| name.eq_ignore_ascii_case(label).then_some(preset))
+    }
+
+    fn as_cstr(self) -> &'static CStr {
+        match self {
+            Self::Chrome => c"chrome",
+            Self::Gold => c"gold",
+            Self::Gunmetal => c"gunmetal",
+            Self::Rose => c"rose",
+        }
     }
 }
 
@@ -162,9 +208,23 @@ impl Glass {
         Ok(Self { ptr, moved: false })
     }
 
+    /// Follow local pointer motion and captured left-button drags with portable lighting.
+    pub fn pointer_light(self, enabled: bool) -> Self {
+        unsafe { sys::UIGlass_SetPointerLight(self.ptr, i32::from(enabled)) };
+        self
+    }
+
     /// Corner radius of the glass fill.
     pub fn radius(self, radius: f32) -> Self {
         unsafe { sys::UIGlass_SetRadius(self.ptr, radius) };
+        self
+    }
+
+    /// Choose the optics and default tint for a Liquid Metal surface.
+    /// Has no effect on other materials. A subsequent tint call overrides
+    /// the color without replacing the preset's optical parameters.
+    pub fn metal_preset(self, preset: MetalPreset) -> Self {
+        unsafe { sys::UIGlass_SetMetalPreset(self.ptr, preset.as_cstr().as_ptr()) };
         self
     }
 
@@ -186,7 +246,7 @@ impl Glass {
         self
     }
 
-    /// KDE blur radius in pixels (ignored by materials that lack a blur knob).
+    /// Backdrop blur radius in pixels (ignored by materials that lack a blur knob).
     pub fn blur(self, px: f32) -> Self {
         unsafe { sys::UIGlass_SetBlur(self.ptr, px) };
         self

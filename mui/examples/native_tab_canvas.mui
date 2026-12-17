@@ -1,0 +1,17 @@
+// Paint the same declarative tab-strip decoration with native Canvas or SDL.
+App() {
+    title: "Native Tab Painter"
+    width: 420
+    height: 180
+    entry: TabPainter
+}
+view TabPainter() {
+    mut rows = signal("a\ni\ni")
+    mut pan = signal(0)
+    VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 10) {
+        Text("Canvas scroll: ${pan}", height: 28)
+        TabBarCanvas(tabs: rows, scrollX: pan, tabWidth: 112, height: 44,
+                     barColor: #e8eef5, activeColor: #f7f9fc, dividerColor: #8e9cb0)
+        Button("Pan right", onClick: { pan += 18 })
+    }
+}

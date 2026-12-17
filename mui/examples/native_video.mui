@@ -1,0 +1,26 @@
+// Local video in a native desktop view. No separate player window.
+App() {
+  title: "Mocida · Motion Lab"
+  width: 460
+  height: 414
+  minWidth: 420
+  background: #0F1723
+  entry: MotionLab
+}
+
+view MotionLab() {
+  mut marks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Motion Lab", size: 28, weight: bold, height: 44, color: #F1F5FB)
+    Text("A local clip in the same native window.", height: 26, color: #B8C8DC)
+    HStack(alignment: center, spacing: 0) {
+      Video("assets/native-video/bounce.mp4", width: 360, height: 202, fillMode: cover,
+            autoplay: true, repeat: true, muted: true, volume: 0.65, radius: 16)
+      Spacer()
+    }
+    HStack(alignment: center, spacing: 0) {
+      Button("Mark frame · ${marks}", width: 176, height: 40, onClick: { marks += 1 })
+      Spacer()
+    }
+  }
+}

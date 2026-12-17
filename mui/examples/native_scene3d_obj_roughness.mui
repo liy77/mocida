@@ -1,0 +1,21 @@
+App() {
+  title: "Native OBJ JPEG roughness"
+  width: 520
+  height: 380
+  minWidth: 420
+  minHeight: 350
+  entry: ObjRoughness
+}
+
+view ObjRoughness() {
+  mut yaw = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("OBJ roughness alone and with albedo + normal", size: 20, height: 32)
+    Scene3D(mode: "3d", shader: "pbr", height: 240, background: #101828, yaw: yaw) {
+      Mesh3D(source: "assets/native_scene3d_roughness.obj", roughness: "assets/native_scene3d_roughness.jpg", textureDetail: 128, textureWrap: "repeat", metallic: 0.3, x: -91, y: -18, z: -215, scale: 80)
+      Mesh3D(source: "assets/native_scene3d_roughness.obj", roughnessMap: "assets/native_scene3d_roughness.jpg", roughness: 0.75, albedo: "assets/native_scene3d_tiles.png", normal: "assets/native_scene3d_roughness_normals.png", textureDetail: 128, textureWrap: "repeat", metallic: 0.3, x: 91, y: -18, z: -215, scale: 80)
+      Mesh3D(shape: "cube", roughness: 0.65, color: #7960a2, x: 0, y: 52, z: -205, scale: 24)
+    }
+    Button("Rotate camera", onClick: { yaw = 12 })
+  }
+}

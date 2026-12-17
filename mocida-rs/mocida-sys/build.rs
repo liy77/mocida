@@ -32,6 +32,12 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}/uikit/net.h");
         println!("cargo:rerun-if-changed={dir}/uikit/upscale.h");
         println!("cargo:rerun-if-changed={dir}/uikit/input.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/native.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/appearance.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/theme.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/window.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/widget.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/glass.h");
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=MOCIDA_INCLUDE_DIR");
@@ -117,6 +123,40 @@ fn main() {
         println!("cargo:rustc-link-lib={}", lib_name);
     }
 
+    if env::var_os("CARGO_FEATURE_NATIVE_SCENE3D").is_some() {
+        println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_LIB_DIR");
+        let dir = env::var_os("MOCIDA_NATIVE_SCENE3D_LIB_DIR")
+            .map(PathBuf::from)
+            .expect("native-scene3d requires MOCIDA_NATIVE_SCENE3D_LIB_DIR pointing to the CMake build archive");
+        let archive = if target.contains("windows-msvc") {
+            "mocida_native_scene3d.lib"
+        } else {
+            "libmocida_native_scene3d.a"
+        };
+        assert!(dir.join(archive).is_file(), "missing {}", dir.join(archive).display());
+        println!("cargo:rerun-if-changed={}", dir.join(archive).display());
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static=mocida_native_scene3d");
+        if target.contains("windows") {
+            for lib in ["d3d12", "dxgi", "d3dcompiler", "user32"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
+        } else if target.contains("darwin") {
+            for framework in ["Metal", "QuartzCore", "Foundation"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+            println!("cargo:rustc-link-lib=c++");
+        } else if target.contains("linux") {
+            for lib in ["vulkan", "X11", "stdc++"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
+            println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_WAYLAND");
+            if env::var("MOCIDA_NATIVE_SCENE3D_WAYLAND").as_deref() == Ok("1") {
+                println!("cargo:rustc-link-lib=wayland-client");
+            }
+        }
+    }
+
     // A few SDL symbols are part of the generated bindings (timing helpers in
     // `profile.rs`: SDL_GetPerformanceCounter / *Frequency / GetTicks). When
     // mocida is a shared lib, its import lib does NOT re-export SDL — SDL is
@@ -128,7 +168,8 @@ fn main() {
     //
     // For wasm32-unknown-emscripten, SDL is linked through Emscripten flags
     // rather than a platform import lib, so skip this search entirely.
-    if !is_web {
+    let native_only = lib_name == "mocida_native";
+    if !is_web && !native_only {
         if let Some(lib_dir) = &lib_dir {
             let sdl_subdir = lib_dir.join("SDL");
             // Register both candidate SDL3 import-lib paths as rerun triggers so
@@ -169,10 +210,90 @@ fn main() {
         }
     }
 
+    // CMake's PRIVATE link dependencies do not travel inside a static
+    // archive. Mirror the system controls dependencies, not the SDL stack.
+    if native_only {
+        println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_WEBVIEW");
+        println!("cargo:rerun-if-env-changed=MOCIDA_WEBVIEW2_NUGET_DIR");
+        if env::var("MOCIDA_NATIVE_WEBVIEW").as_deref() == Ok("1") {
+            if target.contains("darwin") {
+                println!("cargo:rustc-link-lib=framework=WebKit");
+            } else if target.contains("windows-msvc") {
+                let sdk = env::var("MOCIDA_WEBVIEW2_NUGET_DIR")
+                    .expect("MOCIDA_NATIVE_WEBVIEW=1 requires MOCIDA_WEBVIEW2_NUGET_DIR on Windows");
+                let arch = if target.starts_with("aarch64") { "arm64" }
+                    else if target.starts_with("x86_64") { "x64" } else { "x86" };
+                let loader = std::path::Path::new(&sdk).join("build/native").join(arch);
+                assert!(loader.join("WebView2LoaderStatic.lib").is_file(),
+                    "Official WebView2 loader is missing from the configured SDK");
+                println!("cargo:rustc-link-search=native={}", loader.display());
+                println!("cargo:rustc-link-lib=WebView2LoaderStatic");
+                println!("cargo:rustc-link-lib=shlwapi");
+            } else if target.contains("linux") {
+                let pkg = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
+                let flags = ["webkit2gtk-4.1", "webkit2gtk-4.0"].into_iter()
+                    .filter_map(|name| std::process::Command::new(&pkg).args(["--libs", name]).output().ok())
+                    .find(|result| result.status.success())
+                    .expect("MOCIDA_NATIVE_WEBVIEW=1 requires WebKitGTK development files");
+                for flag in String::from_utf8_lossy(&flags.stdout).split_whitespace() {
+                    if let Some(dir) = flag.strip_prefix("-L") {
+                        println!("cargo:rustc-link-search=native={dir}");
+                    } else if let Some(lib) = flag.strip_prefix("-l") {
+                        println!("cargo:rustc-link-lib={lib}");
+                    }
+                }
+            }
+        }
+        if let Some(dir) = &lib_dir {
+            let archive = if target.contains("windows-msvc") {
+                "mocida_native.lib"
+            } else {
+                "libmocida_native.a"
+            };
+            println!("cargo:rerun-if-changed={}", dir.join(archive).display());
+        }
+        if target.contains("darwin") {
+            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore",
+                              "AVFoundation", "CoreMedia", "CoreVideo"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+            println!("cargo:rustc-link-lib=objc");
+            println!("cargo:rustc-link-lib=c++");
+            link_apple_glass_builtins();
+        }
+    }
+    if target.contains("linux") && (native_only || link_static) {
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG");
+        println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+        let pkg_config = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
+        // The C target is a portable stub when GTK development files are
+        // absent, so missing pkg-config is not itself a build failure.
+        let native_packages: &[&[&str]] = &[
+            &["gtk+-3.0 >= 3.22", "pangocairo", "pangoft2 >= 1.38", "fontconfig >= 2.12.5"],
+            &["gstreamer-app-1.0 >= 1.16", "gstreamer-video-1.0 >= 1.16"],
+        ];
+        for &packages in native_packages {
+            let Ok(result) = std::process::Command::new(&pkg_config)
+                .arg("--libs")
+                .args(packages)
+                .output()
+            else { continue };
+            if result.status.success() {
+                for flag in String::from_utf8_lossy(&result.stdout).split_whitespace() {
+                    if let Some(dir) = flag.strip_prefix("-L") {
+                        println!("cargo:rustc-link-search=native={dir}");
+                    } else if let Some(lib) = flag.strip_prefix("-l") {
+                        println!("cargo:rustc-link-lib={lib}");
+                    }
+                }
+            }
+        }
+    }
+
     // macOS: mocida's static lib bundles SDL3/SDL3_image/SDL3_ttf (also static)
     // and references WebKit, AVFoundation, CoreMedia, curl, and other OS libs.
     // Surface them here so consumers don't have to thread them through manually.
-    if cfg!(target_os = "macos") && !is_web {
+    if cfg!(target_os = "macos") && !is_web && !native_only {
         if let Some(lib_dir) = &lib_dir {
             // Every directory that contains one of the .a files below.
             let extra_dirs = [
@@ -213,7 +334,7 @@ fn main() {
         }
 
         // OS frameworks required by mocida (WebView, AV, Metal, etc.)
-        for fw in ["WebKit", "AppKit", "Foundation", "CoreGraphics", "CoreText",
+        for fw in ["WebKit", "AppKit", "Foundation", "CoreGraphics", "CoreText", "ImageIO",
                    "IOKit", "CoreFoundation", "Security", "Metal", "QuartzCore",
                    "UniformTypeIdentifiers", "AVFoundation", "CoreMedia",
                    "CoreVideo", "CoreAudio", "AudioToolbox", "GameController",
@@ -234,6 +355,7 @@ fn main() {
         for lib in [
             "user32",
             "gdi32",
+            "comctl32",
             "shell32",
             "ole32",
             "oleaut32",
@@ -241,6 +363,10 @@ fn main() {
             "shcore",
             "advapi32",
             "dwmapi",
+            "windowscodecs",
+            "msimg32",
+            "dwrite",
+            "d2d1",
             "imm32",
             "version",
             "winmm",
@@ -586,4 +712,50 @@ extern Uint64 SDL_GetTicks(void);
 
 #endif /* SDL_h_ */
 "#
+}
+
+// Apple Clang emits __isPlatformVersionAtLeast for the AppKit 26
+// @available guard. Unlike a regular CMake link, rustc passes -nodefaultlibs,
+// so the static native backend must name the selected toolchain's builtins.
+fn link_apple_glass_builtins() {
+    use std::process::Command;
+
+    for key in ["DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let xcrun = |args: &[&str]| -> String {
+        let result = Command::new("xcrun")
+            .args(["--sdk", "macosx"])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("mocida-sys: could not invoke xcrun {args:?}: {e}"));
+        assert!(
+            result.status.success(),
+            "mocida-sys: xcrun {args:?} failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        String::from_utf8(result.stdout)
+            .expect("mocida-sys: xcrun returned non-UTF-8 output")
+            .trim()
+            .to_owned()
+    };
+    let sdk = xcrun(&["--show-sdk-version"]);
+    let major = sdk
+        .split('.')
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("mocida-sys: invalid macOS SDK version from xcrun: {sdk:?}"));
+    if major < 26 {
+        return;
+    }
+    let runtime = PathBuf::from(xcrun(&["clang", "--print-resource-dir"])).join("lib/darwin");
+    let archive = runtime.join("libclang_rt.osx.a");
+    assert!(
+        archive.is_file(),
+        "mocida-sys: AppKit 26 static linking needs Apple Clang builtins, not found at {}",
+        archive.display()
+    );
+    println!("cargo:rerun-if-changed={}", archive.display());
+    println!("cargo:rustc-link-search=native={}", runtime.display());
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
 }

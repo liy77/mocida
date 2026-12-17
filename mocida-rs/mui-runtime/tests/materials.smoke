@@ -1,0 +1,24 @@
+# Material studio: run on SDL at 880 x 504. Drag inside id=blur (tree above).
+wait 550
+tree
+expect "Material studio"
+expect "Blue titanium"
+expect "12 px"
+drag 627 294 810 294
+wait 240
+expect "28 px"
+click id:finish
+wait 260
+expect "Copper alloy"
+drag 800 294 497 294
+wait 240
+expect "0 px"
+resize 995 600
+wait 370
+tree
+expect "Copper alloy"
+expect "0 px"
+click id:finish
+wait 250
+expect "Blue titanium"
+quit

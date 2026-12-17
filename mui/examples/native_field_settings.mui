@@ -1,0 +1,40 @@
+// Fictional game-settings fixture: identical source in native and SDL.
+App() {
+  title: "Mocida - Field settings"
+  width: 560
+  height: 514
+  minWidth: 500
+  minHeight: 514
+  entry: FieldSettings
+}
+
+view FieldSettings() {
+  mut page = signal(0)
+  mut volume = signal(72)
+  mut sensitivity = signal(45)
+  mut reducedMotion = signal(0)
+  mut applied = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Field settings", size: 26, weight: bold)
+    Text("Tune the game without leaving your session.", size: 15)
+    TabBar(selected: page) {
+      TabItem("Audio")
+      TabItem("Controls")
+      TabItem("Accessibility")
+    }
+    Text("Active tab: ${page}", size: 13)
+    Scroll(width: 452, height: 184, gap: 8, dragScroll: false) {
+      Text("Game volume: ${volume}", width: 300, height: 28)
+      Slider(min: 0, max: 100, bind: volume, width: 300, height: 36)
+      Text("Look sensitivity: ${sensitivity}", width: 300, height: 28)
+      Slider(min: 0, max: 100, bind: sensitivity, width: 300, height: 36)
+      Text("Reduce motion", width: 300, height: 28)
+      Toggle(isOn: reducedMotion, width: 300)
+    }
+    HStack(alignment: center, spacing: 12) {
+      Text("Applied: ${applied}", width: 160, height: 24)
+      Spacer()
+      Button("Apply settings", width: 144, height: 40, onClick: { applied += 1 })
+    }
+  }
+}

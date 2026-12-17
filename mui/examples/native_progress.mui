@@ -1,0 +1,18 @@
+// Native or SDL: a checkbox and button update the real progress control.
+App() {
+  title: "Mocida - Export queue"
+  width: 440
+  height: 260
+  entry: ExportQueue
+}
+
+view ExportQueue() {
+  mut progress = signal(25)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Export queue", size: 24, weight: bold)
+    Text("Progress: ${progress}%")
+    ProgressBar(value: progress, max: 100)
+    Checkbox("Include project assets", checked: false, onChange: { progress += 25 })
+    Button("Advance export", onClick: { progress += 25 })
+  }
+}

@@ -1,0 +1,18 @@
+App() {
+  title: "Mocida - Switch"
+  width: 360
+  height: 200
+  entry: Switches
+}
+
+view Switches() {
+  mut enabled = signal(0)
+  mut changes = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    HStack(alignment: center, spacing: 12) {
+      Text("Live preview / changes: ${changes}", width: 214, height: 32)
+      Switch(value: enabled, onChange: { changes += 1 }, width: 72, height: 36)
+    }
+    Button("Enable preview", onClick: { enabled = 1 })
+  }
+}

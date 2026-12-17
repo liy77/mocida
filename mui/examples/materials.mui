@@ -1,0 +1,75 @@
+// Material studio. Run from mocida-rs:
+//   cargo run -p mui-dev -- ../mui/examples/materials.mui
+// Glass is a per-region effect, so this scene needs the full SDL renderer.
+App() {
+  title: "Mocida - Material studio"
+  width: 880
+  height: 504
+  minWidth: 800
+  minHeight: 470
+  background: #0c1019
+  entry: MaterialStudio
+}
+
+view MaterialStudio() {
+  mut frost = signal(12)
+  mut warm = signal(0)
+
+  ZStack(width: Window.width, height: Window.height,
+         gradientFrom: #07101b, gradientMid: #18243b, gradientTo: #0e111c, gradientDir: diagonal) {
+    Stack(freeLayout: true, width: 800, height: 424) {
+      // Stack the actual materials, not an image. Refraction samples the
+      // reflected metal and the edges of the two painted disks behind it.
+      Rectangle(x: 12, y: 45, width: 330, height: 330, radius: 165,
+                gradientFrom: #4f7aee, gradientTo: #141b39, gradientDir: diagonal)
+      if warm == 1 {
+        Glass(x: 84, y: 40, width: 272, height: 272, radius: 136,
+              effect: "liquid-metal", tint: #d4916e) {}
+      } else {
+        Glass(x: 84, y: 40, width: 272, height: 272, radius: 136,
+              effect: "liquid-metal", tint: #8aacf6) {}
+      }
+      Rectangle(x: 109, y: 65, width: 222, height: 222, radius: 111,
+                gradientFrom: #172140, gradientTo: #0c1426, gradientDir: diagonal)
+      Rectangle(x: 155, y: 116, width: 128, height: 128, radius: 64,
+                gradientFrom: #ccfff6, gradientTo: #3ccbb2, gradientDir: diagonal)
+      Glass(x: 44, y: 175, width: 302, height: 166, radius: 44,
+            effect: "liquid-glass", tint: #7199d9, tintOpacity: 0.25,
+            blur: frost, refraction: 0.88, noise: 0.08) {}
+      Glass(x: 289, y: 303, width: 79, height: 79, radius: 40,
+            effect: "metal", tint: #b5c6d5) {}
+
+      Glass(x: 424, y: 34, width: 370, height: 355, radius: 28, padding: 30, gap: 0,
+            effect: "liquid", tint: #172236, tintOpacity: 0.80, blur: 0, noise: 0) {
+        VStack(alignment: leading, spacing: 10, width: 310) {
+          Text("MOCIDA    /    SURFACES", size: 12, weight: bold, color: #91c9ea)
+          Text("Material studio", size: 32, weight: bold, color: #f3f7ff)
+          Text("Adjust the glass over a metal frame.", size: 15, color: #bbcce2)
+          Spacer(height: 10)
+          HStack(width: 310, spacing: 10) {
+            Text("Glass blur", size: 16, weight: bold, color: #f2f6ff)
+            Spacer()
+            Text("${frost} px", width: 70, align: right, size: 15, color: #9ce4d8)
+          }
+          Slider(id: blur, min: 0, max: 28, width: 310, bind: frost,
+                 trackColor: #42546d, fillColor: #7ed7cc, knobColor: #f7fcff)
+          Spacer(height: 6)
+          Divider(width: 310, color: #3d4d62)
+          Spacer(height: 6)
+          HStack(spacing: 12, width: 310) {
+            VStack(alignment: leading, spacing: 5) {
+              Text("Warm finish", size: 16, weight: bold, color: #f2f6ff)
+              if warm == 1 {
+                Text("Copper alloy", size: 14, color: #ffc29a)
+              } else {
+                Text("Blue titanium", size: 14, color: #b5ccf9)
+              }
+            }
+            Spacer()
+            Toggle(id: finish, isOn: warm, onColor: #bb704d, offColor: #516085, knobColor: #ffffff)
+          }
+        }
+      }
+    }
+  }
+}

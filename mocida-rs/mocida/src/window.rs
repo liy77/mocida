@@ -111,6 +111,13 @@ impl Window {
         };
     }
 
+    /// Paint the shared material behind the SDL scene, without sampling the desktop.
+    /// Explicit portable Vibrancy treats the background RGB as opaque paper,
+    /// even with system control styling. Returns false for unsupported modes.
+    pub fn set_appearance_backdrop(&mut self, material: crate::BackdropMaterial) -> bool {
+        unsafe { sys::UIWindow_SetAppearanceBackdrop(self.ptr, material.raw()) != 0 }
+    }
+
     /// Enable the backdrop **companion** window — a borderless helper carrying a
     /// real DWM acrylic blur, parked directly behind this window so its acrylic
     /// shows through this window's transparent (alpha-0) holes (e.g. glass

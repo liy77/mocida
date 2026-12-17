@@ -1,0 +1,19 @@
+# Native Studio, using the SDL automation channel.
+wait 350
+expect "Orbit Studio"
+expect "68%"
+expect "Nightside"
+expect "TAKES / 0"
+expect img:~"orbit.png"
+drag 392 400 220 400
+wait 250
+expect "36%"
+click type:textfield
+key ctrl+a
+text Terminator
+wait 200
+expect "Terminator"
+click "Record take"
+wait 250
+expect "TAKES / 1"
+quit

@@ -1,5 +1,6 @@
 [package]
 name = "mui-dev"
+default-run = "mui-dev"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,6 +8,15 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "MUI live-design host: render a .mui / .crm file in a mocida window (M1: static render; hot-reload arrives in M2)."
+
+[features]
+standalone-native = []
+native-scene3d = ["mui-runtime/native-scene3d"]
+
+[[bin]]
+name = "mui-native"
+path = "src/bin/mui-native.rs"
+required-features = ["standalone-native"]
 
 [dependencies]
 mocida = { path = "../mocida" }

@@ -1,6 +1,7 @@
 /* Run from mocida/ so the SPIR-V assets are visible. No window is needed. */
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../src/uikit/gpu_vsm.h"
 #include "../src/uikit/mocida_vsm.h"
 #include <uikit/gpu.h>
@@ -105,13 +106,9 @@ static int verifyPixels(const char* mode) {
 /* Exercise Scene3D's public mesh path. Both quads lack authored normals.
    The receiver spans a large depth interval, so affine interpolation would
    put the shadow outside the probe pixel. */
-static int verifyFlatReceiver(void) {
-    SDL_Surface* surface = SDL_CreateSurface(480, 300, SDL_PIXELFORMAT_RGBA32);
-    CHECK(surface);
-    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
-    CHECK(renderer);
+static UIScene3D* flatReceiverScene(void) {
     UIScene3D* scene = UIScene3D_Create(480, 300);
-    CHECK(scene);
+    if (!scene) return NULL;
     UIScene3D_SetMode(scene, UI_GFX_MODE_3D_AUX);
     UIScene3D_EnableFps(scene, 0, 0, 0);
     UICamera3D* eye = UIScene3D_Camera(scene);
@@ -122,11 +119,23 @@ static int verifyFlatReceiver(void) {
     const float top[] = {-45,10,-275, 45,10,-275, 45,10,-365, -45,10,-365};
     const uint32_t indices[] = {0,1,2, 0,2,3};
     UIMesh3D* receiver = UIScene3D_AddMesh(scene, floor, 4, indices, 6);
-    CHECK(receiver);
+    if (!receiver) { UIScene3D_Destroy(scene); return NULL; }
     receiver->castsShadow = 0;
     UIMesh3D* caster = UIScene3D_AddMesh(scene, top, 4, indices, 6);
-    CHECK(caster);
+    if (!caster) { UIScene3D_Destroy(scene); return NULL; }
     UIScene3D_AddDirectionalLight(scene, .48f, -1, -.36f, 1.3f, (UIColor){255,255,255,1});
+    return scene;
+}
+
+static int verifyFlatReceiver(void) {
+    SDL_Surface* surface = SDL_CreateSurface(480, 300, SDL_PIXELFORMAT_RGBA32);
+    CHECK(surface);
+    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+    CHECK(renderer);
+    UIScene3D* scene = flatReceiverScene();
+    CHECK(scene);
+    UIMesh3D* caster = UIScene3D_MeshAt(scene, 1);
+    CHECK(caster);
     Uint8 red[2];
     for (int i = 0; i < 2; ++i) {
         caster->castsShadow = i;
@@ -144,10 +153,82 @@ static int verifyFlatReceiver(void) {
     return 0;
 }
 
+/* Same real Scene3D floor, caster, light and rendering path as verifyFlatReceiver.
+   Example (from mocida/): test_virtual_shadows --scene-probe direct3d12 120 out.bmp
+   MOCIDA_MSAA can vary between invocations; use a new process for every sample. */
+static int compareFrameTimes(const void* a, const void* b) {
+    const double x = *(const double*)a, y = *(const double*)b;
+    return (x > y) - (x < y);
+}
+
+static int sceneProbe(const char* driver, const char* count, const char* image, const char* fragment) {
+    char* end = NULL;
+    const long frames = strtol(count, &end, 10);
+    CHECK(*count && !*end && frames >= 1 && frames <= 1200);
+    SDL_Window* window = SDL_CreateWindow("Mocida Scene3D AA probe", 480, 300, SDL_WINDOW_HIDDEN);
+    CHECK(window);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, driver);
+    CHECK(renderer);
+    CHECK(SDL_SetRenderVSync(renderer, 0));
+    UIScene3D* scene = flatReceiverScene();
+    CHECK(scene);
+    int w = 0, h = 0;
+    CHECK(SDL_GetRenderOutputSize(renderer, &w, &h) && w == 480 && h == 300);
+    for (int i = 0; i < 30; ++i) {
+        UIScene3D_Render(scene, renderer, 0, 0, 1);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    double ms[1200];
+    const double tickMs = 1000.0 / (double)SDL_GetPerformanceFrequency();
+    for (long i = 0; i < frames; ++i) {
+        const Uint64 start = SDL_GetPerformanceCounter();
+        UIScene3D_Render(scene, renderer, 0, 0, 1);
+        CHECK(SDL_RenderPresent(renderer));
+        ms[i] = (double)(SDL_GetPerformanceCounter() - start) * tickMs;
+    }
+    qsort(ms, (size_t)frames, sizeof(*ms), compareFrameTimes);
+    UIScene3D_Render(scene, renderer, 0, 0, 1);
+    SDL_Surface* pixels = SDL_RenderReadPixels(renderer, NULL);
+    CHECK(pixels && pixels->w == w && pixels->h == h);
+    CHECK(SDL_SaveBMP(pixels, image));
+    UIGpuMeshPass* mesh = UIGpuMesh_Ensure();
+    CHECK(UIGpuMesh_IsReady(mesh));
+    if (fragment) {
+        /* Reloading the unchanged shader cannot change multisample resolve. */
+        CHECK(UIGpuMesh_ReloadMaterialFrag(fragment));
+        UIScene3D_Render(scene, renderer, 0, 0, 1);
+        SDL_Surface* reloaded = SDL_RenderReadPixels(renderer, NULL);
+        CHECK(reloaded && reloaded->w == w && reloaded->h == h);
+        CHECK(reloaded->format == pixels->format);
+        const size_t rowBytes = (size_t)w * SDL_BYTESPERPIXEL(pixels->format);
+        CHECK(rowBytes && rowBytes <= (size_t)reloaded->pitch && rowBytes <= (size_t)pixels->pitch);
+        for (int y = 0; y < h; ++y) {
+            CHECK(!memcmp((const Uint8*)pixels->pixels + y * pixels->pitch,
+                          (const Uint8*)reloaded->pixels + y * reloaded->pitch, rowBytes));
+        }
+        SDL_DestroySurface(reloaded);
+    }
+    SDL_DestroySurface(pixels);
+
+    printf("2D=%s 3D=%s frames=%ld render+present p50=%.3fms p95=%.3fms\n",
+           SDL_GetRendererName(renderer), UIGpuMesh_Status(mesh),
+           frames, ms[(frames - 1) / 2], ms[(frames - 1) * 95 / 100]);
+    UIScene3D_Destroy(scene);
+    UIScene3D_ClearProcessCaches();
+    UIGpuMesh_Shutdown();
+    UIGpu_ShutdownDefault();
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(!verifyPlan(512) && !verifyPlan(768));
     if (argc > 1 && !strcmp(argv[1], "--plan-only")) return 0;
     CHECK(SDL_Init(SDL_INIT_VIDEO));
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--scene-probe"))
+        return sceneProbe(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "MOCIDA_REQUIRE_RENDERER", "vulkan", true);
     CHECK(!verifyPixels("0") && !verifyPixels("1") && !verifyPixels("2"));
     CHECK(!verifyFlatReceiver());

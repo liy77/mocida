@@ -130,7 +130,7 @@ pub use event::Event;
 pub use file_drop::FileDrop;
 pub use glass::{
     set_glass_blur_scale, set_glass_enabled, set_glass_tint_scale, BackdropMaterial, Glass,
-    GlassThickness, VibrancyState,
+    GlassThickness, MetalPreset, VibrancyState,
 };
 pub use icon::Icon;
 pub use image::{FillMode, Image, ImageLoadState};

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "scope": "Concrete application component routes in build_element. Aliases count separately; Canvas has two dispatch routes. A route is not an assurance for every driver, property or OS.",
+  "hosts": {
+    "sdl": "Existing full MUI dispatcher; runtime dependencies and rendering features vary by platform.",
+    "win32": "MUI native controls subset over Win32.",
+    "appkit": "MUI native controls subset over AppKit.",
+    "gtk3": "MUI native controls subset over GTK 3."
+  },
+  "native_policy": "A native_subset name is only eligible inside supported documents and property limits. An unsupported control/style rejects the entire strict native view; auto may use SDL. No component is marked complete.",
+  "routes": [
+    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box", "Gradient" ], "limits": "Opaque solid rounded decoration or a two-stop opaque vertical/horizontal Gradient. No borders, transparency or arbitrary positions." },
+    { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "Stack", "HStack", "VStack", "ZStack" ], "limits": "Bounded stretch columns, fixed leaf rows and static aligned ZStack layers. Arbitrary offsets, nesting and transforms are not equivalent." },
+    { "handler": "stack_layout::spacer", "category": "layout", "components": [ "Spacer" ], "native_subset": [ "Spacer" ], "limits": "Fixed spaces and one permitted flexible gap per supported container; not the full SDL layout contract." },
+    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [ "Divider" ], "limits": "An explicit opaque horizontal rule in a vertical layout. Default translucent color and vertical rule in horizontal stacks retain SDL." },
+    { "handler": "build_glass", "category": "material", "components": [ "Glass" ], "native_subset": [ "Glass" ], "limits": "Pointer-reactive Glass, Metal and Vibrancy; glass/vibrancy can sample earlier solid Rectangle layers. No Canvas, OS widget or 3D sampling, or Apple compositor equivalence." },
+    { "handler": "build_grid", "category": "layout", "components": [ "Grid" ], "native_subset": [ "Grid" ], "limits": "Fixed cell size/gaps, static children; no fractional spans, reordering, or adaptive layout." },
+    { "handler": "build_scroll", "category": "layout", "components": [ "Scroll" ], "native_subset": [ "Scroll" ], "limits": "Fixed-dimension nested viewports with vertical, horizontal or both axes; no drag-to-pan, reactive X/Y offsets, custom bar styling or dynamic children." },
+    { "handler": "build_listview", "category": "layout", "components": [ "ListView" ], "native_subset": [ "ListView" ], "limits": "Fixed cells, static model; no virtualization, arbitrary widgets, or selection/data-source contract." },
+    { "handler": "build_gridview", "category": "layout", "components": [ "GridView" ], "native_subset": [ "GridView" ], "limits": "Fixed scrollable grid, static model; no virtualized/reactive cell data or custom scrollbars." },
+    { "handler": "build_text", "category": "text", "components": [ "Text" ], "native_subset": [ "Text" ], "limits": "Plain positional label, simple interpolation, typography and opaque color; rich/styled text, wrapping and selection differ." },
+    { "handler": "build_button", "category": "control", "components": [ "Button" ], "native_subset": [ "Button" ], "limits": "One plain label and an integer signal assignment or increment; custom visual and handler semantics not complete." },
+    { "handler": "build_link", "category": "control", "components": [ "Link", "A", "Hyperlink" ], "native_subset": [ "Link", "A", "Hyperlink" ], "limits": "Literal HTTP(S) or supported internal documentation links and a simple integer action. No custom external schemes or styled labels." },
+    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField", "Input", "TextInput" ], "limits": "Single-line two-way string signal and limited typography, shared by all three spellings; styled fields remain incomplete." },
+    { "handler": "build_textarea", "category": "control", "components": [ "TextArea" ], "native_subset": [ "TextArea" ], "limits": "Plain multiline model binding and word/no wrapping. No editor gutters, syntax highlighting, custom typography or onSave parity." },
+    { "handler": "build_checkbox", "category": "control", "components": [ "Checkbox" ], "native_subset": [ "Checkbox" ], "limits": "Plain label, boolean or integer-signal state and narrow callbacks; stock drawing differs." },
+    { "handler": "build_radio", "category": "control", "components": [ "RadioButton", "Radio" ], "native_subset": [ "RadioButton", "Radio" ], "limits": "Stock exclusive groups with integer/string signals, arrow traversal and bounded callbacks; custom appearance and general event code remain SDL." },
+    { "handler": "build_switch", "category": "control", "components": [ "Switch", "Toggle" ], "native_subset": [ "Switch", "Toggle" ], "limits": "Toggle uses two-way integer isOn. Switch uses a boolean or one-way integer value and optional simple action. No custom track styling." },
+    { "handler": "build_segmented", "category": "navigation", "components": [ "SegmentedControl", "Segmented" ], "native_subset": [ "SegmentedControl", "Segmented" ], "limits": "Static plain-text radio group with two to eight options and an integer selected signal; authored styles, glyphs and icon options remain SDL." },
+    { "handler": "build_tabbar", "category": "navigation", "components": [ "TabBar" ], "native_subset": [ "TabBar" ], "limits": "Plain-text selection strip accepts bounded signal-controlled tab membership; not pages, Canvas tabs, icon/symbol tabs, or full callback/style support." },
+    { "handler": "build_navbar", "category": "navigation", "components": [ "NavBar", "NavigationBar" ], "native_subset": [ "NavBar", "NavigationBar" ], "limits": "Stock actionable route links and separate brand/menu actions; no custom logos, flyouts, or generic page routing." },
+    { "handler": "build_slider", "category": "control", "components": [ "Slider" ], "native_subset": [ "Slider" ], "limits": "Finite integer range and direct signal; SDL float/visual surface is broader." },
+    { "handler": "build_progressbar", "category": "control", "components": [ "ProgressBar" ], "native_subset": [ "ProgressBar" ], "limits": "Determinate progress with numeric maximum and direct integer signal; no indeterminate or custom tracks." },
+    { "handler": "build_spinner", "category": "control", "components": [ "Spinner" ], "native_subset": [ "Spinner" ], "limits": "Stock animated indicator with radius 8 to 32 logical units. No custom timing or color." },
+    { "handler": "build_image", "category": "media", "components": [ "Image" ], "native_subset": [ "Image" ], "limits": "Local complete PNG/JPEG still images; bounded resolution, native fit modes; no responsive srcset or arbitrary sources." },
+    { "handler": "build_icon", "category": "media", "components": [ "Icon" ], "native_subset": [ "Icon" ], "limits": "Document-relative PNG/JPEG or a single font glyph with opaque tint. No symbol catalogs, SVG or image tint." },
+    { "handler": "build_video", "category": "media", "components": [ "Video" ], "native_subset": [ "Video" ], "limits": "Local self-contained video uses GStreamer, AVPlayerLayer or Media Foundation. No remote streaming, standalone playback controls or codec parity. Physical Mac playback remains unverified." },
+    { "handler": "build_painted_canvas", "category": "graphics2d", "components": [ "Canvas" ], "native_subset": [ "Canvas" ], "limits": "Register a separate backend-neutral Rust painter for clipped shapes and plain text; the SDL renderer callback ABI does not transfer." },
+    { "handler": "build_canvas", "category": "graphics2d", "components": [ "Canvas", "TabBarCanvas" ], "native_subset": [ "Canvas", "TabBarCanvas" ], "limits": "Decorative tab strip and numeric offset only. No tab navigation, interaction chrome, general SDL path/texture drawing or arbitrary scroll nesting." },
+    { "handler": "build_scene3d", "category": "graphics3d", "components": [ "Scene3D", "Scene25D" ], "native_subset": [ "Scene3D", "Scene25D" ], "limits": "Opt-in perspective or 2.5D; bounded OBJ/PNG and static glTF/GLB, sprites, alpha cutouts and object-sorted blend, static lighting, skeletal glTF clips, glTF PBR maps, signal-driven planar shadows, triangle depth sorting, and Direct3D 12 HLSL vertex/RGB hooks. No general shadow maps, IBL or custom pipeline resources." },
+    { "handler": "build_webview", "category": "platform", "components": [ "WebView", "Webview" ], "native_subset": [ "WebView", "Webview" ], "limits": "Optional stock embedded browser on Win32, GTK and AppKit, with literal web URL and native runtime; no file or custom schemes, JS bridge or downloads." },
+    { "handler": "build_dialog", "category": "overlay", "components": [ "Dialog" ], "native_subset": [ "Dialog" ], "limits": "One owned modal, authored fixed card with stock controls and a visibility signal. No arbitrary layout, styled backdrop or click-outside dismiss." },
+    { "handler": "build_popup", "category": "overlay", "components": [ "Popup" ], "native_subset": [ "Popup" ], "limits": "One non-modal root overlay with fixed bounds, opaque background, visibility and Text/Button children. No arbitrary nesting, dialog or separate surface." },
+    { "handler": "build_mouse_area", "category": "input", "components": [ "MouseArea" ], "native_subset": [ "MouseArea" ], "limits": "Primary-pointer hover, press, click and captured drag with one optional decorative child. No secondary buttons, coordinate callbacks, or keyboard activation." },
+    { "handler": "build_gesture_area", "category": "input", "components": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "native_subset": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "limits": "Fixed leaf surfaces accept primary-pointer gestures and narrow integer actions. No touch-specific gestures, nested arbitration, or long-press progress." },
+    { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [ "FileDrop" ], "limits": "Local absolute paths only, callback per file, bounded count. No remote paths, auto-open, or automatic content access." }
+  ],
+  "property_classes": {
+    "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks and fixed collections; no arbitrary overlaps, free layout, style cascade or transforms.",
+    "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
+    "style": "Shared appearance/material tokens, bounded typography and separate portable material regions. General filter/blur, masks, animation, shadows, blending and arbitrary material composition remain SDL.",
+    "input": "Native controls supply focus/input and accessibility semantics. Primary-pointer targets, gestures and local file drops have bounded routes; application-wide key handlers, general hit regions and automation scripts remain SDL.",
+    "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
+    "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
+  },
+  "experimental_graphics": [
+    {
+      "surface": "Portable CPU-side material backdrop",
+      "windows": "native window backdrop",
+      "macos": "native window backdrop",
+      "linux": "native window backdrop",
+      "integrated_mui": true,
+      "limits": "Portable Glass regions can use the backdrop and earlier authored solid layers; arbitrary widget/scene sampling and Apple's compositor are distinct."
+    },
+    {
+      "surface": "Canvas painter API",
+      "windows": "Direct2D + DirectWrite API pixel/resize proof",
+      "macos": "Core Graphics adapter for the experimental MUI route; no physical display validation",
+      "linux": "Cairo/Pango adapter, clipped/scaled pixels and MUI route",
+      "integrated_mui": true,
+      "limits": "Register separately using the backend-neutral painter; only clipped simple drawing and decorative tab strips."
+    },
+    {
+      "surface": "Native offscreen 3D",
+      "windows": "D3D12 and Vulkan hardware pixels/MSAA",
+      "macos": "Metal compile/runtime gates; require a device for pixel certification",
+      "linux": "Vulkan CPU ICD pixels/MSAA; not a physical Linux GPU proof",
+      "integrated_mui": false,
+      "limits": "No production materials, lighting, full alpha/composition, editor picking or animated assets."
+    },
+    {
+      "surface": "Native mesh window presentation",
+      "windows": "D3D12 Win32 flip swapchain with accepted hidden-window hardware submissions",
+      "macos": "Metal CAMetalLayer/AppKit preview; real presentation timestamps gated in CI",
+      "linux": "Opt-in Vulkan Xlib/XWayland swapchain; 43,200/43,200 initial and 62,449/62,449 resized drawable pixels matched on WSLg Lavapipe; Xvfb CI smoke",
+      "integrated_mui": false,
+      "limits": "Standalone test is separate from the Scene3D widget. No physical monitor certification or frame rate comparison."
+    },
+    {
+      "surface": "Dedicated viewport in a declarative native form",
+      "windows": "D3D12 HWND with hardware submissions on RTX 3060 at 4x MSAA",
+      "macos": "CAMetalLayer in AppKit; physical scanout not verified",
+      "linux": "Vulkan Xlib / XWayland or direct Wayland subsurface; Mesa CPU proof, not physical GPU",
+      "integrated_mui": true,
+      "limits": "One opt-in perspective or parallax viewport beside controls. General scene and overlay composition remain unsupported."
+    }
+  ]
+}

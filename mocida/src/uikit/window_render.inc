@@ -22,7 +22,7 @@ static void EnsureWidgetSize(UIWidget* w, float defaultW, float defaultH) {
 
 // Forward declaration so containers can recurse into themselves.
 static void RenderSingleWidget(UIWindow* window, UIWidget* el);
-static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el);
+static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el, bool resolveAnchor);
 
 static void UIGrid_ComputeColWidths(const UIWidget* el, UIGrid* g, float outW[16]) {
     const int cols = g->columns > 0 ? SDL_min(g->columns, 16) : 1;
@@ -350,9 +350,9 @@ static int WidgetCulled(UIWindow* window, UIWidget* el) {
 // bounds for the duration of the inner render. The previous clip is
 // saved on a small local stack and restored after, so nested clips
 // compose with stack discipline.
-static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
+static void RenderSingleWidgetPositioned(UIWindow* window, UIWidget* el, bool resolveAnchor) {
     if (!el || !window || !window->sdlRenderer) {
-        RenderSingleWidget_Inner(window, el);
+        RenderSingleWidget_Inner(window, el, resolveAnchor);
         return;
     }
 
@@ -362,7 +362,7 @@ static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
     // resolve to the same parent in this codebase, and inconsistencies
     // would just degrade to no-clip rather than mis-clip.
     UIWidget* clipAnc = NULL;
-    if (el->alignment) {
+    if (resolveAnchor && el->alignment) {
         UIWidget* cur = UIAlignment_GetHTarget((UIAlignment*)el->alignment);
         // Bound the walk so a pathological cycle can't lock the renderer.
         for (int hops = 0; cur != NULL && hops < 32; hops++) {
@@ -389,13 +389,13 @@ static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
             else cr = (SDL_Rect){ prevClip.x, prevClip.y, 0, 0 };
         }
         SDL_SetRenderClipRect(window->sdlRenderer, &cr);
-        RenderSingleWidget_Inner(window, el);
+        RenderSingleWidget_Inner(window, el, resolveAnchor);
         SDL_SetRenderClipRect(window->sdlRenderer, hadClip ? &prevClip : NULL);
         return;
     }
 
     if (!clipAnc) {
-        RenderSingleWidget_Inner(window, el);
+        RenderSingleWidget_Inner(window, el, resolveAnchor);
         return;
     }
 
@@ -421,10 +421,14 @@ static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
     }
     SDL_SetRenderClipRect(window->sdlRenderer, &cr);
 
-    RenderSingleWidget_Inner(window, el);
+    RenderSingleWidget_Inner(window, el, resolveAnchor);
 
     if (hadClip) SDL_SetRenderClipRect(window->sdlRenderer, &prevClip);
     else         SDL_SetRenderClipRect(window->sdlRenderer, NULL);
+}
+
+static void RenderSingleWidget(UIWindow* window, UIWidget* el) {
+    RenderSingleWidgetPositioned(window, el, true);
 }
 
 #include "window_widgets.inc"
@@ -455,7 +459,7 @@ static void ParkSubtree(UIWidget* el, float x, float y) {
     }
 }
 
-static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el) {
+static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el, bool resolveAnchor) {
     // A hidden widget hides its whole subtree, so an off-screen screen kept
     // built for an instant phase switch costs nothing per frame.
     if (UI_UNLIKELY(!el || !el->visible || !el->data)) return;
@@ -463,7 +467,7 @@ static void RenderSingleWidget_Inner(UIWindow* window, UIWidget* el) {
     // Align BEFORE the cull test. Anchored widgets often still sit at a
     // stale/flow position (e.g. parent top-left) until Align runs; culling
     // on the pre-align box would park them and skip the anchor forever.
-    if (el->alignment) UIAlignment_Align(el);
+    if (resolveAnchor && el->alignment) UIAlignment_Align(el);
 
     if (el->positionMode == 2) {
         const float ww = (float)UIApp_GetWidthG();

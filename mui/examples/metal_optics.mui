@@ -1,0 +1,28 @@
+// Own test scene: chrome is the 260×160 / 40pt radius reference swatch.
+// Keep its origin at (32,58) for matched comparisons with the pinned Rune gallery.
+App() {
+  title: "Mocida | Chrome optics"
+  width: 640
+  height: 360
+  background: #0d0f13
+  entry: ChromeOptics
+}
+view ChromeOptics() {
+  Stack(freeLayout: true, width: 640, height: 360) {
+    Text("Chrome optics", x: 32, y: 16, size: 24, weight: bold, color: #f1f2f5)
+    Glass(x: 32, y: 58, width: 260, height: 160, radius: 40,
+          effect: "liquid-metal", metalPreset: "chrome", pointerLight: true) {}
+    Text("Chrome", x: 34, y: 231, size: 15, color: #aeb8cb)
+    Text("Glints bend across an actual curved surface.", x: 33, y: 273, size: 13, color: #8793a9)
+    Text("Move the pointer over an alloy to stir the reflection.", x: 33, y: 297, size: 13, color: #8793a9)
+    Glass(x: 318, y: 62, width: 180, height: 52, radius: 26,
+          effect: "liquid-metal", metalPreset: "gold", pointerLight: true) {}
+    Text("Gold", x: 318, y: 134, size: 13, color: #ac9c81)
+    Glass(x: 318, y: 152, width: 290, height: 66, radius: 18,
+          effect: "liquid-metal", metalPreset: "gunmetal", pointerLight: true) {}
+    Text("Gunmetal", x: 318, y: 238, size: 13, color: #aeb8cb)
+    Glass(x: 534, y: 54, width: 68, height: 68, radius: 34,
+          effect: "liquid-metal", metalPreset: "rose", pointerLight: true) {}
+    Text("Rose", x: 534, y: 134, size: 13, color: #bc9e98)
+  }
+}

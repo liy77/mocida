@@ -1,0 +1,19 @@
+App() {
+  title: "Native repeated OBJ albedo"
+  width: 480
+  height: 360
+  minWidth: 420
+  minHeight: 350
+  entry: ObjRepeat
+}
+
+view ObjRepeat() {
+  mut yaw = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Concave OBJ with repeated albedo", size: 21, height: 30)
+    Scene3D(mode: "3d", shader: "unlit", height: 240, background: #101828, yaw: yaw) {
+      Mesh3D(source: "assets/native_scene3d_obj_repeated.obj", albedo: "assets/native_scene3d_tiles.png", textureWrap: "repeat", z: -200, scale: 94)
+    }
+    Button("Rotate camera", onClick: { yaw = 12 })
+  }
+}

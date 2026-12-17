@@ -1,0 +1,23 @@
+App() {
+  title: "Mocida - Parallax"
+  width: 480
+  height: 410
+  minWidth: 320
+  minHeight: 410
+  background: #f5f7fa
+  entry: OrbitCamera
+}
+
+view OrbitCamera() {
+  mut heading = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Parallax / heading: ${heading}", size: 22, height: 32)
+    Scene25D(mode: "25d", shader: "unlit", height: 240, background: #101828, yaw: heading) {
+      Mesh3D(shape: "box", x: -94, z: -60, scale: 96, yaw: 30, color: #3062f4)
+      Mesh3D(shape: "box", x: 4, z: 54, scale: 70, yaw: 23, pitch: 16, color: #f6512e)
+      Mesh3D(shape: "pyramid", x: 105, z: -15, scale: 88, roll: 18, color: #20c597)
+    }
+    Slider(bind: heading, min: 0, max: 60, height: 36)
+    Button("Look right", onClick: { heading = 35 })
+  }
+}
