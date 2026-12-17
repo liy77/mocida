@@ -19,6 +19,7 @@ use std::path::Path;
 mod assets;
 mod containers;
 mod dynamic_tabs;
+mod gestures;
 mod indicators;
 pub use assets::image_dimensions;
 use assets::Assets;
@@ -86,6 +87,7 @@ enum Binding {
     None,
     Number(String),
     Input(String),
+    Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Progress(String, f32),
     Check {
@@ -352,6 +354,14 @@ impl<'a> Form<'a> {
         }
         let needed = form.column(stack, 0, 0, cfg.width, 0)?;
         form.check_text_signals()?;
+        if form
+            .controls
+            .iter()
+            .enumerate()
+            .any(|(i, c)| c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 && form.info[i].parent >= 0)
+        {
+            return Err("native gesture surfaces must be outside scroll and dialog content".into());
+        }
         form.min_height = form.min_height.max(needed);
         if form.controls.is_empty() {
             return Err("native forms require a control".into());
@@ -703,6 +713,12 @@ impl<'a> Form<'a> {
                 self.checkbox(el, &mut c, &mut label)?,
                 24,
             ),
+            "GestureArea" | "TapGesture" | "SpatialTapGesture" | "LongPressGesture"
+            | "DragGesture" | "SwipeGesture" => (
+                ffi::UI_NATIVE_GESTURE,
+                gestures::mount(self, el, &mut c)?,
+                56,
+            ),
             "TextArea" => {
                 only(el, &["width", "height", "value", "onChange", "wrap"])?;
                 if label.is_some() {
@@ -785,6 +801,7 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
+            _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
             "Image" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
@@ -873,6 +890,24 @@ impl<'a> Form<'a> {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
+            Binding::Gesture(binding) => {
+                let update = binding.update(value, text)?;
+                for (name, value) in update.outputs.into_iter().flatten() {
+                    let value = value.to_string();
+                    if self.env.get(&name) != Some(value.as_str()) {
+                        self.update(name, value)?;
+                    }
+                }
+                if let Some(action) = update.action {
+                    let old = self
+                        .env
+                        .get(action.name())
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .ok_or("invalid gesture action")?;
+                    self.update(action.name().to_owned(), action.apply(old).to_string())?;
+                }
+                return Ok(());
+            }
             Binding::Number(n) => (n.clone(), value.to_string()),
             Binding::Click(a)
             | Binding::Check {
@@ -1287,6 +1322,21 @@ mod tests {
             assert!(doc.errors.is_empty(), "{:?}", doc.errors);
             assert!(Form::prepare(&doc, &crate::window_config(&doc, "Scratchpad")).is_err());
         }
+    }
+
+    #[test]
+    fn native_gesture_routes_only_authored_actions_and_pointer_payload() {
+        let src = include_str!("../../../mui/examples/native_gestures.mui");
+        let doc = mui_syntax::parse(src);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut model = Form::prepare(&doc, &crate::window_config(&doc, "PointerLab")).unwrap();
+        model.event(2, 1, "48,115,0,0,0").unwrap();
+        assert_eq!(model.slots[3].text.to_bytes(), b"Taps: 1 at 48, 115");
+        model.event(5, 5, "110,285,62,-13,0").unwrap();
+        model.event(5, 6, "110,285,62,-13,0").unwrap();
+        assert_eq!(model.slots[6].text.to_bytes(), b"Drags: 1; delta 62, -13");
+        assert!(model.event(5, 6, "bad payload").is_err());
+        assert!(model.event(5, 2, "110,285,62,-13,0").is_err());
     }
 
     #[test]
