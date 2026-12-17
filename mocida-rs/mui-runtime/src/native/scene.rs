@@ -1,7 +1,8 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
 use super::{
-    albedo, ffi, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart,
+    albedo, ffi, lighting, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue,
+    StrPart,
 };
 use crate::{find_prop, mesh3d_parse_obj, mesh3d_primitive};
 use mui_syntax::style;
@@ -50,10 +51,11 @@ struct Camera {
 }
 
 #[repr(C)]
-struct Vertex {
-    xyz: [f32; 3],
-    rgb: [f32; 3],
-    uv: [f32; 2],
+#[derive(Copy, Clone)]
+pub(super) struct Vertex {
+    pub xyz: [f32; 3],
+    pub rgb: [f32; 3],
+    pub uv: [f32; 2],
 }
 
 #[repr(C)]
@@ -174,7 +176,7 @@ fn camera_angle(
     Ok((number(el, name, 0., 36_000.)?, None))
 }
 
-fn number(el: &Element, name: &str, default: f32, limit: f32) -> Result<f32, String> {
+pub(super) fn number(el: &Element, name: &str, default: f32, limit: f32) -> Result<f32, String> {
     if find_prop(el, name).is_none() {
         return Ok(default);
     }
@@ -256,7 +258,7 @@ fn load_obj(
     mesh3d_parse_obj(&source).ok_or_else(|| format!("invalid or empty native OBJ {src}"))
 }
 
-fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
+pub(super) fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
     if find_prop(el, name).is_none() {
         return Ok(default);
     }
@@ -293,16 +295,17 @@ impl Scene {
                 "zoom",
             ],
         )?;
+        let shader = token(el, "shader");
         if el.positional.is_some()
             || !matches!(
                 token(el, "mode").as_deref(),
                 Some("3d" | "3daux" | "mode3daux")
             )
-            || token(el, "shader").as_deref() != Some("unlit")
+            || !matches!(shader.as_deref(), Some("unlit" | "hd2d"))
             || find_prop(el, "background").is_none()
         {
             return Err(
-                "native Scene3D needs mode: \"3d\", shader: \"unlit\", and an opaque background"
+                "native Scene3D needs mode: \"3d\", shader: \"unlit\" or \"hd2d\", and an opaque background"
                     .into(),
             );
         }
@@ -339,17 +342,43 @@ impl Scene {
         if el.children.is_empty() || el.children.len() > 128 {
             return Err("native Scene3D needs 1 to 128 static Mesh3D children".into());
         }
+        let mut light = None;
+        let mut spans = Vec::new();
+        let lit = shader.as_deref() == Some("hd2d");
         for child in &el.children {
-            let Node::Element(mesh) = child else {
-                return Err("native Scene3D requires static Mesh3D children".into());
+            let Node::Element(element) = child else {
+                return Err("native Scene3D requires static scene children".into());
             };
-            if !matches!(mesh.name.as_str(), "Mesh3D" | "Mesh") {
-                return Err(format!("native Scene3D does not implement {}", mesh.name));
+            match element.name.as_str() {
+                "Mesh3D" | "Mesh" => {
+                    if let Some(span) = scene.add_mesh(element, assets, lit)? {
+                        spans.push(span);
+                    }
+                }
+                "DirectionalLight" | "DirLight" if lit => {
+                    if light.is_some() {
+                        return Err("native hd2d accepts one DirectionalLight".into());
+                    }
+                    light = Some(lighting::Light::parse(element)?);
+                }
+                name => {
+                    return Err(format!(
+                        "native Scene3D does not implement {name} for this shader"
+                    ))
+                }
             }
-            scene.add_mesh(mesh, assets)?;
         }
         if scene.indices.is_empty() {
             return Err("native Scene3D needs a visible mesh".into());
+        }
+        if lit {
+            let light = light.ok_or("native hd2d needs one DirectionalLight")?;
+            light.bake(
+                &mut scene.vertices,
+                &mut scene.indices,
+                &spans,
+                camera.get().y,
+            )?;
         }
         Ok((
             scene,
@@ -361,7 +390,12 @@ impl Scene {
         ))
     }
 
-    fn add_mesh(&mut self, el: &Element, assets: &Assets) -> Result<(), String> {
+    fn add_mesh(
+        &mut self,
+        el: &Element,
+        assets: &Assets,
+        lit: bool,
+    ) -> Result<Option<lighting::Span>, String> {
         only(
             el,
             &[
@@ -378,6 +412,7 @@ impl Scene {
                 "roll",
                 "color",
                 "albedo",
+                "castsShadow",
                 "visible",
             ],
         )?;
@@ -396,12 +431,24 @@ impl Scene {
             (None, None) => Some("box".into()),
         }
         .ok_or("Mesh3D requires a static primitive or OBJ path")?;
+        let shape_kind = shape.to_ascii_lowercase();
+        if lit && (shape_kind.ends_with(".obj") || find_prop(el, "albedo").is_some()) {
+            return Err("native hd2d currently lights opaque color-only primitives".into());
+        }
+        if !lit && find_prop(el, "castsShadow").is_some() {
+            return Err("native primitive castsShadow requires shader: hd2d".into());
+        }
+        let is_plane = matches!(shape_kind.as_str(), "plane" | "quad" | "ground");
+        let casts_shadow = lit && lighting::flag(el, "castsShadow", !is_plane)?;
+        if is_plane && casts_shadow {
+            return Err("native horizontal planes receive shadows; they do not cast them".into());
+        }
         let texture = if find_prop(el, "albedo").is_some() {
             Some(token(el, "albedo").ok_or("native albedo requires a literal PNG asset name")?)
         } else {
             None
         };
-        let (positions, indices, uvs) = if shape.to_ascii_lowercase().ends_with(".obj") {
+        let (positions, indices, uvs) = if shape_kind.ends_with(".obj") {
             load_obj(&shape, assets, texture.is_some())?
         } else {
             let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
@@ -422,15 +469,18 @@ impl Scene {
         if scale <= 0. {
             return Err("Mesh3D: scale must be positive".into());
         }
-        let (sy, cy) = number(el, "yaw", 0., 36_000.)?.to_radians().sin_cos();
-        let (sp, cp) = number(el, "pitch", 0., 36_000.)?.to_radians().sin_cos();
-        let (sr, cr) = number(el, "roll", 0., 36_000.)?.to_radians().sin_cos();
+        let yaw = number(el, "yaw", 0., 36_000.)?;
+        let pitch = number(el, "pitch", 0., 36_000.)?;
+        let roll = number(el, "roll", 0., 36_000.)?;
+        let (sy, cy) = yaw.to_radians().sin_cos();
+        let (sp, cp) = pitch.to_radians().sin_cos();
+        let (sr, cr) = roll.to_radians().sin_cos();
         let [r, g, b, _] = color(el, "color", [255; 4])?;
         let rgb = [r, g, b].map(|c| f32::from(c) / 255.);
         if find_prop(el, "visible").is_some() {
             match style::bool_prop(el, "visible") {
                 Some(true) => (),
-                Some(false) => return Ok(()),
+                Some(false) => return Ok(None),
                 None => return Err("Mesh3D: visible must be literal true or false".into()),
             }
         }
@@ -455,6 +505,7 @@ impl Scene {
             None
         };
         let offset = self.vertices.len() as u32;
+        let index_offset = self.indices.len();
         for (i, p) in positions.chunks_exact(3).enumerate() {
             let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
             let rx = lx * cr - ly * sr;
@@ -469,7 +520,20 @@ impl Scene {
             });
         }
         self.indices.extend(indices.iter().map(|&i| i + offset));
-        Ok(())
+        Ok(lit.then(|| lighting::Span {
+            vertices: offset as usize..self.vertices.len(),
+            indices: index_offset..self.indices.len(),
+            plane: (is_plane && yaw == 0. && pitch == 0. && roll == 0.).then_some(
+                lighting::Plane {
+                    x,
+                    y,
+                    z,
+                    size: scale,
+                },
+            ),
+            is_plane,
+            casts_shadow,
+        }))
     }
 
     fn descriptor(&mut self) -> Surface {

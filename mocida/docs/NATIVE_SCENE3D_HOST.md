@@ -40,8 +40,31 @@ with the mesh. The renderer uses the authored OBJ texture coordinates.
 The four colored texels regions are the decoded PNG, not authored mesh
 vertex colors. This is another visible Weston/Vulkan capture at 4× MSAA.
 
-The backend does **not** accept arbitrary texture formats, multiple albedo
-images, GLB/glTF, MTL, lighting, shadows, sprites, simulation, blending,
+For opaque color-only primitives, `shader: "hd2d"` accepts one static
+`DirectionalLight`. Face normals receive colored diffuse light. With
+`castsShadow: true`, a downward light projects real occluder triangles onto
+one static, unrotated horizontal plane; each shadow is clipped to that plane,
+drawn at ambient color, and depth-tested on the GPU. This is a bounded
+planar shadow, not a general shadow-map renderer or the SDL HD2D appearance.
+The same visible form with only `DirectionalLight.castsShadow` changed:
+
+| Shadows on | Shadows off |
+| --- | --- |
+| ![Projected shadows under the box and pyramid](images/native-scene3d/gtk-wayland-shadow-on.png) | ![The same lit primitives without shadows](images/native-scene3d/gtk-wayland-shadow-off.png) |
+
+Private Weston/Vulkan captures at 4× MSAA show 2,507 pixels darkened across
+all three channels and zero changed pixels outside the viewport.
+`native_scene3d_lighting.mui` shows the result; use `--lighting` to probe it.
+For visible capture pairs, run the separate pixel comparison with libpng:
+
+```sh
+cc mocida/tools/verify-native-scene3d-shadow.c $(pkg-config --cflags --libs libpng) -O2 -o build/verify-native-shadow
+build/verify-native-shadow with-shadow.png without-shadow.png
+```
+
+The backend still does **not** accept general/dynamic lights, multi-surface
+shadows, arbitrary texture formats, multiple albedo images, GLB/glTF, MTL,
+sprites, simulation, blending,
 overlapping UI, camera capture, or
 custom shaders. These remain on SDL; explicit native mode must reject them
 rather than quietly dropping scene content. This experimental subset does
