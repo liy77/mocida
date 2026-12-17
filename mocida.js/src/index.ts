@@ -6,7 +6,7 @@ export { Window } from "./window.js";
 export { Widget, node, type BoxProps } from "./widget.js";
 export { Stack, VStack, HStack, ZStack, type StackProps, type StackAlign } from "./stack.js";
 export { Scroll, type ScrollProps } from "./container.js";
-export { Segment, TabItem, TabBar, SegmentedControl, type SelectionProps } from "./chrome.js";
+export { Segment, TabItem, TabBar, SegmentedControl, type SelectionProps, type SegmentedControlProps } from "./chrome.js";
 export { Button, type ButtonProps } from "./button.js";
 export { Text, type TextProps } from "./text.js";
 export { TextField, type TextFieldProps } from "./textfield.js";
