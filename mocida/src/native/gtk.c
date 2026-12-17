@@ -1,6 +1,7 @@
 /* GTK owns the window, controls, focus/IME and event dispatch; no SDL loop. */
 #define _POSIX_C_SOURCE 200809L
 #include "platform.h"
+#include "material_region.h"
 #include "assets_posix.h"
 #include "canvas/painter.h"
 #include <uikit/appearance.h>
@@ -15,6 +16,11 @@
 
 typedef struct NativeGtk NativeGtk;
 typedef struct {
+    MocidaRegionCache tile;
+    UIMaterialPointer light;
+    int dragging;
+} GtkRegion;
+typedef struct {
     NativeGtk *host;
     GtkWidget *widget;
     GtkWidget *switchControl;
@@ -24,6 +30,7 @@ typedef struct {
     GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
+    GtkRegion *region;
     int index, armed;
     int x, y, w, h;
 } GtkSlot;
@@ -49,6 +56,81 @@ struct NativeGtk {
     gboolean syncing;
     gboolean closing, failed;
 };
+
+static gboolean high_contrast(void);
+
+static gboolean draw_region(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    GtkRegion *region = slot->region;
+    const UINativeControl *c = &host->view->controls[slot->index];
+    const int width = gtk_widget_get_allocated_width(widget);
+    const int height = gtk_widget_get_allocated_height(widget);
+    const int parentW = gtk_widget_get_allocated_width(host->fixed);
+    const int parentH = gtk_widget_get_allocated_height(host->fixed);
+    MocidaRegionWindowSource source = { host->view, (float)parentW, (float)parentH };
+    const uint64_t generation = ((uint64_t)(uint32_t)parentW << 32) | (uint32_t)parentH;
+    if (width < 1 || height < 1 || parentW < 1 || parentH < 1 ||
+        !mocida_native_region_tile(&region->tile, c, host->view, (float)c->x, (float)c->y,
+            (float)width, (float)height, (float)gtk_widget_get_scale_factor(widget),
+            mocida_native_reduce() || high_contrast(), region->light,
+            mocida_native_region_window, &source, generation)) return FALSE;
+    MocidaRegionCache *tile = &region->tile;
+    cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)tile->pixels,
+        CAIRO_FORMAT_ARGB32, tile->width, tile->height, 4 * tile->width);
+    if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
+        cairo_save(cr);
+        cairo_scale(cr, (double)width / tile->width, (double)height / tile->height);
+        cairo_set_source_surface(cr, image, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+        cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+        cairo_rectangle(cr, 0, 0, tile->width, tile->height);
+        cairo_fill(cr);
+        cairo_restore(cr);
+    }
+    cairo_surface_destroy(image);
+    return TRUE;
+}
+
+static gboolean region_event(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    GtkSlot *slot = data;
+    GtkRegion *region = slot->region;
+    const UINativeControl *c = &slot->host->view->controls[slot->index];
+    double x = 0, y = 0;
+    gdk_event_get_coords(event, &x, &y);
+    const int width = MAX(1, gtk_widget_get_allocated_width(widget));
+    const int height = MAX(1, gtk_widget_get_allocated_height(widget));
+    const gboolean inside = mocida_native_region_hit(c, (float)x * c->width / width,
+                                                        (float)y * c->height / height);
+    float strength = inside ? .75f : 0.f;
+    switch (event->type) {
+    case GDK_BUTTON_PRESS:
+        if (event->button.button != 1 || !inside ||
+            mocida_native_reduce() || high_contrast()) return FALSE;
+        region->dragging = 1;
+        break;
+    case GDK_BUTTON_RELEASE:
+        if (event->button.button != 1) return FALSE;
+        region->dragging = 0;
+        break;
+    case GDK_LEAVE_NOTIFY:
+        strength = 0.f;
+        break;
+    case GDK_GRAB_BROKEN:
+        region->dragging = 0;
+        strength = 0.f;
+        break;
+    case GDK_ENTER_NOTIFY:
+    case GDK_MOTION_NOTIFY:
+        break;
+    default:
+        return FALSE;
+    }
+    if (mocida_native_region_light(&region->light, (float)x / width, (float)y / height,
+        region->dragging ? 1.f : strength))
+        gtk_widget_queue_draw(widget);
+    return FALSE;
+}
 
 static const char *label_text(const UINativeControl *control) {
     return control->text ? control->text : "";
@@ -1049,6 +1131,19 @@ static void add_control(NativeGtk *host, int index) {
         g_signal_connect(slot->widget, "button-release-event", G_CALLBACK(mouse_area_release), slot);
         g_signal_connect(slot->widget, "grab-broken-event", G_CALLBACK(mouse_area_cancel), slot);
         break;
+    case UI_NATIVE_MATERIAL_REGION:
+        slot->widget = gtk_event_box_new();
+        slot->region = g_new0(GtkRegion, 1);
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(slot->widget), FALSE);
+        gtk_widget_set_can_focus(slot->widget, FALSE);
+        gtk_widget_set_app_paintable(slot->widget, TRUE);
+        g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_region), slot);
+        if (c->bold) {
+            gtk_widget_add_events(slot->widget, GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK |
+                GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
+            g_signal_connect(slot->widget, "event", G_CALLBACK(region_event), slot);
+        }
+        break;
     case UI_NATIVE_IMAGE:
         slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
@@ -1160,6 +1255,10 @@ cleanup:
     for (int i = 0; i < view->count; ++i) {
         g_free(host.slots[i].modelText);
         g_free(host.slots[i].segments);
+        if (host.slots[i].region) {
+            mocida_native_region_drop(&host.slots[i].region->tile);
+            g_free(host.slots[i].region);
+        }
     }
     g_free(host.slots);
     if (host.skin) g_object_unref(host.skin);

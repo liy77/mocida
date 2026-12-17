@@ -26,6 +26,7 @@ enum {
     UI_NATIVE_TEXTAREA = 32, /* multiline plain text, LF-delimited UTF-8 */
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
+    UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level target; primary click = 1 */
     UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
@@ -70,6 +71,29 @@ enum {
     UI_NATIVE_MATERIAL_VIBRANCY
 };
 
+/* A portable regional decoration, painted by the native host. Its samples come
+ * from content that the app has provided, never another window or desktop.
+ * There is no new field in UINativeControl: the initializer fills the
+ * existing kind-specific slots without changing the control ABI. */
+enum {
+    UI_NATIVE_ALLOY_CHROME = 0,
+    UI_NATIVE_ALLOY_GOLD,
+    UI_NATIVE_ALLOY_GUNMETAL,
+    UI_NATIVE_ALLOY_ROSE,
+    UI_NATIVE_MATERIAL_REGION_LIMIT = 16
+};
+
+typedef struct UINativeRegionStyle {
+    int32_t material; /* UI_NATIVE_MATERIAL_GLASS, METAL or VIBRANCY */
+    uint32_t tint; /* 0 = recipe default, or opaque 0xFFRRGGBB */
+    float radius; /* 0..512 DIP */
+    float blur; /* 0..32 DIP; liquid glass only */
+    float opacity; /* 0..1; glass/vibrancy tint, metal coverage */
+    float refraction; /* 0..1; liquid glass only */
+    int32_t alloy; /* UI_NATIVE_ALLOY_*; metal only */
+    int32_t pointerLight; /* 0/1 */
+} UINativeRegionStyle;
+
 typedef struct UINativeControl {
     int32_t kind;
     const char *text;
@@ -83,6 +107,11 @@ typedef struct UINativeControl {
     int32_t italic;
     uint32_t textColor; /* text: 0 = theme; rectangle: opaque 0xFFRRGGBB */
 } UINativeControl;
+
+/* Sets the region's kind and paint slots but leaves geometry and text alone.
+ * Returns 0 on invalid style; does not alter the control on failure. Geometry
+ * should not overlap unrelated native widgets. Regions are top-level today. */
+int UINative_InitMaterialRegion(UINativeControl *control, const UINativeRegionStyle *style);
 
 /* Optional immutable sidecar for each control, including top-level controls.
  * A parent precedes its child and denotes a scroll viewport. Child coordinates

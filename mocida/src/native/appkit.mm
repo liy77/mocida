@@ -8,6 +8,7 @@
 
 #include "platform.h"
 #include "canvas/painter.h"
+#include "material_region.h"
 #include "assets_posix.h"
 #include <uikit/appearance.h>
 #include <math.h>
@@ -257,6 +258,120 @@ static BOOL appkitReducesTransparency(void) {
     }
     [_tile drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy
              fraction:1.0 respectFlipped:YES hints:@{ NSImageHintInterpolation: @(NSImageInterpolationHigh) }];
+}
+@end
+
+/* Independent region raster: AppKit owns window, events and final compositing. */
+@interface MocidaPortableRegionView : NSView
+- (instancetype)initWithView:(const UINativeView *)view control:(const UINativeControl *)control;
+@end
+
+@implementation MocidaPortableRegionView {
+    const UINativeView *_spec;
+    const UINativeControl *_control;
+    MocidaRegionCache _tile;
+    UIMaterialPointer _light;
+    NSTrackingArea *_tracking;
+    BOOL _dragging;
+    NSImage *_surface;
+    uint64_t _uploaded;
+}
+
+- (instancetype)initWithView:(const UINativeView *)view control:(const UINativeControl *)control {
+    self = [super initWithFrame:NSZeroRect];
+    if (!self) return nil;
+    _spec = view;
+    _control = control;
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+        selector:@selector(accessibilityChanged:)
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    return self;
+}
+
+- (void)dealloc {
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    mocida_native_region_drop(&_tile);
+}
+
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (void)accessibilityChanged:(NSNotification *)notification {
+    (void)notification;
+    _dragging = NO;
+    _light = {};
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    const NSRect bounds = self.bounds;
+    const NSRect client = self.window.contentView.bounds;
+    MocidaRegionWindowSource source = {_spec, (float)NSWidth(client), (float)NSHeight(client)};
+    if (source.width <= 0 || source.height <= 0) return;
+    const uint64_t generation = ((uint64_t)llround(source.width * 4.f) << 32) |
+                                 (uint64_t)llround(source.height * 4.f);
+    if (!mocida_native_region_tile(&_tile, _control, _spec, _control->x, _control->y,
+        NSWidth(bounds), NSHeight(bounds), self.window.backingScaleFactor,
+        appkitReducesTransparency(), _light, mocida_native_region_window, &source, generation)) return;
+    if (!_surface || _uploaded != _tile.revision) {
+        CFDataRef bytes = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)_tile.pixels,
+                                      (CFIndex)_tile.width * _tile.height * 4);
+        if (!bytes) return;
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef bitmap = provider && colorSpace ? CGImageCreate(_tile.width, _tile.height,
+            8, 32, _tile.width * 4, colorSpace,
+            static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst),
+            provider, NULL, true, kCGRenderingIntentDefault) : NULL;
+        if (bitmap) {
+            _surface = [[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(_tile.width, _tile.height)];
+            _uploaded = _tile.revision;
+            CGImageRelease(bitmap);
+        }
+        if (colorSpace) CGColorSpaceRelease(colorSpace);
+        if (provider) CGDataProviderRelease(provider);
+        CFRelease(bytes);
+    }
+    [_surface drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                fraction:1 respectFlipped:YES hints:nil];
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_tracking) [self removeTrackingArea:_tracking];
+    _tracking = nil;
+    if (_control->bold) {
+        _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow |
+                    NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved
+            owner:self userInfo:nil];
+        [self addTrackingArea:_tracking];
+    }
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    if (!_control->bold || appkitReducesTransparency()) return nil;
+    const NSPoint local = [self convertPoint:point fromView:self.superview];
+    return mocida_native_region_hit(_control, local.x, local.y) ? [super hitTest:point] : nil;
+}
+
+- (void)applyPointer:(NSEvent *)event strength:(float)strength {
+    const NSSize size = self.bounds.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (strength < 1.f && !mocida_native_region_hit(_control, p.x, p.y)) strength = 0.f;
+    if (mocida_native_region_light(&_light, p.x / size.width, p.y / size.height, strength))
+        self.needsDisplay = YES;
+}
+- (void)mouseEntered:(NSEvent *)event { [self applyPointer:event strength:.75f]; }
+- (void)mouseMoved:(NSEvent *)event { [self applyPointer:event strength:_dragging ? 1.f : .75f]; }
+- (void)mouseExited:(NSEvent *)event { if (!_dragging) [self applyPointer:event strength:0.f]; }
+- (void)mouseDown:(NSEvent *)event { _dragging = YES; [self applyPointer:event strength:1.f]; }
+- (void)mouseDragged:(NSEvent *)event { [self applyPointer:event strength:1.f]; }
+- (void)mouseUp:(NSEvent *)event { _dragging = NO; [self applyPointer:event strength:.75f]; }
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    self.needsDisplay = YES;
 }
 @end
 
@@ -719,6 +834,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         area.activate = ^{ [host dispatchIndex:index value:1 text:NULL]; };
         return area;
     }
+    case UI_NATIVE_MATERIAL_REGION:
+        return [[MocidaPortableRegionView alloc] initWithView:_spec control:control];
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
                                                  fit:control->imageFit];
@@ -850,6 +967,11 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             continue;
         }
         NSRect rect = nativeFrame([self parentForControl:i], NSMakeRect(c->x, c->y, c->width, c->height));
+        if (c->kind == UI_NATIVE_MATERIAL_REGION) {
+            if (!NSEqualRects(rect, view.frame)) view.frame = rect;
+            view.needsDisplay = YES;
+            continue;
+        }
         if (c->kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS) {
             MocidaSegmentPlate *plate = _glassPlates[@(i)];
             if (!NSEqualRects(rect, plate.frame)) {
@@ -1188,6 +1310,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
+                   c->kind != UI_NATIVE_MATERIAL_REGION &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
                    c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
