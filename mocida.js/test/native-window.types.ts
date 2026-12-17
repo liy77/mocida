@@ -32,3 +32,11 @@ win.add({ kind: "text", ...box, width: 130, parent: scroll });
 win.add({ kind: "text", ...box, parent: tabs });
 // @ts-expect-error Native tab selection is an index.
 tabs.setSelected("two");
+
+const diagonal = win.add({ kind: "scroll", ...box, direction: "both", contentWidth: 640, contentHeight: 480 });
+const notes = win.add({ kind: "textarea", ...box, parent: diagonal, text: "first\nsecond", wrap: false });
+notes.onChange((text) => notes.setText(text.trim()));
+// @ts-expect-error Horizontal scrolling needs an explicit document width.
+win.add({ kind: "scroll", ...box, direction: "horizontal", contentHeight: 32 });
+// @ts-expect-error TextArea wrapping is a boolean.
+win.add({ kind: "textarea", ...box, wrap: "off" });

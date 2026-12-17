@@ -111,7 +111,10 @@ test("Win32 delivers real control events, mutating the owned native window witho
       });
     });
     const [report] = await Promise.all([reports, drive]);
-    assert.deepEqual(JSON.parse(report.slice("ready\n".length)), [["input", "Café 東京都"], ["tab", 1], ["click"]]);
+    const events = JSON.parse(report.slice("ready\n".length));
+    // The multiline EDIT may emit a deletion before inserting the replacement.
+    if (events.length === 5) assert.deepEqual(events.splice(1, 1), [["notes", ""]]);
+    assert.deepEqual(events, [["input", "Café 東京都"], ["notes", "First\n東京都\nLast"], ["tab", 1], ["click"]]);
   } finally { if (fixture.exitCode === null) fixture.kill(); }
 });
 
@@ -147,4 +150,36 @@ test("strict native windows mount tabs, segmented and scroll children in-process
   win.on("poll", () => { ticks++; win.close(); });
   win.run({ hidden: true });
   assert.equal(ticks, 1);
+});
+
+test("two-axis scroll validates actual document coordinates and nested ownership", () => {
+  const win = new NativeWindow(options);
+  const outer = win.add({ kind: "scroll", ...rect, width: 280, height: 125, direction: "both",
+    contentWidth: 640, contentHeight: 550 });
+  const inner = win.add({ kind: "scroll", ...rect, parent: outer, x: 340, y: 340, width: 240,
+    height: 126, direction: "horizontal", contentWidth: 413, contentHeight: 100 });
+  const notes = win.add({ kind: "textarea", parent: inner, ...rect, y: 4, height: 92,
+    text: "First\r\n東京都\rThird", wrap: false });
+  assert.equal(notes.text, "First\n東京都\nThird");
+  notes.setText("Updated\r\nlines");
+  assert.equal(notes.text, "Updated\nlines");
+  assert.throws(() => win.add({ kind: "scroll", ...rect, direction: "horizontal",
+    contentWidth: 600, contentHeight: 80 }), /scroll document/);
+  assert.throws(() => outer.setBounds({ ...rect, height: 24 }), /gutter/);
+});
+
+test("the native host mounts a multiline editor in nested two-axis scrollers", {
+  skip: !expected, timeout: 5000,
+}, () => {
+  const win = new NativeWindow({ title: "Nested owned native scroll", width: 460, height: 290 });
+  const outer = win.add({ kind: "scroll", ...rect, width: 420, height: 245, direction: "both",
+    contentWidth: 820, contentHeight: 620 });
+  const inner = win.add({ kind: "scroll", ...rect, parent: outer, x: 400, y: 350, width: 320,
+    height: 220, direction: "both", contentWidth: 750, contentHeight: 470 });
+  win.add({ kind: "textarea", parent: inner, ...rect, y: 270, height: 156,
+    text: "Native notes\nLinha 2\n東京都" });
+  let opened = false;
+  win.on("poll", () => { opened = true; win.close(); });
+  win.run({ hidden: true });
+  assert.equal(opened, true);
 });
