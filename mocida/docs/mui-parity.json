@@ -41,15 +41,15 @@
     { "handler": "build_webview", "category": "platform", "components": [ "WebView", "Webview" ], "native_subset": [], "limits": "SDL dispatch can still require OS-specific web components." },
     { "handler": "build_dialog", "category": "overlay", "components": [ "Dialog" ], "native_subset": [ "Dialog" ], "limits": "One owned modal, authored fixed card with stock controls and a visibility signal. No arbitrary layout, styled backdrop or click-outside dismiss." },
     { "handler": "build_popup", "category": "overlay", "components": [ "Popup" ], "native_subset": [], "limits": "" },
-    { "handler": "build_mouse_area", "category": "input", "components": [ "MouseArea" ], "native_subset": [ "MouseArea" ], "limits": "Primary-click target with one optional decorative child; requires an actual Button for keyboard/accessibility activation, and no full hover/drag contract yet." },
-    { "handler": "build_gesture_area", "category": "input", "components": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "native_subset": [], "limits": "" },
+    { "handler": "build_mouse_area", "category": "input", "components": [ "MouseArea" ], "native_subset": [ "MouseArea" ], "limits": "Primary-pointer hover, press, click and captured drag with one optional decorative child. No secondary buttons, coordinate callbacks, or keyboard activation." },
+    { "handler": "build_gesture_area", "category": "input", "components": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "native_subset": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "limits": "Fixed leaf surfaces accept primary-pointer gestures and narrow integer actions. No touch-specific gestures, nested arbitration, or long-press progress." },
     { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [], "limits": "" }
   ],
   "property_classes": {
     "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks and fixed collections; no arbitrary overlaps, free layout, style cascade or transforms.",
     "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
     "style": "Shared appearance/material tokens, bounded typography and separate portable material regions. General filter/blur, masks, animation, shadows, blending and arbitrary material composition remain SDL.",
-    "input": "Native underlying controls supply focus/input and accessibility semantics. Application-wide key handlers, general mouse/gesture hit regions, file drop and automation scripts are SDL routes.",
+    "input": "Native controls supply focus/input and accessibility semantics. Primary-pointer targets and gestures have bounded routes; application-wide key handlers, general hit regions, file drop and automation scripts remain SDL.",
     "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
     "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
   },
