@@ -1446,7 +1446,7 @@ static LRESULT CALLBACK file_drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
 #ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
 static void webview_ready(void *data, int value, const char *text) {
     NativeItem *item = (NativeItem *)data;
-    if (!(item->host->view->flags & UI_NATIVE_PROBE)) gesture_event(item, value, text);
+    if (!(item->host->view->flags & UI_NATIVE_PROBE)) pointer_payload(item, value, text);
 }
 
 static LRESULT CALLBACK webview_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
