@@ -196,9 +196,11 @@ typedef struct UINativeControl {
 int UINative_InitMaterialRegion(UINativeControl *control, const UINativeRegionStyle *style);
 
 /* Optional immutable sidecar for each control, including top-level controls.
- * A parent precedes its child and denotes a scroll viewport. Child coordinates
- * are relative to its document/card, not the window. Scrolls may nest; index bars
- * and the single allowed dialog must be top-level. A dialog owns plain leaves. A scroll's value is an immutable UI_NATIVE_SCROLL_*
+ * A parent precedes its child and denotes a scroll, dialog or popup. Child
+ * coordinates are relative to its document/card, not the window. Scrolls may
+ * nest; index bars and the single allowed dialog must be top-level. The single
+ * popup is the final top-level control, followed only by its plain leaves.
+ * A dialog owns plain leaves. A scroll's value is an immutable UI_NATIVE_SCROLL_*
  * direction (zero is the legacy vertical default). For horizontal scrolling,
  * minimum is the fixed document width. contentHeight is the fixed document
  * height. Reserve UI_NATIVE_SCROLL_GUTTER DIPs on fixed axes for any
