@@ -164,6 +164,40 @@ static NSString *nativeString(const char *text) {
     return text ? ([NSString stringWithUTF8String:text] ?: @"") : @"";
 }
 
+/* Keep the stock indicator (including its accessibility role and value)
+ * when MUI uses a shorter track than AppKit's natural height. A taller
+ * drawing bounds scales it inside the exact authored frame. */
+@interface MocidaProgressIndicator : NSProgressIndicator
+- (void)applyAuthoredFrame:(NSRect)frame;
+@end
+
+@implementation MocidaProgressIndicator {
+    CGFloat _naturalHeight;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.style = NSProgressIndicatorStyleBar;
+    self.controlSize = NSControlSizeMini;
+    self.indeterminate = NO;
+    CGFloat height = self.intrinsicContentSize.height;
+    if (!isfinite(height) || height <= 0.0) height = self.fittingSize.height;
+    if (!isfinite(height) || height <= 0.0) {
+        [self sizeToFit];
+        height = NSHeight(self.frame);
+    }
+    _naturalHeight = isfinite(height) && height > 0.0 ? height : 0.0;
+    return self;
+}
+
+- (void)applyAuthoredFrame:(NSRect)frame {
+    if (!NSEqualRects(frame, self.frame)) self.frame = frame;
+    const NSRect bounds = NSMakeRect(0, 0, NSWidth(frame), fmax(NSHeight(frame), _naturalHeight));
+    if (!NSEqualRects(bounds, self.bounds)) self.bounds = bounds;
+}
+@end
+
 @interface MocidaMaterialView : NSView
 - (instancetype)initWithSpec:(const UINativeView *)spec;
 @end
@@ -433,13 +467,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         return [[MocidaToggleRow alloc] initWithTarget:self action:@selector(activate:)
                                               color:nativeColor(rgb)];
     }
-    case UI_NATIVE_PROGRESS: {
-        NSProgressIndicator *progress = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
-        progress.style = NSProgressIndicatorStyleBar;
-        progress.controlSize = NSControlSizeMini;
-        progress.indeterminate = NO;
-        return progress;
-    }
+    case UI_NATIVE_PROGRESS:
+        return [[MocidaProgressIndicator alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
     case UI_NATIVE_CHECKBOX: {
         NSButton *checkbox = [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
         checkbox.allowsMixedState = NO;
@@ -486,14 +515,16 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         const UINativeControl *c = &_spec->controls[i];
         NSView *view = _controls[i];
         NSRect rect = nativeFrame(_window.contentView, NSMakeRect(c->x, c->y, c->width, c->height));
-        if (!NSEqualRects(rect, view.frame)) view.frame = rect;
         if (c->kind == UI_NATIVE_PROGRESS) {
-            NSProgressIndicator *progress = (NSProgressIndicator *)view;
+            MocidaProgressIndicator *progress = (MocidaProgressIndicator *)view;
+            [progress applyAuthoredFrame:rect];
             const double fraction = fmax(0.0, fmin(1.0, ((double)c->value - c->minimum) /
                                                   ((double)c->maximum - c->minimum)));
             if (progress.minValue != 0.0) progress.minValue = 0.0;
             if (progress.maxValue != 1.0) progress.maxValue = 1.0;
             if (progress.doubleValue != fraction) progress.doubleValue = fraction;
+        } else if (!NSEqualRects(rect, view.frame)) {
+            view.frame = rect;
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
             NSString *label = nativeString(c->text);
@@ -686,7 +717,13 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
      * entire text rows or the clickable bezel. */
     [self syncControls];
     for (int i = 0; i < spec->count; ++i) {
-        if (_controls[i].intrinsicContentSize.height > spec->controls[i].height) {
+        const UINativeControl *control = &spec->controls[i];
+        if (control->kind == UI_NATIVE_PROGRESS) continue; /* fitted above */
+        const CGFloat needed = _controls[i].intrinsicContentSize.height;
+        if (needed > control->height) {
+            if (spec->flags & UI_NATIVE_PROBE)
+                fprintf(stderr, "Mocida AppKit: control %d kind %d requires %.1f DIP; supplied %d DIP\n",
+                        i, (int)control->kind, (double)needed, (int)control->height);
             [_window close];
             return UI_NATIVE_UNAVAILABLE;
         }
