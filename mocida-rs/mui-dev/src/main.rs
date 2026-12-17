@@ -741,7 +741,7 @@ fn run(opts: CliOptions) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|path| std::path::Path::new(path).file_name())
         .map(|name| name.to_string_lossy())
         .unwrap_or_else(|| "<built-in>".into());
-    eprintln!("mui-dev: ui-backend=sdl route={route:?} entry={view_name:?} host=full");
+    eprintln!("mui-dev: ui-backend=sdl\nmui-dev: route={route:?} entry={view_name:?} host=full");
 
     // ── Hot-reload + simulator on_tick ───────────────────────────────────────
     // Browser: do NOT use App::on_tick — Rust function pointers passed into C

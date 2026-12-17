@@ -57,7 +57,7 @@ fn run() -> Result<(), String> {
         .to_string_lossy();
     let mut ready = |name: &str| {
         eprintln!(
-            "mui-native: ui-backend={name} route={route:?} entry={:?} host=standalone-native fallback=disabled",
+            "mui-native: ui-backend={name}\nmui-native: route={route:?} entry={:?} host=standalone-native fallback=disabled",
             entry.name
         );
     };

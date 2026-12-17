@@ -137,7 +137,7 @@ pub(super) fn try_launch(
     };
     let mut ready = |name: &str| {
         eprintln!(
-            "mui-dev: ui-backend={name} route={route:?} entry={entry:?} host=full fallback={fallback}"
+            "mui-dev: ui-backend={name}\nmui-dev: route={route:?} entry={entry:?} host=full fallback={fallback}"
         );
     };
     let outcome = if let Some(reason) = sdl_only_reason(opts, path) {

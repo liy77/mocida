@@ -71,7 +71,8 @@ fn native_probe_strict_failures_and_sdl_automation() {
             None,
             true,
         );
-        assert!(log.contains(&format!("ui-backend={backend}")), "{log}");
+        let expected = format!("mui-dev: ui-backend={backend}");
+        assert!(log.lines().any(|line| line == expected), "{log}");
         assert!(
             log.lines()
                 .any(|line| line.ends_with("native-probe ok events=1")),
@@ -106,7 +107,10 @@ fn native_probe_strict_failures_and_sdl_automation() {
             Some(script),
             true,
         );
-        assert!(log.contains("ui-backend=sdl"), "{log}");
+        assert!(
+            log.lines().any(|line| line == "mui-dev: ui-backend=sdl"),
+            "{log}"
+        );
         let route = Path::new(file).file_name().unwrap().to_string_lossy();
         assert!(log.contains(&format!("route={route:?} entry=")), "{log}");
         assert!(log.contains("[mocida.script] bye"), "{log}");

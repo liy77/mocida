@@ -135,10 +135,10 @@ def verify():
     print(out, end="")
     api = {"win32": "d3d12", "appkit": "metal", "gtk3": "vulkan"}[args.host]
     required = [
-        rf"ui-backend={args.host}", rf"api={api} samples=[124] ",
+        rf"(?m)^mui-native: ui-backend={args.host}$", rf"api={api} samples=[124] ",
         r"submitted=[1-9][0-9]*", r"native-probe ok events=1",
     ]
-    if 'route="native_scene3d.mui" entry="Demo" host=standalone-native fallback=disabled' not in out:
+    if 'mui-native: route="native_scene3d.mui" entry="Demo" host=standalone-native fallback=disabled' not in out.splitlines():
         raise SystemExit("native launcher did not identify its route or strict fallback policy")
     if args.surface:
         required.append(rf"surface={args.surface} ")
