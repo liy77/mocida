@@ -19,6 +19,8 @@ use std::path::Path;
 mod assets;
 mod containers;
 mod indicators;
+#[cfg(feature = "native-scene3d")]
+mod scene;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
@@ -118,6 +120,8 @@ struct Form<'a> {
     material: i32,
     dark: bool,
     assets: Assets,
+    #[cfg(feature = "native-scene3d")]
+    scene: Option<scene::Scene>,
 }
 
 fn only(el: &Element, supported: &[&str]) -> Result<(), String> {
@@ -302,6 +306,8 @@ impl<'a> Form<'a> {
             material,
             dark,
             assets: Assets::new(doc, base)?,
+            #[cfg(feature = "native-scene3d")]
+            scene: None,
         };
         let Some((Node::Element(stack), declarations)) = view.body.split_last() else {
             return Err("expected a top-level VStack".into());
@@ -404,6 +410,30 @@ impl<'a> Form<'a> {
                 "VStack" => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
+                #[cfg(feature = "native-scene3d")]
+                "Scene3D" | "Scene25D" => {
+                    if self.scene.is_some() {
+                        return Err("native forms support one Scene3D viewport".into());
+                    }
+                    let scene = scene::Scene::parse(el, self.controls.len())?;
+                    let viewport_width = metric(el, "width", available, 1, available)?;
+                    let height = metric(el, "height", 240, 1, 4096)?;
+                    let index = self.container(
+                        ffi::UINativeControl {
+                            kind: scene::CONTROL,
+                            x, y, width: viewport_width, height,
+                            ..ffi::UINativeControl::default()
+                        },
+                        containers::root_item(),
+                        Binding::None,
+                    )?;
+                    if find_prop(el, "width").is_some() {
+                        self.slots[index].fixed_width = Some(viewport_width);
+                        self.min_width = self.min_width.max(x * 2 + viewport_width);
+                    }
+                    self.scene = Some(scene);
+                    height
+                }
                 "TabBar" | "SegmentedControl" | "Segmented" => {
                     self.push_index_bar(el, x, y, available)?
                 }
@@ -1000,6 +1030,14 @@ pub unsafe fn check_reload(
         return Ok(());
     }
     let view = form.view(cfg);
+    #[cfg(feature = "native-scene3d")]
+    if let Some(scene) = form.scene.as_mut() {
+        return if scene.check_assets(&view, &form.info) == 1 {
+            Ok(())
+        } else {
+            Err("cannot decode the proposed native scene form assets".into())
+        };
+    }
     // SAFETY: caller provides the UI thread. All borrowed allocations stay
     // live; this synchronous operation does not dispatch view callbacks.
     let valid = unsafe {
@@ -1068,13 +1106,40 @@ pub unsafe fn try_run(
     }
     // SAFETY: every pointer refers to a stable allocation or a local kept
     // alive until this synchronous call exits. No callback resizes controls.
-    let result = unsafe {
-        if session.form.has_tree {
-            ffi::UINative_RunTree(&view, session.form.info.as_ptr())
+    #[cfg(feature = "native-scene3d")]
+    let mut scene = session.form.scene.take();
+    let run_controls = |has_tree: bool, info: *const ffi::UINativeContainerInfo| unsafe {
+        if has_tree {
+            ffi::UINative_RunTree(&view, info)
         } else {
             ffi::UINative_Run(&view)
         }
     };
+    #[cfg(feature = "native-scene3d")]
+    let result = if let Some(renderer) = scene.as_mut() {
+        renderer.run(&view, &session.form.info, session.options.probe)
+    } else {
+        run_controls(session.form.has_tree, session.form.info.as_ptr())
+    };
+    #[cfg(not(feature = "native-scene3d"))]
+    let result = run_controls(session.form.has_tree, session.form.info.as_ptr());
+    #[cfg(feature = "native-scene3d")]
+    if let Some(renderer) = scene {
+        if let Some(reason) = renderer.error {
+            let message = format!("native Scene3D: {reason}");
+            return if result == ffi::UI_NATIVE_UNAVAILABLE.0 as i32 {
+                Ok(Outcome::Unsupported(message))
+            } else {
+                Err(message)
+            };
+        }
+        if session.options.probe && result == ffi::UI_NATIVE_COMPLETE.0 as i32 {
+            if renderer.submitted == 0 {
+                return Err("native Scene3D probe: no frame submitted".into());
+            }
+            eprintln!("native Scene3D: submitted={}", renderer.submitted);
+        }
+    }
     if session.failed {
         return Err("native callback failed".into());
     }

@@ -82,7 +82,7 @@ fn label_expr(item: &Element) -> Result<&Expr, String> {
 }
 
 impl<'a> Form<'a> {
-    fn container(
+    pub(super) fn container(
         &mut self,
         control: ffi::UINativeControl,
         info: ffi::UINativeContainerInfo,

@@ -52,7 +52,8 @@ int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
 #endif
 }
 
-static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) {
+static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
+                      const UINativeSurface *surface) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
         v->minWidth < 0 || v->minWidth > v->width ||
@@ -61,6 +62,11 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
         v->material < UI_NATIVE_MATERIAL_NONE || v->material > UI_NATIVE_MATERIAL_VIBRANCY ||
         v->fontCount < 0 || v->fontCount > MOCIDA_FONT_COUNT_MAX || (v->fontCount && !v->fonts) ||
         !valid_utf8(v->title))
+        return 0;
+
+    if (surface && (!info || surface->index < 0 || surface->index >= v->count ||
+        v->controls[surface->index].kind != UI_NATIVE_SURFACE ||
+        !surface->onAttach || !surface->onSize || !surface->onDetach))
         return 0;
 
     for (int i = 0; i < v->fontCount; ++i) {
@@ -72,7 +78,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
     }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX) ||
+        const int isSurface = surface && i == surface->index;
+        if ((!isSurface && (c->kind < UI_NATIVE_TEXT ||
+             c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
@@ -85,7 +93,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
         if (info) {
             const UINativeContainerInfo *m = &info[i];
-            if (m->parent < -1 || m->parent >= i) return 0;
+            if (m->parent < -1 || m->parent >= i || (isSurface && m->parent != -1)) return 0;
             if (m->parent >= 0) {
                 const UINativeControl *parent = &v->controls[m->parent];
                 if (parent->kind != UI_NATIVE_SCROLL ||
@@ -127,32 +135,40 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
     return 1;
 }
 
-static int check_assets(const UINativeView *view, const UINativeContainerInfo *info) {
+static int check_assets(const UINativeView *view, const UINativeContainerInfo *info,
+                        const UINativeSurface *surface) {
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
-    return valid_view(view, info) && mocida_native_check_assets(view);
+    return valid_view(view, info, surface) && mocida_native_check_assets(view);
 #else
     (void)view;
     (void)info;
+    (void)surface;
     return 0;
 #endif
 }
 
 int UINative_CheckAssets(const UINativeView *view) {
-    return check_assets(view, NULL);
+    return check_assets(view, NULL, NULL);
 }
 
 int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info && check_assets(view, info);
+    return info && check_assets(view, info, NULL);
 }
 
-static int run_view(const UINativeView *view, const UINativeContainerInfo *info) {
-    if (!valid_view(view, info)) return UI_NATIVE_INVALID;
+int UINative_CheckSurfaceAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                               const UINativeSurface *surface) {
+    return info && surface && check_assets(view, info, surface);
+}
+
+static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
+                    const UINativeSurface *surface) {
+    if (!valid_view(view, info, surface)) return UI_NATIVE_INVALID;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
     /* The public contract restricts Run to the application UI thread. */
     static int running;
     if (running) return UI_NATIVE_ERROR;
     running = 1;
-    const int result = mocida_native_platform_run(view, info);
+    const int result = mocida_native_platform_run(view, info, surface);
     running = 0;
     return result;
 #else
@@ -161,9 +177,14 @@ static int run_view(const UINativeView *view, const UINativeContainerInfo *info)
 }
 
 int UINative_Run(const UINativeView *view) {
-    return run_view(view, NULL);
+    return run_view(view, NULL, NULL);
 }
 
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info ? run_view(view, info) : UI_NATIVE_INVALID;
+    return info ? run_view(view, info, NULL) : UI_NATIVE_INVALID;
+}
+
+int UINative_RunSurface(const UINativeView *view, const UINativeContainerInfo *info,
+                        const UINativeSurface *surface) {
+    return info && surface ? run_view(view, info, surface) : UI_NATIVE_INVALID;
 }

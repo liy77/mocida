@@ -123,6 +123,25 @@ fn main() {
         println!("cargo:rustc-link-lib={}", lib_name);
     }
 
+    if env::var_os("CARGO_FEATURE_NATIVE_SCENE3D").is_some() {
+        println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_LIB_DIR");
+        let dir = env::var_os("MOCIDA_NATIVE_SCENE3D_LIB_DIR")
+            .map(PathBuf::from)
+            .expect("native-scene3d requires MOCIDA_NATIVE_SCENE3D_LIB_DIR pointing to the CMake build archive");
+        let archive = if target.contains("windows-msvc") {
+            "mocida_native_scene3d.lib"
+        } else {
+            "libmocida_native_scene3d.a"
+        };
+        assert!(dir.join(archive).is_file(), "missing {}", dir.join(archive).display());
+        println!("cargo:rerun-if-changed={}", dir.join(archive).display());
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static=mocida_native_scene3d");
+        for lib in ["d3d12", "dxgi", "d3dcompiler", "user32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
+
     // A few SDL symbols are part of the generated bindings (timing helpers in
     // `profile.rs`: SDL_GetPerformanceCounter / *Frequency / GetTicks). When
     // mocida is a shared lib, its import lib does NOT re-export SDL — SDL is

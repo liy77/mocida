@@ -993,7 +993,9 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
     }
 }
 
-extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
+extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
+                               const UINativeSurface *surface) {
+    if (surface) return UI_NATIVE_UNAVAILABLE;
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;
     @autoreleasepool {
         static BOOL needsLaunch;

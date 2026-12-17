@@ -1,7 +1,7 @@
 #ifndef MOCIDA_NATIVE_PLATFORM_H
 #define MOCIDA_NATIVE_PLATFORM_H
 
-#include <uikit/native.h>
+#include <uikit/native_surface.h>
 #include <uikit/material.h>
 #include <uikit/appearance.h>
 #include <stdlib.h>
@@ -56,7 +56,8 @@ static inline int mocida_native_is_segmented(int32_t kind) {
     return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
 }
 
-int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info);
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info,
+                               const UINativeSurface *surface);
 int mocida_native_image_size(const char *path, int32_t *width, int32_t *height);
 
 #ifdef __cplusplus

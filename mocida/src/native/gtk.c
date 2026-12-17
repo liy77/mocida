@@ -762,7 +762,9 @@ int mocida_native_check_assets(const UINativeView *view) {
     return valid;
 }
 
-int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
+                               const UINativeSurface *surface) {
+    if (surface) return UI_NATIVE_UNAVAILABLE;
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
     NativeGtk host = {0};
     host.view = view;

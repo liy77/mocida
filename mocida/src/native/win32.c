@@ -35,6 +35,8 @@ typedef struct NativeItem {
 struct NativeHost {
     const UINativeView *view;
     const UINativeContainerInfo *info;
+    const UINativeSurface *surface;
+    int surfaceAttached;
     HWND window;
     UINT dpi;
     NativeItem *items;
@@ -309,6 +311,13 @@ static void layout_segments(NativeItem *item) {
     }
 }
 
+static int resize_surface(NativeHost *h) {
+    if (!h->surfaceAttached) return 1;
+    RECT bounds;
+    if (!GetClientRect(h->items[h->surface->index].hwnd, &bounds)) return 0;
+    return h->surface->onSize(h->surface->userData, (uint32_t)bounds.right, (uint32_t)bounds.bottom);
+}
+
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
@@ -332,6 +341,7 @@ static void layout(NativeHost *h) {
             scroll_to(item, x, y, TRUE);
         }
     }
+    if (!resize_surface(h)) h->failed = 1;
     RedrawWindow(h->window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
@@ -408,7 +418,7 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -847,6 +857,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         DWORD ex = 0;
         const wchar_t *name;
         switch (c->kind) {
+        case UI_NATIVE_SURFACE:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+            break;
         case UI_NATIVE_IMAGE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_OWNERDRAW;
@@ -914,7 +928,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
         if ((parent >= 0 || c->kind == UI_NATIVE_TABS) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
             c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
@@ -946,7 +960,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
     return !h->failed;
 }
 
-int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info,
+                               const UINativeSurface *surface) {
     NativeHost h = {0};
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -962,6 +977,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     h.view = view;
     h.info = info;
+    h.surface = surface;
     h.palette = UIAppearance_GetPalette(view->flags & UI_NATIVE_DARK);
     if (!UIAppearance_UsesSystem()) {
         h.editBrush = CreateSolidBrush(mocida_win_color(h.palette.surface));
@@ -996,6 +1012,13 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (!add_controls(&h, instance)) goto cleanup;
     if (view->onPoll && !(view->flags & UI_NATIVE_PROBE) &&
         !SetTimer(h.window, WATCH_TIMER, 200, NULL)) goto cleanup;
+    /* Allocate before any app callback so auto can fall back safely. */
+    if (surface) {
+        place(&h, surface->index, 0);
+        h.surfaceAttached = surface->onAttach(surface->userData, UI_NATIVE_SURFACE_HWND,
+                                              h.items[surface->index].hwnd);
+        if (!h.surfaceAttached || !resize_surface(&h)) goto cleanup;
+    }
     h.ready = 1;
     layout(&h);
     if (view->flags & UI_NATIVE_PROBE) {
@@ -1009,6 +1032,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (!(view->flags & UI_NATIVE_HIDDEN)) {
             ShowWindow(h.window, SW_SHOWNORMAL);
             UpdateWindow(h.window);
+            if (!resize_surface(&h)) h.failed = 1;
             HWND first = GetNextDlgTabItem(h.window, NULL, FALSE);
             if (first) SetFocus(first);
         }
@@ -1040,6 +1064,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     result = h.failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 cleanup:
     h.ready = 0;
+    if (h.surfaceAttached) surface->onDetach(surface->userData);
     if (h.window) DestroyWindow(h.window);
     if (h.items) {
         for (int i = 0; i < view->count; ++i) {

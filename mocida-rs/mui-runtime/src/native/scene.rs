@@ -1,0 +1,413 @@
+//! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
+//! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
+use super::{ffi, only, Element, Expr, ExprKind, Literal, Node, PropValue, StrPart};
+use crate::{find_prop, mesh3d_primitive};
+use mui_syntax::style;
+use std::ffi::{c_char, c_void, CStr};
+use std::io::Write;
+use std::ptr;
+
+pub(super) const CONTROL: i32 = 100; // UI_NATIVE_SURFACE
+const WIN32: i32 = 1; // UI_NATIVE_SURFACE_HWND / UI_NATIVE_3D_WINDOW_WIN32
+const D3D12: i32 = 1; // UI_NATIVE_3D_D3D12
+const SUBMITTED: i32 = 1;
+const SKIPPED: i32 = 2;
+
+// These small FFI structs mirror uikit/native_surface.h and
+// uikit/native_scene3d.h. Older mocida installs still compile when the Cargo
+// feature is off; they do not need the new archive or symbols.
+#[repr(C)]
+struct Surface {
+    index: i32,
+    context: *mut c_void,
+    attach: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> i32,
+    resize: unsafe extern "C" fn(*mut c_void, u32, u32) -> i32,
+    detach: unsafe extern "C" fn(*mut c_void),
+}
+
+#[repr(C)]
+struct Camera {
+    x: f32,
+    y: f32,
+    z: f32,
+    yaw: f32,
+    pitch: f32,
+    fov: f32,
+    near: f32,
+    far: f32,
+}
+
+#[repr(C)]
+struct Vertex {
+    xyz: [f32; 3],
+    rgb: [f32; 3],
+    uv: [f32; 2],
+}
+
+#[repr(C)]
+struct Mesh {
+    vertices: *const Vertex,
+    vertex_count: u32,
+    indices: *const u32,
+    index_count: u32,
+    albedo: *const u8,
+    tex_width: u32,
+    tex_height: u32,
+    tex_bytes: usize,
+}
+
+extern "C" {
+    fn UINative_RunSurface(
+        view: *const ffi::UINativeView,
+        controls: *const ffi::UINativeContainerInfo,
+        surface: *const Surface,
+    ) -> i32;
+    fn UINative_CheckSurfaceAssets(
+        view: *const ffi::UINativeView,
+        controls: *const ffi::UINativeContainerInfo,
+        surface: *const Surface,
+    ) -> i32;
+    fn UINative3D_CreateForWindow(api: i32, kind: i32, handle: *mut c_void) -> *mut c_void;
+    fn UINative3D_Upload(context: *mut c_void, mesh: *const Mesh) -> i32;
+    fn UINative3D_SupportsSampleCount(context: *const c_void, samples: u32) -> i32;
+    fn UINative3D_SetSampleCount(context: *mut c_void, samples: u32) -> i32;
+    fn UINative3D_Present(
+        context: *mut c_void,
+        camera: *const Camera,
+        width: u32,
+        height: u32,
+        clear: *const u8,
+    ) -> i32;
+    fn UINative3D_Destroy(context: *mut c_void);
+    fn UINative3D_Error() -> *const c_char;
+    fn UINative3D_Adapter(context: *const c_void) -> *const c_char;
+}
+
+pub(super) struct Scene {
+    index: i32,
+    camera: Camera,
+    clear: [u8; 4],
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    context: *mut c_void,
+    last_size: Option<(u32, u32)>,
+    pub(super) error: Option<String>,
+    pub(super) submitted: u32,
+    probe: bool,
+}
+
+fn number(el: &Element, name: &str, default: f32, limit: f32) -> Result<f32, String> {
+    if find_prop(el, name).is_none() {
+        return Ok(default);
+    }
+    match style::f32_prop(el, name) {
+        Some(n) if n.is_finite() && n.abs() <= limit => Ok(n),
+        _ => Err(format!(
+            "{}: {name} needs a finite literal within ±{limit}",
+            el.name
+        )),
+    }
+}
+
+fn static_text(e: &Expr) -> Option<String> {
+    if let ExprKind::Call { callee, args, .. } = &e.kind {
+        if crate::is_format_call(callee) && args.len() == 1 {
+            return static_text(&args[0]);
+        }
+    }
+    let ExprKind::Literal(Literal::Str(text)) = &e.kind else {
+        return None;
+    };
+    text.parts
+        .iter()
+        .map(|part| match part {
+            StrPart::Lit(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn token(el: &Element, name: &str) -> Option<String> {
+    match &find_prop(el, name)?.value {
+        PropValue::Expr(e) => static_text(e),
+        PropValue::Mui(_) => style::enum_member(el, name),
+        _ => None,
+    }
+}
+
+fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
+    if find_prop(el, name).is_none() {
+        return Ok(default);
+    }
+    match style::color_prop(el, name) {
+        Some(c) if c.a == 255 => Ok([c.r, c.g, c.b, 255]),
+        _ => Err(format!("{}: {name} must be an opaque hex color", el.name)),
+    }
+}
+
+impl Scene {
+    pub(super) fn parse(el: &Element, index: usize) -> Result<Self, String> {
+        if super::compiled_backend() != "win32" {
+            return Err("native Scene3D currently requires the Win32/D3D12 host".into());
+        }
+        only(
+            el,
+            &[
+                "width",
+                "height",
+                "mode",
+                "shader",
+                "background",
+                "camX",
+                "camY",
+                "camZ",
+                "yaw",
+                "pitch",
+                "zoom",
+            ],
+        )?;
+        if el.positional.is_some()
+            || !matches!(
+                token(el, "mode").as_deref(),
+                Some("3d" | "3daux" | "mode3daux")
+            )
+            || token(el, "shader").as_deref() != Some("unlit")
+            || find_prop(el, "background").is_none()
+        {
+            return Err(
+                "native Scene3D needs mode: \"3d\", shader: \"unlit\", and an opaque background"
+                    .into(),
+            );
+        }
+        let zoom = number(el, "zoom", 1., 10.)?;
+        if zoom < 0.02 {
+            return Err("Scene3D: zoom must be in 0.02..=10".into());
+        }
+        let fov = (2. * (33_f32.to_radians().tan() / zoom).atan()).to_degrees();
+        let mut scene = Self {
+            index: index as i32,
+            camera: Camera {
+                x: number(el, "camX", 0., 1e6)?,
+                y: number(el, "camY", 0., 1e6)?,
+                z: number(el, "camZ", 0., 1e6)?,
+                yaw: number(el, "yaw", 0., 36_000.)?,
+                pitch: number(el, "pitch", 0., 360.)?,
+                fov,
+                near: 52., // same non-FPS near plane as UIScene3D_Render
+                far: 10_000_000.,
+            },
+            clear: color(el, "background", [0, 0, 0, 255])?,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            context: ptr::null_mut(),
+            last_size: None,
+            error: None,
+            submitted: 0,
+            probe: false,
+        };
+        if el.children.is_empty() || el.children.len() > 128 {
+            return Err("native Scene3D needs 1 to 128 static Mesh3D primitives".into());
+        }
+        for child in &el.children {
+            let Node::Element(mesh) = child else {
+                return Err("native Scene3D requires static Mesh3D children".into());
+            };
+            if !matches!(mesh.name.as_str(), "Mesh3D" | "Mesh") {
+                return Err(format!("native Scene3D does not implement {}", mesh.name));
+            }
+            scene.add_mesh(mesh)?;
+        }
+        if scene.indices.is_empty() {
+            return Err("native Scene3D needs a visible mesh".into());
+        }
+        Ok(scene)
+    }
+
+    fn add_mesh(&mut self, el: &Element) -> Result<(), String> {
+        only(
+            el,
+            &[
+                "shape",
+                "primitive",
+                "x",
+                "y",
+                "z",
+                "scale",
+                "yaw",
+                "pitch",
+                "roll",
+                "color",
+                "visible",
+            ],
+        )?;
+        let pos = el.positional.as_ref();
+        let named = if find_prop(el, "shape").is_some() && find_prop(el, "primitive").is_some() {
+            return Err("Mesh3D needs a single shape".into());
+        } else if find_prop(el, "shape").is_some() {
+            Some("shape")
+        } else if find_prop(el, "primitive").is_some() {
+            Some("primitive")
+        } else {
+            None
+        };
+        let shape = match (pos, named) {
+            (Some(_), Some(_)) => None,
+            (Some(expr), None) => static_text(expr),
+            (None, Some(p)) => token(el, p),
+            (None, None) => Some("box".into()),
+        }
+        .ok_or("Mesh3D requires a static primitive name")?;
+        let (positions, indices) = mesh3d_primitive(&shape)
+            .ok_or_else(|| format!("native Scene3D does not implement the mesh asset {shape}"))?;
+        let x = number(el, "x", 0., 1e6)?;
+        let y = number(el, "y", 0., 1e6)?;
+        let z = number(el, "z", 0., 1e6)?;
+        let scale = number(el, "scale", 48., 1e5)?;
+        if scale <= 0. {
+            return Err("Mesh3D: scale must be positive".into());
+        }
+        let (sy, cy) = number(el, "yaw", 0., 36_000.)?.to_radians().sin_cos();
+        let (sp, cp) = number(el, "pitch", 0., 36_000.)?.to_radians().sin_cos();
+        let (sr, cr) = number(el, "roll", 0., 36_000.)?.to_radians().sin_cos();
+        let [r, g, b, _] = color(el, "color", [255; 4])?;
+        let rgb = [r, g, b].map(|c| f32::from(c) / 255.);
+        if find_prop(el, "visible").is_some() {
+            match style::bool_prop(el, "visible") {
+                Some(true) => (),
+                Some(false) => return Ok(()),
+                None => return Err("Mesh3D: visible must be literal true or false".into()),
+            }
+        }
+        let offset = self.vertices.len() as u32;
+        for p in positions.chunks_exact(3) {
+            let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
+            let rx = lx * cr - ly * sr;
+            let ry = lx * sr + ly * cr;
+            let py = ry * cp - lz * sp;
+            let pz = ry * sp + lz * cp;
+            let xyz = [rx * cy + pz * sy + x, py + y, -rx * sy + pz * cy + z];
+            self.vertices.push(Vertex {
+                xyz,
+                rgb,
+                uv: [0.; 2],
+            });
+        }
+        self.indices.extend(indices.iter().map(|&i| i + offset));
+        Ok(())
+    }
+
+    fn descriptor(&mut self) -> Surface {
+        Surface {
+            index: self.index,
+            context: (self as *mut Self).cast(),
+            attach,
+            resize,
+            detach,
+        }
+    }
+
+    pub(super) fn check_assets(
+        &mut self,
+        view: &ffi::UINativeView,
+        info: &[ffi::UINativeContainerInfo],
+    ) -> i32 {
+        // This synchronous call validates without invoking any callbacks.
+        unsafe { UINative_CheckSurfaceAssets(view, info.as_ptr(), &self.descriptor()) }
+    }
+
+    pub(super) fn run(
+        &mut self,
+        view: &ffi::UINativeView,
+        info: &[ffi::UINativeContainerInfo],
+        probe: bool,
+    ) -> i32 {
+        self.probe = probe;
+        // Scene allocation is independent of the host Session borrowed in
+        // its own callbacks. Only this UI thread dereferences these pointers.
+        unsafe { UINative_RunSurface(view, info.as_ptr(), &self.descriptor()) }
+    }
+}
+
+fn driver_error() -> String {
+    // The driver returns a stable thread-local, NUL-terminated diagnostic.
+    unsafe { CStr::from_ptr(UINative3D_Error()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void) -> i32 {
+    let scene = unsafe { &mut *context.cast::<Scene>() };
+    if kind != WIN32 {
+        scene.error = Some("unsupported native Scene3D window type".into());
+        return 0;
+    }
+    let renderer = unsafe { UINative3D_CreateForWindow(D3D12, kind, handle) };
+    if renderer.is_null() {
+        scene.error = Some(driver_error());
+        return 0;
+    }
+    let samples = [4, 2, 1]
+        .into_iter()
+        .find(|&n| unsafe { UINative3D_SupportsSampleCount(renderer, n) } != 0)
+        .unwrap_or(1);
+    let mesh = Mesh {
+        vertices: scene.vertices.as_ptr(),
+        vertex_count: scene.vertices.len() as u32,
+        indices: scene.indices.as_ptr(),
+        index_count: scene.indices.len() as u32,
+        albedo: ptr::null(),
+        tex_width: 0,
+        tex_height: 0,
+        tex_bytes: 0,
+    };
+    if unsafe { UINative3D_SetSampleCount(renderer, samples) } == 0
+        || unsafe { UINative3D_Upload(renderer, &mesh) } == 0
+    {
+        scene.error = Some(driver_error());
+        unsafe { UINative3D_Destroy(renderer) };
+        return 0;
+    }
+    scene.context = renderer;
+    if scene.probe {
+        let adapter = unsafe { CStr::from_ptr(UINative3D_Adapter(renderer)) }.to_string_lossy();
+        let _ = writeln!(
+            std::io::stderr(),
+            "native Scene3D: api=d3d12 samples={samples} adapter={adapter}"
+        );
+    }
+    1
+}
+
+unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i32 {
+    let scene = unsafe { &mut *context.cast::<Scene>() };
+    if width == 0 || height == 0 || scene.last_size == Some((width, height)) {
+        return 1;
+    }
+    match unsafe {
+        UINative3D_Present(
+            scene.context,
+            &scene.camera,
+            width,
+            height,
+            scene.clear.as_ptr(),
+        )
+    } {
+        SUBMITTED => {
+            scene.last_size = Some((width, height));
+            scene.submitted += 1;
+            1
+        }
+        SKIPPED => 1,
+        _ => {
+            scene.error = Some(driver_error());
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn detach(context: *mut c_void) {
+    let scene = unsafe { &mut *context.cast::<Scene>() };
+    unsafe { UINative3D_Destroy(scene.context) };
+    scene.context = ptr::null_mut();
+    scene.last_size = None;
+}
