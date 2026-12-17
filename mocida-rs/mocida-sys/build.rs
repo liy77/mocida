@@ -137,8 +137,19 @@ fn main() {
         println!("cargo:rerun-if-changed={}", dir.join(archive).display());
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=static=mocida_native_scene3d");
-        for lib in ["d3d12", "dxgi", "d3dcompiler", "user32"] {
-            println!("cargo:rustc-link-lib={lib}");
+        if target.contains("windows") {
+            for lib in ["d3d12", "dxgi", "d3dcompiler", "user32"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
+        } else if target.contains("darwin") {
+            for framework in ["Metal", "QuartzCore", "Foundation"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+            println!("cargo:rustc-link-lib=c++");
+        } else if target.contains("linux") {
+            for lib in ["vulkan", "X11", "stdc++"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
         }
     }
 
@@ -207,7 +218,7 @@ fn main() {
             println!("cargo:rerun-if-changed={}", dir.join(archive).display());
         }
         if target.contains("darwin") {
-            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO"] {
+            for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore"] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             println!("cargo:rustc-link-lib=objc");

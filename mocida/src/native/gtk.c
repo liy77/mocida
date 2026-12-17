@@ -5,6 +5,10 @@
 #include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+#include <gdk/gdkx.h>
+#include <uikit/native_scene3d.h>
+#endif
 #include <pango/pangofc-fontmap.h>
 #include <string.h>
 
@@ -25,6 +29,8 @@ typedef struct {
 struct NativeGtk {
     const UINativeView *view;
     const UINativeContainerInfo *tree;
+    const UINativeSurface *surface;
+    gboolean surfaceAttached, surfaceFailed;
     GtkWidget *window;
     GtkWidget *fixed;
     GtkSlot *slots;
@@ -553,6 +559,64 @@ static void request_close(NativeGtk *host) {
     g_main_loop_quit(host->loop);
 }
 
+static void detach_surface(NativeGtk *host) {
+    if (host->surfaceAttached) {
+        host->surfaceAttached = FALSE;
+        host->surface->onDetach(host->surface->userData);
+    }
+}
+
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+static void surface_unrealize(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    detach_surface(data);
+}
+
+static gboolean present_surface(NativeGtk *host) {
+    if (!host->surfaceAttached) return TRUE;
+    GtkWidget *widget = host->slots[host->surface->index].widget;
+    uint32_t scale = (uint32_t)gtk_widget_get_scale_factor(widget);
+    uint32_t width = (uint32_t)gtk_widget_get_allocated_width(widget) * scale;
+    uint32_t height = (uint32_t)gtk_widget_get_allocated_height(widget) * scale;
+    return host->surface->onSize(host->surface->userData, width, height);
+}
+
+static gboolean draw_surface(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    (void)widget;
+    (void)cr;
+    NativeGtk *host = data;
+    if (!host->closing && !present_surface(host)) {
+        host->surfaceFailed = TRUE;
+        request_close(host);
+    }
+    return TRUE; /* Vulkan, not Cairo, owns this child's pixels. */
+}
+
+static gboolean attach_surface(NativeGtk *host, GtkWidget *overlay) {
+    GtkWidget *widget = host->slots[host->surface->index].widget;
+    GtkAllocation allocation = {0, 0, host->view->width, host->view->height};
+    gtk_widget_realize(host->window);
+    gtk_widget_size_allocate(overlay, &allocation);
+    gtk_widget_realize(widget);
+    GdkWindow *window = gtk_widget_get_window(widget);
+    if (!window || !gdk_window_ensure_native(window)) return FALSE;
+    UINative3DXlibWindow handle = {
+        GDK_WINDOW_XDISPLAY(window), (uintptr_t)GDK_WINDOW_XID(window)
+    };
+    if (!host->surface->onAttach(host->surface->userData, UI_NATIVE_SURFACE_XLIB, &handle))
+        return FALSE;
+    host->surfaceAttached = TRUE;
+    return present_surface(host);
+}
+#endif
+
+static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data) {
+    (void)window;
+    (void)event;
+    request_close(data);
+    return TRUE; /* Dispose the GPU surface before destroying the GTK tree. */
+}
+
 static void window_destroyed(GtkWidget *window, gpointer data) {
     (void)window;
     NativeGtk *host = data;
@@ -740,6 +804,15 @@ static void add_control(NativeGtk *host, int index) {
         slot->widget = gtk_check_button_new_with_label("");
         signal = "toggled";
         break;
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+    case UI_NATIVE_SURFACE:
+        slot->widget = gtk_drawing_area_new();
+        gtk_widget_set_has_window(slot->widget, TRUE);
+        gtk_widget_set_app_paintable(slot->widget, TRUE);
+        g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_surface), host);
+        g_signal_connect(slot->widget, "unrealize", G_CALLBACK(surface_unrealize), host);
+        break;
+#endif
     case UI_NATIVE_IMAGE:
         slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
@@ -764,11 +837,20 @@ int mocida_native_check_assets(const UINativeView *view) {
 
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
                                const UINativeSurface *surface) {
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+    /* See the native 3D Xlib handle contract. GDK itself also uses Xlib. */
+    if (!XInitThreads() && surface) return UI_NATIVE_UNAVAILABLE;
+#else
     if (surface) return UI_NATIVE_UNAVAILABLE;
+#endif
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+    if (surface && !GDK_IS_X11_DISPLAY(gdk_display_get_default())) return UI_NATIVE_UNAVAILABLE;
+#endif
     NativeGtk host = {0};
     host.view = view;
     host.tree = tree;
+    host.surface = surface;
     host.highContrast = high_contrast();
     if (!prepare_images(&host, TRUE) || !prepare_fonts(&host) || !font_requests_fit(&host)) {
         release_assets(&host);
@@ -786,6 +868,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_window_set_title(GTK_WINDOW(host.window), view->title ? view->title : "");
     gtk_window_set_default_size(GTK_WINDOW(host.window), view->width, view->height);
     gtk_widget_set_size_request(host.window, MAX(1, view->minWidth), MAX(1, view->minHeight));
+    if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
 
     /* The overlay keeps fixed control requisitions out of the top-level
@@ -806,6 +889,9 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_widget_show_all(overlay);
     int status = UI_NATIVE_UNAVAILABLE;
     if (!controls_fit(&host)) goto cleanup;
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+    if (surface && !attach_surface(&host, overlay)) goto cleanup;
+#endif
     status = UI_NATIVE_COMPLETE;
     resize_controls(&host, view->width, view->height);
     g_signal_connect(area, "size-allocate", G_CALLBACK(size_changed), &host);
@@ -824,6 +910,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (timer) g_source_remove(timer);
     }
 cleanup:
+    if (host.surfaceFailed) status = UI_NATIVE_ERROR;
+    detach_surface(&host);
     if (host.window) gtk_widget_destroy(host.window);
     for (int i = 0; i < view->count; ++i) {
         g_free(host.slots[i].modelText);

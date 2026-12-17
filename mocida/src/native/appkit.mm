@@ -451,14 +451,27 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 }
 @end
 
+/* A retained, opaque layer composites the GPU viewport with AppKit controls.
+ * It does not draw NSView contents over the swapchain or acquire the drawable. */
+@interface MocidaSceneView : NSView
+@end
+@implementation MocidaSceneView
+- (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+- (BOOL)isOpaque { return YES; }
+@end
+
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTabViewDelegate>
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
-- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree;
+- (void)stop;
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
+       surface:(const UINativeSurface *)surface;
 @end
 
 @implementation MocidaControlHost {
     const UINativeView *_spec;
     const UINativeContainerInfo *_tree;
+    const UINativeSurface *_surface;
+    BOOL _surfaceAttached, _surfaceFailed;
     NSWindow *_window;
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
@@ -539,6 +552,11 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 
 - (NSView *)createControl:(const UINativeControl *)control index:(int)index {
     switch (control->kind) {
+    case UI_NATIVE_SURFACE: {
+        MocidaSceneView *view = [[MocidaSceneView alloc] initWithFrame:NSZeroRect];
+        view.wantsLayer = YES;
+        return view;
+    }
     case UI_NATIVE_TEXT: {
         NSTextField *label = [NSTextField labelWithString:@""];
         label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -696,6 +714,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         } else if (c->kind != UI_NATIVE_SEGMENTED_SYSTEM_GLASS && !NSEqualRects(rect, view.frame)) {
             view.frame = rect;
         }
+        if (c->kind == UI_NATIVE_SURFACE) continue;
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
             NSString *label = nativeString(c->text);
             if (![_modelText[i] isEqualToString:label]) {
@@ -759,6 +778,21 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     _syncing = NO;
 }
 
+- (BOOL)resizeSurface {
+    if (!_surfaceAttached) return YES;
+    NSView *viewport = _controls[_surface->index];
+    NSSize pixels = [viewport convertRectToBacking:viewport.bounds].size;
+    return _surface->onSize(_surface->userData, (uint32_t)llround(pixels.width),
+                                              (uint32_t)llround(pixels.height));
+}
+
+- (void)refreshSurface {
+    if (!_closing && ![self resizeSurface]) {
+        _surfaceFailed = YES;
+        [self stop];
+    }
+}
+
 - (void)layoutContent {
     NSSize size = _window.contentView.bounds.size;
     if (_closing || NSEqualSizes(size, _lastSize)) return;
@@ -766,6 +800,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     if (_spec->onLayout)
         _spec->onLayout(_spec->userData, (int32_t)size.width, (int32_t)size.height);
     [self syncControls];
+    [self refreshSurface];
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
@@ -776,6 +811,12 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification {
     (void)notification;
     if (!_closing) [self syncControls];
+    [self refreshSurface];
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification {
+    (void)notification;
+    if (_window.occlusionState & NSWindowOcclusionStateVisible) [self refreshSurface];
 }
 
 - (void)stop {
@@ -855,9 +896,11 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     return YES;
 }
 
-- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree {
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
+       surface:(const UINativeSurface *)surface {
     _spec = spec;
     _tree = tree;
+    _surface = surface;
     _syncing = YES;
     if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
@@ -892,7 +935,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
-                   c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS) {
+                   c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
+                   c->kind != UI_NATIVE_SURFACE) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
@@ -960,10 +1004,26 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             return UI_NATIVE_UNAVAILABLE;
         }
     }
+    if (_surface) {
+        NSView *viewport = _controls[_surface->index];
+        CALayer *layer = viewport.layer;
+        if (![layer isKindOfClass:CAMetalLayer.class] ||
+            !_surface->onAttach(_surface->userData, UI_NATIVE_SURFACE_METAL_LAYER, (__bridge void *)layer)) {
+            [_window close];
+            return UI_NATIVE_UNAVAILABLE;
+        }
+        _surfaceAttached = YES;
+        if (![self resizeSurface]) {
+            _surface->onDetach(_surface->userData);
+            _surfaceAttached = NO;
+            [_window close];
+            return UI_NATIVE_UNAVAILABLE;
+        }
+    }
     [self layoutContent];
     if (spec->flags & UI_NATIVE_PROBE) {
         [firstButton performClick:nil];
-    } else {
+    } else if (!_closing) {
         _window.delegate = self;
         const BOOL hidden = (spec->flags & UI_NATIVE_HIDDEN) != 0;
         if (!hidden) [_window center];
@@ -980,8 +1040,12 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     }
     _closing = YES;
     _window.delegate = nil;
+    if (_surfaceAttached) {
+        _surface->onDetach(_surface->userData);
+        _surfaceAttached = NO;
+    }
     [_window close];
-    return UI_NATIVE_COMPLETE;
+    return _surfaceFailed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 }
 @end
 
@@ -995,7 +1059,6 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
 
 extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
                                const UINativeSurface *surface) {
-    if (surface) return UI_NATIVE_UNAVAILABLE;
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;
     @autoreleasepool {
         static BOOL needsLaunch;
@@ -1013,6 +1076,6 @@ extern "C" int mocida_native_platform_run(const UINativeView *view, const UINati
             }
         }
         MocidaControlHost *host = [[MocidaControlHost alloc] init];
-        return [host runView:view tree:tree];
+        return [host runView:view tree:tree surface:surface];
     }
 }

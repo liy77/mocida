@@ -26,12 +26,14 @@ def run(runner, path):
 def verify():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=pathlib.Path, help="feature-enabled mui-native executable")
+    parser.add_argument('--host', choices=('win32', 'appkit', 'gtk3'), default='win32')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
     out = result.stdout + result.stderr
     print(out, end="")
-    required = (r"ui-backend=win32", r"api=d3d12 samples=[124] ",
+    api = {"win32": "d3d12", "appkit": "metal", "gtk3": "vulkan"}[args.host]
+    required = (rf"ui-backend={args.host}", rf"api={api} samples=[124] ",
                 r"submitted=[1-9][0-9]*", r"native-probe ok events=1")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
         raise SystemExit("native form did not submit a GPU frame and activate its real button")

@@ -9,7 +9,11 @@ use std::ptr;
 
 pub(super) const CONTROL: i32 = 100; // UI_NATIVE_SURFACE
 const WIN32: i32 = 1; // UI_NATIVE_SURFACE_HWND / UI_NATIVE_3D_WINDOW_WIN32
+const METAL_LAYER: i32 = 2; // UI_NATIVE_SURFACE_METAL_LAYER / UI_NATIVE_3D_WINDOW_METAL_LAYER
+const XLIB: i32 = 3; // UI_NATIVE_SURFACE_XLIB / UI_NATIVE_3D_WINDOW_XLIB
 const D3D12: i32 = 1; // UI_NATIVE_3D_D3D12
+const VULKAN: i32 = 2; // UI_NATIVE_3D_VULKAN
+const METAL: i32 = 3; // UI_NATIVE_3D_METAL
 const SUBMITTED: i32 = 1;
 const SKIPPED: i32 = 2;
 
@@ -147,8 +151,8 @@ fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> 
 
 impl Scene {
     pub(super) fn parse(el: &Element, index: usize) -> Result<Self, String> {
-        if super::compiled_backend() != "win32" {
-            return Err("native Scene3D currently requires the Win32/D3D12 host".into());
+        if !matches!(super::compiled_backend(), "win32" | "appkit" | "gtk3") {
+            return Err("native Scene3D needs a compatible compositor host".into());
         }
         only(
             el,
@@ -337,11 +341,16 @@ fn driver_error() -> String {
 
 unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void) -> i32 {
     let scene = unsafe { &mut *context.cast::<Scene>() };
-    if kind != WIN32 {
-        scene.error = Some("unsupported native Scene3D window type".into());
-        return 0;
-    }
-    let renderer = unsafe { UINative3D_CreateForWindow(D3D12, kind, handle) };
+    let (api, name) = match kind {
+        WIN32 => (D3D12, "d3d12"),
+        METAL_LAYER => (METAL, "metal"),
+        XLIB => (VULKAN, "vulkan"),
+        _ => {
+            scene.error = Some("unsupported native Scene3D window type".into());
+            return 0;
+        }
+    };
+    let renderer = unsafe { UINative3D_CreateForWindow(api, kind, handle) };
     if renderer.is_null() {
         scene.error = Some(driver_error());
         return 0;
@@ -372,7 +381,7 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         let adapter = unsafe { CStr::from_ptr(UINative3D_Adapter(renderer)) }.to_string_lossy();
         let _ = writeln!(
             std::io::stderr(),
-            "native Scene3D: api=d3d12 samples={samples} adapter={adapter}"
+            "native Scene3D: api={name} samples={samples} adapter={adapter}"
         );
     }
     1
