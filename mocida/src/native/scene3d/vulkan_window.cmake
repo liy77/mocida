@@ -21,4 +21,28 @@ if(MOCIDA_NATIVE_VULKAN_WAYLAND)
         message(FATAL_ERROR "MOCIDA_NATIVE_VULKAN_WAYLAND requires Linux")
     endif()
     target_compile_definitions(mocida_native_scene3d PRIVATE MOCIDA_HAS_VULKAN_WAYLAND=1)
+
+    if(MOCIDA_BUILD_TESTS)
+        enable_language(C)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+        pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+        find_program(WAYLAND_SCANNER NAMES wayland-scanner)
+        if(NOT WAYLAND_SCANNER OR NOT EXISTS "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+            message(FATAL_ERROR "Wayland regression needs wayland-scanner and wayland-protocols")
+        endif()
+        set(xdg_protocol "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+        set(xdg_header "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+        set(xdg_source "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c")
+        add_custom_command(OUTPUT "${xdg_header}" "${xdg_source}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${xdg_protocol}" "${xdg_header}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${xdg_protocol}" "${xdg_source}"
+            DEPENDS "${xdg_protocol}" VERBATIM)
+        add_executable(test_native_scene3d_wayland ../../../tests/test_native_scene3d_wayland.cpp
+            "${xdg_source}" "${xdg_header}")
+        target_include_directories(test_native_scene3d_wayland PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(test_native_scene3d_wayland PRIVATE mocida_native_scene3d PkgConfig::WAYLAND_CLIENT)
+        add_test(NAME scene3d-vulkan-wayland COMMAND test_native_scene3d_wayland)
+        set_tests_properties(scene3d-vulkan-wayland PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
