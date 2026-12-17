@@ -454,6 +454,7 @@ impl<'a> Form<'a> {
                 "VStack" => self.column(el, x, y, width, depth + 1)?,
                 "HStack" => self.row(el, x, y, width)?,
                 "Scroll" => self.push_scroll(el, x, y, available)?,
+                "Grid" | "GridView" | "ListView" => self.push_collection(el, x, y, available)?,
                 #[cfg(feature = "native-scene3d")]
                 "Scene3D" | "Scene25D" => {
                     if self.scene.is_some() {

@@ -237,6 +237,127 @@ impl<'a> Form<'a> {
         Ok(height)
     }
 
+    // Collections use the same stock widgets and clipped scroll hosts as
+    // ordinary form rows. Only their fixed local geometry is specialized.
+    pub(super) fn push_collection(
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        available: i32,
+    ) -> Result<i32, String> {
+        let scrolling = el.name != "Grid";
+        let gutter = if scrolling {
+            ffi::UI_NATIVE_SCROLL_GUTTER.0 as i32
+        } else {
+            0
+        };
+        if el.positional.is_some() || el.children.is_empty() || find_prop(el, "width").is_none() {
+            return Err("native collections need explicit width and nonempty static items".into());
+        }
+        let width = metric(el, "width", 0, gutter + 1, available)?;
+        let (columns, padding, gap_x, gap_y, cell_w, cell_h) = match el.name.as_str() {
+            "Grid" => {
+                only(el, &["width", "height", "columns", "gap", "cellHeight"])?;
+                let columns = metric(el, "columns", 2, 1, 16)?;
+                let gap = metric(el, "gap", 8, 0, 1024)?;
+                let cell_h = metric(el, "cellHeight", 60, 1, 32767)?;
+                (columns, 0, gap, gap, None, cell_h)
+            }
+            "ListView" => {
+                only(el, &["width", "height", "itemHeight"])?;
+                let cell_h = metric(el, "itemHeight", 40, 1, 32767)?;
+                (1, 8, 0, 6, None, cell_h)
+            }
+            "GridView" => {
+                only(
+                    el,
+                    &[
+                        "width",
+                        "height",
+                        "columns",
+                        "cellSize",
+                        "cellWidth",
+                        "cellHeight",
+                    ],
+                )?;
+                let columns = metric(el, "columns", 2, 1, 16)?;
+                let size = metric(el, "cellSize", 120, 1, 32767)?;
+                let cell_w = metric(el, "cellWidth", size, 1, 32767)?;
+                let cell_h = metric(el, "cellHeight", size, 1, 32767)?;
+                (columns, 12, 10, 10, Some(cell_w), cell_h)
+            }
+            _ => return Err("unknown native collection".into()),
+        };
+        let rows = el.children.len().div_ceil(columns as usize);
+        let inner = width - gutter - 2 * padding - gap_x * (columns - 1);
+        if rows > 64 || inner < columns || cell_w.is_some_and(|w| w * columns > inner) {
+            return Err("native collection cells must fit the width and at most 64 rows".into());
+        }
+        let rows = rows as i32;
+        let document_height = 2 * padding + rows * cell_h + (rows - 1) * gap_y;
+        if document_height > 32767 {
+            return Err("native collection is too tall".into());
+        }
+        if scrolling && find_prop(el, "height").is_none() {
+            return Err("native scrolling collections need explicit height".into());
+        }
+        let height = metric(
+            el,
+            "height",
+            document_height,
+            if scrolling { 36 } else { document_height },
+            32767,
+        )?;
+        let parent = if scrolling {
+            let index = self.container(
+                ffi::UINativeControl {
+                    kind: ffi::UI_NATIVE_SCROLL.0 as i32,
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..ffi::UINativeControl::default()
+                },
+                ffi::UINativeContainerInfo {
+                    contentHeight: document_height,
+                    ..root_item()
+                },
+                Binding::None,
+            )?;
+            self.slots[index].fixed_width = Some(width);
+            index as i32
+        } else {
+            -1
+        };
+        for (i, node) in el.children.iter().enumerate() {
+            let Node::Element(item) = node else {
+                return Err("native collections require static items".into());
+            };
+            if find_prop(item, "width").is_none() {
+                return Err("native collection items need fixed widths".into());
+            }
+            let column = i as i32 % columns;
+            let row = i as i32 / columns;
+            let cell_start = |col| cell_w.map_or(inner * col / columns, |w| w * col);
+            let left = padding + gap_x * column + cell_start(column);
+            let top = padding + row * (cell_h + gap_y);
+            let index = self.controls.len();
+            let height = self.push(
+                item,
+                if scrolling { left } else { x + left },
+                if scrolling { top } else { y + top },
+                cell_start(column + 1) - cell_start(column),
+            )?;
+            if height > cell_h {
+                return Err("native collection item exceeds its cell height".into());
+            }
+            self.info[index].parent = parent;
+        }
+        self.min_width = self.min_width.max(2 * x + width);
+        Ok(height)
+    }
+
     pub(super) fn push_index_bar(
         &mut self,
         el: &'a Element,
@@ -668,6 +789,32 @@ view GlassOptions() {
         assert_eq!(choices(&form), ["Overview", "History"]);
         assert_eq!(form.controls[0].value, 0);
         assert_eq!(form.env.get("selected"), Some("2"));
+    }
+
+    #[test]
+    fn fixed_grid_and_scrolling_collections_route_native_children() {
+        let source = include_str!("../../../../mui/examples/native_grids_and_lists.mui");
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "Collection");
+        let mut model = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!((model.controls[1].x, model.controls[2].x), (24, 236));
+        assert_eq!(model.controls[1].y, model.controls[2].y);
+        assert_eq!(model.info[3].contentHeight, 154);
+        assert_eq!(model.info[6].parent, 3);
+        assert_eq!((model.controls[6].x, model.controls[6].y), (8, 104));
+        assert_eq!(model.info[7].contentHeight, 126);
+        assert_eq!(model.info[9].parent, 7);
+        assert_eq!((model.controls[9].x, model.controls[10].y), (186, 68));
+        model.layout(640, 490);
+        assert_eq!(model.controls[7].width, 416);
+        assert_eq!(model.controls[2].x, 236);
+        model.event(10, 1, "").unwrap();
+        assert_eq!(model.slots.last().unwrap().text.to_bytes(), b"Opened: 1");
+
+        let oversized = source.replace("width: 148", "width: 180");
+        let doc = mui_syntax::parse(&oversized);
+        assert!(Form::prepare(&doc, &cfg).is_err());
     }
 
     #[test]
