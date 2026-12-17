@@ -1,11 +1,14 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
-use super::{ffi, only, Element, Expr, ExprKind, Literal, Node, PropValue, StrPart};
+use super::{ffi, only, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart};
 use crate::{find_prop, mesh3d_primitive};
 use mui_syntax::style;
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
 use std::io::Write;
 use std::ptr;
+use std::rc::Rc;
 
 pub(super) const CONTROL: i32 = 100; // UI_NATIVE_SURFACE
 const WIN32: i32 = 1; // UI_NATIVE_SURFACE_HWND / UI_NATIVE_3D_WINDOW_WIN32
@@ -30,6 +33,7 @@ struct Surface {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone, PartialEq)]
 struct Camera {
     x: f32,
     y: f32,
@@ -89,15 +93,68 @@ extern "C" {
 
 pub(super) struct Scene {
     index: i32,
-    camera: Camera,
+    camera: Rc<Cell<Camera>>,
     clear: [u8; 4],
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     context: *mut c_void,
-    last_size: Option<(u32, u32)>,
+    last_frame: Option<(u32, u32, Camera)>,
     pub(super) error: Option<String>,
     pub(super) submitted: u32,
     probe: bool,
+}
+
+pub(super) struct CameraSignals {
+    camera: Rc<Cell<Camera>>,
+    yaw: Option<String>,
+    pitch: Option<String>,
+}
+
+impl CameraSignals {
+    pub(super) fn update(&self, name: &str, env: &Env) {
+        let yaw = self.yaw.as_deref() == Some(name);
+        let pitch = self.pitch.as_deref() == Some(name);
+        if !yaw && !pitch {
+            return;
+        }
+        let Some(value) = env.get(name).and_then(|s| s.parse::<i32>().ok()) else {
+            return;
+        };
+        let mut camera = self.camera.get();
+        // Angles differing by 360 degrees give the same view. Reduce before
+        // conversion; even i32::MAX converts to an exact, bounded angle.
+        let angle = (value % 360) as f32;
+        if yaw {
+            camera.yaw = angle;
+        }
+        if pitch {
+            camera.pitch = angle;
+        }
+        self.camera.set(camera);
+    }
+}
+
+fn camera_angle(
+    el: &Element,
+    name: &str,
+    integers: &HashSet<String>,
+    env: &Env,
+) -> Result<(f32, Option<String>), String> {
+    if let Some(PropValue::Expr(Expr {
+        kind: ExprKind::Ident(signal),
+        ..
+    })) = find_prop(el, name).map(|prop| &prop.value)
+    {
+        if integers.contains(signal) {
+            if let Some(n) = env.get(signal).and_then(|s| s.parse::<i32>().ok()) {
+                return Ok(((n % 360) as f32, Some(signal.clone())));
+            }
+        }
+        return Err(format!(
+            "Scene3D: {name} needs an integer signal or a static angle"
+        ));
+    }
+    Ok((number(el, name, 0., 36_000.)?, None))
 }
 
 fn number(el: &Element, name: &str, default: f32, limit: f32) -> Result<f32, String> {
@@ -150,7 +207,12 @@ fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> 
 }
 
 impl Scene {
-    pub(super) fn parse(el: &Element, index: usize) -> Result<Self, String> {
+    pub(super) fn parse(
+        el: &Element,
+        index: usize,
+        integers: &HashSet<String>,
+        env: &Env,
+    ) -> Result<(Self, CameraSignals), String> {
         if !matches!(super::compiled_backend(), "win32" | "appkit" | "gtk3") {
             return Err("native Scene3D needs a compatible compositor host".into());
         }
@@ -188,23 +250,26 @@ impl Scene {
             return Err("Scene3D: zoom must be in 0.02..=10".into());
         }
         let fov = (2. * (33_f32.to_radians().tan() / zoom).atan()).to_degrees();
+        let (yaw, yaw_signal) = camera_angle(el, "yaw", integers, env)?;
+        let (pitch, pitch_signal) = camera_angle(el, "pitch", integers, env)?;
+        let camera = Rc::new(Cell::new(Camera {
+            x: number(el, "camX", 0., 1e6)?,
+            y: number(el, "camY", 0., 1e6)?,
+            z: number(el, "camZ", 0., 1e6)?,
+            yaw,
+            pitch,
+            fov,
+            near: 52., // same non-FPS near plane as UIScene3D_Render
+            far: 10_000_000.,
+        }));
         let mut scene = Self {
             index: index as i32,
-            camera: Camera {
-                x: number(el, "camX", 0., 1e6)?,
-                y: number(el, "camY", 0., 1e6)?,
-                z: number(el, "camZ", 0., 1e6)?,
-                yaw: number(el, "yaw", 0., 36_000.)?,
-                pitch: number(el, "pitch", 0., 360.)?,
-                fov,
-                near: 52., // same non-FPS near plane as UIScene3D_Render
-                far: 10_000_000.,
-            },
+            camera: Rc::clone(&camera),
             clear: color(el, "background", [0, 0, 0, 255])?,
             vertices: Vec::new(),
             indices: Vec::new(),
             context: ptr::null_mut(),
-            last_size: None,
+            last_frame: None,
             error: None,
             submitted: 0,
             probe: false,
@@ -224,7 +289,14 @@ impl Scene {
         if scene.indices.is_empty() {
             return Err("native Scene3D needs a visible mesh".into());
         }
-        Ok(scene)
+        Ok((
+            scene,
+            CameraSignals {
+                camera,
+                yaw: yaw_signal,
+                pitch: pitch_signal,
+            },
+        ))
     }
 
     fn add_mesh(&mut self, el: &Element) -> Result<(), String> {
@@ -389,20 +461,15 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
 
 unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i32 {
     let scene = unsafe { &mut *context.cast::<Scene>() };
-    if width == 0 || height == 0 || scene.last_size == Some((width, height)) {
+    let camera = scene.camera.get();
+    let frame = (width, height, camera);
+    if width == 0 || height == 0 || scene.last_frame == Some(frame) {
         return 1;
     }
-    match unsafe {
-        UINative3D_Present(
-            scene.context,
-            &scene.camera,
-            width,
-            height,
-            scene.clear.as_ptr(),
-        )
-    } {
+    match unsafe { UINative3D_Present(scene.context, &camera, width, height, scene.clear.as_ptr()) }
+    {
         SUBMITTED => {
-            scene.last_size = Some((width, height));
+            scene.last_frame = Some(frame);
             scene.submitted += 1;
             1
         }
@@ -418,5 +485,5 @@ unsafe extern "C" fn detach(context: *mut c_void) {
     let scene = unsafe { &mut *context.cast::<Scene>() };
     unsafe { UINative3D_Destroy(scene.context) };
     scene.context = ptr::null_mut();
-    scene.last_size = None;
+    scene.last_frame = None;
 }
