@@ -51,6 +51,11 @@ if(MOCIDA_BUILD_TESTS)
         set_tests_properties(native-appkit-glass native-appkit-glass-reduced PROPERTIES TIMEOUT 20)
     endif()
     if(WIN32 AND MOCIDA_NATIVE_UI AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
+        add_executable(native_win32_video ../../tests/native_win32_video.c)
+        target_link_libraries(native_win32_video PRIVATE mocida_native)
+        add_test(NAME native-win32-video COMMAND native_win32_video
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../mui/examples/assets/native-video/bounce.mp4")
+        set_tests_properties(native-win32-video PROPERTIES TIMEOUT 25)
         add_executable(native_win32_appearance ../../tests/native_win32_appearance.c)
         target_link_libraries(native_win32_appearance PRIVATE mocida_native oleacc oleaut32 uuid user32 gdi32)
         add_test(NAME native-win32-appearance COMMAND ${CMAKE_COMMAND} -E env
