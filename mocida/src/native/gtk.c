@@ -713,6 +713,9 @@ static void sync_controls(NativeGtk *host) {
         g_free(slot->modelText);
         slot->modelText = g_strdup(s);
         if (slot->caption) {
+            // An unlabelled Switch has no caption gap in its intrinsic width.
+            gtk_widget_set_no_show_all(slot->caption, !*s);
+            gtk_widget_set_visible(slot->caption, *s != 0);
             gtk_label_set_text(GTK_LABEL(slot->caption), s);
             atk_object_set_name(gtk_widget_get_accessible(slot->switchControl), s);
         } else if (slot->dropLabel) {

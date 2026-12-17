@@ -95,6 +95,9 @@ static int on_poll(void *p) {
     const UIAppearancePalette palette = UIAppearance_GetPalette(1);
     if (!t->systemMode) {
         paint(t, button);
+        /* Parent-DC controls must never erase siblings outside their client. */
+        CHECK(t, GetPixel(t->dc, dip(t, 152), dip(t, 5)) == RGB(0, 0, 0));
+        CHECK(t, GetPixel(t->dc, dip(t, 5), dip(t, 45)) == RGB(0, 0, 0));
         CHECK(t, GetPixel(t->dc, 0, 0) == color(palette.paper));
         CHECK(t, GetPixel(t->dc, dip(t, 92), dip(t, 5)) == color(palette.accent));
         /* At least one corner sample is partially covered, not binary. */

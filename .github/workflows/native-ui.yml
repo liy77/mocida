@@ -9,6 +9,8 @@ on:
       - "mocida/docs/mui-parity.json"
       - "mocida/tools/check-mui-parity.py"
       - "mocida/tools/check-native-artifact.py"
+      - "mocida/tools/verify-native-navigation.py"
+      - "mocida/tools/verify-ui-layout.py"
       - "mocida/tools/verify-native-scene3d-host.py"
       - "mocida/tools/verify-native-scene3d-x11.c"
       - "mocida/src/headers/uikit/native_surface.h"
@@ -174,6 +176,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python mocida/tools/check-native-artifact.py build/mui-native/native/mui-native.exe `
             --backend win32 --pe-inspector (Join-Path $llvm 'llvm-readobj.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mocida/tools/verify-native-navigation.py build/mui-native/native/mui-native.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./build/mui-native/native/mui-native.exe --native-probe mui/examples/native_video.mui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

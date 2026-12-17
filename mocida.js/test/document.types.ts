@@ -7,7 +7,7 @@ import { VStack } from "mocida.js/stack";
 import { Window } from "mocida.js/window";
 import { MuiRuntime, type ScriptStep } from "mocida.js/runtime";
 import { type ComponentName } from "mocida.js/catalog";
-import { ref, Text } from "mocida.js";
+import { keyword, ref, rgb, Text } from "mocida.js";
 
 const channel = ref("channel");
 const panel = VStack({ width: Window.width, alignment: "stretch" }, [
@@ -40,6 +40,14 @@ components.Glass({ props: { effect: "liquid-metal", metalPreset: "gunmetal", rad
 components.TextArea({ props: { text: "abc", lineNumbers: true, onChange: fromEvent("buffer") } });
 components.GridView({ props: { columns: 3, cellWidth: 135 } });
 components.MouseArea({ props: { dragData: "mesh", onClick: fromEvent("picked") } });
+components.Gradient({ props: {
+  gradientFrom: rgb(0, 80, 120), gradientTo: rgb(92, 180, 180), gradientDir: keyword("horizontal"),
+} });
+components.Switch({ props: { value: channel, onClick: add("changes", 1) } });
+components.A({ props: { to: "docs:install", onClick: add("visits", 1) } });
+components.Popup({ props: { visible: channel, padding: 16, gap: 8, background: rgb(50, 50, 50) } });
+// @ts-expect-error Popup visibility needs a boolean or signal reference.
+components.Popup({ props: { visible: "true" } });
 components.Scene3D({ props: { cameraX: 120, nearExit: channel } });
 // @ts-expect-error Glass effect opacity is numeric.
 components.Glass({ props: { opacity: "bright" } });

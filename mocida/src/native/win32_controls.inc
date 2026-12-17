@@ -41,6 +41,9 @@ static void paint_control(NativeItem *item, HDC dc) {
     if (w <= 0 || height <= 0) return;
     int saved = SaveDC(dc);
     if (!saved) return;
+    /* A stock button can inherit a parent-sized DC. The backdrop uses
+     * window coordinates, so clip it before painting in child coordinates. */
+    IntersectClipRect(dc, box.left, box.top, box.right, box.bottom);
     paint_backdrop(h, dc, child);
     UIAppearancePalette p = h->palette;
     BOOL enabled = IsWindowEnabled(child);
@@ -156,6 +159,7 @@ static void edit_outer(NativeItem *item, HDC dc, int exclude_client) {
     OffsetRect(&outer, -outer.left, -outer.top);
     int saved = SaveDC(dc);
     if (!saved) return;
+    IntersectClipRect(dc, outer.left, outer.top, outer.right, outer.bottom);
     if (exclude_client)
         ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
     paint_backdrop_at(h, dc, offset);

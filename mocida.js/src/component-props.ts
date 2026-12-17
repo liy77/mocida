@@ -23,7 +23,8 @@ type Font = Fields<"font" | "fontFamily", string> &
   Fields<"italic", boolean>;
 type CatalogProps<T> = Common & Omit<T, "id">;
 
-type Shape = Style & Fields<"fill" | "bg" | "color" | "gradientTo", Color>;
+type Shape = Style & Fields<"fill" | "bg" | "color" | "gradientFrom" | "gradientTo", Color> &
+  Fields<"gradientDir", Expression<"keyword">>;
 type StackLayout = CatalogProps<StackProps> & Style & Fields<"gap" | "padX" | "padY", number> &
   Fields<"wrap", boolean>;
 type Grid = Style & Fields<"columns", number | readonly Value[]> &
@@ -50,7 +51,7 @@ type Radio = Style & Fields<"selected" | "value" | "checked" | "enabled", Toggle
   Fields<"group", string | Expression<"keyword">> & Fields<"dotColor" | "boxColor" | "color", Color> &
   Fields<"onClick" | "onChange", Action>;
 type Switch = CatalogProps<ToggleProps> & Style & Fields<"value" | "checked", Toggle> &
-  Fields<"offColor" | "onColor" | "knobColor" | "color", Color>;
+  Fields<"onClick", Action> & Fields<"offColor" | "onColor" | "knobColor" | "color", Color>;
 type MeterStyle = Fields<"trackColor" | "fillColor" | "color", Color>;
 type Selection = CatalogProps<SelectionProps> & Style & Font &
   Fields<"textColor" | "selectedColor", Color>;
@@ -60,7 +61,7 @@ type Tabs = Selection & Fields<"barColor" | "selectedTint" | "unselectedTint", C
 type Navbar = Style & Font & Fields<"brand" | "title" | "logo" | "page", string> &
   Fields<"menu" | "menuVisible" | "menuOpen", Toggle> & Fields<"selected", number | string | Reference> &
   Fields<"titleColor" | "brandColor" | "textColor" | "linkColor" | "selectedTextColor" | "linkActiveColor", Color>;
-type Link = Style & Font & Fields<"to" | "href" | "url", string | Reference> &
+type Link = Style & Font & Fields<"onClick", Action> & Fields<"to" | "href" | "url", string | Reference> &
   Fields<"color" | "textColor", Color>;
 type Image = CatalogProps<Partial<ImageProps>> & Style &
   Fields<"source", string> & Fields<"tint", Color> &
@@ -125,7 +126,7 @@ export interface ComponentPropMap {
   MouseArea: MouseArea;
   NavBar: Navbar;
   NavigationBar: Navbar;
-  Popup: Style;
+  Popup: Style & Fields<"visible", Toggle> & Fields<"padding" | "gap", number>;
   ProgressBar: CatalogProps<ProgressBarProps> & MeterStyle & Fields<"animated", boolean>;
   Radio: Radio;
   RadioButton: Radio;

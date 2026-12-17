@@ -735,11 +735,7 @@ impl<'a> Form<'a> {
             }
             Some(size)
         } else if el.name == "Switch" {
-            let width = ffi::UI_APPEARANCE_SWITCH_WIDTH.0 as i32;
-            if max_width < width {
-                return Err("native Switch needs room for its track".into());
-            }
-            Some(width)
+            Some((ffi::UI_APPEARANCE_SWITCH_WIDTH.0 as i32).min(max_width))
         } else if el.name == "Video" {
             Some(320.min(max_width))
         } else {
@@ -919,8 +915,8 @@ impl<'a> Form<'a> {
             }
             "Switch" => {
                 only(el, &["width", "height", "value", "checked", "onChange", "onClick"])?;
-                if label.is_some() {
-                    return Err("use a separate label for a native Switch".into());
+                if label.is_some() || c.width < ffi::UI_APPEARANCE_SWITCH_WIDTH.0 as i32 {
+                    return Err("native Switch needs a separate label and room for its track".into());
                 }
                 (
                     ffi::UI_NATIVE_TOGGLE,

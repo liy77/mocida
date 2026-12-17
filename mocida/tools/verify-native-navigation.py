@@ -64,6 +64,32 @@ def radio_actions(host, window, by_name):
     require(read(host, state) == "Scope local / mode 0", "radio selection didn't wrap within its group")
 
 
+def switch_actions(host, window, by_name):
+    state = by_name["Live preview / changes: 0"]
+    switches = []
+
+    @host.visit
+    def find_switch(child, _):
+        if host.owns(child):
+            name = C.create_unicode_buffer(64)
+            host.GetClassNameW(child, name, len(name))
+            if name.value.lower() == "button" and child != by_name["Enable preview"]:
+                switches.append(child)
+        return True
+
+    host.EnumChildWindows(window, find_switch, 0)
+    require(len(switches) == 1, "expected one stock switch")
+    host.send(switches[0], 0x00F5)
+    require(read(host, state) == "Live preview / changes: 1", "Switch action did not fire")
+    host.send(switches[0], 0x00F5)
+    host.send(by_name["Enable preview"], 0x00F5)
+    checked = C.c_size_t()
+    require(host.owns(switches[0]) and host.SendMessageTimeoutW(
+        switches[0], 0x00F0, 0, 0, 2, 2500, C.byref(checked)), "cannot read Switch state")
+    require(checked.value == 1 and read(host, state) == "Live preview / changes: 2",
+            "programmatic Switch update fired another action or failed to update the track")
+
+
 def link_actions(host, window, by_name):
     state = by_name["Guide / home / index / visits 0"]
     host.send(by_name["Installation"], 0x0100, 0x0D)  # Enter
@@ -97,5 +123,6 @@ if __name__ == "__main__":
     require(os.name == "nt" and exe.name.lower() == "mui-native.exe", "use the standalone Windows executable")
     sample(exe, "native_radio_choices", "Mocida - Radio choices", radio_actions)
     sample(exe, "native_navigation_actions", "Mocida - Navigation actions", navigation_actions)
+    sample(exe, "native_switch", "Mocida - Switch", switch_actions)
     sample(exe, "native_links", "Mocida - Guide links", link_actions)
-    print("Win32: independent radio signals, docs links, route, brand and menu actions passed")
+    print("Win32: Switch, independent radio signals, docs links, route, brand and menu actions passed")

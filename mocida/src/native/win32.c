@@ -1220,6 +1220,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = draw->hDC;
             int saved = SaveDC(dc);
             if (!saved) break;
+            IntersectClipRect(dc, draw->rcItem.left, draw->rcItem.top, draw->rcItem.right, draw->rcItem.bottom);
             paint_backdrop(h, dc, draw->hwndItem);
             SelectObject(dc, h->items[index].font);
             SetBkMode(dc, TRANSPARENT);
