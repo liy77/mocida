@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "platform.h"
 #include "material_region.h"
+#include "icon_style.h"
 #include "gesture_input.h"
 #include "mouse_events.h"
 #include "file_drop_gtk.h"
@@ -29,6 +30,7 @@
 #endif
 #include <pango/pangofc-fontmap.h>
 #include <string.h>
+#include <math.h>
 
 typedef struct NativeGtk NativeGtk;
 typedef struct {
@@ -49,6 +51,7 @@ typedef struct {
     GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
+    gboolean ownedIcon;
     GtkRegion *region;
     int index;
     MocidaPointer pointer;
@@ -298,18 +301,51 @@ static gboolean prepare_images(NativeGtk *host, gboolean render) {
     uint64_t pixelsLeft = MOCIDA_IMAGE_TOTAL_PIXELS;
     for (int i = 0; i < host->view->count; ++i) {
         const UINativeControl *c = &host->view->controls[i];
-        if (c->kind != UI_NATIVE_IMAGE) continue;
+        if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_ICON) continue;
         if (!host->images) host->images = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                                              free_image);
-        if (g_hash_table_contains(host->images, c->assetPath)) continue;
+        if (g_hash_table_contains(host->images, c->assetPath)) {
+            if (c->kind == UI_NATIVE_ICON) {
+                int32_t w, h;
+                if (!mocida_native_image_size(c->assetPath, &w, &h) || w > 512 || h > 512) return FALSE;
+            }
+            continue;
+        }
         ImageProbe probe = {0};
         probe.pixelsAvailable = pixelsLeft;
         cairo_surface_t *image = NULL;
         if (!load_image(c->assetPath, &probe, render ? &image : NULL)) return FALSE;
         pixelsLeft -= (uint64_t)probe.width * probe.height;
+        if (c->kind == UI_NATIVE_ICON && (probe.width > 512 || probe.height > 512)) {
+            if (image) cairo_surface_destroy(image);
+            return FALSE;
+        }
         g_hash_table_insert(host->images, g_strdup(c->assetPath), image);
     }
     return TRUE;
+}
+
+static cairo_surface_t *tinted_icon(cairo_surface_t *source, uint32_t tint) {
+    const int w = cairo_image_surface_get_width(source), h = cairo_image_surface_get_height(source);
+    if (w < 1 || h < 1 || w > 512 || h > 512) return NULL;
+    cairo_surface_t *output = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(output) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(output);
+        return NULL;
+    }
+    cairo_t *paint = cairo_create(output);
+    cairo_set_source_surface(paint, source, 0, 0);
+    cairo_paint(paint);
+    cairo_destroy(paint);
+    cairo_surface_flush(output);
+    const int pitch = cairo_image_surface_get_stride(output);
+    unsigned char *pixels = cairo_image_surface_get_data(output);
+    for (int y = 0; y < h; ++y) {
+        uint32_t *row = (uint32_t *)(pixels + y * pitch);
+        for (int x = 0; x < w; ++x) row[x] = mocida_icon_pixel(row[x], tint, 0);
+    }
+    cairo_surface_mark_dirty(output);
+    return output;
 }
 
 static gboolean draw_image(GtkWidget *widget, cairo_t *cr, gpointer data) {
@@ -326,11 +362,24 @@ static gboolean draw_image(GtkWidget *widget, cairo_t *cr, gpointer data) {
     cairo_save(cr);
     cairo_rectangle(cr, 0, 0, w, h);
     cairo_clip(cr);
+    if (c->kind == UI_NATIVE_ICON && c->minimum) {
+        const double r = fmin(c->minimum, fmin(draw.width, draw.height) * 0.5);
+        const double x0 = draw.x, x1 = draw.x + draw.width, y0 = draw.y, y1 = draw.y + draw.height;
+        const double q = G_PI / 2;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x1 - r, y0 + r, r, -q, 0);
+        cairo_arc(cr, x1 - r, y1 - r, r, 0, q);
+        cairo_arc(cr, x0 + r, y1 - r, r, q, G_PI);
+        cairo_arc(cr, x0 + r, y0 + r, r, G_PI, 3*q);
+        cairo_close_path(cr);
+        cairo_clip(cr);
+    }
     cairo_translate(cr, draw.x, draw.y);
     cairo_scale(cr, draw.width / sw, draw.height / sh);
     cairo_set_source_surface(cr, image, 0, 0);
     cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_pattern_set_filter(cairo_get_source(cr),
+        c->kind == UI_NATIVE_ICON && c->maximum ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
     cairo_rectangle(cr, 0, 0, sw, sh);
     cairo_fill(cr);
     cairo_restore(cr);
@@ -713,7 +762,7 @@ static void sync_controls(NativeGtk *host) {
             char *previous = buffer_text(buffer);
             if (strcmp(previous, s) != 0) gtk_text_buffer_set_text(buffer, s, -1);
             g_free(previous);
-        } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE ||
+        } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_ICON ||
                    c->kind == UI_NATIVE_PROGRESS) {
             atk_object_set_name(gtk_widget_get_accessible(w), s);
         }
@@ -1563,9 +1612,16 @@ static gboolean add_control(NativeGtk *host, int index) {
         if (!slot->widget) return FALSE;
         break;
 #endif
+    case UI_NATIVE_ICON:
     case UI_NATIVE_IMAGE:
-        slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
+        if (!slot->image) return FALSE;
+        if (c->kind == UI_NATIVE_ICON && c->textColor && c->textColor != 0xffffffffu) {
+            slot->image = tinted_icon(slot->image, c->textColor);
+            if (!slot->image) return FALSE;
+            slot->ownedIcon = TRUE;
+        }
+        slot->widget = gtk_drawing_area_new();
         atk_object_set_role(gtk_widget_get_accessible(slot->widget), ATK_ROLE_IMAGE);
         g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_image), slot);
         break;
@@ -1684,6 +1740,7 @@ cleanup:
     if (host.dialogIndex >= 0) gtk_widget_destroy(host.slots[host.dialogIndex].widget);
     if (host.window) gtk_widget_destroy(host.window);
     for (int i = 0; i < view->count; ++i) {
+        if (host.slots[i].ownedIcon) cairo_surface_destroy(host.slots[i].image);
         g_free(host.slots[i].modelText);
         g_free(host.slots[i].segments);
         if (host.slots[i].region) {

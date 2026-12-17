@@ -404,7 +404,7 @@ int mocida_native_check_assets(const UINativeView *view) {
             okay = 0;
             break;
         }
-        if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
+        if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_ICON || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
         HFONT font = control_font(assets, i, c, 96);
         if (!font) {
             okay = 0;
@@ -420,7 +420,7 @@ static int update_fonts(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_ICON || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
             c->kind == UI_NATIVE_WEBVIEW) continue;
@@ -721,7 +721,7 @@ static void sync_controls(NativeHost *h) {
             InvalidateRect(w, NULL, FALSE);
             continue;
         }
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_ICON || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
             c->kind == UI_NATIVE_WEBVIEW) continue;
@@ -1150,7 +1150,8 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         const DRAWITEMSTRUCT *draw = (const DRAWITEMSTRUCT *)lp;
         if (!draw || draw->CtlType != ODT_STATIC || draw->CtlID < FIRST_ID) break;
         UINT index = draw->CtlID - FIRST_ID;
-        if (index >= (UINT)h->view->count || h->view->controls[index].kind != UI_NATIVE_IMAGE ||
+        if (index >= (UINT)h->view->count || (h->view->controls[index].kind != UI_NATIVE_IMAGE &&
+             h->view->controls[index].kind != UI_NATIVE_ICON) ||
             draw->hwndItem != h->items[index].hwnd) break;
         paint_backdrop(h, draw->hDC, draw->hwndItem);
         if (!mocida_win_draw_image(h->assets, (int)index, draw->hDC, &draw->rcItem, h->dpi)) h->failed = 1;
@@ -1509,6 +1510,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
             break;
+        case UI_NATIVE_ICON:
         case UI_NATIVE_IMAGE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_OWNERDRAW;
@@ -1644,7 +1646,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
         if ((parent >= 0 || mocida_native_is_tabs(c->kind)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+        if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_ICON &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
@@ -1704,7 +1706,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     wchar_t *title = utf16(view->title);
     if (!h.items || !title) goto cleanup;
     for (int i = 0; i < view->count; ++i) {
-        if (view->fontCount || view->controls[i].fontFamily || view->controls[i].kind == UI_NATIVE_IMAGE) {
+        if (view->fontCount || view->controls[i].fontFamily || view->controls[i].kind == UI_NATIVE_IMAGE || view->controls[i].kind == UI_NATIVE_ICON) {
             h.assets = mocida_win_load_assets(view);
             if (!h.assets) goto cleanup;
             break;
