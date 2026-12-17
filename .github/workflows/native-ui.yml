@@ -34,6 +34,7 @@ on:
       - "mocida/tests/test_native_triangle_sort.cpp"
       - "mui/examples/assets/native_scene3d_*.hlsl"
       - "mui/examples/assets/native_scene3d_*.glb"
+      - "mui/examples/assets/native_scene3d_roughness*"
       - "mui/examples/assets/native-scene-gltf/**"
       - "mui/examples/assets/native_sprite3d_alpha.png"
       - "mocida/tests/test_native_custom_pixel_*.cpp"

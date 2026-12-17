@@ -239,7 +239,8 @@ def verify():
     if args.advanced:
         scenes = ["native_scene3d_skinned.mui", "native_scene3d_dynamic_shadows.mui", "native_scene3d_skinned_play.mui"]
         if args.host != "appkit":
-            scenes.extend(["native_scene3d_pbr.mui", "native_scene3d_pbr_maps.mui"])
+            scenes.extend(["native_scene3d_pbr.mui", "native_scene3d_pbr_maps.mui",
+                           "native_scene3d_obj_roughness.mui"])
         if args.host == "win32":
             scenes.append("native_scene3d_programs.mui")
         for name in scenes:
@@ -249,7 +250,9 @@ def verify():
             frames = re.search(r"submitted=(\d+)", out)
             if result.returncode or not frames or not all(re.search(pattern, out) for pattern in required):
                 raise SystemExit(f"native advanced scene did not submit a frame: {name}")
-            if args.surface != "wayland" and name in scenes[:2] and int(frames[1]) < 2:
+            if (args.surface != "wayland"
+                    and (name in scenes[:2] or name == "native_scene3d_obj_roughness.mui")
+                    and int(frames[1]) < 2):
                 raise SystemExit(f"native advanced scene did not update after the control event: {name}")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")

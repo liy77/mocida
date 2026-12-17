@@ -18,18 +18,33 @@ struct Texture {
     repeat: bool,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RoughnessEncoding {
+    Combined,
+    ObjRed,
+}
+
 impl Texture {
     fn load(path: PathBuf, detail: Option<u32>, repeat: bool) -> Result<Self, String> {
+        Self::load_as(path, detail, repeat, RoughnessEncoding::Combined)
+    }
+
+    fn load_as(
+        path: PathBuf,
+        detail: Option<u32>,
+        repeat: bool,
+        roughness: RoughnessEncoding,
+    ) -> Result<Self, String> {
         let file = std::fs::File::open(&path).map_err(|_| "cannot open native texture")?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "cannot read native texture")?;
-        Self::decode_detail(path, &bytes, detail, repeat)
+        Self::decode_detail(path, &bytes, detail, repeat, roughness)
     }
 
     fn decode(path: PathBuf, bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_detail(path, bytes, None, false)
+        Self::decode_detail(path, bytes, None, false, RoughnessEncoding::Combined)
     }
 
     fn decode_detail(
@@ -37,13 +52,17 @@ impl Texture {
         bytes: &[u8],
         detail: Option<u32>,
         repeat: bool,
+        roughness: RoughnessEncoding,
     ) -> Result<Self, String> {
         let jpeg = path
             .extension()
             .and_then(|x| x.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
         if jpeg {
-            let (width, height, rgba) = native_jpeg::decode(bytes, detail.unwrap_or(MAX_EDGE))?;
+            let (width, height, mut rgba) = native_jpeg::decode(bytes, detail.unwrap_or(MAX_EDGE))?;
+            if roughness == RoughnessEncoding::ObjRed {
+                pack_obj_roughness(&mut rgba);
+            }
             return Ok(Self {
                 path,
                 width,
@@ -118,6 +137,11 @@ impl Texture {
                 _ => [pixel[0], pixel[1], pixel[2], pixel[3]],
             });
         }
+        if roughness == RoughnessEncoding::ObjRed {
+            // Roughness is a linear scalar from R, not a color or an
+            // alpha-weighted texture. Pack before the PNG downsampling step.
+            pack_obj_roughness(&mut rgba);
+        }
         let (width, height, rgba) = limit_extent(w, h, rgba, detail.unwrap_or(MAX_EDGE));
         Ok(Self {
             path,
@@ -127,6 +151,12 @@ impl Texture {
             detail,
             repeat,
         })
+    }
+}
+
+fn pack_obj_roughness(rgba: &mut [u8]) {
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[255, p[0], 255, 255]);
     }
 }
 
@@ -173,6 +203,7 @@ struct MaterialLayers {
     flags: u32,
     detail: Option<u32>,
     repeat: bool,
+    roughness: RoughnessEncoding,
 }
 
 fn srgb_to_linear(x: f32) -> f32 {
@@ -260,11 +291,18 @@ impl Textures {
     ) -> Result<(usize, u32), String> {
         let all = [base, maps[0], maps[1], maps[2], maps[3]];
         let keys = all.map(|asset| asset.map(|(p, _)| p.clone()));
-        self.recipe(keys, emissive, None, false, |i| {
-            all[i]
-                .map(|(path, bytes)| Texture::decode(path.clone(), bytes))
-                .transpose()
-        })
+        self.recipe(
+            keys,
+            emissive,
+            None,
+            false,
+            RoughnessEncoding::Combined,
+            |i| {
+                all[i]
+                    .map(|(path, bytes)| Texture::decode(path.clone(), bytes))
+                    .transpose()
+            },
+        )
     }
 
     pub fn add_file(
@@ -279,25 +317,52 @@ impl Textures {
         })
     }
 
-    pub fn add_obj_normal(
+    pub fn add_obj_material(
         &mut self,
         base: Option<&Path>,
-        normal: &Path,
+        roughness: Option<&Path>,
+        normal: Option<&Path>,
         allow_alpha: bool,
         detail: Option<u32>,
         repeat: bool,
     ) -> Result<(usize, u32), String> {
-        let all = [base, None, Some(normal), None, None];
-        let picked = self.recipe(all.map(|p|p.map(Path::to_path_buf)),[0.;3],detail,repeat,|i|{
-            let tex=all[i].map(|path|Texture::load(path.to_path_buf(),detail,repeat)).transpose()?;
-            if i==0 && !allow_alpha && tex.as_ref().is_some_and(|t|t.rgba.chunks_exact(4).any(|p|p[3]!=255)) {
-                return Err("native albedo cannot contain transparency unless the mesh opts in with an alpha mode".into());
+        let all = [base, roughness, normal, None, None];
+        let roughness = if roughness.is_some() {
+            RoughnessEncoding::ObjRed
+        } else {
+            RoughnessEncoding::Combined
+        };
+        let check_alpha = |tex: &Texture| -> Result<(), String> {
+            if !allow_alpha && tex.rgba.chunks_exact(4).any(|p| p[3] != 255) {
+                Err("native albedo cannot contain transparency unless the mesh opts in with an alpha mode".into())
+            } else {
+                Ok(())
             }
-            Ok(tex)
-        })?;
-        if !allow_alpha && self.0[picked.0].rgba.chunks_exact(4).any(|p| p[3] != 255) {
-            return Err("native albedo cannot contain transparency unless the mesh opts in with an alpha mode".into());
-        }
+        };
+        let picked = self.recipe(
+            all.map(|path| path.map(Path::to_path_buf)),
+            [0.; 3],
+            detail,
+            repeat,
+            roughness,
+            |i| {
+                let encoding = if i == 1 {
+                    roughness
+                } else {
+                    RoughnessEncoding::Combined
+                };
+                let tex = all[i]
+                    .map(|path| Texture::load_as(path.to_path_buf(), detail, repeat, encoding))
+                    .transpose()?;
+                if i == 0 {
+                    if let Some(base) = &tex {
+                        check_alpha(base)?;
+                    }
+                }
+                Ok(tex)
+            },
+        )?;
+        check_alpha(&self.0[picked.0])?;
         Ok(picked)
     }
 
@@ -317,11 +382,16 @@ impl Textures {
         emissive: [f32; 3],
         detail: Option<u32>,
         repeat: bool,
+        roughness: RoughnessEncoding,
         mut decode: impl FnMut(usize) -> Result<Option<Texture>, String>,
     ) -> Result<(usize, u32), String> {
         let emission = emissive.map(f32::to_bits);
         if let Some(previous) = self.1.iter().find(|m| {
-            m.keys == keys && m.emission == emission && m.detail == detail && m.repeat == repeat
+            m.keys == keys
+                && m.emission == emission
+                && m.detail == detail
+                && m.repeat == repeat
+                && m.roughness == roughness
         }) {
             return Ok((previous.tile, previous.flags));
         }
@@ -405,6 +475,7 @@ impl Textures {
             flags,
             detail,
             repeat,
+            roughness,
         });
         Ok((tile, flags))
     }
@@ -603,6 +674,139 @@ mod tests {
         assert_eq!(at(x + w, y - 1), 3);
         assert_eq!(at(x - 1, y + h), 2);
         assert_eq!(at(x + w, y + h), 1);
+    }
+
+    fn rgba_png(w: u32, h: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(bytes)
+                .unwrap();
+        }
+        encoded
+    }
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "mocida-roughness-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn obj_roughness_uses_red_before_alpha_weighted_resampling() {
+        let data = rgba_png(
+            2,
+            2,
+            &[
+                20, 88, 163, 0, 60, 88, 163, 0, 100, 88, 163, 0, 140, 88, 163, 0,
+            ],
+        );
+        let tex = Texture::decode_detail(
+            "roughness.png".into(),
+            &data,
+            Some(1),
+            false,
+            RoughnessEncoding::ObjRed,
+        )
+        .unwrap();
+        assert_eq!((tex.width, tex.height), (1, 1));
+        assert_eq!(tex.rgba, [255, 80, 255, 255]);
+    }
+
+    #[test]
+    fn obj_roughness_and_gltf_combined_mr_never_share_a_recipe_key() {
+        let temp = Temp::new();
+        let data = rgba_png(2, 1, &[7, 89, 170, 255, 9, 90, 171, 255]);
+        let path = temp.0.join("shared.png");
+        std::fs::write(&path, &data).unwrap();
+        let mut textures = Textures::default();
+        let (gltf, gltf_flags) = textures
+            .add_pbr(None, [Some((&path, &data)), None, None, None], [0.; 3])
+            .unwrap();
+        let (obj, obj_flags) = textures
+            .add_obj_material(None, Some(&path), None, false, None, false)
+            .unwrap();
+        assert_eq!((gltf_flags, obj_flags), (4, 4));
+        assert_ne!(gltf, obj);
+        assert_eq!(
+            textures
+                .add_obj_material(None, Some(&path), None, false, None, false)
+                .unwrap()
+                .0,
+            obj
+        );
+        let atlas = textures.build().unwrap().unwrap();
+        let layer_height = atlas.height / 5;
+        let at = |tile: usize, off: u32| {
+            let [x, y, _, _] = atlas.tiles[tile];
+            let p = pixel(x + off, y + layer_height, atlas.width);
+            &atlas.rgba[p..p + 4]
+        };
+        assert_eq!(at(gltf, 0), [7, 89, 170, 255]);
+        assert_eq!(at(gltf, 1), [9, 90, 171, 255]);
+        assert_eq!(at(obj, 0), [255, 7, 255, 255]);
+        assert_eq!(at(obj, 1), [255, 9, 255, 255]);
+    }
+
+    #[test]
+    fn obj_roughness_jpeg_repeat_and_detail_compose_with_base_and_normal_maps() {
+        let temp = Temp::new();
+        let jpeg = temp.0.join("roughness.jpg");
+        std::fs::write(
+            &jpeg,
+            include_bytes!("fixtures/native_jpeg_gray_progressive.jpg"),
+        )
+        .unwrap();
+        let base = temp.0.join("base.png");
+        std::fs::write(&base, rgba_png(1, 1, &[200, 34, 18, 255])).unwrap();
+        let normal = temp.0.join("normal.png");
+        std::fs::write(&normal, rgba_png(1, 1, &[128, 132, 248, 255])).unwrap();
+        let decoded = Texture::load(jpeg.clone(), Some(64), true).unwrap();
+        let mut textures = Textures::default();
+        let (tile, flags) = textures
+            .add_obj_material(
+                Some(&base),
+                Some(&jpeg),
+                Some(&normal),
+                false,
+                Some(64),
+                true,
+            )
+            .unwrap();
+        assert_eq!(flags, 4 | 8);
+        let atlas = textures.build().unwrap().unwrap();
+        let plane_height = atlas.height / 5;
+        let [x, y, w, h] = atlas.tiles[tile];
+        assert_eq!((w, h), (decoded.width, decoded.height));
+        let at = |x, y| {
+            let start = pixel(x, y, atlas.width);
+            &atlas.rgba[start..start + 4]
+        };
+        assert_eq!(at(x, y), [200, 34, 18, 255]);
+        assert_eq!(at(x, y + 2 * plane_height), [128, 132, 248, 255]);
+        let mr = |sx, sy| [255, decoded.rgba[pixel(sx, sy, w)], 255, 255];
+        assert_eq!(at(x, y + plane_height), mr(0, 0));
+        assert_eq!(at(x - 1, y + plane_height - 1), mr(w - 1, h - 1));
+        assert_eq!(at(x + w, y + plane_height), mr(0, 0));
     }
 
     #[test]

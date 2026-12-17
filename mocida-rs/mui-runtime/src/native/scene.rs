@@ -320,6 +320,40 @@ fn token(el: &Element, name: &str) -> Option<String> {
     }
 }
 
+fn mesh_roughness(el: &Element) -> Result<(Option<f32>, Option<String>), String> {
+    let mut map = if find_prop(el, "roughnessMap").is_some() {
+        Some(token(el, "roughnessMap").ok_or("native roughnessMap needs a literal texture path")?)
+    } else {
+        None
+    };
+    let mut factor = None;
+    if find_prop(el, "roughness").is_some() {
+        if let Some(path) = token(el, "roughness") {
+            if map.replace(path).is_some() {
+                return Err(
+                    "Mesh3D: specify roughness texture only once via roughness or roughnessMap"
+                        .into(),
+                );
+            }
+        } else {
+            factor = Some(number(el, "roughness", 0.5, 1.)?);
+        }
+    }
+    if find_prop(el, "roughnessFactor").is_some() {
+        if map.is_none() || factor.is_some() {
+            return Err(
+                "Mesh3D: roughnessFactor needs a roughness map and no numeric roughness override"
+                    .into(),
+            );
+        }
+        factor = Some(number(el, "roughnessFactor", 1., 1.)?);
+    }
+    if factor.is_some_and(|value| value < 0.) {
+        return Err("Mesh3D: roughness factor must be in 0..=1".into());
+    }
+    Ok((factor, map))
+}
+
 const MAX_SCENE_VERTICES: usize = 1_000_000;
 const MAX_SCENE_INDICES: usize = 3_000_000;
 
@@ -694,6 +728,8 @@ impl Scene {
                 "part",
                 "metallic",
                 "roughness",
+                "roughnessMap",
+                "roughnessFactor",
                 "clip",
                 "timeMs",
                 "looping",
@@ -778,14 +814,19 @@ impl Scene {
         } else {
             None
         };
-        let roughness = if find_prop(el, "roughness").is_some() {
-            Some(number(el, "roughness", 0.5, 1.)?)
-        } else {
-            None
-        };
-        if metallic.is_some_and(|x| x < 0.)
-            || roughness.is_some_and(|x| x < 0.)
-            || (!pbr && (metallic.is_some() || roughness.is_some()))
+        let (roughness, roughness_name) = mesh_roughness(el)?;
+        if roughness_name.is_some() {
+            if !is_obj {
+                return Err(
+                    "native roughness maps need an OBJ mesh; glTF reads its own material maps"
+                        .into(),
+                );
+            }
+            if !pbr {
+                return Err("native OBJ roughness maps require shader: pbr".into());
+            }
+        }
+        if metallic.is_some_and(|x| x < 0.) || (!pbr && (metallic.is_some() || roughness.is_some()))
         {
             return Err(
                 "Mesh3D: metallic and roughness need shader: pbr and factors in 0..=1".into(),
@@ -1006,7 +1047,7 @@ impl Scene {
         if normal_scale < 0. || (find_prop(el, "normalScale").is_some() && normal_name.is_none()) {
             return Err("Mesh3D: normalScale needs a normal map and a value in 0..=16".into());
         }
-        let textured = texture_name.is_some() || normal_name.is_some();
+        let textured = texture_name.is_some() || normal_name.is_some() || roughness_name.is_some();
         let repeat = if find_prop(el, "textureWrap").is_some() {
             if !textured {
                 return Err("Mesh3D: textureWrap needs a texture".into());
@@ -1055,11 +1096,19 @@ impl Scene {
             .as_deref()
             .map(|p| texture_path(assets, p, detail))
             .transpose()?;
-        let (tile, map_flags) = if let Some(src) = normal_name {
-            let path = texture_path(assets, &src, detail)?;
-            let (tile, flags) = textures.add_obj_normal(
+        let roughness_path = roughness_name
+            .as_deref()
+            .map(|path| texture_path(assets, path, detail))
+            .transpose()?;
+        let normal_path = normal_name
+            .as_deref()
+            .map(|path| texture_path(assets, path, detail))
+            .transpose()?;
+        let (tile, map_flags) = if normal_path.is_some() || roughness_path.is_some() {
+            let (tile, flags) = textures.add_obj_material(
                 albedo_path.as_deref(),
-                &path,
+                roughness_path.as_deref(),
+                normal_path.as_deref(),
                 mode != OPAQUE,
                 detail,
                 repeat,
@@ -1086,7 +1135,7 @@ impl Scene {
             draw.flags |= 2 | map_flags;
             draw.normal_scale = normal_scale;
             draw.metallic = metallic.unwrap_or(0.);
-            draw.roughness = roughness.unwrap_or(0.5);
+            draw.roughness = roughness.unwrap_or(if roughness_path.is_some() { 1. } else { 0.5 });
         }
         if let Some(tile) = tile {
             if repeat {
