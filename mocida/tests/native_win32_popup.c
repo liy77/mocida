@@ -74,6 +74,9 @@ int main(void) {
     UINativeView view = {.controls = controls, .count = COUNT, .width = 330, .height = 220,
         .title = "Mocida test native popup", .flags = UI_NATIVE_HIDDEN, .userData = &test,
         .onEvent = action, .onPoll = poll};
+    tree[ACTION].parent = -1;
+    CHECK(&test, UINative_RunTree(&view, tree) == UI_NATIVE_INVALID);
+    tree[ACTION].parent = CARD;
     CHECK(&test, UINative_RunTree(&view, tree) == UI_NATIVE_COMPLETE);
     CHECK(&test, !test.failed && test.counts[ACTION] == 1);
     puts("Win32: native popup clips and hides child controls, raises above siblings, and remains nonmodal");

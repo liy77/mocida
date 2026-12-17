@@ -146,6 +146,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         if (info) {
             const UINativeContainerInfo *m = &info[i];
             if (m->parent < -1 || m->parent >= i || (isSurface && m->parent != -1)) return 0;
+            /* Keep the floating card after all main-form controls, including
+             * on hosts whose stacking follows native child insertion order. */
+            if (popups && (m->parent < 0 || v->controls[m->parent].kind != UI_NATIVE_POPUP)) return 0;
             if (m->parent >= 0) {
                 const UINativeControl *parent = &v->controls[m->parent];
                 if (parent->kind == UI_NATIVE_DIALOG) {

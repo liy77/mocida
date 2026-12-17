@@ -487,6 +487,7 @@ impl<'a> Form<'a> {
         }
         let mut y = top + pad;
         let mut bottom_start = None;
+        let mut popup = None;
         for item in &stack.children {
             if y > 32767 {
                 return Err("column too tall".into());
@@ -496,8 +497,10 @@ impl<'a> Form<'a> {
             };
             let height = match el.name.as_str() {
                 "Popup" if depth == 0 => {
-                    self.push_popup(el)?;
-                    continue; // absolute card overlays the column without taking space
+                    if popup.replace(el).is_some() {
+                        return Err("native forms support one floating Popup".into());
+                    }
+                    continue; // attaches after normal controls, independent of source order
                 }
                 "Dialog" if depth == 0 => {
                     self.push_dialog(el)?;
@@ -580,6 +583,9 @@ impl<'a> Form<'a> {
                     self.slots[i].bottom = Some(bottom - self.controls[i].y);
                 }
             }
+        }
+        if let Some(popup) = popup {
+            self.push_popup(popup)?;
         }
         Ok(bottom - top)
     }
