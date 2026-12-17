@@ -1,0 +1,27 @@
+// A real Icon file, the same name's local fallback, and an authored text glyph.
+App() {
+  title: "Mocida Icon Studio"
+  width: 486
+  height: 280
+  minWidth: 438
+  background: #0F1723
+  entry: Icons
+}
+
+view Icons() {
+  mut result = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 16) {
+    Text("Icon Studio", size: 25, weight: bold, color: #F1F5FB, height: 40)
+    HStack(alignment: center, spacing: 18) {
+      Icon("assets/icons/play.png", size: 72, width: 72, height: 72, tint: #48E2AC, radius: 14)
+      Icon("play.fill", size: 72, width: 72, height: 72, tint: #79A9F6)
+      Icon("sparkle", fallback: "mocida://icons/play.png", size: 72, width: 72, height: 72, tint: #ECAA6F)
+      Icon(glyph: "★", fontFamily: "sans-serif", size: 34, width: 52, height: 72, tint: #DB95DC)
+      Spacer()
+    }
+    HStack(alignment: center, spacing: 0) {
+      Button("Activate ${result}", width: 180, height: 36, onClick: { result += 1 })
+      Spacer()
+    }
+  }
+}

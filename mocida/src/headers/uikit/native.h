@@ -28,6 +28,7 @@ enum {
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_FILE_DROP, /* native local file drop, see onEvent text contract */
+    UI_NATIVE_ICON = 43, /* fitted static local image or AppKit system symbol */
     UI_NATIVE_VIDEO = 37, /* optional local-only movie, see file/flags slots below */
     UI_NATIVE_WEBVIEW = 38, /* optional stock browser; text = literal web URL */
     /* top-level only; onEvent value = 1 after main-page load, borrowed title if ready;
@@ -105,6 +106,12 @@ enum {
     UI_NATIVE_FIT_INTRINSIC, /* image pixels in logical units, clip at the top left */
     UI_NATIVE_FIT_CENTER     /* intrinsic size, centered in the box */
 };
+
+/* Icon slots: assetPath = canonical local PNG/JPEG (value 0), or ASCII SF
+ * symbol name (value 1 on AppKit). minimum = radius 0..512 DIP, maximum =
+ * nearest interpolation flag (0 or 1), textColor = ARGB tint (0 = identity).
+ * A built-in name maps to the app's local bundle asset; it is not artwork. */
+const char *UINative_IconFallbackKey(const char *symbol);
 
 /* Immutable Video controls: assetPath is a canonical local file; value is
  * these flags, minimum is radius (0..512 DIP), maximum is volume (0..1000).

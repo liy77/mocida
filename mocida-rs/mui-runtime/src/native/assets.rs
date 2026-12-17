@@ -56,6 +56,7 @@ pub(super) struct Assets {
     strings: Vec<CString>,
     font_paths: Vec<String>,
     image_paths: Vec<(usize, String)>,
+    icon_paths: Vec<(usize, String)>,
     video_path: Option<(usize, String)>,
 }
 
@@ -184,6 +185,79 @@ impl Assets {
         Ok(())
     }
 
+    pub(super) fn icon<'a>(
+        &mut self,
+        el: &'a Element,
+        c: &mut ffi::UINativeControl,
+        index: usize,
+        size: i32,
+    ) -> Result<Option<&'a Expr>, String> {
+        only(el, &["width", "height", "size", "name", "source", "src", "tint", "color",
+            "fallback", "image", "glyph", "fontFamily", "font", "antialiasing", "radius"])?;
+        if find_prop(el, "tint").is_some() && find_prop(el, "color").is_some() {
+            return Err("Icon: specify the tint only once".into());
+        }
+        let tint_key = if find_prop(el, "color").is_some() { "color" } else { "tint" };
+        let tint = if find_prop(el, tint_key).is_some() {
+            let rgb = style::color_prop(el, tint_key).ok_or("Icon requires literal tint")?;
+            u32::from_be_bytes([rgb.a, rgb.r, rgb.g, rgb.b])
+        } else { 0xffffffff };
+        let name = value(el, &["name", "source", "src"], el.positional.as_ref().map(literal).transpose()?)?;
+        let fallback = value(el, &["fallback", "image"], None)?;
+        if let Some(glyph) = find_prop(el, "glyph") {
+            let PropValue::Expr(expr) = &glyph.value else { return Err("Icon requires a literal glyph".into()) };
+            let _ = literal(expr)?;
+            if name.is_some() || fallback.is_some() || find_prop(el, "radius").is_some() ||
+                find_prop(el, "antialiasing").is_some() || tint >> 24 != 255 {
+                return Err("native glyph Icon needs an opaque tint, without raster or symbol options".into());
+            }
+            c.fontSize = size;
+            c.textColor = tint;
+            let family = value(el, &["fontFamily", "font"], None)?
+                .unwrap_or_else(|| if cfg!(target_os = "macos") { "system".into() } else { "sans-serif".into() });
+            c.fontFamily = self.store(&family)?;
+            return Ok(Some(expr));
+        }
+        if find_prop(el, "fontFamily").is_some() || find_prop(el, "font").is_some() {
+            return Err("native Icon fonts require a literal glyph".into());
+        }
+        let mut src = name.ok_or("missing Icon source")?;
+        let explicit = src.strip_prefix("sf://").or_else(|| src.strip_prefix("symbol://"));
+        let symbol = explicit.unwrap_or(&src);
+        let stock = !symbol.starts_with('.') && !symbol.is_empty() && symbol.len() <= 128 &&
+            symbol.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) &&
+            (explicit.is_some() || !Path::new(symbol).extension().and_then(|s| s.to_str()).is_some_and(|s|
+                ["png", "jpg", "jpeg", "svg", "gif", "webp", "bmp", "ico"].iter().any(|ext| s.eq_ignore_ascii_case(ext))));
+        c.minimum = metric(el, "radius", 0, 0, 512)?;
+        c.maximum = match find_prop(el, "antialiasing") {
+            Some(_) => i32::from(!style::bool_prop(el, "antialiasing").ok_or("Icon antialiasing requires a literal bool")?),
+            None => 0,
+        };
+        c.imageFit = ffi::UI_NATIVE_FIT_CONTAIN.0 as i32;
+        // SDL uses a white identity tint for a transparent raster tint.
+        c.textColor = if tint >> 24 == 0 { 0xffffffff } else { tint };
+        if stock && cfg!(target_os = "macos") {
+            c.value = 1;
+            c.assetPath = self.store(symbol)?;
+            return Ok(None);
+        }
+        if stock {
+            src = if let Some(fallback) = fallback { fallback } else {
+                let safe = CString::new(symbol).map_err(|_| "NUL in Icon symbol")?;
+                // SAFETY: simple symbol string; output is null or static UTF-8.
+                let key = unsafe { ffi::UINative_IconFallbackKey(safe.as_ptr()) };
+                if key.is_null() { format!("mocida://icons/{symbol}.png") }
+                else {
+                    let key = unsafe { CStr::from_ptr(key) }.to_str().map_err(|_| "bad Icon fallback key")?;
+                    format!("mocida://{key}")
+                }
+            };
+        }
+        Self::supported(src.strip_prefix("mocida://").unwrap_or(&src), &["png", "jpg", "jpeg"])?;
+        self.icon_paths.push((index, src));
+        Ok(None)
+    }
+
     pub(super) fn video(
         &mut self,
         el: &Element,
@@ -234,7 +308,8 @@ impl Assets {
     // Unsupported trees can go to SDL without touching any assets. Once
     // eligible, a failed read during hot reload leaves the old form intact.
     pub(super) fn load(&mut self, controls: &mut [ffi::UINativeControl]) -> Result<(), String> {
-        if self.font_paths.is_empty() && self.image_paths.is_empty() && self.video_path.is_none() {
+        if self.font_paths.is_empty() && self.image_paths.is_empty() &&
+            self.icon_paths.is_empty() && self.video_path.is_none() {
             return Ok(());
         }
         let base = self
@@ -257,21 +332,33 @@ impl Assets {
         }
         let mut images = HashMap::new();
         let mut pixels = 0_i64;
-        for (i, src) in std::mem::take(&mut self.image_paths) {
-            let path = Self::resolve(&base, &src, 64 << 20)?;
+        let paths = std::mem::take(&mut self.image_paths).into_iter().map(|(i, src)| (i, src, false))
+            .chain(std::mem::take(&mut self.icon_paths).into_iter().map(|(i, src)| (i, src, true)));
+        for (i, src, icon) in paths {
+            let path = if let Some(key) = src.strip_prefix("mocida://") {
+                // Same local fallback order as the bundle convention, without
+                // an SDL registry, external sources or a process cwd change.
+                if base.join(key).symlink_metadata().is_ok() {
+                    Self::resolve(&base, key, 64 << 20)?
+                } else {
+                    Self::resolve(&base, &format!("assets/{key}"), 64 << 20)?
+                }
+            } else { Self::resolve(&base, &src, 64 << 20)? };
             let c = &mut controls[i];
-            if let Some(p) = images.get(&path) {
-                c.assetPath = *p;
-            } else {
+            let (p, w, h) = if let Some(&(p, w, h)) = images.get(&path) { (p, w, h) }
+            else {
                 let (w, h) = image_dimensions(&path)
                     .ok_or_else(|| format!("unsupported or oversized PNG/JPEG: {src}"))?;
                 pixels += i64::from(w) * i64::from(h);
                 if pixels > 33_554_432 {
                     return Err("native form exceeds decoded image budget".into());
                 }
-                c.assetPath = self.store(path.to_str().ok_or("non-UTF8 image path")?)?;
-                images.insert(path, c.assetPath);
-            }
+                let p = self.store(path.to_str().ok_or("non-UTF8 image path")?)?;
+                images.insert(path, (p, w, h));
+                (p, w, h)
+            };
+            if icon && (w > 512 || h > 512) { return Err("native Icon source exceeds 512×512 pixels".into()); }
+            c.assetPath = p;
         }
         Ok(())
     }

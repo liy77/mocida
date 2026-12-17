@@ -1,4 +1,5 @@
 #include "platform.h"
+#include <uikit/icon_names.h>
 #include "web_input.h"
 #ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
 #include "webview_win32.h"
@@ -34,6 +35,23 @@ int UINative_WebViewAvailable(void) {
 #elif defined(MOCIDA_NATIVE_WEBVIEW_GTK) || defined(MOCIDA_NATIVE_WEBVIEW_APPKIT)
     return 1;
 #else
+    return 0;
+#endif
+}
+
+const char *UINative_IconFallbackKey(const char *symbol) {
+    return mocida_icon_builtin(symbol);
+}
+
+static int valid_system_symbol(const char *s) {
+#if defined(MOCIDA_NATIVE_APPKIT)
+    if (!s || !*s || strlen(s) > 128 || *s == '.') return 0;
+    for (; *s; ++s)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+              (*s >= '0' && *s <= '9') || *s == '.' || *s == '_' || *s == '-')) return 0;
+    return 1;
+#else
+    (void)s;
     return 0;
 #endif
 }
@@ -111,17 +129,18 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
-    int dialogs = 0, popups = 0, regions = 0, videos = 0;
+    int dialogs = 0, popups = 0, regions = 0, videos = 0, icons = 0;
     int gradients = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
         const int video = c->kind == UI_NATIVE_VIDEO;
+        const int icon = c->kind == UI_NATIVE_ICON;
         const int canvas = c->kind == UI_NATIVE_CANVAS;
         if (canvas != !!(canvases && canvases[i].paint)) return 0;
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
-        if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
+        if ((!region && !layer && !isSurface && !video && !icon && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_RADIO &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG ||
                         c->kind == UI_NATIVE_POPUP)) &&
@@ -134,7 +153,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
+            (c->textColor && !icon && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_RECTANGLE) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
             (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32 ||
@@ -147,6 +166,11 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                 !*c->assetPath || !valid_utf8(c->assetPath) || (c->value & ~UI_NATIVE_VIDEO_MASK) ||
                 c->minimum < 0 || c->minimum > 512 || c->maximum < 0 || c->maximum > 1000 ||
                 c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_STRETCH)) ||
+            (icon && (++icons > 32 || !c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
+                c->value < 0 || c->value > 1 || (c->value && !valid_system_symbol(c->assetPath)) ||
+                (c->textColor && !(c->textColor >> 24)) ||
+                c->minimum < 0 || c->minimum > 512 || c->maximum < 0 || c->maximum > 1 ||
+                c->imageFit != UI_NATIVE_FIT_CONTAIN)) ||
             (c->kind == UI_NATIVE_IMAGE &&
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))

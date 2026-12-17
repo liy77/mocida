@@ -1,6 +1,7 @@
 // icon.c — UIIcon helpers (SF Symbol on Apple / PNG fallback elsewhere).
 
 #include <uikit/icon.h>
+#include <uikit/icon_names.h>
 #include <uikit/asset.h>
 #include <uikit/font.h>
 #include <uikit/debug.h>
@@ -46,38 +47,6 @@ static const char* BareSymbolName(const char* name, char* tmp, size_t tmpCap) {
     return NULL;
 }
 
-/**
- * Built-in SF Symbol → mocida://icons PNG map for Android / Windows / Linux.
- * Hosts should register those keys (astra-gui already does).
- */
-static const char* BuiltinPngFallback(const char* symbol) {
-    if (!symbol || !*symbol) return NULL;
-    // Exact / common aliases used by Astra GUI and friends.
-    if (SDL_strcasecmp(symbol, "play.fill") == 0 || SDL_strcasecmp(symbol, "play") == 0)
-        return "mocida://icons/play.png";
-    if (SDL_strcasecmp(symbol, "folder.fill") == 0 || SDL_strcasecmp(symbol, "folder") == 0)
-        return "mocida://icons/folder.png";
-    if (SDL_strcasecmp(symbol, "terminal") == 0 || SDL_strcasecmp(symbol, "terminal.fill") == 0
-        || SDL_strcasecmp(symbol, "apple.terminal") == 0)
-        return "mocida://icons/terminal.png";
-    if (SDL_strcasecmp(symbol, "arrow.triangle.2.circlepath") == 0
-        || SDL_strcasecmp(symbol, "arrow.clockwise") == 0
-        || SDL_strcasecmp(symbol, "arrow.trianglehead.2.clockwise.rotate.90") == 0)
-        return "mocida://icons/update.png";
-    if (SDL_strcasecmp(symbol, "rectangle.split.2x1") == 0
-        || SDL_strcasecmp(symbol, "square.split.2x1") == 0)
-        return "mocida://icons/split.png";
-    if (SDL_strcasecmp(symbol, "chevron.left.forwardslash.chevron.right") == 0
-        || SDL_strcasecmp(symbol, "curlybraces") == 0
-        || SDL_strcasecmp(symbol, "chevron.left.slash.chevron.right") == 0)
-        return "mocida://icons/code.png";
-    if (SDL_strcasecmp(symbol, "ant.fill") == 0 || SDL_strcasecmp(symbol, "ant") == 0
-        || SDL_strcasecmp(symbol, "ladybug") == 0 || SDL_strcasecmp(symbol, "ladybug.fill") == 0
-        || SDL_strcasecmp(symbol, "bug") == 0 || SDL_strcasecmp(symbol, "bug.fill") == 0)
-        return "mocida://icons/bug.png";
-    return NULL;
-}
-
 char* UIIcon_ResolveSourceEx(const char* name, const char* fallback) {
     if (!name || !*name) {
         return (fallback && *fallback) ? _strdup(fallback) : NULL;
@@ -110,8 +79,13 @@ char* UIIcon_ResolveSourceEx(const char* name, const char* fallback) {
     // Android / Windows / Linux / web: never use SF Symbols.
     if (fallback && *fallback) return _strdup(fallback);
     if (symbol && *symbol) {
-        const char* png = BuiltinPngFallback(symbol);
-        if (png) return _strdup(png);
+        const char* png = mocida_icon_builtin(symbol);
+        if (png) {
+            const size_t bytes = strlen(png) + sizeof("mocida://");
+            char* out = (char*)malloc(bytes);
+            if (out) snprintf(out, bytes, "mocida://%s", png);
+            return out;
+        }
         // Last resort: mocida://icons/<symbol>.png (host may register it).
         size_t n = strlen(symbol);
         char* out = (char*)malloc(n + 20);
