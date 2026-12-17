@@ -193,6 +193,7 @@ fn main() {
             }
             println!("cargo:rustc-link-lib=objc");
             println!("cargo:rustc-link-lib=c++");
+            link_apple_glass_builtins();
         }
     }
     if target.contains("linux") && (native_only || link_static) {
@@ -639,4 +640,50 @@ extern Uint64 SDL_GetTicks(void);
 
 #endif /* SDL_h_ */
 "#
+}
+
+// Apple Clang emits __isPlatformVersionAtLeast for the AppKit 26
+// @available guard. Unlike a regular CMake link, rustc passes -nodefaultlibs,
+// so the static native backend must name the selected toolchain's builtins.
+fn link_apple_glass_builtins() {
+    use std::process::Command;
+
+    for key in ["DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let xcrun = |args: &[&str]| -> String {
+        let result = Command::new("xcrun")
+            .args(["--sdk", "macosx"])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("mocida-sys: could not invoke xcrun {args:?}: {e}"));
+        assert!(
+            result.status.success(),
+            "mocida-sys: xcrun {args:?} failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        String::from_utf8(result.stdout)
+            .expect("mocida-sys: xcrun returned non-UTF-8 output")
+            .trim()
+            .to_owned()
+    };
+    let sdk = xcrun(&["--show-sdk-version"]);
+    let major = sdk
+        .split('.')
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("mocida-sys: invalid macOS SDK version from xcrun: {sdk:?}"));
+    if major < 26 {
+        return;
+    }
+    let runtime = PathBuf::from(xcrun(&["clang", "--print-resource-dir"])).join("lib/darwin");
+    let archive = runtime.join("libclang_rt.osx.a");
+    assert!(
+        archive.is_file(),
+        "mocida-sys: AppKit 26 static linking needs Apple Clang builtins, not found at {}",
+        archive.display()
+    );
+    println!("cargo:rerun-if-changed={}", archive.display());
+    println!("cargo:rustc-link-search=native={}", runtime.display());
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
 }
