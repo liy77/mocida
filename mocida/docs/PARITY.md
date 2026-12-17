@@ -83,3 +83,27 @@ pixel, GPU, performance or interactive gameplay test.
    read-only first. Confirm all required features in strict mode on the
    targeted OSs before modifying the application. Do not hide missing engine
    behavior with a silent SDL fallback.
+
+## Remaining release work
+
+- [ ] Pair strict-native and SDL screenshots and actions for a representative
+  menu and 3D scene, with keyboard, pointer capture, nested scrolling,
+  clipping, focus order, resize and DPI checked independently. Report
+  startup, CPU, RAM and frame time with the exact runner and fixture.
+- [ ] Finish production scene materials, textures, lighting and shadows;
+  verify ordering and blending, custom shaders, asset handling and
+  Scene3D/Canvas/overlay composition. Test presentation on actual displays
+  independently of offscreen pixels or submission counts.
+- [ ] Extend native control properties and event handling. Cover reactive
+  pages, collection virtualization, dialog styles, media playback, web
+  content and file drop, not just constructor names.
+- [ ] Validate interactive regional Glass, Metal and Vibrancy with real
+  authored content under the effect, drag/hover, resize, DPI and reduced
+  transparency. Distinguish portable optics from Apple compositor output.
+- [ ] Finish equivalent TypeScript window lifecycle, callbacks and IME,
+  backend-neutral drawing, windowed GPU resources and tests on all desktop
+  hosts, while keeping unsupported combinations explicit.
+- [ ] Run the no-SDL packaging and launch gate with representative input,
+  audio, resource loading, save/load and performance on target hardware.
+  Validate physical macOS Metal/Glass and a physical Linux Vulkan driver
+  separately from hosted or software-rendered tests.
