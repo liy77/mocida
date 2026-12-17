@@ -308,10 +308,10 @@ static BOOL appkitReducesTransparency(void) {
     (void)dirtyRect;
     const NSRect bounds = self.bounds;
     const NSRect client = self.window.contentView.bounds;
-    MocidaRegionWindowSource source = {_spec, (float)NSWidth(client), (float)NSHeight(client)};
-    if (source.width <= 0 || source.height <= 0) return;
-    const uint64_t generation = ((uint64_t)llround(source.width * 4.f) << 32) |
-                                 (uint64_t)llround(source.height * 4.f);
+    if (NSWidth(client) <= 0 || NSHeight(client) <= 0) return;
+    MocidaRegionWindowSource source;
+    const uint64_t generation = mocida_native_region_window_source(&source, _spec,
+        static_cast<int>(_control - _spec->controls), NSWidth(client), NSHeight(client));
     if (!mocida_native_region_tile(&_tile, _control, _spec, _control->x, _control->y,
         NSWidth(bounds), NSHeight(bounds), self.window.backingScaleFactor,
         appkitReducesTransparency(), _light, mocida_native_region_window, &source, generation)) return;

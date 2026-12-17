@@ -102,7 +102,8 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
-                        !mocida_native_valid_region(c) || (info && info[i].parent != -1))) ||
+                        !mocida_native_valid_region(c) || !mocida_native_valid_region_underlay(v, i) ||
+                        (info && info[i].parent != -1))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||

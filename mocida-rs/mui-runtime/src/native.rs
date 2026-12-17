@@ -1434,6 +1434,23 @@ mod tests {
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
 
     #[test]
+    fn authored_rectangles_precede_glass_in_the_native_zstack() {
+        let source = include_str!("../../../mui/examples/native_material_backdrop.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "MaterialBackdrop");
+        let form = Form::prepare(&doc, &cfg).expect("valid Rectangle + Glass overlay");
+        assert_eq!(form.controls[2].kind, ffi::UI_NATIVE_RECTANGLE.0 as i32);
+        assert_eq!(form.controls[6].kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+        assert!(form.controls[6].x > form.controls[2].x);
+        let invalid = source.replace(
+            "Rectangle(width: 112, height: 96, radius: 14, fill: #4165a2)",
+            r#"Text("Not a backdrop")"#,
+        );
+        let doc = mui_syntax::parse(&invalid);
+        assert!(Form::prepare(&doc, &cfg).is_err());
+    }
+
+    #[test]
     fn regional_materials_mount_as_independent_native_leaves() {
         let source = include_str!("../../../mui/examples/native_material_regions.mui");
         let doc = mui_syntax::parse(source);

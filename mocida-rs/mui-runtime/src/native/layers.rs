@@ -320,6 +320,7 @@ impl<'a> Form<'a> {
         let mut interactive = false;
         let mut saw_text = false;
         let mut saw_canvas = false;
+        let mut saw_region = false;
         for node in &el.children {
             let Node::Element(child) = node else {
                 return Err("dynamic native ZStack content requires SDL".into());
@@ -327,14 +328,14 @@ impl<'a> Form<'a> {
             let start = self.controls.len();
             let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box");
             // Native HWND/GTK stock components cannot be painted under a later shape.
-            if interactive
+            if interactive || saw_region
                 || (!rect
                     && !matches!(
                         child.name.as_str(),
-                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas"
+                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas" | "Glass"
                     ))
             {
-                return Err("native ZStack expects shapes/text followed by one MouseArea".into());
+                return Err("native ZStack expects shapes/text with one top-level overlay".into());
             }
             if rect && (saw_text || saw_canvas) {
                 return Err("native ZStack shapes must precede overlay text".into());
@@ -346,6 +347,12 @@ impl<'a> Form<'a> {
                 || (saw_canvas && (child.name == "Text" || !child.children.is_empty()))
             {
                 return Err("native Canvas cannot overlap other Canvas or text surfaces".into());
+            }
+            if child.name == "Glass" {
+                if saw_text || saw_canvas {
+                    return Err("native ZStack Glass samples solid rectangles, not Canvas or text".into());
+                }
+                saw_region = true;
             }
             saw_text |= child.name == "Text";
             saw_canvas |= canvas;

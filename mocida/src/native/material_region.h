@@ -11,9 +11,16 @@ extern "C" {
  * generation changes if the caller changes the backdrop contents. */
 typedef uint32_t (*MocidaRegionSource)(void *, float, float);
 
+enum { MOCIDA_REGION_MAX_SHAPES = 32 };
+typedef struct {
+    float x, y, width, height, radius;
+    uint32_t rgb;
+} MocidaRegionShape;
 typedef struct {
     const UINativeView *view;
     float width, height;
+    int shapeCount;
+    MocidaRegionShape shapes[MOCIDA_REGION_MAX_SHAPES];
 } MocidaRegionWindowSource;
 
 typedef struct {
@@ -27,6 +34,11 @@ typedef struct {
 } MocidaRegionCache;
 
 int mocida_native_valid_region(const UINativeControl *control);
+/* Reject out-of-order overlap or unbounded backdrop geometry before mounting.
+ * Only solid authored native Rectangles are sampled. */
+int mocida_native_valid_region_underlay(const UINativeView *view, int regionIndex);
+uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
+    const UINativeView *view, int regionIndex, float width, float height);
 uint32_t mocida_native_region_window(void *source, float x, float y);
 /* Quantized, input-driven pointer pose. False means no paint is necessary. */
 int mocida_native_region_light(UIMaterialPointer *pointer, float u, float v, float strength);
