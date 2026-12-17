@@ -593,6 +593,19 @@ static gboolean present_surface(NativeGtk *host) {
     return host->surface->onSize(host->surface->userData, width, height);
 }
 
+static void map_surface(GtkWidget *widget, gpointer data) {
+    NativeGtk *host = data;
+    if (!host->surfaceAttached || host->closing) return;
+    /* The first submission can happen while the child is not mapped.
+     * X11 needn't retain those pixels when the window is first mapped. */
+    if (!host->surface->onSize(host->surface->userData, 0, 0)) {
+        host->surfaceFailed = TRUE;
+        request_close(host);
+        return;
+    }
+    gtk_widget_queue_draw(widget);
+}
+
 static gboolean draw_surface(GtkWidget *widget, cairo_t *cr, gpointer data) {
     (void)widget;
     (void)cr;
@@ -871,6 +884,7 @@ static void add_control(NativeGtk *host, int index) {
         gtk_widget_set_has_window(slot->widget, TRUE);
         gtk_widget_set_app_paintable(slot->widget, TRUE);
         g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_surface), host);
+        g_signal_connect(slot->widget, "map", G_CALLBACK(map_surface), host);
         g_signal_connect(slot->widget, "unrealize", G_CALLBACK(surface_unrealize), host);
         break;
 #endif

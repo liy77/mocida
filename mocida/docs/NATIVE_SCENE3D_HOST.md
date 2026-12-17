@@ -80,6 +80,21 @@ reject an attempted parent-directory reference. OBJ files are document-relative,
 limited to 2 MiB each, and use the authored opaque MUI color (no external
 materials). See `native_scene3d_model.mui`.
 
+On Linux, the additional (optional) visible-frame regression inspects a private
+X11 desktop, not Vulkan readback. It checks the three geometry colors, scene
+background and real GTK button on the first visible frame and again after
+resizing. Use an isolated 24-bit Xvfb display:
+
+```sh
+cc mocida/tools/verify-native-scene3d-x11.c -O2 -lX11 -o build/scene-visible-x11
+GDK_BACKEND=x11 xvfb-run -a sh -c '
+  build/rust/native/mui-native mui/examples/native_scene3d.mui &
+  pid=$!
+  trap "kill $pid 2>/dev/null || true" EXIT
+  build/scene-visible-x11
+'
+```
+
 The automated probe requires a real GPU submission and one native button event
 from the same declarative form; it does not claim visible scanout. Use the
 ordinary visible launch for a screen inspection. `dumpbin /DEPENDENTS` checks
