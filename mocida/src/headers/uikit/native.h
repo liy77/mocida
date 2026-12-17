@@ -23,7 +23,8 @@ enum {
     UI_NATIVE_SEGMENTED, /* static labels, native single-selection radio group */
     UI_NATIVE_SEGMENTED_SYSTEM_GLASS, /* AppKit 26 glass; stock segmented elsewhere */
     UI_NATIVE_TEXTAREA = 32, /* multiline plain text, LF-delimited UTF-8 */
-    UI_NATIVE_TABS_DYNAMIC  /* mutable selection and item sidecar; see RunTree */
+    UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
+    UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */
 };
 
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
@@ -81,8 +82,8 @@ typedef struct UINativeControl {
 
 /* Optional immutable sidecar for each control, including top-level controls.
  * A parent precedes its child and denotes a scroll viewport. Child coordinates
- * are relative to its document, not the window. Scrolls may nest; index bars
- * must be top-level. A scroll's value is an immutable UI_NATIVE_SCROLL_*
+ * are relative to its document/card, not the window. Scrolls may nest; index bars
+ * and the single allowed dialog must be top-level. A dialog owns plain leaves. A scroll's value is an immutable UI_NATIVE_SCROLL_*
  * direction (zero is the legacy vertical default). For horizontal scrolling,
  * minimum is the fixed document width. contentHeight is the fixed document
  * height. Reserve UI_NATIVE_SCROLL_GUTTER DIPs on fixed axes for any
@@ -138,7 +139,9 @@ int UINative_Run(const UINativeView *view);
  * itemCount (2 to 8), items pointer and labels, maximum (count minus one) and
  * value (valid zero-based selection). All pointers must remain valid until the
  * next callback or Run returns. The parent and control count/kinds stay fixed.
- * A model-driven selection change does not emit another event. */
+ * A model-driven selection change does not emit another event. A dialog's
+ * visibility may change inside onEvent; the platform gates input to its
+ * children while shown and the main form while hidden. */
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info);
 /* UI thread only. Validate and decode a proposed view's assets without
  * opening a window or invoking callbacks. May be called inside onPoll.

@@ -1,0 +1,21 @@
+// Real native modal with actions. GTK/Win32/AppKit do not need SDL.
+App() {
+  title: "Mocida - Publish review"
+  width: 462
+  height: 292
+  entry: PublishReview
+}
+
+view PublishReview() {
+  mut confirming = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Publish review", size: 23, weight: bold)
+    Button("Review changes", onClick: { confirming = 1 })
+    Text("Prepare a local preview before publishing.")
+    Dialog(title: "Review changes", visible: confirming, cardWidth: 336, cardHeight: 186) {
+      Text("All changes are ready.", width: 316, height: 36)
+      Button("Confirm", width: 228, height: 36, onClick: { confirming = 0 })
+      Button("Cancel", width: 228, height: 36, onClick: { confirming = 0 })
+    }
+  }
+}

@@ -17,6 +17,8 @@
 
 enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
+static const DWORD DIALOG_STYLE = WS_POPUP | WS_CAPTION | WS_CLIPCHILDREN;
+static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
 
 typedef struct NativeHost NativeHost;
 
@@ -43,6 +45,8 @@ struct NativeHost {
     UIAppearancePalette palette;
     HBRUSH editBrush, disabledBrush;
     int ready, syncing, failed, done, highContrast, solidBackdrop;
+    int dialogIndex, dialogActive;
+    HWND modalFocus;
     BITMAPINFO bitmap;
     uint32_t tile[TILE * TILE];
 };
@@ -224,7 +228,8 @@ static int update_fonts(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS || c->kind == UI_NATIVE_SCROLL) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
+            c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -262,6 +267,15 @@ static int scroll_enabled(NativeItem *item, int axis) {
 static void place(NativeHost *h, int index, int scrollX, int scrollY) {
     const UINativeControl *c = &h->view->controls[index];
     const int x = pixels(h, c->x), y = pixels(h, c->y);
+    if (c->kind == UI_NATIVE_DIALOG) {
+        POINT origin = {x, y};
+        RECT r = {0, 0, pixels(h, c->width), pixels(h, c->height)};
+        ClientToScreen(h->window, &origin);
+        AdjustWindowRectExForDpi(&r, DIALOG_STYLE, FALSE, DIALOG_EX, h->dpi);
+        SetWindowPos(h->items[index].hwnd, NULL, origin.x + r.left, origin.y + r.top,
+                     r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+        return;
+    }
     SetWindowPos(h->items[index].hwnd, NULL, x - scrollX, y - scrollY,
                  pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
                  SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
@@ -462,13 +476,38 @@ static int sync_tab_items(HWND tabs, const UINativeContainerInfo *info) {
     return 1;
 }
 
+static void sync_modal(NativeHost *h) {
+    if (h->dialogIndex < 0 || !h->ready) return;
+    HWND dialog = h->items[h->dialogIndex].hwnd;
+    const int active = h->view->controls[h->dialogIndex].value != 0;
+    if (active && !h->dialogActive) {
+        h->modalFocus = GetFocus();
+        h->dialogActive = 1;
+        EnableWindow(h->window, FALSE);
+    } else if (!active && h->dialogActive) {
+        ShowWindow(dialog, SW_HIDE);
+        h->dialogActive = 0;
+        EnableWindow(h->window, TRUE);
+        if (IsWindowVisible(h->window)) {
+            SetActiveWindow(h->window);
+            if (IsChild(h->window, h->modalFocus)) SetFocus(h->modalFocus);
+        }
+        h->modalFocus = NULL;
+    }
+    if (active && IsWindowVisible(h->window) && !IsWindowVisible(dialog)) {
+        ShowWindow(dialog, SW_SHOW);
+        HWND focus = GetNextDlgTabItem(dialog, NULL, FALSE);
+        if (focus) SetFocus(focus);
+    }
+}
+
 static void sync_controls(NativeHost *h) {
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -507,6 +546,7 @@ static void sync_controls(NativeHost *h) {
             SendMessageW(w, TBM_SETPOS, TRUE, c->value);
         }
     }
+    if (!h->failed) sync_modal(h);
     h->syncing = 0;
 }
 
@@ -515,6 +555,7 @@ static void dispatch(NativeHost *h, HWND w, int code) {
     int index = GetDlgCtrlID(w) - FIRST_ID;
     if (index < 0 || index >= h->view->count || h->items[index].hwnd != w) return;
     UINativeControl *c = &h->view->controls[index];
+    if (h->dialogIndex >= 0 && (h->info[index].parent == h->dialogIndex) != h->dialogActive) return;
     int value = 1;
     char *text = NULL;
     if ((c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) && code == BN_CLICKED) {
@@ -547,7 +588,7 @@ static void dispatch(NativeHost *h, HWND w, int code) {
 
 static void select_segment(NativeItem *item, int value, int keyboard) {
     NativeHost *h = item->host;
-    if (!h->ready || h->syncing || h->done || h->failed ||
+    if (!h->ready || h->syncing || h->done || h->failed || h->dialogActive ||
         value < 0 || value >= h->info[item->index].itemCount) return;
     UINativeControl *control = &h->view->controls[item->index];
     if (value != control->value) {
@@ -813,6 +854,9 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == WATCH_TIMER && h->view->onPoll && h->view->onPoll(h->view->userData)) h->done = 1;
         return 0;
+    case WM_MOVE:
+        if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
+        break;
     case WM_SIZE:
         if (h->ready && wp != SIZE_MINIMIZED) layout(h);
         return 0;
@@ -904,6 +948,42 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(window, msg, wp, lp);
 }
 
+static LRESULT CALLBACK dialog_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                      UINT_PTR token, DWORD_PTR data) {
+    NativeHost *h = (NativeHost *)data;
+    switch (msg) {
+    case WM_CLOSE: /* This modal closes via its authored actions only. */
+        return 0;
+    case WM_COMMAND:
+        if (!lp) return 0;
+        /* fall through */
+    case WM_NOTIFY:
+    case WM_HSCROLL:
+    case WM_DRAWITEM:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+        return SendMessageW(h->window, msg, wp, lp);
+    case WM_ERASEBKGND:
+        paint_backdrop(h, (HDC)wp, w);
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(w, &paint);
+        paint_backdrop(h, dc, w);
+        EndPaint(w, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        paint_backdrop(h, (HDC)wp, w);
+        return 0;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, dialog_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -947,6 +1027,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (c->value == UI_NATIVE_TEXTAREA_NOWRAP) style |= ES_AUTOHSCROLL | WS_HSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+        case UI_NATIVE_DIALOG:
+            name = L"STATIC";
+            style = DIALOG_STYLE;
+            ex = DIALOG_EX;
+            break;
         case UI_NATIVE_SCROLL:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
@@ -969,9 +1054,17 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         }
         const int parent = h->info ? h->info[i].parent : -1;
         HWND owner = parent >= 0 ? h->items[parent].hwnd : h->window;
-        HWND w = CreateWindowExW(ex, name, L"", style, 0, 0, 1, 1, owner,
-                                 (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
+        const BOOL dialog = c->kind == UI_NATIVE_DIALOG;
+        wchar_t *title = dialog ? utf16(c->text) : NULL;
+        if (dialog && !title) return 0;
+        HWND w = CreateWindowExW(ex, name, title ? title : L"", style, 0, 0, 1, 1, owner,
+                                 dialog ? NULL : (HMENU)(INT_PTR)(FIRST_ID + i), instance, NULL);
+        free(title);
         if (!w) return 0;
+        if (dialog) {
+            h->dialogIndex = i;
+            if (!SetWindowSubclass(w, dialog_proc, (UINT_PTR)3, (DWORD_PTR)h)) return 0;
+        }
         NativeItem *item = &h->items[i];
         item->hwnd = w;
         item->host = h;
@@ -986,7 +1079,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if ((parent >= 0 || mocida_native_is_tabs(c->kind)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
-            c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
+            c->kind != UI_NATIVE_SCROLL && !dialog &&
+            !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1010,6 +1104,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
 
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info) {
     NativeHost h = {0};
+    h.dialogIndex = -1;
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
     INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_TAB_CLASSES };
@@ -1060,9 +1155,11 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         !SetTimer(h.window, WATCH_TIMER, 200, NULL)) goto cleanup;
     h.ready = 1;
     layout(&h);
+    sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
         for (int i = 0; i < view->count; ++i) {
-            if (view->controls[i].kind == UI_NATIVE_BUTTON) {
+            if (view->controls[i].kind == UI_NATIVE_BUTTON &&
+                (h.dialogIndex < 0 || (info[i].parent == h.dialogIndex) == h.dialogActive)) {
                 SendMessageW(h.items[i].hwnd, BM_CLICK, 0, 0);
                 break;
             }
@@ -1072,7 +1169,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
             ShowWindow(h.window, SW_SHOWNORMAL);
             UpdateWindow(h.window);
             HWND first = GetNextDlgTabItem(h.window, NULL, FALSE);
-            if (first) SetFocus(first);
+            if (first && !h.dialogActive) SetFocus(first);
+            sync_modal(&h);
         }
         while (!h.done && !h.failed) {
             MSG msg;
@@ -1093,7 +1191,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     continue;
                 }
             }
-            if (!IsDialogMessageW(h.window, &msg)) {
+            HWND keyWindow = h.dialogActive ? h.items[h.dialogIndex].hwnd : h.window;
+            if (!IsDialogMessageW(keyWindow, &msg)) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1102,6 +1201,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     result = h.failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 cleanup:
     h.ready = 0;
+    if (h.dialogIndex >= 0) DestroyWindow(h.items[h.dialogIndex].hwnd);
     if (h.window) DestroyWindow(h.window);
     if (h.items) {
         for (int i = 0; i < view->count; ++i) {
