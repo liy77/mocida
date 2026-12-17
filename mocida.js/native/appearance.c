@@ -140,6 +140,9 @@ napi_status mocida_js_window_exports(napi_env env, napi_value exports);
 #if defined(MOCIDA_NODE_SCENE_KIND)
 napi_status mocida_js_scene_exports(napi_env env, napi_value exports);
 #endif
+#if defined(MOCIDA_NODE_WIN32_CANVAS)
+napi_status mocida_js_canvas_exports(napi_env env, napi_value exports);
+#endif
 NAPI_MODULE_INIT() {
     const napi_property_descriptor methods[] = {
         { "palette", NULL, get_palette, NULL, NULL, NULL, napi_default, NULL },
@@ -151,6 +154,9 @@ NAPI_MODULE_INIT() {
     if (mocida_js_window_exports(env, exports) != napi_ok) return node_error(env);
 #if defined(MOCIDA_NODE_SCENE_KIND)
     if (mocida_js_scene_exports(env, exports) != napi_ok) return node_error(env);
+#endif
+#if defined(MOCIDA_NODE_WIN32_CANVAS)
+    if (mocida_js_canvas_exports(env, exports) != napi_ok) return node_error(env);
 #endif
     return exports;
 }

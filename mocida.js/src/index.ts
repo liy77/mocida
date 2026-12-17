@@ -21,3 +21,4 @@ export { MuiRuntime, RuntimeError, type UiBackend, type ActualBackend, type RunO
   type RunResult, type Session, type ScriptStep, type Selector, type Point, type Target } from "./runtime.js";
 export * from "./native-window.js";
 export * from "./native-scene3d.js";
+export * from "./native-canvas.js";

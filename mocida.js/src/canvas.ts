@@ -1,2 +1,3 @@
-/** MUI document nodes only; no raw Canvas painter contexts or native callbacks. */
+/** MUI document nodes; experimental direct offscreen drawing is independent. */
 export { Canvas, TabBarCanvas } from "./catalog.generated.js";
+export * from "./native-canvas.js";
