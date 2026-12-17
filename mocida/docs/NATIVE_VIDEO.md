@@ -62,8 +62,9 @@ ctest --test-dir build/native -V -R '^native-appkit-video-decode$'
 
 Run the last command on a Mac with a WindowServer display. It checks a
 real ready-for-display AVPlayerLayer, moving playback time and looping;
-the decode test does not claim visible playback. The AppKit route is
-experimental until a macOS build and window check have been verified.
+the decode test does not claim visible playback. [Hosted AppKit CI](https://github.com/liy77/mocida/actions/runs/50075399489/job/154381626236)
+verified first-frame decoding and the standalone MUI probe; visible
+playback on a physical Mac is still unverified.
 
 ## Windows Win32
 
