@@ -82,30 +82,36 @@ test("exceptions leave the OS loop safely and keep the original exception", {
 });
 
 test("Win32 delivers real control events, mutating the owned native window without a host process", {
-  skip: expected !== "win32", timeout: 20000,
+  skip: expected !== "win32", timeout: 25000,
 }, async () => {
   const { execFile } = await import("node:child_process");
   const { randomUUID } = await import("node:crypto");
   const { fileURLToPath } = await import("node:url");
   const title = `Mocida owned native fixture ${randomUUID()}`;
   const args = [fileURLToPath(new URL("./native-input-fixture.mjs", import.meta.url)), title];
+  const probePath = fileURLToPath(new URL("../build/native/mocida_node_win32_probe.exe", import.meta.url));
   let fixture;
+  let mounted;
+  const ready = new Promise((resolve) => { mounted = resolve; });
   const reports = new Promise((resolve, reject) => {
-    fixture = execFile(process.execPath, args, { timeout: 15000, windowsHide: true }, (error, stdout) => {
+    fixture = execFile(process.execPath, args, { timeout: 22000, windowsHide: true }, (error, stdout) => {
       if (error) reject(error); else resolve(stdout);
     });
   });
-  // Install the rejection handler before waiting for the UI helper.
-  const drive = new Promise((resolve, reject) => {
-    execFile("powershell.exe", ["-NoProfile", "-File",
-      fileURLToPath(new URL("./native-input-win32.ps1", import.meta.url)), "-Title", title,
-      "-TestProcessId", String(fixture.pid)], { timeout: 12000, windowsHide: true }, (error) => {
-      if (error) reject(error); else resolve(undefined);
-    });
+  let prefix = "";
+  fixture.stdout.on("data", (chunk) => {
+    prefix += chunk;
+    if (prefix.startsWith("ready\n")) mounted();
   });
   try {
+    await Promise.race([ready, reports.then(() => { throw new Error("Native fixture exited before ready"); })]);
+    const drive = new Promise((resolve, reject) => {
+      execFile(probePath, [title, String(fixture.pid)], { timeout: 14000, windowsHide: true }, (error) => {
+        if (error) reject(error); else resolve(undefined);
+      });
+    });
     const [report] = await Promise.all([reports, drive]);
-    assert.deepEqual(JSON.parse(report), [["input", "Café 東京都"], ["tab", 1], ["click"]]);
+    assert.deepEqual(JSON.parse(report.slice("ready\n".length)), [["input", "Café 東京都"], ["tab", 1], ["click"]]);
   } finally { if (fixture.exitCode === null) fixture.kill(); }
 });
 

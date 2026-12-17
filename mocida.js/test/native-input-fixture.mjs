@@ -1,5 +1,6 @@
 import { NativeWindow } from "mocida.js";
 import assert from "node:assert/strict";
+import { writeSync } from "node:fs";
 
 const win = new NativeWindow({ title: process.argv[2], width: 320, height: 200 });
 const bounds = { x: 12, y: 12, width: 260, height: 32 };
@@ -14,8 +15,15 @@ input.onChange((text) => {
   label.setText("Echo " + text);
 });
 button.onChange(() => { trace.push(["click"]); win.close(); });
-const fallback = Date.now() + 12000;
-win.on("poll", () => { if (Date.now() > fallback) throw new Error("Input fixture timed out"); });
+const fallback = Date.now() + 20000;
+let mounted = false;
+win.on("poll", () => {
+  if (!mounted) {
+    mounted = true;
+    writeSync(1, "ready\n");
+  }
+  if (Date.now() > fallback) throw new Error("Input fixture timed out");
+});
 win.run({ hidden: true });
 assert.equal(tabs.selected, 1);
 assert.equal(input.text, "Café 東京都");

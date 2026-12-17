@@ -21,7 +21,8 @@ if (!headers || !existsSync(join(headers, "node_api.h"))) {
 }
 const build = join(source, "build");
 const args = ["-S", source, "-B", build,
-  `-DNODE_INCLUDE_DIR=${resolve(headers)}`, `-DMOCIDA_NODE_SCENE=${process.env.MOCIDA_NODE_SCENE ?? "off"}`];
+  `-DNODE_INCLUDE_DIR=${resolve(headers)}`, `-DMOCIDA_NODE_SCENE=${process.env.MOCIDA_NODE_SCENE ?? "off"}`,
+  `-DMOCIDA_NODE_TEST_HELPERS=${process.env.MOCIDA_NODE_TEST_HELPERS === "1" ? "ON" : "OFF"}`];
 
 if (windows) {
   const architecture = process.arch === "ia32" ? "x86" : process.arch;

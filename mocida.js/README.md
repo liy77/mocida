@@ -162,7 +162,8 @@ deliver native text changes, not key/IME composition stages. Use
 `MuiRuntime.open()` instead if a separate async subprocess is preferable.
 
 Set `MOCIDA_TEST_IN_PROCESS_UI=win32|gtk3|appkit` to run the desktop tests for
-the expected backend. The Win32 test sends actual input and keyboard messages to controls in
+the expected backend. On Windows, set `MOCIDA_NODE_TEST_HELPERS=1` before building
+to compile the private Win32 test driver (not included in npm packs). The test sends actual input and keyboard messages to controls in
 a dedicated test process, verifies the displayed label and checks the
 delivered UTF-8 text. This is not an IME preedit test.
 
