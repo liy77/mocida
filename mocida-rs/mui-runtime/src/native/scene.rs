@@ -1,6 +1,8 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
-use super::{ffi, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart};
+use super::{
+    albedo, ffi, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart,
+};
 use crate::{find_prop, mesh3d_parse_obj, mesh3d_primitive};
 use mui_syntax::style;
 use std::cell::Cell;
@@ -111,6 +113,7 @@ pub(super) struct Scene {
     clear: [u8; 4],
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    atlas: Option<albedo::Atlas>,
     context: *mut c_void,
     last_frame: Option<(u32, u32, Camera)>,
     pub(super) error: Option<String>,
@@ -213,8 +216,12 @@ fn token(el: &Element, name: &str) -> Option<String> {
 const MAX_OBJ_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SCENE_VERTICES: usize = 250_000;
 
-fn load_obj(src: &str, assets: &Assets) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>), String> {
-    let path = assets.resolve_obj(src, MAX_OBJ_BYTES)?;
+fn load_obj(
+    src: &str,
+    assets: &Assets,
+    textured: bool,
+) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>), String> {
+    let path = assets.resolve_scene_asset(src, "obj", MAX_OBJ_BYTES)?;
     let mut source = String::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(MAX_OBJ_BYTES + 1).read_to_string(&mut source))
@@ -224,12 +231,25 @@ fn load_obj(src: &str, assets: &Assets) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>)
     }
     // Prevent the legacy geometry-only parser from ignoring or interpreting
     // unsupported surface records. Only triangle faces are guaranteed here.
+    let mut uv_count = 0_i32;
     for line in source.lines() {
         let mut fields = line.split_whitespace();
         match fields.next() {
-            None | Some("v" | "vt" | "vn" | "o" | "g" | "s") => (),
+            Some("vt") => uv_count += 1,
+            None | Some("v" | "vn" | "o" | "g" | "s") => (),
             Some(tag) if tag.starts_with('#') => (),
-            Some("f") if fields.count() == 3 => (),
+            Some("f") if fields.clone().count() == 3 => {
+                if textured
+                    && fields.any(|corner| {
+                        let uv = corner.split('/').nth(1).and_then(|n| n.parse::<i32>().ok());
+                        !matches!(uv, Some(n) if n != 0 && n >= -uv_count && n <= uv_count)
+                    })
+                {
+                    return Err(
+                        "native albedo requires a valid OBJ UV index for each face corner".into(),
+                    );
+                }
+            }
             _ => return Err("native OBJ requires triangle faces and no external materials".into()),
         }
     }
@@ -309,6 +329,7 @@ impl Scene {
             clear: color(el, "background", [0, 0, 0, 255])?,
             vertices: Vec::new(),
             indices: Vec::new(),
+            atlas: None,
             context: ptr::null_mut(),
             last_frame: None,
             error: None,
@@ -356,6 +377,7 @@ impl Scene {
                 "pitch",
                 "roll",
                 "color",
+                "albedo",
                 "visible",
             ],
         )?;
@@ -374,8 +396,13 @@ impl Scene {
             (None, None) => Some("box".into()),
         }
         .ok_or("Mesh3D requires a static primitive or OBJ path")?;
+        let texture = if find_prop(el, "albedo").is_some() {
+            Some(token(el, "albedo").ok_or("native albedo requires a literal PNG asset name")?)
+        } else {
+            None
+        };
         let (positions, indices, uvs) = if shape.to_ascii_lowercase().ends_with(".obj") {
-            load_obj(&shape, assets)?
+            load_obj(&shape, assets, texture.is_some())?
         } else {
             let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
                 format!("native Scene3D does not implement the mesh asset {shape}")
@@ -407,6 +434,26 @@ impl Scene {
                 None => return Err("Mesh3D: visible must be literal true or false".into()),
             }
         }
+        let atlas = if let Some(src) = texture {
+            if uvs.len() != positions.len() / 3 * 2
+                || uvs.iter().any(|&n| !(0.0..=1.0).contains(&n))
+            {
+                return Err(
+                    "native albedo requires an OBJ with normalized UVs on all corners".into(),
+                );
+            }
+            let path = assets.resolve_scene_asset(&src, "png", albedo::MAX_BYTES)?;
+            if let Some(existing) = &self.atlas {
+                if existing.path != path {
+                    return Err("native Scene3D currently supports one distinct albedo PNG".into());
+                }
+            } else {
+                self.atlas = Some(albedo::Atlas::load(path)?);
+            }
+            self.atlas.as_ref()
+        } else {
+            None
+        };
         let offset = self.vertices.len() as u32;
         for (i, p) in positions.chunks_exact(3).enumerate() {
             let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
@@ -418,9 +465,7 @@ impl Scene {
             self.vertices.push(Vertex {
                 xyz,
                 rgb,
-                uv: uvs
-                    .get(i * 2..i * 2 + 2)
-                    .map_or([0.; 2], |uv| [uv[0], uv[1]]),
+                uv: atlas.map_or([0.; 2], |tex| tex.uv(uvs[i * 2], uvs[i * 2 + 1])),
             });
         }
         self.indices.extend(indices.iter().map(|&i| i + offset));
@@ -503,15 +548,19 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         .into_iter()
         .find(|&n| unsafe { UINative3D_SupportsSampleCount(renderer, n) } != 0)
         .unwrap_or(1);
+    let (albedo, tex_width, tex_height, tex_bytes) =
+        scene.atlas.as_ref().map_or((ptr::null(), 0, 0, 0), |tex| {
+            (tex.rgba.as_ptr(), tex.width, tex.height, tex.rgba.len())
+        });
     let mesh = Mesh {
         vertices: scene.vertices.as_ptr(),
         vertex_count: scene.vertices.len() as u32,
         indices: scene.indices.as_ptr(),
         index_count: scene.indices.len() as u32,
-        albedo: ptr::null(),
-        tex_width: 0,
-        tex_height: 0,
-        tex_bytes: 0,
+        albedo,
+        tex_width,
+        tex_height,
+        tex_bytes,
     };
     if unsafe { UINative3D_SetSampleCount(renderer, samples) } == 0
         || unsafe { UINative3D_Upload(renderer, &mesh) } == 0
@@ -520,6 +569,12 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         unsafe { UINative3D_Destroy(renderer) };
         return 0;
     }
+    // The successful driver upload owns the mesh and texture bytes. This
+    // scene is mounted once, so release CPU staging rather than holding a
+    // duplicate of static geometry and decoded pixels for the window lifetime.
+    scene.vertices = Vec::new();
+    scene.indices = Vec::new();
+    scene.atlas = None;
     scene.context = renderer;
     if scene.probe {
         let adapter = unsafe { CStr::from_ptr(UINative3D_Adapter(renderer)) }.to_string_lossy();

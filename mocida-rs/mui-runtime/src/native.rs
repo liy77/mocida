@@ -26,6 +26,8 @@ mod indicators;
 mod layers;
 mod regions;
 #[cfg(feature = "native-scene3d")]
+mod albedo;
+#[cfg(feature = "native-scene3d")]
 mod scene;
 pub use assets::image_dimensions;
 use assets::Assets;

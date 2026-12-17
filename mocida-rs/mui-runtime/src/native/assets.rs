@@ -122,10 +122,20 @@ impl Assets {
     }
 
     #[cfg(feature = "native-scene3d")]
-    pub(super) fn resolve_obj(&self, src: &str, limit: u64) -> Result<PathBuf, String> {
-        Self::supported(src, &["obj"])?;
-        let dir = self.root.as_ref().ok_or("OBJ assets require a document directory")?;
-        let base = dir.canonicalize().map_err(|_| "cannot open document directory")?;
+    pub(super) fn resolve_scene_asset(
+        &self,
+        src: &str,
+        format: &str,
+        limit: u64,
+    ) -> Result<PathBuf, String> {
+        Self::supported(src, &[format])?;
+        let dir = self
+            .root
+            .as_ref()
+            .ok_or("scene assets require a document directory")?;
+        let base = dir
+            .canonicalize()
+            .map_err(|_| "cannot open document directory")?;
         Self::resolve(&base, src, limit)
     }
 
