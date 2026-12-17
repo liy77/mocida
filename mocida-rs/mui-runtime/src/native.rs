@@ -701,8 +701,16 @@ impl<'a> Form<'a> {
         if max_width <= 0 {
             return Err("empty content area".into());
         }
+        let icon_size = if el.name == "Icon" {
+            let base = if find_prop(el, "width").is_some() {
+                metric(el, "width", 18, 1, 32767)?
+            } else { metric(el, "height", 18, 1, 32767)? };
+            Some(metric(el, "size", base, 1, 512)?)
+        } else { None };
         let fixed_width = if find_prop(el, "width").is_some() {
             Some(metric(el, "width", 0, 1, max_width)?)
+        } else if let Some(size) = icon_size {
+            Some(size.min(max_width))
         } else if el.name == "Video" {
             Some(320.min(max_width))
         } else {
@@ -775,6 +783,21 @@ impl<'a> Form<'a> {
                 self.assets.video(el, &mut c, self.controls.len())?;
                 label = None;
                 (ffi::UI_NATIVE_VIDEO, Binding::None, 180)
+            }
+            "Icon" => {
+                let size = icon_size.ok_or("missing Icon size")?;
+                label = self.assets.icon(el, &mut c, self.controls.len(), size)?;
+                if label.is_some() {
+                    let glyph_height = metric(el, "height", size, 1, 32767)?;
+                    if glyph_height < size + 4 {
+                        return Err("native glyph Icon needs explicit height for the font line box".into());
+                    }
+                    (ffi::UI_NATIVE_TEXT, Binding::None, glyph_height)
+                } else {
+                    let count = self.controls.iter().filter(|c| c.kind == ffi::UI_NATIVE_ICON.0 as i32).count();
+                    if count >= 32 { return Err("too many native Icon images or symbols".into()); }
+                    (ffi::UI_NATIVE_ICON, Binding::None, size)
+                }
             }
             "Image" => {
                 only(el, &["width", "height", "src", "source", "fillMode"])?;
@@ -1039,7 +1062,7 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            "Icon" | "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" | "RadioButton" | "Radio" => 24,

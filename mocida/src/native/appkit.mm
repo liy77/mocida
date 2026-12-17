@@ -11,6 +11,7 @@
 #endif
 
 #include "platform.h"
+#include "icon_style.h"
 #include "mouse_events.h"
 #include "canvas/painter.h"
 #include "material_region.h"
@@ -133,19 +134,76 @@ static CGFontRef load_native_font(const char *path) {
     return font;
 }
 
+static NSImage *native_symbol(const char *symbol) {
+    if (@available(macOS 11.0, *)) {
+        NSString *name = [NSString stringWithUTF8String:symbol];
+        NSImage *stock = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+        if (!stock) return nil;
+        const int edge = 128; /* same raster extent/weight as SDL system-symbol icons */
+        NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration
+            configurationWithPointSize:edge * 0.85 weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
+        stock = [stock imageWithSymbolConfiguration:config] ?: stock;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:edge pixelsHigh:edge bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        if (!rep) return nil;
+        NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        if (!context) return nil;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = context;
+        const NSRect bounds = NSMakeRect(0, 0, edge, edge);
+        CGContextClearRect(context.CGContext, bounds);
+        [stock drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        NSImage *image = [[NSImage alloc] initWithSize:bounds.size];
+        [image addRepresentation:rep];
+        return image;
+    }
+    return nil;
+}
+
+static NSImage *native_tinted_icon(NSImage *image, uint32_t tint, BOOL mask) {
+    if (!image) return nil;
+    CGImageRef source = [image CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!source) return nil;
+    const size_t w = CGImageGetWidth(source), h = CGImageGetHeight(source);
+    if (!w || !h || w > 512 || h > 512) return nil;
+    if (!mask && (!tint || tint == 0xffffffffu)) return image;
+    if (!tint) tint = 0xffffffffu;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return nil;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, space,
+        kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(space);
+    if (!ctx) return nil;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), source);
+    uint32_t *pixels = (uint32_t *)CGBitmapContextGetData(ctx);
+    for (size_t i = 0; i < w*h; ++i) pixels[i] = mocida_icon_pixel(pixels[i], tint, mask);
+    CGImageRef tinted = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!tinted) return nil;
+    NSImage *output = [[NSImage alloc] initWithCGImage:tinted size:image.size];
+    CGImageRelease(tinted);
+    return output;
+}
+
 @interface MocidaImageView : NSView
-- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit;
+- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit radius:(int32_t)radius nearest:(BOOL)nearest;
 @end
 
 @implementation MocidaImageView {
     NSImage *_image;
-    int32_t _fit;
+    int32_t _fit, _radius;
+    BOOL _nearest;
 }
-- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit {
+- (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit radius:(int32_t)radius nearest:(BOOL)nearest {
     self = [super initWithFrame:NSZeroRect];
     if (self) {
         _image = image;
         _fit = fit;
+        _radius = radius;
+        _nearest = nearest;
         self.accessibilityElement = YES;
         self.accessibilityRole = NSAccessibilityImageRole;
     }
@@ -163,8 +221,12 @@ static CGFontRef load_native_font(const char *path) {
                                    rect.width, rect.height);
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(bounds);
+    if (_radius) {
+        const CGFloat radius = fmin(_radius, 0.5 * fmin(draw.size.width, draw.size.height));
+        [[NSBezierPath bezierPathWithRoundedRect:draw xRadius:radius yRadius:radius] addClip];
+    }
     [_image drawInRect:draw fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
-              fraction:1.0 respectFlipped:YES hints:@{ NSImageHintInterpolation: @(NSImageInterpolationHigh) }];
+              fraction:1.0 respectFlipped:YES hints:@{ NSImageHintInterpolation: @(_nearest ? NSImageInterpolationNone : NSImageInterpolationHigh) }];
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
@@ -879,6 +941,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
     NSMutableDictionary<NSString *, NSImage *> *_images;
+    NSMutableDictionary<NSNumber *, NSImage *> *_icons;
     AVURLAsset *_videoAsset;
     NSMutableDictionary<NSString *, id> *_fonts;
     BOOL _highContrast;
@@ -906,13 +969,25 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             if (!_videoAsset) return NO;
             continue;
         }
-        if (control->kind != UI_NATIVE_IMAGE) continue;
-        if (!_images) _images = [NSMutableDictionary dictionary];
-        NSString *key = nativeString(control->assetPath);
-        if (_images[key]) continue;
-        NSImage *image = load_native_image(control->assetPath, &pixelsLeft);
-        if (!image) return NO;
-        _images[key] = image;
+        const BOOL icon = control->kind == UI_NATIVE_ICON;
+        if (!icon && control->kind != UI_NATIVE_IMAGE) continue;
+        const BOOL symbol = icon && control->value;
+        NSImage *image;
+        if (symbol) {
+            image = native_symbol(control->assetPath);
+        } else {
+            if (!_images) _images = [NSMutableDictionary dictionary];
+            NSString *key = nativeString(control->assetPath);
+            image = _images[key] ?: load_native_image(control->assetPath, &pixelsLeft);
+            if (!image) return NO;
+            _images[key] = image;
+        }
+        if (icon) {
+            image = native_tinted_icon(image, control->textColor, symbol);
+            if (!image) return NO;
+            if (!_icons) _icons = [NSMutableDictionary dictionary];
+            _icons[@(i)] = image;
+        }
     }
     return YES;
 }
@@ -1074,9 +1149,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     case UI_NATIVE_VIDEO:
         return mocida_appkit_video_new(_videoAsset, control,
             !(_spec->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)));
+    case UI_NATIVE_ICON:
+        return [[MocidaImageView alloc] initWithImage:_icons[@(index)] fit:control->imageFit
+                                              radius:control->minimum nearest:control->maximum != 0];
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
-                                                 fit:control->imageFit];
+                                                 fit:control->imageFit radius:0 nearest:NO];
     case UI_NATIVE_SLIDER: {
         NSSlider *slider = [NSSlider sliderWithValue:control->value minValue:control->minimum
                                            maxValue:control->maximum target:self action:@selector(activate:)];
@@ -1609,7 +1687,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             MocidaToggleRow *row = (MocidaToggleRow *)widget;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
-        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_VIDEO && c->kind != UI_NATIVE_PROGRESS &&
+        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_ICON && c->kind != UI_NATIVE_VIDEO && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_MATERIAL_REGION &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&

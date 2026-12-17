@@ -12,9 +12,12 @@
 #include <wrl/client.h>
 #include <new>
 #include <cstring>
+#include <algorithm>
+#include <cmath>
 
 #include "platform.h"
 #include "win32_assets.h"
+#include "icon_style.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -55,6 +58,9 @@ struct Cache {
     HBITMAP bitmap = nullptr;
     UINT width = 0, height = 0;
     WICRect crop = {};
+    int radius = 0;
+    uint32_t tint = 0;
+    bool nearest = false;
     void clear() {
         if (bitmap) DeleteObject(bitmap);
         bitmap = nullptr;
@@ -180,9 +186,11 @@ bool sameRect(const WICRect &a, const WICRect &b) {
 }
 
 bool cacheImage(IWICImagingFactory *factory, Image &image, Cache &target,
-                WICRect crop, UINT width, UINT height) {
+                WICRect crop, UINT width, UINT height, uint32_t tint = 0,
+                bool nearest = false, int radius = 0) {
     if (target.bitmap && width == target.width && height == target.height &&
-        sameRect(crop, target.crop)) return true;
+        sameRect(crop, target.crop) && target.tint == tint && target.nearest == nearest &&
+        target.radius == radius) return true;
     ComPtr<IWICBitmapClipper> clip;
     ComPtr<IWICBitmapScaler> scale;
     IWICBitmapSource *source = image.pixels.Get();
@@ -193,7 +201,8 @@ bool cacheImage(IWICImagingFactory *factory, Image &image, Cache &target,
     }
     if (width != static_cast<UINT>(crop.Width) || height != static_cast<UINT>(crop.Height)) {
         if (FAILED(factory->CreateBitmapScaler(&scale)) ||
-            FAILED(scale->Initialize(source, width, height, WICBitmapInterpolationModeFant))) return false;
+            FAILED(scale->Initialize(source, width, height, nearest ? WICBitmapInterpolationModeNearestNeighbor
+                                                     : WICBitmapInterpolationModeFant))) return false;
         source = scale.Get();
     }
     BITMAPINFO info = {};
@@ -209,11 +218,33 @@ bool cacheImage(IWICImagingFactory *factory, Image &image, Cache &target,
         DeleteObject(bitmap);
         return false;
     }
+    if ((tint && tint != 0xffffffffu) || radius) {
+        const float r = std::min<float>(radius, std::min(width, height) * 0.5f);
+        for (UINT y = 0; y < height; ++y) {
+            auto *row = static_cast<uint32_t *>(data) + size_t(y) * width;
+            const float dy = std::max(0.0f, std::max(r - (y + 0.5f), (y + 0.5f) - (height - r)));
+            for (UINT x = 0; x < width; ++x) {
+                uint32_t src = tint ? mocida_icon_pixel(row[x], tint, 0) : row[x];
+                if (r > 0) {
+                    const float dx = std::max(0.0f, std::max(r - (x + 0.5f), (x + 0.5f) - (width - r)));
+                    if (dx > 0 && dy > 0) {
+                        const float cover = std::clamp(r + 0.5f - std::sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+                        const unsigned opacity = static_cast<unsigned>(cover * 255 + 0.5f);
+                        src = mocida_icon_pixel(src, 0x00ffffffu | (opacity << 24), 0);
+                    }
+                }
+                row[x] = src;
+            }
+        }
+    }
     target.clear();
     target.bitmap = bitmap;
     target.width = width;
     target.height = height;
     target.crop = crop;
+    target.radius = radius;
+    target.tint = tint;
+    target.nearest = nearest;
     return true;
 }
 } // namespace
@@ -271,7 +302,7 @@ struct NativeAssets {
                                               LF_FACESIZE)) return false;
                 }
             }
-            if (c.kind != UI_NATIVE_IMAGE) continue;
+            if (c.kind != UI_NATIVE_IMAGE && c.kind != UI_NATIVE_ICON) continue;
             if (!images) {
                 if (!co.available() || !createWic(wic)) return false;
                 images = new (std::nothrow) Image[v->count];
@@ -283,9 +314,13 @@ struct NativeAssets {
                     break;
                 }
             }
-            if (item.image) continue;
+            if (item.image) {
+                if (c.kind == UI_NATIVE_ICON && (item.image->width > 512 || item.image->height > 512)) return false;
+                continue;
+            }
             Image &image = images[used++];
             if (!openImage(wic.Get(), c.assetPath, image, &remaining)) return false;
+            if (c.kind == UI_NATIVE_ICON && (image.width > 512 || image.height > 512)) return false;
             image.path = c.assetPath;
             item.image = &image;
         }
@@ -319,7 +354,8 @@ const wchar_t *mocida_win_family(NativeAssets *assets, int index) {
 
 int mocida_win_draw_image(NativeAssets *assets, int index, HDC dc, const RECT *area, UINT dpi) {
     Image &image = *assets->items[index].image;
-    const int mode = assets->view->controls[index].imageFit;
+    const UINativeControl &control = assets->view->controls[index];
+    const int mode = control.imageFit;
     const int w = static_cast<int>(image.width), h = static_cast<int>(image.height);
     const int boxW = area->right - area->left, boxH = area->bottom - area->top;
     if (boxW <= 0 || boxH <= 0) return 1;
@@ -347,7 +383,14 @@ int mocida_win_draw_image(NativeAssets *assets, int index, HDC dc, const RECT *a
     const UINT th = static_cast<UINT>(outH < crop.Height ? outH : crop.Height);
     const UINT available = assets->thumbnailBudget + thumb.width * thumb.height;
     Cache *tile = nullptr;
-    if ((outW < crop.Width || outH < crop.Height) && tw * th <= available) {
+    if (control.kind == UI_NATIVE_ICON) {
+        const uint64_t area = uint64_t(outW) * outH;
+        if (area > available || !cacheImage(assets->wic.Get(), image, thumb, crop, outW, outH, control.textColor,
+                control.maximum != 0, MulDiv(control.minimum, static_cast<int>(dpi), 96))) return 0;
+        assets->thumbnailBudget = available - static_cast<UINT>(area);
+        tile = &thumb;
+        crop = {0, 0, outW, outH};
+    } else if ((outW < crop.Width || outH < crop.Height) && tw * th <= available) {
         if (!cacheImage(assets->wic.Get(), image, thumb, crop, tw, th)) return 0;
         assets->thumbnailBudget = available - tw * th;
         tile = &thumb;
