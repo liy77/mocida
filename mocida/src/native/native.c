@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "material_region.h"
 #include <string.h>
 
 /* The only public native entry points are always available, including
@@ -70,14 +71,19 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
+    int regions = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX) ||
+        const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
+        if ((!region && (c->kind < UI_NATIVE_TEXT ||
+                        c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
+            (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
+                        !mocida_native_valid_region(c) || (info && info[i].parent != -1))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && (c->kind != UI_NATIVE_TEXT || (c->textColor >> 24) != 255)) ||
+            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT) || (c->textColor >> 24) != 255)) ||
             (c->kind == UI_NATIVE_IMAGE &&
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))

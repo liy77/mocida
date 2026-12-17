@@ -19,6 +19,7 @@ use std::path::Path;
 mod assets;
 mod containers;
 mod indicators;
+mod regions;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
@@ -533,6 +534,19 @@ impl<'a> Form<'a> {
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
+            "Glass" => {
+                let count = self.controls.iter()
+                    .filter(|control| control.kind == ffi::UI_NATIVE_MATERIAL_REGION.0 as i32)
+                    .count();
+                if count >= ffi::UI_NATIVE_MATERIAL_REGION_LIMIT.0 as usize {
+                    return Err("too many native material regions".into());
+                }
+                if label.is_some() {
+                    return Err("native Glass is a decoration and cannot have a label".into());
+                }
+                regions::style(el, &mut c)?;
+                (ffi::UI_NATIVE_MATERIAL_REGION, Binding::None, 36)
+            }
             "Image" => {
                 only(el, &["width", "height", "src", "source", "fillMode"])?;
                 self.assets.image(el, &mut c, self.controls.len())?;
@@ -708,7 +722,7 @@ impl<'a> Form<'a> {
         };
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
-            "Image" => 1,
+            "Image" | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
             "Text" => c.fontSize + 2,
@@ -1115,6 +1129,34 @@ pub unsafe fn try_run(
 mod tests {
     use super::*;
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
+
+    #[test]
+    fn regional_materials_mount_as_independent_native_leaves() {
+        let source = include_str!("../../../mui/examples/native_material_regions.mui");
+        let doc = mui_syntax::parse(source);
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "MaterialRegions");
+        let mut form = Form::prepare(&doc, &cfg).expect("region fixture must preflight");
+        assert_eq!(form.controls.len(), 10);
+        for (i, slot) in form.controls[2..6].iter().enumerate() {
+            assert_eq!(slot.kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+            assert_eq!(slot.imageFit, i as i32);
+            assert_eq!(slot.bold, 1);
+        }
+        assert_eq!(form.controls[7].kind, ffi::UI_NATIVE_MATERIAL_REGION.0 as i32);
+        assert_ne!(form.controls[7].value, form.controls[8].value);
+        form.event(9, 1, "").unwrap();
+        assert_eq!(form.slots[9].text.to_str().unwrap(), "Takes: 1");
+        for invalid in [
+            source.replace(r#"metalPreset: "chrome""#, r#"metalPreset: "aluminum""#),
+            source.replace("pointerLight: true", "pointerLight: 42"),
+            source.replace("refraction: 1", "refraction: 3"),
+            source.replace(r#"effect: "liquid""#, r#"effect: "acrylic""#),
+        ] {
+            let invalid = mui_syntax::parse(&invalid);
+            assert!(Form::prepare(&invalid, &cfg).is_err());
+        }
+    }
 
     #[test]
     fn checkbox_and_progress_preserve_events_and_fail_closed() {
