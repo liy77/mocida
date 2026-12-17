@@ -1020,7 +1020,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         !SetTimer(h.window, WATCH_TIMER, 200, NULL)) goto cleanup;
     /* Allocate before any app callback so auto can fall back safely. */
     if (surface) {
-        place(&h, surface->index, 0);
+        place(&h, surface->index, 0, 0);
         h.surfaceAttached = surface->onAttach(surface->userData, UI_NATIVE_SURFACE_HWND,
                                               h.items[surface->index].hwnd);
         if (!h.surfaceAttached || !resize_surface(&h)) goto cleanup;
