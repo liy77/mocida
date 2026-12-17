@@ -97,6 +97,18 @@ def verify():
         required.append(rf"surface={args.surface} ")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
         raise SystemExit("native form did not submit a GPU frame and activate its real button")
+    # Both declarative names share one dispatcher; verify the legacy spelling
+    # without claiming support for all authored 2.5D scene modes.
+    with tempfile.TemporaryDirectory(prefix="mocida-native-scene-alias-") as tmp:
+        alias = pathlib.Path(tmp) / "alias.mui"
+        source = SOURCE.read_text(encoding="utf-8")
+        if source.count("Scene3D(") != 1:
+            raise SystemExit("expected exactly one Scene3D node in the alias fixture")
+        alias.write_text(source.replace("Scene3D(", "Scene25D(", 1), encoding="utf-8")
+        alternate = run(runner, alias)
+        output = alternate.stdout + alternate.stderr
+        if alternate.returncode or not all(re.search(pattern, output) for pattern in required):
+            raise SystemExit(f"the Scene25D alias did not submit a native frame: {output}")
     if args.camera and "surface=wayland " in out:
         parser.error("--camera requires a mapped Wayland surface; use the visible camera example")
     if args.camera:

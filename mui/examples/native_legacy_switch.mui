@@ -1,0 +1,21 @@
+App() {
+  title: "Mocida - Legacy switch"
+  width: 430
+  height: 240
+  minWidth: 360
+  minHeight: 220
+  entry: LegacySwitch
+}
+
+view LegacySwitch() {
+  mut switches = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Scene behavior", size: 22, weight: bold)
+    HStack(alignment: center, spacing: 8) {
+      Text("Preserve metadata", width: 142, height: 22)
+      Switch(checked: true, width: 52, height: 28, onChange: { switches += 1 })
+    }
+    Text("Actions: ${switches}")
+    Button("Reset count", onClick: { switches = 0 })
+  }
+}

@@ -856,6 +856,41 @@ impl<'a> Form<'a> {
                     ) as i32,
                 )
             }
+            "Switch" => {
+                only(el, &["width", "height", "value", "checked", "onChange", "onClick"])?;
+                if el.positional.is_some() || find_prop(el, "width").is_none() {
+                    return Err("native Switch needs explicit width and no caption".into());
+                }
+                if find_prop(el, "value").is_some() && find_prop(el, "checked").is_some()
+                    || find_prop(el, "onChange").is_some() && find_prop(el, "onClick").is_some()
+                {
+                    return Err("native Switch accepts just one value and one handler".into());
+                }
+                for key in ["value", "checked"] {
+                    if let Some(prop) = find_prop(el, key) {
+                        let PropValue::Expr(expr) = &prop.value else {
+                            return Err("native Switch needs a literal Boolean".into());
+                        };
+                        let ExprKind::Literal(Literal::Bool(on)) = &expr.kind else {
+                            return Err("native Switch needs a literal Boolean".into());
+                        };
+                        c.value = i32::from(*on);
+                    }
+                }
+                let mut binding = Binding::None;
+                for key in ["onChange", "onClick"] {
+                    if find_prop(el, key).is_some() {
+                        let h = handler(el, key)?;
+                        let Some(action @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. })) =
+                            h.action().filter(|a| h.params.is_empty() && self.integers.contains(a.name()))
+                        else {
+                            return Err("native Switch needs one integer signal action".into());
+                        };
+                        binding = Binding::Click(action);
+                    }
+                }
+                (ffi::UI_NATIVE_TOGGLE, binding, 28)
+            }
             "Toggle" | "Slider" => {
                 let toggle = el.name == "Toggle";
                 if toggle {
@@ -1044,7 +1079,7 @@ impl<'a> Form<'a> {
             "ProgressBar" => 4,
             "Checkbox" | "RadioButton" | "Radio" => 24,
             "Text" => c.fontSize + 2,
-            "Toggle" => 28,
+            "Toggle" | "Switch" => 28,
             "TextArea" => 56,
             _ => 36.max(c.fontSize + 10),
         };
@@ -1616,6 +1651,18 @@ pub unsafe fn try_run(
 mod tests {
     use super::*;
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
+
+    #[test]
+    fn legacy_switch_keeps_its_initial_value_and_runs_its_stock_action() {
+        let source = include_str!("../../../mui/examples/native_legacy_switch.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "LegacySwitch");
+        let mut form = Form::prepare(&doc, &cfg).expect("valid native legacy Switch form");
+        assert_eq!(form.controls[2].kind, ffi::UI_NATIVE_TOGGLE.0 as i32);
+        assert_eq!(form.controls[2].value, 1);
+        form.event(2, 0, "").expect("legacy action");
+        assert_eq!(form.env.get("switches"), Some("1"));
+    }
 
     #[test]
     fn native_field_aliases_and_explicit_divider_match_the_shared_route() {
