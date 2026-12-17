@@ -27,6 +27,7 @@ on:
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
       - "mocida/tests/test_native_scene3d_xlib.cpp"
+      - "mocida/tests/test_native_scene3d_wayland.cpp"
       - "mocida/tests/native_scene3d_win32.cpp"
       - "mocida/tests/native_scene3d_fixture.hpp"
       - "mocida/tests/native_scene3d_mesh.c"
@@ -221,7 +222,7 @@ jobs:
           grep -F 'native UI unavailable' build/unsupported.log
 
   vulkan-offscreen:
-    name: Vulkan / Mesa CPU offscreen and X11 pixels (no SDL)
+    name: Vulkan / Mesa CPU offscreen, X11 and Wayland (no SDL)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -234,18 +235,22 @@ jobs:
       - name: Install Vulkan headers, shader compiler and software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth
-      - name: Build the standalone Vulkan mesh and opt-in X11 presenter
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth \
+            libwayland-dev libwayland-bin wayland-protocols weston vulkan-validationlayers
+      - name: Build the standalone Vulkan mesh and both Linux presenters
         shell: bash
         run: |
           set -euo pipefail
           (
             cd mocida/src/native/scene3d
-            cmake --preset scene3d-vulkan -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+            cmake --preset scene3d-vulkan -DMOCIDA_NATIVE_VULKAN_XLIB=ON \
+              -DMOCIDA_NATIVE_VULKAN_WAYLAND=ON
             cmake --build --preset scene3d-vulkan --parallel 2
           )
           ldd build/scene3d-vulkan/test_native_scene3d \
-            build/scene3d-vulkan/test_native_scene3d_xlib | tee build/scene3d-vulkan/linked.txt
+            build/scene3d-vulkan/test_native_scene3d_xlib \
+            build/scene3d-vulkan/test_native_scene3d_wayland | tee build/scene3d-vulkan/linked.txt
           if grep -Ei 'libSDL|libmocida\.' build/scene3d-vulkan/linked.txt; then exit 1; fi
       - name: Verify offscreen pixels and MSAA using only Lavapipe
         shell: bash
@@ -271,6 +276,36 @@ jobs:
               ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-xlib$'
           ) | tee build/scene3d-vulkan/xlib.log
           grep -F 'event received' build/scene3d-vulkan/xlib.log
+      - name: Verify direct Vulkan Wayland frames under private Weston
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WAYLAND_DISPLAY=mocida-native-test
+          unset DISPLAY WAYLAND_SOCKET
+          weston --backend=headless --renderer=pixman --shell=kiosk --no-config \
+            --socket="$WAYLAND_DISPLAY" --idle-time=0 --width=900 --height=650 \
+            --log=build/scene3d-vulkan/weston.log &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" 2>/dev/null || true' EXIT
+          for _ in {1..50}; do
+            test ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || break
+            kill -0 "$compositor" 2>/dev/null || break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat build/scene3d-vulkan/weston.log; exit 1; }
+          (
+            cd mocida/src/native/scene3d
+            ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-wayland$'
+          ) 2>&1 | tee build/scene3d-vulkan/wayland.log
+          grep -E 'Vulkan Wayland \[(llvmpipe|lavapipe).* 4 compositor frame callbacks, 240x180 then 317x197 \(4x\)' \
+            build/scene3d-vulkan/wayland.log
+          if grep -Ei 'Validation Error|VUID-|failed to load layer|cannot open shared object|VK_ERROR_LAYER_NOT_PRESENT' \
+            build/scene3d-vulkan/wayland.log; then exit 1; fi
 
   gtk-scene3d:
     name: GTK / declarative Scene3D + native controls (Mesa CPU)
