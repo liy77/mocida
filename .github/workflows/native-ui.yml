@@ -225,6 +225,24 @@ jobs:
             exit 1
           fi
           grep -F 'native UI unavailable' build/unsupported.log
+      - name: Compile the SDL-free MUI host with the AppKit Metal viewport
+        if: runner.os == 'macOS' && matrix.glass == 'portable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && cmake --preset scene3d-metal && cmake --build --preset scene3d-metal --parallel 2)
+          export LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $(xcrun --show-sdk-path)"
+          export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/native"
+          export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d-metal"
+          cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
+          otool -L build/mui-native/native/mui-native | tee build/metal-host-linked.txt
+          grep -F 'Metal.framework/' build/metal-host-linked.txt
+          grep -F 'AppKit.framework/' build/metal-host-linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.' build/metal-host-linked.txt; then exit 1; fi
+          # Hosted frames do not prove scanout. The Metal presentation job
+          # separately exercises device/offscreen and virtual-display behavior.
 
   vulkan-offscreen:
     name: Vulkan / Mesa CPU offscreen, X11 and Wayland (no SDL)
