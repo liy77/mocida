@@ -28,10 +28,11 @@ The command-line setting overrides the environment. Check the `ui-backend=` diag
 
 Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Studio](../../mui/examples/native_studio.mui) uses the same image, project font and controls in both hosts. The [adapter](../../mocida-rs/mui-runtime/src/native.rs) accepts one self-contained, parameterless view. Declare literal integer and string signals before a full-window `VStack(width: Window.width, height: Window.height, alignment: stretch)`. Use numeric padding, spacing and sizes. [Publish scene](../../mui/examples/native_rows.mui) shows a nested column and a responsive row.
 
-- Stretch columns use automatic leaf widths and can nest up to eight levels. An `HStack` takes explicitly sized leaf controls, not nested containers. Use top, center or bottom alignment, or stretch with equal heights. Keep vertical spacers fixed; a row may have one flexible `Spacer(minLength: 12)` in addition to fixed spacers.
+- Stretch columns use automatic leaf widths and can nest up to eight levels. An `HStack` takes explicitly sized leaf controls, not nested containers. Use top, center or bottom alignment, or stretch with equal heights. Each row and the outer column can have one flexible `Spacer(minLength: 12)` on their respective axes; spacers in nested columns stay fixed.
 - `Text` supports simple labels, interpolation, size, opaque text colors, bold and italic. Declare an alias with `fonts: [FontFace("Studio", "assets/example.ttf")]` in `App` and use `Text("Title", font: "Studio")`. Bind `TextField` with `value: name, onChange: { |v| name = v }`.
 - Plain `Image` nodes can load a local PNG/JPEG still image with `fillMode: fit` (contain), `cover`, `stretch`/`scale`, `none` (intrinsic size, top left), or `center`. Keep assets inside the view directory and use relative paths. The file must be a complete PNG or JPEG ending at its standard IEND or EOI marker. Per-image limits are 8192 pixels per side, 16,777,216 total pixels, and 64 MiB of encoded data; unique decoded images share a 33,554,432-pixel budget per form. Project font files are capped at 16 MiB and there can be at most 16 per form. Unsupported assets or styles are rejected during native preflight, rather than dropped from the view.
 - Use `Toggle(isOn: snap)` and `Slider(min: 0, max: 100, bind: exposure)` with integer signals; use a separate label for the slider. A button can increment or assign an integer signal.
+- [Export queue](../../mui/examples/native_progress.mui) adds a checkbox with a plain caption and determinate progress. Set `ProgressBar(value: progress, max: 100)` with a numeric literal or direct integer signal and a positive literal maximum. A `Checkbox` can start from a Boolean or track an integer signal via `value:`; an optional parameterless `onChange` or `onClick` can update an integer signal. Custom-painted checkboxes, indeterminate progress and animated progress styles remain on SDL.
 - Keep controls inside the window. Allow at least 36 logical units of height for buttons, text fields and sliders, 28 for toggles, and the font size plus two for text. Omit the background or use `#f5f7fa` (light) or `#0f1723` (dark).
 - Other styling, unsupported nesting, conditional content, imports, external bundles, device simulation, custom window placement and SDL automation (`MOCIDA_SCRIPT`, `MOCIDA_CONTROL`) require the full renderer. In auto mode, the diagnostic explains why native controls were skipped.
 
@@ -41,7 +42,7 @@ Native `mui-dev` watches the MUI source file, not every image or font. It checks
 
 The built-in Mocida appearance uses shared light and dark colors, control metrics, corner radii and focus colors on SDL and native forms. [Appearance](../../mui/examples/appearance.mui) exercises unstyled labels, image, slider, text field, toggle and action. [Orbit Studio](../../mui/examples/native_studio.mui) shows the same appearance with a project font. Explicit MUI styling is still possible where supported. Use `MOCIDA_UI_APPEARANCE=system` to use the native desktop look instead on supported hosts. System accessibility preferences can also select system drawing. Shared native styling repaints on demand rather than running a constant render loop. It still does additional work per styled paint; the system theme is an option if you want the OS treatment.
 
-The content area, not system title bars or text pixels, is the layout contract. Eligible stacks position controls in logical units; platform scaling maps their edges into physical pixels. [Anchors](../../mui/examples/native_anchors.mui) tests horizontal and vertical spacers, trailing and bottom anchoring, and a bottom-aligned row. The six shared leaf types are text, button, toggle, slider, single-line input and image. Styled containers, custom canvases, shaders and other unsupported widgets still need SDL. Effects and glyph rasterization are not identical across presentation backends.
+The content area, not system title bars or text pixels, is the layout contract. Eligible stacks position controls in logical units; platform scaling maps their edges into physical pixels. [Anchors](../../mui/examples/native_anchors.mui) tests horizontal and vertical spacers, trailing and bottom anchoring, and a bottom-aligned row. The layout comparison below covers text, buttons, toggles, sliders, single-line inputs and images. Checkbox and determinate progress support have separate behavioral probes, not a pixel-equivalence promise. Styled containers, custom canvases, shaders and other unsupported widgets still need SDL. Effects and glyph rasterization are not identical across presentation backends.
 
 To compare actual mounted Win32 controls against SDL widget geometry at each fixture's initial, narrow and wide dimensions:
 
@@ -51,6 +52,27 @@ py -3.14 mocida/tools/verify-ui-layout.py mocida-rs/target/release/mui-dev.exe
 
 The test launches only its own hidden windows. It reads both sets of outer widget rectangles, converting Win32 physical pixels to logical client coordinates, then checks positions, sizes and anchors to within 1 logical unit. It also checks expanded/collapsed heights in the Anchors form. Pass `--scene native_anchors` to focus on anchors. This desktop test measures the current display scale without changing system settings; platform unit tests exercise additional synthetic scales. In the final run at 100% Windows DPI, Win32 and SDL matched all **124 outer control rectangles** exactly across 16 viewports and five fixtures. This does not imply pixel-identical glyphs or internal slider tracks.
 
+### Checkbox and progress interaction
+
+Run [Export queue](../../mui/examples/native_progress.mui) with strict native
+selection, then with SDL. The form opens at 25%; activate **Include project
+assets** to reach 50%, then **Advance export** to reach 75%. The progress
+indicator follows the same signal as the caption. The hidden native probe
+checks mounting and button dispatch; the platform control tests check native
+checkbox callbacks and progress state. SDL's compatibility smoke checks both
+actions and the updated captions.
+
+```sh
+./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_progress.mui
+./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_progress.mui
+cd mocida-rs
+cargo test --release -p mui-dev --test native_controls -- --ignored --nocapture
+```
+
+The integration test requires a usable native desktop and SDL renderer.
+Native checkbox and progress drawing is platform-owned; a matched state does
+not mean its graphics are pixel-identical to SDL.
+
 ## Current coverage
 
 **Native controls are not the same as an SDL-free scene renderer.** The native host asks the OS to create desktop controls. It does not translate arbitrary SDL draw calls, shaders or game scenes to a platform GPU API. The full `mui-dev` executable still links the SDL-capable toolkit, including when it chooses native controls at runtime. A strict native selection prohibits fallback; it does not remove linked libraries.
@@ -59,6 +81,7 @@ The test launches only its own hidden windows. It reads both sets of outer widge
 | --- | --- | --- |
 | Window, resizing, keyboard focus, single-line editing | OS window and controls, logical coordinates | SDL window and widget handling |
 | Text, button, toggle, slider, input | Real OS controls with the shared default appearance | `UIWidget` controls using the same display tokens |
+| Checkbox and determinate progress | Platform check state and read-only progress indicator, with MUI signal updates | Styled controls, animations and richer layouts |
 | Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
 | MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
@@ -83,7 +106,7 @@ These are **remaining milestones**, not features in the native controls ABI. [Ru
 
 ## Standalone C library
 
-This build does not need SDL, Cargo, the MUI parser, or the full toolkit's asset dependencies. Both the standalone and full CMake projects enable `MOCIDA_NATIVE_UI` by default. Configure with `-DMOCIDA_NATIVE_UI=OFF` to keep the C symbols but compile only the unavailable-host implementation. In the full build this leaves SDL available.
+This build does not need SDL, Cargo, the MUI parser, or the full toolkit's asset dependencies. For CMake 3.21+, the [standalone `native` and `native-stub` presets](EXPERIMENTAL_GRAPHICS.md#common-standalone-build-and-test-recipe) run the same build and test configuration as CI. Both the standalone and full CMake projects enable `MOCIDA_NATIVE_UI` by default. Configure with `-DMOCIDA_NATIVE_UI=OFF` to keep the C symbols but compile only the unavailable-host implementation. In the full build this leaves SDL available.
 
 | Platform | `UINative_Backend()` | Build and runtime requirements |
 | --- | --- | --- |

@@ -15,7 +15,9 @@ enum {
     UI_NATIVE_TOGGLE,
     UI_NATIVE_SLIDER,
     UI_NATIVE_INPUT,
-    UI_NATIVE_IMAGE
+    UI_NATIVE_IMAGE,
+    UI_NATIVE_PROGRESS, /* determinate and read-only; min/max fixed for each run */
+    UI_NATIVE_CHECKBOX  /* 0/1, native check action */
 };
 
 enum {
@@ -71,7 +73,7 @@ typedef struct UINativeView {
     UINativeControl *controls;
     int32_t count;
     void *userData;
-    /* Values: button click = 1, toggle = 0/1, slider = position, input =
+    /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
      * text (valid during this call only). Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);

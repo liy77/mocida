@@ -72,7 +72,7 @@ static int valid_view(const UINativeView *v) {
     }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        if (c->kind < UI_NATIVE_TEXT || c->kind > UI_NATIVE_IMAGE ||
+        if (c->kind < UI_NATIVE_TEXT || c->kind > UI_NATIVE_CHECKBOX ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
@@ -82,7 +82,8 @@ static int valid_view(const UINativeView *v) {
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
-        if (c->kind == UI_NATIVE_SLIDER &&
+        if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if ((c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) &&
             (c->minimum >= c->maximum || c->value < c->minimum || c->value > c->maximum))
             return 0;
     }

@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include <vulkan/vulkan.h>
+#include <array>
 #include <cstring>
 #include <vector>
 
@@ -14,6 +15,9 @@ constexpr uint32_t fragmentShader[] =
 constexpr VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr auto cpuMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+constexpr auto colorRaster = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+constexpr auto colorOutput = colorRaster | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+constexpr auto depthRaster = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
 void check(VkResult result, const char* operation) {
     if (result != VK_SUCCESS)
@@ -38,12 +42,18 @@ class Vulkan final : public Backend {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkFence fence{};
-    VkRenderPass pass{};
     VkDescriptorPool descriptorPool{};
     VkDescriptorSetLayout setLayout{};
     VkDescriptorSet descriptors{};
     VkPipelineLayout layout{};
-    VkPipeline pipeline{};
+    struct Raster {
+        VkRenderPass pass{};
+        VkPipeline pipeline{};
+    };
+    std::array<Raster,3> rasters{};
+    uint32_t sampleCount = 1;
+    VkSampleCountFlags sampleMask = VK_SAMPLE_COUNT_1_BIT;
+    ReadbackReuse reuse;
     VkSampler sampler{};
     VkFramebuffer framebuffer{};
     VkExtent2D size{};
@@ -56,6 +66,7 @@ class Vulkan final : public Backend {
         VkBuffer handle{};
         VkDeviceMemory memory{};
         void* mapped{};
+        bool needsInvalidate = false;
         Buffer() = default;
         Buffer(const Buffer&) = delete;
         Buffer& operator=(const Buffer&) = delete;
@@ -64,6 +75,7 @@ class Vulkan final : public Backend {
             if (handle) vkDestroyBuffer(dev, handle, nullptr);
             if (memory) vkFreeMemory(dev, memory, nullptr);
             mapped = nullptr;
+            needsInvalidate = false;
             handle = VK_NULL_HANDLE;
             memory = VK_NULL_HANDLE;
         }
@@ -80,7 +92,21 @@ class Vulkan final : public Backend {
             if (memory) vkFreeMemory(dev, memory, nullptr);
             *this = {};
         }
-    } texture, color, depth;
+    } texture, color, depth, multisampled;
+
+    Raster& raster() { return rasters[sampleSlot(sampleCount)]; }
+    VkSampleCountFlagBits rasterSamples() const { return static_cast<VkSampleCountFlagBits>(sampleCount); }
+
+    void findSampleCounts() {
+        VkImageFormatProperties rgb{}, z{};
+        if (vkGetPhysicalDeviceImageFormatProperties(gpu, colorFormat, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, colorRaster, 0, &rgb) == VK_SUCCESS &&
+            vkGetPhysicalDeviceImageFormatProperties(gpu, depthFormat, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, depthRaster, 0, &z) == VK_SUCCESS) {
+            sampleMask = rgb.sampleCounts & z.sampleCounts &
+                limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        }
+    }
 
     void openDevice() {
         auto application = init<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
@@ -124,6 +150,7 @@ class Vulkan final : public Backend {
             }
         }
         if (!gpu) throw std::runtime_error("No suitable Vulkan 1.1 graphics adapter");
+        findSampleCounts();
         vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
         const float priority = 1;
         auto q = init<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
@@ -146,26 +173,37 @@ class Vulkan final : public Backend {
         check(vkCreateFence(dev, &sync, nullptr, &fence), "create fence");
     }
 
-    void createPass() {
-        VkAttachmentDescription attachments[2]{};
+    void createPass(VkRenderPass& pass) {
+        const bool resolve = sampleCount > 1;
+        VkAttachmentDescription attachments[3]{};
         for (int i = 0; i < 2; ++i) {
             auto& a = attachments[i];
             a.format = i ? depthFormat : colorFormat;
-            a.samples = VK_SAMPLE_COUNT_1_BIT;
+            a.samples = rasterSamples();
             a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            a.storeOp = i ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+            a.storeOp = (i || resolve) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
             a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             a.finalLayout = i ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL :
-                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                (resolve ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        }
+        if (resolve) {
+            auto& out = attachments[2];
+            out = attachments[0];
+            out.samples = VK_SAMPLE_COUNT_1_BIT;
+            out.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            out.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            out.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         }
         const VkAttachmentReference rgb{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         const VkAttachmentReference z{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        const VkAttachmentReference resolved{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = 1;
         subpass.pColorAttachments = &rgb;
+        subpass.pResolveAttachments = resolve ? &resolved : nullptr;
         subpass.pDepthStencilAttachment = &z;
         // Submission is synchronous: no previous frame owns either image.
         VkSubpassDependency toCopy{};
@@ -176,7 +214,7 @@ class Vulkan final : public Backend {
         toCopy.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         toCopy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         auto info = init<VkRenderPassCreateInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO);
-        info.attachmentCount = 2;
+        info.attachmentCount = resolve ? 3 : 2;
         info.pAttachments = attachments;
         info.subpassCount = 1;
         info.pSubpasses = &subpass;
@@ -218,7 +256,7 @@ class Vulkan final : public Backend {
         check(vkCreatePipelineLayout(dev, &desc, nullptr, &layout), "pipeline layout");
     }
 
-    void createPipeline() {
+    void createPipeline(Raster& objects) {
         struct Modules {
             VkDevice device;
             VkShaderModule handles[2]{};
@@ -256,7 +294,7 @@ class Vulkan final : public Backend {
         raster.polygonMode = VK_POLYGON_MODE_FILL;
         raster.lineWidth = 1.f;
         auto ms = init<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = rasterSamples();
         auto depthTest = init<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
         depthTest.depthTestEnable = depthTest.depthWriteEnable = VK_TRUE;
         depthTest.depthCompareOp = VK_COMPARE_OP_LESS;
@@ -282,21 +320,35 @@ class Vulkan final : public Backend {
         cfg.pColorBlendState = &blend;
         cfg.pDynamicState = &dynamic;
         cfg.layout = layout;
-        cfg.renderPass = pass;
-        check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &cfg, nullptr, &pipeline), "graphics pipeline");
+        cfg.renderPass = objects.pass;
+        check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &cfg, nullptr, &objects.pipeline), "graphics pipeline");
     }
 
-    void allocate(const VkMemoryRequirements& needs, VkMemoryPropertyFlags flags, VkDeviceMemory& dst) {
+    void prepareRaster() {
+        auto& objects = raster();
+        if (!objects.pass) createPass(objects.pass);
+        if (!objects.pipeline) createPipeline(objects);
+    }
+
+    VkMemoryPropertyFlags allocate(const VkMemoryRequirements& needs, VkMemoryPropertyFlags flags,
+                                   VkDeviceMemory& dst, VkMemoryPropertyFlags preferred = 0) {
+        uint32_t index = VK_MAX_MEMORY_TYPES;
         for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
-            if (!(needs.memoryTypeBits & (1u << i)) ||
-                (memory.memoryTypes[i].propertyFlags & flags) != flags) continue;
-            auto alloc = init<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
-            alloc.allocationSize = needs.size;
-            alloc.memoryTypeIndex = i;
-            check(vkAllocateMemory(dev, &alloc, nullptr, &dst), "device allocation");
-            return;
+            const auto available = memory.memoryTypes[i].propertyFlags;
+            if (!(needs.memoryTypeBits & (1u << i)) || (available & flags) != flags) continue;
+            if ((available & preferred) == preferred) {
+                index = i;
+                break;
+            }
+            if (index == VK_MAX_MEMORY_TYPES) index = i;
         }
-        throw std::runtime_error("Vulkan adapter has no suitable memory heap");
+        if (index == VK_MAX_MEMORY_TYPES)
+            throw std::runtime_error("Vulkan adapter has no suitable memory heap");
+        auto alloc = init<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+        alloc.allocationSize = needs.size;
+        alloc.memoryTypeIndex = index;
+        check(vkAllocateMemory(dev, &alloc, nullptr, &dst), "device allocation");
+        return memory.memoryTypes[index].propertyFlags;
     }
 
     void makeBuffer(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, bool cpu) {
@@ -308,17 +360,27 @@ class Vulkan final : public Backend {
         check(vkCreateBuffer(dev, &info, nullptr, &b.handle), "create buffer");
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(dev, b.handle, &req);
-        allocate(req, cpu ? cpuMemory : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b.memory);
+        const bool download = cpu && usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        // Upload heaps are often write-combined: reads can be very slow.
+        // Prefer a CPU-cached readback heap; host-coherency isn't required if
+        // we explicitly invalidate the mapped range after the fence.
+        const auto flags = download ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT :
+            (cpu ? cpuMemory : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const auto actual = allocate(req, flags, b.memory,
+                                     download ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0);
+        b.needsInvalidate = download && !(actual & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         check(vkBindBufferMemory(dev, b.handle, b.memory, 0), "bind buffer memory");
-        if (cpu) check(vkMapMemory(dev, b.memory, 0, bytes, 0, &b.mapped), "map coherent buffer");
+        if (cpu) check(vkMapMemory(dev, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "map host buffer");
     }
 
-    void makeImage(Image& image, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) {
+    void makeImage(Image& image, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
         // A valid CPU-side extent can exceed a smaller device's format/usage limits.
         VkImageFormatProperties support{};
         check(vkGetPhysicalDeviceImageFormatProperties(gpu, format, VK_IMAGE_TYPE_2D,
               VK_IMAGE_TILING_OPTIMAL, usage, 0, &support), "query image limits");
-        if (extent.width > support.maxExtent.width || extent.height > support.maxExtent.height)
+        if (extent.width > support.maxExtent.width || extent.height > support.maxExtent.height ||
+            !(support.sampleCounts & samples))
             throw std::runtime_error("Vulkan image exceeds device format limits");
         image.reset(dev);
         auto info = init<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
@@ -326,7 +388,7 @@ class Vulkan final : public Backend {
         info.extent = {extent.width, extent.height, 1};
         info.format = format;
         info.mipLevels = info.arrayLayers = 1;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.samples = samples;
         info.usage = usage;
         check(vkCreateImage(dev, &info, nullptr, &image.handle), "create image");
         VkMemoryRequirements req{};
@@ -347,15 +409,18 @@ class Vulkan final : public Backend {
         if (target.width > limits.maxFramebufferWidth || target.height > limits.maxFramebufferHeight ||
             target.width > limits.maxViewportDimensions[0] || target.height > limits.maxViewportDimensions[1])
             throw std::runtime_error("Vulkan target exceeds framebuffer or viewport limits");
+        reuse.invalidate();
         if (framebuffer) vkDestroyFramebuffer(dev, framebuffer, nullptr);
         framebuffer = VK_NULL_HANDLE;
         size = target;
-        makeImage(color, size, colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        makeImage(depth, size, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-        const VkImageView attachments[] = {color.view, depth.view};
+        makeImage(color, size, colorFormat, colorOutput);
+        makeImage(depth, size, depthFormat, depthRaster, rasterSamples());
+        if (sampleCount > 1) makeImage(multisampled, size, colorFormat, colorRaster, rasterSamples());
+        else multisampled.reset(dev);
+        const VkImageView attachments[] = {sampleCount > 1 ? multisampled.view : color.view, depth.view, color.view};
         auto desc = init<VkFramebufferCreateInfo>(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO);
-        desc.renderPass = pass;
-        desc.attachmentCount = 2;
+        desc.renderPass = raster().pass;
+        desc.attachmentCount = sampleCount > 1 ? 3 : 2;
         desc.pAttachments = attachments;
         desc.width = size.width;
         desc.height = size.height;
@@ -384,9 +449,8 @@ class Vulkan final : public Backend {
 public:
     void initialize() {
         openDevice();
-        createPass();
         createDescriptors();
-        createPipeline();
+        prepareRaster();
     }
 
     ~Vulkan() override {
@@ -398,20 +462,32 @@ public:
             geometry.reset();
             readback.reset();
             color.reset(dev);
+            multisampled.reset(dev);
             depth.reset(dev);
             texture.reset(dev);
             if (sampler) vkDestroySampler(dev, sampler, nullptr);
-            if (pipeline) vkDestroyPipeline(dev, pipeline, nullptr);
+            for (const auto& objects : rasters) {
+                if (objects.pipeline) vkDestroyPipeline(dev, objects.pipeline, nullptr);
+                if (objects.pass) vkDestroyRenderPass(dev, objects.pass, nullptr);
+            }
             if (layout) vkDestroyPipelineLayout(dev, layout, nullptr);
             if (setLayout) vkDestroyDescriptorSetLayout(dev, setLayout, nullptr);
-            if (pass) vkDestroyRenderPass(dev, pass, nullptr);
             if (fence) vkDestroyFence(dev, fence, nullptr);
             vkDestroyDevice(dev, nullptr);
         }
         if (instance) vkDestroyInstance(instance, nullptr);
     }
 
+    bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
+    void setSampleCount(uint32_t count) override {
+        if (sampleCount == count) return;
+        sampleCount = count;
+        size = {};
+        reuse.invalidate();
+    }
+
     void upload(const UINative3DMesh& mesh) override {
+        reuse.uploaded();
         indexOffset = size_t(mesh.vertexCount) * sizeof(UINative3DVertex);
         indexCount = mesh.indexCount;
         const size_t ib = size_t(mesh.indexCount) * sizeof(uint32_t);
@@ -467,6 +543,11 @@ public:
     }
 
     void draw(const Frame& frame, uint8_t* out) override {
+        if (reuse.matches(frame, sampleCount)) {
+            std::memcpy(out, readback.mapped, size_t(size.width) * size.height * 4);
+            return;
+        }
+        prepareRaster();
         if (frame.width != size.width || frame.height != size.height)
             resize({frame.width, frame.height});
         begin();
@@ -474,7 +555,7 @@ public:
         std::memcpy(clears[0].color.float32, frame.clear, sizeof frame.clear);
         clears[1].depthStencil.depth = 1.f;
         auto render = init<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
-        render.renderPass = pass;
+        render.renderPass = raster().pass;
         render.framebuffer = framebuffer;
         render.renderArea.extent = size;
         render.clearValueCount = 2;
@@ -483,7 +564,7 @@ public:
         VkViewport port{0, 0, float(size.width), float(size.height), 0, 1};
         vkCmdSetViewport(cmd, 0, 1, &port);
         vkCmdSetScissor(cmd, 0, 1, &render.renderArea);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, raster().pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptors, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof frame.rows, frame.rows);
         const VkDeviceSize offset = 0;
@@ -501,6 +582,13 @@ public:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                              0, 1, &ready, 0, nullptr, 0, nullptr);
         submit();
+        if (readback.needsInvalidate) {
+            auto range = init<VkMappedMemoryRange>(VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE);
+            range.memory = readback.memory;
+            range.size = VK_WHOLE_SIZE;
+            check(vkInvalidateMappedMemoryRanges(dev, 1, &range), "invalidate readback");
+        }
+        reuse.remember(frame, sampleCount);
         std::memcpy(out, readback.mapped, size_t(size.width) * size.height * 4);
     }
 };

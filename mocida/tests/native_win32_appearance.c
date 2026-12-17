@@ -12,11 +12,12 @@
 #include <uikit/appearance.h>
 #include <uikit/native.h>
 
-enum { BUTTON, TOGGLE, SLIDER, FIELD, COUNT };
+enum { BUTTON, TOGGLE, SLIDER, FIELD, CHECKBOX, PROGRESS, COUNT };
 typedef struct {
     HDC dc;
     HWND window;
     HWND child[COUNT];
+    UINativeControl *controls;
     HBITMAP bitmap;
     HGDIOBJ oldBitmap;
     int checks, failed;
@@ -75,9 +76,9 @@ static int on_poll(void *p) {
     t->scale = (int)GetDpiForWindow(t->window);
     CHECK(t, t->scale > 0);
     const LONG expected[] = {ROLE_SYSTEM_PUSHBUTTON, ROLE_SYSTEM_CHECKBUTTON,
-                             ROLE_SYSTEM_SLIDER, ROLE_SYSTEM_TEXT};
+                             ROLE_SYSTEM_SLIDER, ROLE_SYSTEM_TEXT, ROLE_SYSTEM_CHECKBUTTON};
     HWND previous = NULL;
-    for (int n = 0; n < COUNT; ++n) {
+    for (int n = 0; n < PROGRESS; ++n) {
         t->child[n] = GetNextDlgTabItem(t->window, previous, FALSE);
         CHECK(t, t->child[n] != NULL && t->child[n] != previous);
         previous = t->child[n];
@@ -85,6 +86,10 @@ static int on_poll(void *p) {
         CHECK(t, SUCCEEDED(accessible(previous, 0, &controlRole)) && controlRole == expected[n]);
     }
     CHECK(t, GetNextDlgTabItem(t->window, previous, FALSE) == t->child[BUTTON]);
+    t->child[PROGRESS] = GetDlgItem(t->window, GetDlgCtrlID(t->child[CHECKBOX]) + 1);
+    LONG role = 0;
+    CHECK(t, t->child[PROGRESS] && SUCCEEDED(accessible(t->child[PROGRESS], 0, &role)));
+    CHECK(t, role == ROLE_SYSTEM_PROGRESSBAR);
     HWND button = t->child[BUTTON], toggle = t->child[TOGGLE];
     HWND slider = t->child[SLIDER], edit = t->child[FIELD];
     const UIAppearancePalette palette = UIAppearance_GetPalette(1);
@@ -133,6 +138,13 @@ static int on_poll(void *p) {
     CHECK(t, SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
     CHECK(t, t->events[TOGGLE] == 2);
     CHECK(t, SUCCEEDED(accessible(toggle, 1, &check)) && !(check & STATE_SYSTEM_CHECKED));
+    HWND checkbox = t->child[CHECKBOX], progress = t->child[PROGRESS];
+    CHECK(t, SendMessageW(progress, PBM_GETPOS, 0, 0) == 2500);
+    SendMessageW(checkbox, WM_KEYDOWN, VK_SPACE, 0);
+    SendMessageW(checkbox, WM_KEYUP, VK_SPACE, 0);
+    CHECK(t, t->events[CHECKBOX] == 1 && t->events[PROGRESS] == 0);
+    CHECK(t, SUCCEEDED(accessible(checkbox, 1, &check)) && (check & STATE_SYSTEM_CHECKED));
+    CHECK(t, SendMessageW(progress, PBM_GETPOS, 0, 0) == 7500);
     int start = (int)SendMessageW(slider, TBM_GETPOS, 0, 0);
     SendMessageW(slider, WM_KEYDOWN, VK_RIGHT, 0);
     CHECK(t, SendMessageW(slider, TBM_GETPOS, 0, 0) == start + 1);
@@ -159,8 +171,8 @@ static int on_poll(void *p) {
         GdiFlush();
         QueryPerformanceCounter(&end);
         CHECK(t, objects && GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == objects);
-        printf("800 %s hidden control paint calls (no desktop capture): %.2f ms\n",
-               t->systemMode ? "system" : "Mocida",
+        printf("%d %s hidden control paint calls (no desktop capture): %.2f ms\n",
+               200 * COUNT, t->systemMode ? "system" : "Mocida",
                1000.0 * (double)(end.QuadPart - begin.QuadPart) / (double)freq.QuadPart);
     }
     /* Simulate DPI transitions for this private window. Snap both anchored
@@ -187,13 +199,14 @@ static int on_event(void *p, int32_t index, int32_t value, const char *text) {
     Test *t = (Test *)p;
     CHECK(t, index >= 0 && index < COUNT && (index != TOGGLE || value == (t->events[TOGGLE] + 1) % 2));
     if (index == FIELD) CHECK(t, text && strcmp(text, "Caf\xc3\xa9 / \xce\xb1") == 0);
+    if (index == CHECKBOX) t->controls[PROGRESS].value = value ? 7500 : 2500;
     t->events[index]++;
     return 0;
 }
 
 static void on_layout(void *p, int32_t width, int32_t height) {
     Test *t = (Test *)p;
-    if (width < 320 || height < 220) t->failed = 1;
+    if (width < 320 || height < 265) t->failed = 1;
     t->layouts++;
 }
 
@@ -223,9 +236,13 @@ int main(void) {
         [SLIDER] = {.kind = UI_NATIVE_SLIDER, .x = 20, .y = 112, .width = 300, .height = 36,
                     .minimum = 0, .maximum = 100, .value = 60},
         [FIELD] = {.kind = UI_NATIVE_INPUT, .text = "Title", .x = 20, .y = 162, .width = 300, .height = 36},
+        [CHECKBOX] = {.kind = UI_NATIVE_CHECKBOX, .text = "Process files", .x = 20, .y = 210, .width = 300, .height = 24},
+        [PROGRESS] = {.kind = UI_NATIVE_PROGRESS, .x = 20, .y = 246, .width = 300, .height = 8,
+                      .minimum = 0, .maximum = 10000, .value = 2500},
     };
-    UINativeView view = {.title = "Mocida style regression window", .width = 360, .height = 240,
-        .minWidth = 320, .minHeight = 220, .flags = UI_NATIVE_DARK | UI_NATIVE_HIDDEN,
+    t.controls = controls;
+    UINativeView view = {.title = "Mocida style regression window", .width = 360, .height = 285,
+        .minWidth = 320, .minHeight = 265, .flags = UI_NATIVE_DARK | UI_NATIVE_HIDDEN,
         .controls = controls, .count = COUNT, .userData = &t, .onEvent = on_event,
         .onLayout = on_layout, .onPoll = on_poll};
     int status = UINative_Run(&view);

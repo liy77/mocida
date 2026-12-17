@@ -9,7 +9,7 @@ desktop platforms. Choosing native UI does **not** select a different 3D API.
 | Direct3D 12 | Windows, GeForce RTX 3060 | Hardware draw, D32 depth, RGBA8 readback |
 | Vulkan 1.1 | Windows, same GPU | Same scene, plus cross-API pixel checks |
 | Vulkan 1.1 | Linux, Mesa 25.0.7 Lavapipe (LLVM 19.1.7) | Headless software Vulkan, not a physical Linux GPU |
-| Metal | macOS | **Not implemented.** AppKit windows do not provide a Metal renderer. A native Metal pipeline, shader translation and on-device pixel checks are still required. No MoltenVK path is assumed. |
+| Metal | macOS, experimental | Native indexed mesh pipeline, depth, texture, MSAA and readback. Hardware pixel and performance results pending. No SDL, MoltenVK or AppKit dependency. |
 
 ![Actual native offscreen test: cyan mesh above a slate floor](fixture.png)
 
@@ -58,6 +58,55 @@ adapter, then other non-CPU devices, then a CPU ICD. Check the adapter printed
 by the test rather than assuming acceleration. The shared HLSL is compiled to
 embedded SPIR-V during the Vulkan build.
 
+**macOS**, full Xcode with the macOS SDK, `metal` and `metallib`, and
+CMake 3.21+ for the preset. This target is opt-in (`MOCIDA_NATIVE_METAL=ON`).
+If a tool is missing, select the Xcode installation with the Metal toolchain
+in Xcode Settings. Nothing is downloaded by the build. From the repo root:
+
+```sh
+xcrun -sdk macosx --find metal
+xcrun -sdk macosx --find metallib
+(
+  cd mocida/src/native/scene3d &&
+  cmake --preset scene3d-metal &&
+  cmake --build --preset scene3d-metal --parallel 2 &&
+  MOCIDA_REQUIRE_MSAA=1 ctest --preset scene3d-metal -V
+)
+```
+
+Both `scene3d-metal` and `scene3d-aa-metal` must **pass** on a GPU to
+validate rendering. The first logs the adapter and checks the projected
+receiver (>18,000 pixels) and raised quad (>35 pixels), occlusion, clipping,
+orientation, non-aligned widths and upload ownership. The second checks
+resolved edges, mode switches and readback invalidation. A VM returning no
+system Metal device exits with 77 (`Skipped`), **not** a successful pixel
+test. Missing tools, invalid shaders and command failures are errors.
+
+Capture actual pixels and timings on a Mac with a Metal device:
+
+```sh
+out=build/scene3d-metal
+"$out/test_native_scene3d" metal "$out/cube.ppm"
+MOCIDA_REQUIRE_MSAA=1 "$out/test_native_scene3d" aa-metal "$out/aa.ppm"
+"$out/test_native_scene3d" bench-metal
+```
+
+`cube.ppm` should show a cyan cube above a slate floor as in the reference.
+Compare the **same** silhouette at 1× and the highest supported sample count
+(2× or 4×). With Python 3 and Pillow, convert the pair for Preview:
+
+```sh
+python3 mocida/tools/verify-scene3d-aa.py "$out/aa.ppm.1x.ppm" "$out/aa.ppm" --output-prefix "$out/aa"
+open "$out/aa-1x.png" "$out/aa-msaa.png"
+```
+
+[Metal's shader](metal/mesh.metal) mirrors the HLSL. CMake compiles and
+embeds the library before linking, including on GPU-less CI machines.
+The [renderer](metal/renderer.mm) reuses pipelines, geometry and targets.
+Depth and discarded MSAA samples use tile memory on supported Apple GPUs,
+private textures otherwise. A changed frame uses one submission for the
+draw, resolve and readback. This is offscreen only, not an AppKit surface.
+
 ## Contract
 
 Link `mocida_native_scene3d` and include [native_scene3d.h](../../headers/uikit/native_scene3d.h).
@@ -65,7 +114,7 @@ The C API uses one thread per context, with explicit driver selection and no
 automatic fallback. See [the standalone regression](../../../tests/test_native_scene3d.cpp)
 for a complete example.
 
-1. `UINative3D_Create` takes `UI_NATIVE_3D_D3D12` or `UI_NATIVE_3D_VULKAN`.
+1. `UINative3D_Create` takes `UI_NATIVE_3D_D3D12`, `UI_NATIVE_3D_VULKAN` or `UI_NATIVE_3D_METAL`.
    Check for null and report `UINative3D_Error()`. Use `UINative3D_Adapter` to
    inspect the device.
 2. `UINative3D_Upload` copies one indexed triangle batch into GPU resources.
@@ -82,10 +131,11 @@ for a complete example.
    the context. CPU-side validation errors leave the prior upload usable.
    Unsupported device limits count as a driver failure.
 
-A single GPU submission renders an opaque indexed batch with perspective
+A changed frame uses one GPU submission to render an opaque indexed batch with perspective
 clipping, D32 depth and the white/photographic albedo treatment from
 [mesh.frag](../../../assets/shaders/mesh.frag). **Readback is synchronous**:
-a fence and CPU copy are part of each render. This is useful for thumbnails
+new draws wait for the GPU; unchanged frames only copy the last valid output.
+This is useful for thumbnails
 and deterministic checks, not a zero-copy swapchain or a frame-rate benchmark.
 There is no window presentation, editor picking, sprite pass, PBR, per-light
 shading, VSM, blending, deformation, post-processing or custom shader support.
@@ -139,3 +189,70 @@ same two-mesh coverage counts above, then removed the raised quad from view
 after a live translation. Five tests passed: two standalone drivers, one
 cross-API comparison and two host integrations. The headless Linux CI job
 covers only the standalone Vulkan path using a Mesa CPU driver.
+
+## Optional MSAA and readback reuse
+
+Existing callers still get 1×. To request a smoother silhouette, call
+`UINative3D_SupportsSampleCount(scene, 4)` and
+`UINative3D_SetSampleCount(scene, 4)`. Try 2× or keep 1× if 4× is unsupported.
+The query checks device support for the requested count; the setter does
+not silently fall back. Changing the count does not re-upload the mesh.
+Each mode uses a matching pipeline and targets, created as needed.
+
+D3D12, Vulkan and Metal rasterize multisampled color **and depth**, then resolve on
+the GPU to the same packed RGBA8 output. MSAA smooths geometry coverage, not
+texture minification or transparency; it costs extra render-target memory
+and resolve work. For performance-sensitive previews choose 1×; for a still
+thumbnail 4× is a good first choice when the device reports support.
+
+`aa-d3d12 [output.ppm]`, `aa-vulkan [output.ppm]` and `aa-metal [output.ppm]` verify transparent
+coverage, crisp interiors, a textured silhouette, camera/clear changes,
+non-aligned resize, invalid sample requests and texture re-upload with the
+same harness. Optional capture writes the highest supported count to
+`output.ppm` and the same 1× scene to `output.ppm.1x.ppm`.
+`compare-aa` compares D3D12 and Vulkan at shared counts without assuming universal sample
+locations. Set `MOCIDA_REQUIRE_MSAA=1` when the test machine must expose an
+optional MSAA count.
+
+| Same textured scene at 1× | Same textured scene at 4× |
+| --- | --- |
+| ![Native 1× scene](aa-1x.png) | ![Native 4× MSAA scene](aa-4x.png) |
+
+These actual 480 × 300 RTX 3060 readbacks matched byte-for-byte across D3D12
+and Vulkan at each count. At 1×, no alpha pixels were partly covered; at 2×
+there were 280 and at 4× there were 451. A separate RGB comparison found 810
+pixels changed by more than 2/255 at 4× versus 1×, all within a 3 × 3
+neighborhood of an original edge. The two coverage metrics measure different
+things; neither is a full-scene SDL-versus-native comparison.
+
+D3D12, Vulkan and Metal reuse their resolved readback when the uploaded geometry and
+atlas, projection transform, clear color, dimensions and sample count are
+unchanged. A matched frame still copies its complete output to the caller's
+buffer, but does not record commands, submit GPU work, or wait for a fence.
+Changes miss the cache; the render contract remains synchronous. D3D12 maps
+the readback once per allocation and uses a single copy for aligned rows.
+Vulkan prefers CPU-cached readback memory and invalidates noncoherent mappings
+after the GPU fence before the CPU reads them. Metal uses a shared buffer,
+copying rows individually only when the blit has padding. Metal runtime
+behavior still requires verification on a Mac with a GPU.
+
+To measure this path, run `test_native_scene3d bench-d3d12 1`,
+`test_native_scene3d bench-vulkan 1` or `test_native_scene3d bench-metal 1`
+(substitute a supported 2 or 4 to include MSAA cost).
+The benchmark uses the same preuploaded indexed cuboid and floor at
+1280 × 720, 24 warm-up calls and 240 recorded calls per mode. It reports
+median and 95th-percentile elapsed time for synchronous `UINative3D_Render`
+including the CPU copy, excluding upload and context startup. The moving
+mode changes yaw on every call; unchanged mode measures frame reuse, not
+new GPU work. Neither is an interactive editor FPS benchmark. Compare
+the same hardware, resolution and sample count and alternate runs of the
+two builds while the machine is otherwise idle.
+
+One headless Linux check using Mesa Lavapipe (llvmpipe, LLVM 19.1.7)
+illustrates why the quality knob stays explicit. These are milliseconds
+per synchronous call, not a before/after comparison or GPU measurements:
+
+| Samples | Unchanged p50 / p95 | Moving p50 / p95 |
+| --- | ---: | ---: |
+| 1× | 0.077 / 0.104 ms | 1.344 / 1.489 ms |
+| 4× | 0.080 / 0.105 ms | 4.186 / 4.671 ms |

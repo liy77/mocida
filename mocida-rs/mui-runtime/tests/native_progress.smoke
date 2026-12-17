@@ -1,0 +1,14 @@
+# Test the same export form in the SDL compatibility host.
+wait 250
+expect "Export queue"
+expect "Progress: 25%"
+expect type:checkbox
+click type:checkbox
+wait 150
+expect "Progress: 50%"
+expect-not "Progress: 25%"
+click "Advance export"
+wait 200
+expect "Progress: 75%"
+expect-not "Progress: 50%"
+quit

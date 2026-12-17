@@ -88,6 +88,34 @@ static void paint_control(NativeItem *item, HDC dc) {
         }
         box.right = track.left - gap;
         face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
+    } else if (c->kind == UI_NATIVE_PROGRESS) {
+        const double fraction = ((double)c->value - c->minimum) / ((double)c->maximum - c->minimum);
+        const int filled = fraction >= 1.0 ? w : fraction > 0.0 ? (int)(w * fraction + 0.5) : 0;
+        mocida_win_round_fill(h->paint, dc, box, height / 2, p.track);
+        if (filled > 0) {
+            box.right = filled;
+            mocida_win_round_fill(h->paint, dc, box, height / 2, p.accent);
+        }
+    } else if (c->kind == UI_NATIVE_CHECKBOX) {
+        const int side = min(min(w, height), pixels(h, 24));
+        const int top = (height - side) / 2;
+        RECT mark = {0, top, side, top + side};
+        const BOOL on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const int stroke = focused ? focus : hairline;
+        uint32_t fill = !enabled ? p.disabledBackground : on ? p.accent : p.surface;
+        outline(h, dc, mark, pixels(h, 6), stroke, focused ? p.focus : p.border, fill);
+        if (on && side >= 8) {
+            HGDIOBJ previous = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, mocida_win_color(enabled ? p.onAccent : p.disabledText));
+            for (int shift = 0; shift < pixels(h, 2); ++shift) {
+                MoveToEx(dc, side / 4, top + side / 2 + shift, NULL);
+                LineTo(dc, side * 2 / 5, top + side * 2 / 3 + shift);
+                LineTo(dc, side * 3 / 4, top + side / 3 + shift);
+            }
+            if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+        }
+        box.left = side + pixels(h, 8);
+        face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
     } else if (c->kind == UI_NATIVE_SLIDER) {
         RECT channel = {0}, thumb = {0};
         SendMessageW(child, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);

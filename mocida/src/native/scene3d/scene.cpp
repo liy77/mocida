@@ -20,6 +20,23 @@ const char* UINative3D_Adapter(const UINative3D* scene) {
 }
 void UINative3D_Destroy(UINative3D* scene) { delete scene; }
 
+int UINative3D_SupportsSampleCount(const UINative3D* scene, uint32_t count) {
+    return scene && scene->driver && (count == 1 || count == 2 || count == 4) &&
+        scene->driver->supportsSampleCount(count);
+}
+
+int UINative3D_SetSampleCount(UINative3D* scene, uint32_t count) {
+    lastError[0] = 0;
+    if (!UINative3D_SupportsSampleCount(scene, count)) return fail("Unsupported MSAA sample count");
+    try {
+        scene->driver->setSampleCount(count);
+        return 1;
+    } catch (const std::exception& e) {
+        scene->driver.reset();
+        return fail(e.what());
+    }
+}
+
 UINative3D* UINative3D_Create(UINative3DBackend backend) {
     lastError[0] = 0;
     try {
@@ -30,6 +47,9 @@ UINative3D* UINative3D_Create(UINative3DBackend backend) {
 #endif
 #ifdef MOCIDA_HAS_VULKAN
         case UI_NATIVE_3D_VULKAN: scene->driver = createVulkan(); break;
+#endif
+#ifdef MOCIDA_HAS_METAL
+        case UI_NATIVE_3D_METAL: scene->driver = createMetal(); break;
 #endif
         default: fail("Requested experimental backend not compiled in"); return nullptr;
         }

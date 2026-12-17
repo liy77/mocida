@@ -12,6 +12,8 @@ use std::process::Command;
 const FORM: &str = "mui/examples/native_controls.mui";
 const ROWS: &str = "mui/examples/native_rows.mui";
 const STUDIO: &str = "mui/examples/native_studio.mui";
+const PROGRESS: &str = "mui/examples/native_progress.mui";
+const PROGRESS_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_progress.smoke";
 const MATERIALS: &str = "mui/examples/materials.mui";
 const STACKS: &str = "mui/examples/swift_stacks.mui";
 const SCRIPT: &str = "mocida-rs/mui-runtime/tests/swift_stacks.smoke";
@@ -58,7 +60,7 @@ fn native_probe_strict_failures_and_sdl_automation() {
         "linux" => "gtk3",
         _ => unreachable!(),
     };
-    for file in [FORM, ROWS, STUDIO] {
+    for file in [FORM, ROWS, STUDIO, PROGRESS] {
         let log = launch(
             &["--ui-backend", "native", "--native-probe", file],
             "sdl",
@@ -84,7 +86,11 @@ fn native_probe_strict_failures_and_sdl_automation() {
 
     // Both flags must beat the strict environment setting. Auto recognizes an
     // SDL automation script; the explicit SDL request bypasses native entirely.
-    for (selection, file, script) in [("auto", STACKS, SCRIPT), ("sdl", STUDIO, STUDIO_SCRIPT)] {
+    for (selection, file, script) in [
+        ("auto", STACKS, SCRIPT),
+        ("sdl", STUDIO, STUDIO_SCRIPT),
+        ("sdl", PROGRESS, PROGRESS_SCRIPT),
+    ] {
         let log = launch(
             &["--ui-backend", selection, file],
             "native",

@@ -168,7 +168,7 @@ int mocida_native_check_assets(const UINativeView *view) {
     int okay = 1;
     for (int i = 0; i < view->count; ++i) {
         const UINativeControl *c = &view->controls[i];
-        if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER) continue;
+        if (!c->fontFamily || c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
         HFONT font = control_font(assets, i, c, 96);
         if (!font) {
             okay = 0;
@@ -184,7 +184,7 @@ static int update_fonts(NativeHost *h) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -254,14 +254,14 @@ static int sync_text(NativeItem *item, const char *text, int kind) {
     if (!copy) return 0;
     memcpy(copy, s, strlen(s) + 1);
     wchar_t *label = NULL;
-    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE) {
+    if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX) {
         label = utf16(s);
         if (!label) { free(copy); return 0; }
     }
     /* Sending WM_SETTEXT on every edit would reset caret, IME and undo. */
     char *current = kind == UI_NATIVE_INPUT ? input_text(item->hwnd) : NULL;
     if (!current || strcmp(current, s) != 0) {
-        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE ? button_label(s) : utf16(s);
+        wchar_t *w = kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_TOGGLE || kind == UI_NATIVE_CHECKBOX ? button_label(s) : utf16(s);
         int ok = w && SetWindowTextW(item->hwnd, w);
         free(w);
         if (!ok) {
@@ -286,11 +286,18 @@ static void sync_controls(NativeHost *h) {
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
         if (c->kind == UI_NATIVE_IMAGE) continue;
+        if (c->kind == UI_NATIVE_PROGRESS) {
+            if ((int)SendMessageW(w, PBM_GETPOS, 0, 0) != c->value) {
+                SendMessageW(w, PBM_SETPOS, (WPARAM)(INT_PTR)c->value, 0);
+                InvalidateRect(w, NULL, FALSE);
+            }
+            continue;
+        }
         if (!sync_text(item, c->text, c->kind)) {
             h->failed = 1;
             break;
         }
-        if (c->kind == UI_NATIVE_TOGGLE) {
+        if (c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) {
             WPARAM value = c->value ? BST_CHECKED : BST_UNCHECKED;
             if ((WPARAM)SendMessageW(w, BM_GETCHECK, 0, 0) != value)
                 SendMessageW(w, BM_SETCHECK, value, 0);
@@ -309,7 +316,7 @@ static void dispatch(NativeHost *h, HWND w, int code) {
     UINativeControl *c = &h->view->controls[index];
     int value = 1;
     char *text = NULL;
-    if (c->kind == UI_NATIVE_TOGGLE && code == BN_CLICKED) {
+    if ((c->kind == UI_NATIVE_TOGGLE || c->kind == UI_NATIVE_CHECKBOX) && code == BN_CLICKED) {
         value = SendMessageW(w, BM_GETCHECK, 0, 0) == BST_CHECKED;
         c->value = value;
     } else if (c->kind == UI_NATIVE_SLIDER && code == -1) {
@@ -463,8 +470,13 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             style |= BS_PUSHBUTTON;
             break;
         case UI_NATIVE_TOGGLE:
+        case UI_NATIVE_CHECKBOX:
             name = L"BUTTON";
             style |= BS_AUTOCHECKBOX;
+            break;
+        case UI_NATIVE_PROGRESS:
+            name = PROGRESS_CLASSW;
+            style = WS_CHILD | WS_VISIBLE | PBS_SMOOTH;
             break;
         case UI_NATIVE_SLIDER:
             name = TRACKBAR_CLASSW;
@@ -494,6 +506,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (c->kind == UI_NATIVE_SLIDER) {
             SendMessageW(w, TBM_SETRANGEMIN, FALSE, c->minimum);
             SendMessageW(w, TBM_SETRANGEMAX, TRUE, c->maximum);
+        } else if (c->kind == UI_NATIVE_PROGRESS) {
+            SendMessageW(w, PBM_SETRANGE32, (WPARAM)(INT_PTR)c->minimum, (LPARAM)c->maximum);
         }
     }
     if (!update_fonts(h)) return 0;
@@ -505,7 +519,7 @@ int mocida_native_platform_run(const UINativeView *view) {
     NativeHost h = {0};
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
-    INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES };
+    INITCOMMONCONTROLSEX common = { sizeof(common), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS };
     if (!InitCommonControlsEx(&common)) return result;
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);

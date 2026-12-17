@@ -1,0 +1,108 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "scene3d-base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/../../../../build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MOCIDA_BUILD_TESTS": "ON",
+        "MOCIDA_NATIVE_D3D12": "OFF",
+        "MOCIDA_NATIVE_VULKAN": "OFF",
+        "MOCIDA_NATIVE_METAL": "OFF"
+      }
+    },
+    {
+      "name": "scene3d-d3d12",
+      "inherits": "scene3d-base",
+      "displayName": "Offscreen Direct3D 12 meshes",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "MOCIDA_NATIVE_D3D12": "ON"
+      }
+    },
+    {
+      "name": "scene3d-vulkan",
+      "inherits": "scene3d-base",
+      "displayName": "Offscreen Vulkan meshes",
+      "cacheVariables": {
+        "MOCIDA_NATIVE_VULKAN": "ON"
+      }
+    },
+    {
+      "name": "scene3d-metal",
+      "inherits": "scene3d-base",
+      "displayName": "Offscreen Metal meshes",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "MOCIDA_NATIVE_METAL": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "scene3d-d3d12",
+      "configurePreset": "scene3d-d3d12",
+      "configuration": "Release"
+    },
+    {
+      "name": "scene3d-vulkan",
+      "configurePreset": "scene3d-vulkan",
+      "configuration": "Release"
+    },
+    {
+      "name": "scene3d-metal",
+      "configurePreset": "scene3d-metal",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "scene3d-d3d12",
+      "configurePreset": "scene3d-d3d12",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "scene3d-vulkan",
+      "configurePreset": "scene3d-vulkan",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "scene3d-metal",
+      "configurePreset": "scene3d-metal",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}

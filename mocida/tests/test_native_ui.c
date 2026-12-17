@@ -23,6 +23,8 @@ enum { LABEL,
        LEVEL,
        APPLY,
        CANCEL,
+       PROGRESS,
+       CHECKBOX,
        CONTROL_COUNT };
 
 typedef struct {
@@ -49,6 +51,8 @@ static int activate(void* data, int32_t index, int32_t value, const char* text) 
     /* Re-entrant calls must fail, not dispatch another view or callback. */
     if (probe->events == 1 && UINative_Run(probe->view) != UI_NATIVE_ERROR) probe->errors++;
     probe->controls[LABEL].text = "Saved";
+    probe->controls[PROGRESS].value = 75;
+    probe->controls[CHECKBOX].value = 1;
     return 0; /* Probe mode must close the view without help from the callback. */
 }
 
@@ -105,6 +109,12 @@ static int check_invalid(UINativeView view) {
     INVALID_CONTROL(value, -1);
 #undef INVALID_CONTROL
     view.controls[LEVEL] = original;
+    view.controls[PROGRESS].value = 101;
+    CHECK(UINative_Run(&view) == UI_NATIVE_INVALID);
+    view.controls[PROGRESS].value = 25;
+    view.controls[CHECKBOX].value = -1;
+    CHECK(UINative_Run(&view) == UI_NATIVE_INVALID);
+    view.controls[CHECKBOX].value = 0;
     return EXIT_SUCCESS;
 }
 
@@ -130,11 +140,15 @@ int main(void) {
           .width = 124, .height = 40 },
         { .kind = UI_NATIVE_BUTTON, .text = "Cancel", .x = 160, .y = 174,
           .width = 124, .height = 40 },
+        { .kind = UI_NATIVE_PROGRESS, .x = 20, .y = 222, .width = 280, .height = 8,
+          .value = 25, .minimum = 0, .maximum = 100 },
+        { .kind = UI_NATIVE_CHECKBOX, .text = "Include assets", .x = 20, .y = 238,
+          .width = 280, .height = 30, .maximum = 1 },
     };
     Probe probe = { controls, NULL, 0, 0, 0, 0 };
     UINativeView view = {
-        .title = "Mocida native probe", .width = 320, .height = 240,
-        .minWidth = 300, .minHeight = 220, .flags = UI_NATIVE_PROBE,
+        .title = "Mocida native probe", .width = 320, .height = 284,
+        .minWidth = 300, .minHeight = 280, .flags = UI_NATIVE_PROBE,
         .controls = controls, .count = CONTROL_COUNT, .userData = &probe,
         .onEvent = activate, .onLayout = layout,
     };
@@ -147,6 +161,8 @@ int main(void) {
     for (size_t i = 0; i < sizeof(materials) / sizeof(materials[0]); ++i) {
         probe.layouts = probe.events = probe.errors = 0;
         controls[LABEL].text = "Caf\303\251";
+        controls[PROGRESS].value = 25;
+        controls[CHECKBOX].value = 0;
         view.material = materials[i];
         view.flags = UI_NATIVE_PROBE | (i == 1 ? UI_NATIVE_DARK : 0);
         int status = UINative_Run(&view);

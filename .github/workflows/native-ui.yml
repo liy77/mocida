@@ -72,28 +72,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev pkg-config xvfb xauth
       - name: Configure native controls
-        run: cmake -S mocida/src/native -B build/native -DMOCIDA_NATIVE_UI=ON -DMOCIDA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+        working-directory: source/mocida/src/native
+        run: cmake --preset native
       - name: Compile
-        run: cmake --build build/native --config Release --parallel 2
+        working-directory: source/mocida/src/native
+        run: cmake --build --preset native --parallel 2
       - name: Activate a real platform button in a hidden window
         if: runner.os != 'Linux'
         env:
           MOCIDA_EXPECT_BACKEND: ${{ matrix.backend }}
-        run: ctest --test-dir build/native -C Release --no-tests=error --output-on-failure
+        working-directory: source/mocida/src/native
+        run: ctest --preset native
       - name: Activate a GTK button under Xvfb
         if: runner.os == 'Linux'
         env:
           MOCIDA_EXPECT_BACKEND: gtk3
           GDK_BACKEND: x11
-        run: xvfb-run -a ctest --test-dir build/native -C Release --no-tests=error --output-on-failure
+        working-directory: source/mocida/src/native
+        run: xvfb-run -a ctest --preset native
       - name: Compile the native-disabled configuration
+        working-directory: source/mocida/src/native
         run: |
-          cmake -S mocida/src/native -B build/stub -DMOCIDA_NATIVE_UI=OFF -DMOCIDA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/stub --config Release --parallel 2
+          cmake --preset native-stub
+          cmake --build --preset native-stub --parallel 2
       - name: Verify unavailable host and portable materials without a display
         env:
           MOCIDA_EXPECT_BACKEND: none
-        run: ctest --test-dir build/stub -C Release --no-tests=error --output-on-failure
+        working-directory: source/mocida/src/native
+        run: ctest --preset native-stub
       - name: Fetch pinned public parser sources for standalone MUI
         if: runner.os == 'macOS'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,7 +126,7 @@ jobs:
           runner=./build/mui-native/native/mui-native
           otool -L "$runner" | tee build/linked.txt
           if grep -Ei 'SDL[0-9]|libmocida\.' build/linked.txt; then exit 1; fi
-          for sample in native_controls native_rows native_anchors native_studio appearance; do
+          for sample in native_controls native_rows native_anchors native_studio native_progress appearance; do
             "$runner" --native-probe "mui/examples/$sample.mui" 2>&1 | tee build/probe.log
             grep -F 'ui-backend=appkit' build/probe.log
             grep -F 'native-probe ok events=1' build/probe.log
@@ -145,17 +151,52 @@ jobs:
           sudo apt-get install -y --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers
       - name: Build the standalone Vulkan mesh target
         run: |
-          cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release \
-            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_BUILD_TESTS=ON
-          cmake --build build/scene3d --parallel 2
-          ldd build/scene3d/test_native_scene3d | tee build/scene3d/linked.txt
-          if grep -Ei 'libSDL|libmocida\.' build/scene3d/linked.txt; then exit 1; fi
-      - name: Verify offscreen pixels using only Lavapipe
+          (cd mocida/src/native/scene3d && cmake --preset scene3d-vulkan && cmake --build --preset scene3d-vulkan --parallel 2)
+          ldd build/scene3d-vulkan/test_native_scene3d | tee build/scene3d-vulkan/linked.txt
+          if grep -Ei 'libSDL|libmocida\.' build/scene3d-vulkan/linked.txt; then exit 1; fi
+      - name: Verify offscreen pixels and MSAA using only Lavapipe
         shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
         run: |
           set -euo pipefail
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icds[0]}"
           export VK_ICD_FILENAMES="${icds[0]}"
-          ctest --test-dir build/scene3d -V --no-tests=error | tee build/scene3d/pixels.log
-          grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V) | tee build/scene3d-vulkan/pixels.log
+          grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d-vulkan/pixels.log
+
+  metal-offscreen:
+    name: Metal / compile shader + check pixels if available (no SDL)
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      # Xcode 16 ships the compiler. Never fetch additional toolchains in CI.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Compile Metal library and ObjC++ renderer, verify linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          (cd mocida/src/native/scene3d && cmake --preset scene3d-metal && cmake --build --preset scene3d-metal --parallel 2)
+          test -s build/scene3d-metal/mesh_metal.metallib
+          otool -L build/scene3d-metal/test_native_scene3d | tee build/scene3d-metal/linked.txt
+          grep -F 'Metal.framework/' build/scene3d-metal/linked.txt
+          if grep -Ei 'SDL[0-9]|libmocida\.|MoltenVK|libvulkan' build/scene3d-metal/linked.txt; then exit 1; fi
+      - name: Test Metal pixels and MSAA, skip only for no system device
+        shell: bash
+        env:
+          MOCIDA_REQUIRE_MSAA: "1"
+        run: |
+          set -euo pipefail
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V) | tee build/scene3d-metal/pixels.log
+          if grep -Fq 'Metal: no system default device' build/scene3d-metal/pixels.log; then
+            echo '::notice::Metal compiled. No GPU exposed: pixel and MSAA checks skipped, not validated.'
+          else
+            grep -F 'Scene3D fixture:' build/scene3d-metal/pixels.log
+          fi

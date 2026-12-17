@@ -14,7 +14,8 @@ typedef struct UINative3D UINative3D;
 enum { UI_NATIVE_3D_MAX_VERTICES = 4194304, UI_NATIVE_3D_MAX_INDICES = 12582912 };
 typedef enum UINative3DBackend {
     UI_NATIVE_3D_D3D12 = 1,
-    UI_NATIVE_3D_VULKAN = 2
+    UI_NATIVE_3D_VULKAN = 2,
+    UI_NATIVE_3D_METAL = 3
 } UINative3DBackend;
 
 /* Same attribute order as UI_GPU_LEGACY_VERTEX_FLOATS; positions here are
@@ -54,6 +55,12 @@ int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
                       uint8_t* rgba, size_t outputBytes);
 const char* UINative3D_Error(void);
 const char* UINative3D_Adapter(const UINative3D* scene);
+/* Query/request hardware MSAA. Default is 1; supported counts may include 2
+ * and 4. Changing the count keeps uploaded geometry; resolved output still
+ * contains one RGBA8 pixel per output pixel. Unsupported requests leave the
+ * active mode unchanged and return 0. */
+int UINative3D_SupportsSampleCount(const UINative3D* scene, uint32_t count);
+int UINative3D_SetSampleCount(UINative3D* scene, uint32_t count);
 void UINative3D_Destroy(UINative3D* scene);
 
 #ifdef __cplusplus

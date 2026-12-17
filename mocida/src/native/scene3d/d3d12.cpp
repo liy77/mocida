@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstring>
 #include <cstdio>
 #include "backend.hpp"
@@ -44,17 +45,22 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3DBlob> vs, ps;
+    std::array<ComPtr<ID3D12PipelineState>,3> pipelines;
     ComPtr<ID3D12Fence> fence;
     Event completed;
     uint64_t tick = 0;
     ComPtr<ID3D12DescriptorHeap> samples, colors, depths;
-    Resource geometry, texture, color, depth, readback;
+    Resource geometry, texture, color, depth, resolved, readback;
     D3D12_VERTEX_BUFFER_VIEW vertices{};
     D3D12_INDEX_BUFFER_VIEW indices{};
     uint32_t indexCount = 0;
     uint32_t width = 0, height = 0;
+    uint32_t sampleCount = 1;
+    uint32_t sampleMask = 1;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT resultLayout{};
+    const uint8_t* mappedReadback = nullptr;
+    ReadbackReuse reuse;
 
     void openDevice() {
         ComPtr<IDXGIFactory4> factory;
@@ -77,7 +83,21 @@ class Direct3D final : public Backend {
         throw std::runtime_error("No D3D12 hardware adapter");
     }
 
-    void createPipeline() {
+    void findSampleCounts() {
+        for (uint32_t count : {2u, 4u}) {
+            bool supported = true;
+            for (auto format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_D32_FLOAT}) {
+                D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{};
+                quality.Format = format;
+                quality.SampleCount = count;
+                supported &= SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                    &quality, sizeof quality)) && quality.NumQualityLevels > 0;
+            }
+            if (supported) sampleMask |= count;
+        }
+    }
+
+    void createRoot() {
         D3D12_DESCRIPTOR_RANGE image{};
         image.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         image.NumDescriptors = 1;
@@ -105,25 +125,31 @@ class Direct3D final : public Backend {
               "root signature serialization");
         check(dev->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
                                        IID_PPV_ARGS(&root)), "root signature");
+        vs = compile("vertMain", "vs_5_1");
+        ps = compile("fragMain", "ps_5_1");
+    }
+
+    ID3D12PipelineState* getPipeline() {
+        auto& pipeline = pipelines[sampleSlot(sampleCount)];
+        if (pipeline) return pipeline.Get();
         const D3D12_INPUT_ELEMENT_DESC attrs[] = {
             {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
         };
-        auto vs = compile("vertMain", "vs_5_1");
-        auto ps = compile("fragMain", "ps_5_1");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
         state.pRootSignature = root.Get();
         state.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
         state.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
         state.InputLayout = {attrs, 3};
         state.SampleMask = UINT_MAX;
-        state.SampleDesc.Count = 1;
+        state.SampleDesc.Count = sampleCount;
         state.NumRenderTargets = 1;
         state.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         state.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        state.RasterizerState.MultisampleEnable = sampleCount > 1;
         state.RasterizerState.DepthClipEnable = TRUE;
         state.DepthStencilState.DepthEnable = TRUE;
         state.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -136,6 +162,7 @@ class Direct3D final : public Backend {
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         check(dev->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "graphics pipeline");
+        return pipeline.Get();
     }
 
     ComPtr<ID3D12DescriptorHeap> descriptor(D3D12_DESCRIPTOR_HEAP_TYPE type) {
@@ -149,13 +176,14 @@ class Direct3D final : public Backend {
         return heap;
     }
 
-    Resource make(D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
+    Resource make(D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
+                  const D3D12_CLEAR_VALUE* clear = nullptr) {
         D3D12_HEAP_PROPERTIES props{};
         props.Type = heapType;
         props.CreationNodeMask = props.VisibleNodeMask = 1;
         Resource resource;
         check(dev->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state,
-                                            nullptr, IID_PPV_ARGS(&resource)), "resource allocation");
+                                            clear, IID_PPV_ARGS(&resource)), "resource allocation");
         return resource;
     }
 
@@ -170,15 +198,17 @@ class Direct3D final : public Backend {
     }
 
     Resource image(UINT w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
-                   D3D12_RESOURCE_STATES state) {
+                   D3D12_RESOURCE_STATES state, UINT samples = 1,
+                   const D3D12_CLEAR_VALUE* clear = nullptr) {
         D3D12_RESOURCE_DESC desc{};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         desc.Width = w;
         desc.Height = h;
-        desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = samples;
         desc.Format = format;
         desc.Flags = flags;
-        return make(D3D12_HEAP_TYPE_DEFAULT, desc, state);
+        return make(D3D12_HEAP_TYPE_DEFAULT, desc, state, clear);
     }
 
     Resource staging(const Resource& image, D3D12_HEAP_TYPE heapType,
@@ -208,9 +238,9 @@ class Direct3D final : public Backend {
                                     upload ? &linear : &tex, nullptr);
     }
 
-    void begin() {
+    void begin(ID3D12PipelineState* pipeline = nullptr) {
         check(allocator->Reset(), "reset allocator");
-        check(commands->Reset(allocator.Get(), pipeline.Get()), "reset command list");
+        check(commands->Reset(allocator.Get(), pipeline), "reset command list");
     }
 
     void submit() {
@@ -224,6 +254,53 @@ class Direct3D final : public Backend {
                 throw std::runtime_error("D3D12 fence wait failed");
         }
         check(dev->GetDeviceRemovedReason(), "device status");
+    }
+
+    // Single persistently mapped RGBA8 allocation. Use one contiguous copy
+    // when D3D12's padded row pitch already equals the caller's packed stride.
+    void packReadback(uint8_t* out) const {
+        const size_t pitch = resultLayout.Footprint.RowPitch;
+        const size_t row = size_t(width) * 4;
+        const auto* pixels = mappedReadback + resultLayout.Offset;
+        if (pitch == row) {
+            std::memcpy(out, pixels, row * height);
+            return;
+        }
+        for (size_t y = 0; y < height; ++y) std::memcpy(out + y * row, pixels + y * pitch, row);
+    }
+
+    void unmapReadback() {
+        if (mappedReadback) {
+            const D3D12_RANGE noWrite = {0, 0};
+            readback->Unmap(0, &noWrite);
+            mappedReadback = nullptr;
+        }
+    }
+
+    void resize(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+        reuse.invalidate();
+        width = frame.width;
+        height = frame.height;
+        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        color = image(width, height, rgba, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                      D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
+        D3D12_CLEAR_VALUE depthClear{};
+        depthClear.Format = DXGI_FORMAT_D32_FLOAT;
+        depthClear.DepthStencil.Depth = 1;
+        const auto depthFlags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                                D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        depth = image(width, height, depthClear.Format, depthFlags,
+                      D3D12_RESOURCE_STATE_DEPTH_WRITE, sampleCount, &depthClear);
+        dev->CreateRenderTargetView(color.Get(), nullptr, rtv);
+        dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+        if (sampleCount > 1) resolved = image(width, height, rgba, D3D12_RESOURCE_FLAG_NONE,
+                                               D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        else resolved.Reset();
+        unmapReadback();
+        readback = staging(resolved ? resolved : color, D3D12_HEAP_TYPE_READBACK, &resultLayout);
+        void* pixels = nullptr;
+        check(readback->Map(0, nullptr, &pixels), "map framebuffer");
+        mappedReadback = static_cast<const uint8_t*>(pixels);
     }
 
 public:
@@ -241,10 +318,23 @@ public:
         samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         colors = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         depths = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        createPipeline();
+        findSampleCounts();
+        createRoot();
+        getPipeline();
+    }
+
+    ~Direct3D() override { unmapReadback(); }
+
+    bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
+    void setSampleCount(uint32_t count) override {
+        if (sampleCount == count) return;
+        sampleCount = count;
+        width = height = 0;
+        reuse.invalidate();
     }
 
     void upload(const UINative3DMesh& mesh) override {
+        reuse.uploaded();
         UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
         UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
         auto cpu = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);
@@ -279,20 +369,14 @@ public:
     }
 
     void draw(const Frame& frame, uint8_t* out) override {
+        if (reuse.matches(frame, sampleCount)) {
+            packReadback(out);
+            return;
+        }
         auto rtv = colors->GetCPUDescriptorHandleForHeapStart();
         auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
-        if (width != frame.width || height != frame.height) {
-            width = frame.width;
-            height = frame.height;
-            color = image(width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
-                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
-            depth = image(width, height, DXGI_FORMAT_D32_FLOAT,
-                          D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-            dev->CreateRenderTargetView(color.Get(), nullptr, rtv);
-            dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
-            readback = staging(color, D3D12_HEAP_TYPE_READBACK, &resultLayout);
-        }
-        begin();
+        if (width != frame.width || height != frame.height) resize(frame, rtv, dsv);
+        begin(getPipeline());
         D3D12_VIEWPORT port{0, 0, float(width), float(height), 0, 1};
         D3D12_RECT rect{0, 0, LONG(width), LONG(height)};
         commands->RSSetViewports(1, &port);
@@ -309,18 +393,21 @@ public:
         commands->IASetVertexBuffers(0, 1, &vertices);
         commands->IASetIndexBuffer(&indices);
         commands->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
-        transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        copy(color.Get(), readback.Get(), resultLayout, false);
-        transition(color.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (resolved) {
+            transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+            commands->ResolveSubresource(resolved.Get(), 0, color.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+            transition(color.Get(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            transition(resolved.Get(), D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            copy(resolved.Get(), readback.Get(), resultLayout, false);
+            transition(resolved.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        } else {
+            transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            copy(color.Get(), readback.Get(), resultLayout, false);
+            transition(color.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
         submit();
-        void* pixels = nullptr;
-        check(readback->Map(0, nullptr, &pixels), "map framebuffer");
-        for (uint32_t y = 0; y < height; ++y)
-            std::memcpy(out + y * width * 4,
-                        static_cast<const uint8_t*>(pixels) + y * resultLayout.Footprint.RowPitch,
-                        width * 4);
-        D3D12_RANGE noWrite = {0, 0};
-        readback->Unmap(0, &noWrite);
+        reuse.remember(frame, sampleCount);
+        packReadback(out);
     }
 };
 } // namespace

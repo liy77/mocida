@@ -1,5 +1,6 @@
 #pragma once
 #include <uikit/native_scene3d.h>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -11,13 +12,41 @@ struct Frame {
     float rows[4][4];
 };
 
+// Last completed synchronous readback. Compare actual values, never caller
+// pointers. The uploaded GPU mesh/atlas generation advances on every upload.
+class ReadbackReuse {
+    Frame last{};
+    uint64_t generation = 0, renderedGeneration = 0;
+    uint32_t lastSamples = 0;
+public:
+    void invalidate() { lastSamples = 0; }
+    void uploaded() { ++generation; invalidate(); }
+    bool matches(const Frame& frame, uint32_t samples) const {
+        return lastSamples == samples && generation == renderedGeneration &&
+            last.width == frame.width && last.height == frame.height &&
+            !std::memcmp(last.clear, frame.clear, sizeof last.clear) &&
+            !std::memcmp(last.rows, frame.rows, sizeof last.rows);
+    }
+    void remember(const Frame& frame, uint32_t samples) {
+        last = frame;
+        renderedGeneration = generation;
+        lastSamples = samples;
+    }
+};
+
+// Only call with a validated sample count in {1, 2, 4}.
+constexpr unsigned sampleSlot(uint32_t count) { return count >> 1; }
+
 struct Backend {
     std::string adapter;
     virtual ~Backend() = default;
     virtual void upload(const UINative3DMesh&) = 0;
     virtual void draw(const Frame&, uint8_t*) = 0;
+    virtual bool supportsSampleCount(uint32_t count) const { return count == 1; }
+    virtual void setSampleCount(uint32_t) {}
 };
 
 std::unique_ptr<Backend> createD3D12();
 std::unique_ptr<Backend> createVulkan();
+std::unique_ptr<Backend> createMetal();
 } // namespace mocida3d

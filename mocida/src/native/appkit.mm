@@ -433,6 +433,18 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         return [[MocidaToggleRow alloc] initWithTarget:self action:@selector(activate:)
                                               color:nativeColor(rgb)];
     }
+    case UI_NATIVE_PROGRESS: {
+        NSProgressIndicator *progress = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+        progress.style = NSProgressIndicatorStyleBar;
+        progress.controlSize = NSControlSizeMini;
+        progress.indeterminate = NO;
+        return progress;
+    }
+    case UI_NATIVE_CHECKBOX: {
+        NSButton *checkbox = [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
+        checkbox.allowsMixedState = NO;
+        return checkbox;
+    }
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
                                                  fit:control->imageFit];
@@ -475,7 +487,15 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         NSView *view = _controls[i];
         NSRect rect = nativeFrame(_window.contentView, NSMakeRect(c->x, c->y, c->width, c->height));
         if (!NSEqualRects(rect, view.frame)) view.frame = rect;
-        if (c->kind == UI_NATIVE_IMAGE) {
+        if (c->kind == UI_NATIVE_PROGRESS) {
+            NSProgressIndicator *progress = (NSProgressIndicator *)view;
+            const double fraction = fmax(0.0, fmin(1.0, ((double)c->value - c->minimum) /
+                                                  ((double)c->maximum - c->minimum)));
+            if (progress.minValue != 0.0) progress.minValue = 0.0;
+            if (progress.maxValue != 1.0) progress.maxValue = 1.0;
+            if (progress.doubleValue != fraction) progress.doubleValue = fraction;
+        }
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
             NSString *label = nativeString(c->text);
             if (![_modelText[i] isEqualToString:label]) {
                 _modelText[i] = label;
@@ -495,6 +515,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             continue;
         }
         NSControl *widget = (NSControl *)view;
+        if (c->kind == UI_NATIVE_CHECKBOX)
+            ((NSButton *)widget).state = c->value ? NSControlStateValueOn : NSControlStateValueOff;
         if (c->kind == UI_NATIVE_SLIDER) {
             NSSlider *slider = (NSSlider *)widget;
             if (slider.minValue != c->minimum) slider.minValue = c->minimum;
@@ -520,6 +542,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
                     NSParagraphStyleAttributeName: paragraph
                 }];
             }
+        } else if (c->kind == UI_NATIVE_CHECKBOX) {
+            ((NSButton *)widget).title = text;
         } else if (c->kind == UI_NATIVE_SLIDER)
             widget.accessibilityLabel = text;
         else if (![widget.stringValue isEqualToString:text])
@@ -575,6 +599,8 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
         if (@available(macOS 10.15, *)) state = ((NSSwitch *)widget).state;
         else state = ((NSButton *)widget).state;
         value = c->value = (state == NSControlStateValueOn);
+    } else if (c->kind == UI_NATIVE_CHECKBOX) {
+        value = c->value = (((NSButton *)widget).state == NSControlStateValueOn);
     } else if (c->kind == UI_NATIVE_SLIDER)
         value = c->value = (int32_t)widget.integerValue;
     else if (c->kind == UI_NATIVE_INPUT)
@@ -636,7 +662,7 @@ static NSRect nativeFrame(NSView *parent, NSRect logical) {
             MocidaToggleRow *row = (MocidaToggleRow *)widget;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
-        } else if (c->kind != UI_NATIVE_IMAGE) {
+        } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

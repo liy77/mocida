@@ -10,8 +10,12 @@
 } } while (0)
 
 int main(int argc, char** argv) {
-    if (argc != 2 || (strcmp(argv[1], "d3d12") && strcmp(argv[1], "vulkan"))) return 2;
-    UINative3DBackend driver = !strcmp(argv[1], "d3d12") ? UI_NATIVE_3D_D3D12 : UI_NATIVE_3D_VULKAN;
+    if (argc != 2) return 2;
+    UINative3DBackend driver;
+    if (!strcmp(argv[1], "d3d12")) driver = UI_NATIVE_3D_D3D12;
+    else if (!strcmp(argv[1], "vulkan")) driver = UI_NATIVE_3D_VULKAN;
+    else if (!strcmp(argv[1], "metal")) driver = UI_NATIVE_3D_METAL;
+    else return 2;
     int result = 1;
     UINative3D* target = NULL;
     UIScene3D* scene = UIScene3D_Create(480, 300);
@@ -65,6 +69,12 @@ int main(int argc, char** argv) {
     CHECK(!UINative3D_AppendFlatMesh(&batch, raised)); /* no space */
     CHECK(batch.vertexCount == 8 && batch.indexCount == 12 && rebased[6] == 4 && rebased[11] == 7);
     target = UINative3D_Create(driver);
+    if (!target && driver == UI_NATIVE_3D_METAL &&
+        !strcmp(UINative3D_Error(), "Metal: no system default device")) {
+        fprintf(stderr, "Skipped: %s\n", UINative3D_Error());
+        result = 77;
+        goto done;
+    }
     CHECK(target);
     CHECK(UINative3D_UploadFlatBatch(target, &batch));
     UINative3DCamera camera = {eye->x, eye->y, eye->z, eye->yaw, eye->pitch, 78, 1, 2000};

@@ -5,8 +5,8 @@
 
 use super::{
     entry_view, find_prop, is_format_call, names_read, parse_str_actions, render_display_expr,
-    signal_init_int, signal_init_str, stack_layout, text_value, ActionExt, Env, StackAlign, StrAction,
-    WindowConfig,
+    signal_init_int, signal_init_str, stack_layout, text_value, ActionExt, Env, StackAlign,
+    StrAction, WindowConfig,
 };
 use mikasa_syntax::expr::{Expr, ExprKind, Literal, StrPart};
 use mocida::sys as ffi;
@@ -17,8 +17,10 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 mod assets;
+mod indicators;
 pub use assets::image_dimensions;
 use assets::Assets;
+use indicators::progress_value;
 
 /// Named signal values carried between native previews. A changed signal
 /// type gets its fresh initializer rather than a coerced stale value.
@@ -83,6 +85,11 @@ enum Binding {
     Number(String),
     Input(String),
     Click(HandlerAction),
+    Progress(String, f32),
+    Check {
+        source: Option<String>,
+        action: Option<HandlerAction>,
+    },
 }
 
 struct Slot<'a> {
@@ -390,8 +397,12 @@ impl<'a> Form<'a> {
                 "HStack" => self.row(el, x, y, width)?,
                 "Spacer" => {
                     let (length, flexible) = spacer(el, "height")?;
-                    if flexible && (depth != 0 || bottom_start.replace(self.controls.len()).is_some()) {
-                        return Err("only one flexible Spacer in the full-window native column".into());
+                    if flexible
+                        && (depth != 0 || bottom_start.replace(self.controls.len()).is_some())
+                    {
+                        return Err(
+                            "only one flexible Spacer in the full-window native column".into()
+                        );
                     }
                     length
                 }
@@ -424,7 +435,8 @@ impl<'a> Form<'a> {
         }
         let align = if find_prop(row, "alignment").is_some() {
             style::enum_member(row, "alignment")
-                .as_deref().and_then(stack_layout::cross_keyword)
+                .as_deref()
+                .and_then(stack_layout::cross_keyword)
                 .ok_or("unsupported native row alignment")?
         } else {
             StackAlign::Center
@@ -533,8 +545,13 @@ impl<'a> Form<'a> {
                 if label.is_none() {
                     return Err("missing Text label".into());
                 }
-                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
-                (ffi::UI_NATIVE_TEXT, Binding::None, stack_layout::default_text_line(c.fontSize as f32) as i32)
+                self.assets
+                    .typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
+                (
+                    ffi::UI_NATIVE_TEXT,
+                    Binding::None,
+                    stack_layout::default_text_line(c.fontSize as f32) as i32,
+                )
             }
             "Button" => {
                 only(
@@ -553,7 +570,8 @@ impl<'a> Form<'a> {
                         "fontStyle",
                     ],
                 )?;
-                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_BUTTON_SIZE.0 as i32)?;
+                self.assets
+                    .typography(el, &mut c, ffi::UI_APPEARANCE_BUTTON_SIZE.0 as i32)?;
                 let h = handler(el, "onClick")?;
                 if !h.params.is_empty() || label.is_none() {
                     return Err("Button requires a label and a simple click action".into());
@@ -613,9 +631,19 @@ impl<'a> Form<'a> {
                 (
                     kind,
                     Binding::Number(name.to_owned()),
-                    if toggle { ffi::UI_APPEARANCE_TOGGLE_ROW_HEIGHT.0 as i32 } else { ffi::UI_APPEARANCE_SLIDER_HEIGHT.0 as i32 },
+                    if toggle {
+                        ffi::UI_APPEARANCE_TOGGLE_ROW_HEIGHT.0 as i32
+                    } else {
+                        ffi::UI_APPEARANCE_SLIDER_HEIGHT.0 as i32
+                    },
                 )
             }
+            "ProgressBar" => (ffi::UI_NATIVE_PROGRESS, self.progress(el, &mut c)?, 8),
+            "Checkbox" => (
+                ffi::UI_NATIVE_CHECKBOX,
+                self.checkbox(el, &mut c, &mut label)?,
+                24,
+            ),
             "TextField" => {
                 only(
                     el,
@@ -634,7 +662,8 @@ impl<'a> Form<'a> {
                         "fontStyle",
                     ],
                 )?;
-                self.assets.typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
+                self.assets
+                    .typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
                 if label.is_some() {
                     return Err("native TextField uses value:".into());
                 }
@@ -666,6 +695,8 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             "Image" => 1,
+            "ProgressBar" => 4,
+            "Checkbox" => 24,
             "Text" => c.fontSize + 2,
             "Toggle" => 28,
             _ => 36.max(c.fontSize + 10),
@@ -730,18 +761,22 @@ impl<'a> Form<'a> {
                 control.y = (height - bottom).max(0);
             }
             control.width = slot.fixed_width.unwrap_or_else(|| {
-                stack_layout::inner_axis(width as f32, control.x as f32, control.x as f32)
-                    .max(1.0) as i32
+                stack_layout::inner_axis(width as f32, control.x as f32, control.x as f32).max(1.0)
+                    as i32
             });
         }
     }
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
         let (name, next) = match &self.slots.get(index).ok_or("invalid index")?.binding {
-            Binding::None => return Ok(()),
+            Binding::Progress(..) => return Err("read-only progress does not emit events"),
+            Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n) => (n.clone(), text.to_owned()),
             Binding::Number(n) => (n.clone(), value.to_string()),
-            Binding::Click(a) => {
+            Binding::Click(a)
+            | Binding::Check {
+                action: Some(a), ..
+            } => {
                 let name = a.name();
                 let old = self
                     .env
@@ -794,6 +829,27 @@ impl<'a> Form<'a> {
                 } else {
                     n.clamp(c.minimum, c.maximum)
                 };
+            }
+            match &slot.binding {
+                Binding::Progress(n, max) if n == &name => {
+                    let n = self
+                        .env
+                        .get(n)
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .ok_or("invalid progress")?;
+                    c.value = progress_value(n as f32, *max);
+                }
+                Binding::Check {
+                    source: Some(n), ..
+                } if n == &name => {
+                    let n = self
+                        .env
+                        .get(n)
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .ok_or("invalid checkbox")?;
+                    c.value = i32::from(n != 0);
+                }
+                _ => (),
             }
             if slot.depends_on.contains(&name) {
                 let expr = slot.label.ok_or("missing label")?;
@@ -1023,6 +1079,35 @@ mod tests {
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
 
     #[test]
+    fn checkbox_and_progress_preserve_events_and_fail_closed() {
+        let src = include_str!("../../../mui/examples/native_progress.mui");
+        let doc = mui_syntax::parse(src);
+        let cfg = crate::window_config(&doc, "ExportQueue");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.controls[2].value, 2500);
+        assert_eq!(form.controls[3].kind, ffi::UI_NATIVE_CHECKBOX.0 as i32);
+        assert!(form.event(2, 12, "").is_err());
+        form.event(3, 1, "").unwrap();
+        assert_eq!(form.controls[2].value, 5000);
+        assert_eq!(form.slots[1].text.to_str().unwrap(), "Progress: 50%");
+        form.event(4, 1, "").unwrap();
+        assert_eq!(form.controls[2].value, 7500);
+        form.update("progress".into(), "-5".into()).unwrap();
+        assert_eq!(form.controls[2].value, 0);
+        form.update("progress".into(), "125".into()).unwrap();
+        assert_eq!(form.controls[2].value, 10000);
+        for (before, after) in [
+            ("max: 100", "max: 0"),
+            ("max: 100", "max: 100, indeterminate: true"),
+            ("checked: false", "checked: false, checkColor: #ffffff"),
+            ("checked: false", "checked: 1"),
+        ] {
+            let incompatible = mui_syntax::parse(&src.replace(before, after));
+            assert!(Form::prepare(&incompatible, &cfg).is_err(), "{after}");
+        }
+    }
+
+    #[test]
     fn form_uses_existing_signal_and_text_rules_without_sdl() {
         let doc = mui_syntax::parse(SOURCE);
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
@@ -1162,7 +1247,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn root_flex_preserves_top_bottom_and_trailing_frames_on_both_axes() {
         let doc = mui_syntax::parse(include_str!("../../../mui/examples/native_anchors.mui"));
@@ -1172,7 +1256,10 @@ mod tests {
         assert_eq!(form.controls.len(), 4);
         assert_eq!(form.controls[0].y, 12);
         assert_eq!(form.controls[1].y, form.controls[2].y + 12);
-        assert_eq!(form.controls[3].y + form.controls[3].height, cfg.height - 12);
+        assert_eq!(
+            form.controls[3].y + form.controls[3].height,
+            cfg.height - 12
+        );
         for (width, height) in [(320, 210), (497, 321), (801, 585), (440, 235)] {
             form.layout(width, height);
             assert_eq!((form.controls[0].x, form.controls[0].y), (12, 12));
@@ -1192,12 +1279,14 @@ mod tests {
         }
     }
 
-
     #[test]
     fn large_font_defaults_reserve_space_without_changing_explicit_heights() {
         let source = include_str!("../../../mui/examples/native_anchors.mui")
             .replace("size: 15, height: 24)", "fontSize: 32, weight: bold)")
-            .replace("Button(\"Bottom ${revisions}\", height: 36,", "Button(\"Bottom ${revisions}\", fontSize: 40,");
+            .replace(
+                "Button(\"Bottom ${revisions}\", height: 36,",
+                "Button(\"Bottom ${revisions}\", fontSize: 40,",
+            );
         let doc = mui_syntax::parse(&source);
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
         let cfg = crate::window_config(&doc, "Anchors");

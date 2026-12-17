@@ -350,7 +350,15 @@ static GtkCssProvider *make_skin(const NativeGtk *host) {
         "background-color:@mocida_surface; color:@mocida_ink; caret-color:@mocida_ink; }"
         "entry.mocida-native selection { background-color:@mocida_accent; color:@mocida_on_accent; }"
         "button.mocida-native:focus, entry.mocida-native:focus, switch.mocida-native:focus,"
-        "scale.mocida-native:focus { outline:%dpx solid @mocida_focus; outline-offset:-2px; }"
+        "scale.mocida-native:focus, checkbutton.mocida-native:focus {"
+        "outline:%dpx solid @mocida_focus; outline-offset:-2px; }"
+        "checkbutton.mocida-native { color:@mocida_ink; }"
+        "checkbutton.mocida-native check:checked { color:@mocida_on_accent;"
+        "background-image:none; background-color:@mocida_accent; border-color:@mocida_accent; }"
+        "progressbar.mocida-native trough, progressbar.mocida-native progress {"
+        "min-width:0; min-height:4px; border:none; border-radius:2px; background-image:none; }"
+        "progressbar.mocida-native trough { background-color:@mocida_track; }"
+        "progressbar.mocida-native progress { background-color:@mocida_accent; }"
         "scale.mocida-native { padding:0 9px; }"
         "scale.mocida-native trough { min-height:%dpx; border-radius:2px; background-color:@mocida_track; }"
         "scale.mocida-native highlight { background-color:@mocida_accent; border-radius:2px; }"
@@ -451,6 +459,16 @@ static void sync_controls(NativeGtk *host) {
             GtkSwitch *toggle = GTK_SWITCH(slot->switchControl);
             if (gtk_switch_get_active(toggle) != !!c->value)
                 gtk_switch_set_active(toggle, !!c->value);
+        } else if (c->kind == UI_NATIVE_CHECKBOX) {
+            GtkToggleButton *button = GTK_TOGGLE_BUTTON(w);
+            if (gtk_toggle_button_get_active(button) != !!c->value)
+                gtk_toggle_button_set_active(button, !!c->value);
+        } else if (c->kind == UI_NATIVE_PROGRESS) {
+            GtkProgressBar *progress = GTK_PROGRESS_BAR(w);
+            const double fraction = CLAMP(((double)c->value - c->minimum) /
+                                          ((double)c->maximum - c->minimum), 0.0, 1.0);
+            if (gtk_progress_bar_get_fraction(progress) != fraction)
+                gtk_progress_bar_set_fraction(progress, fraction);
         }
         /* Text pointers may reference a buffer updated in place. Keep a copy
          * so unrelated callbacks don't discard unbound input or move its caret. */
@@ -466,7 +484,8 @@ static void sync_controls(NativeGtk *host) {
         else if (GTK_IS_ENTRY(w)) {
             if (strcmp(gtk_entry_get_text(GTK_ENTRY(w)), s) != 0)
                 gtk_entry_set_text(GTK_ENTRY(w), s);
-        } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE) {
+        } else if (GTK_IS_SCALE(w) || c->kind == UI_NATIVE_IMAGE ||
+                   c->kind == UI_NATIVE_PROGRESS) {
             atk_object_set_name(gtk_widget_get_accessible(w), s);
         }
         apply_text_style(slot, c);
@@ -521,6 +540,8 @@ static void activated(GtkWidget *widget, gpointer data) {
     const char *text = NULL;
     if (c->kind == UI_NATIVE_TOGGLE)
         value = c->value = gtk_switch_get_active(GTK_SWITCH(widget));
+    else if (c->kind == UI_NATIVE_CHECKBOX)
+        value = c->value = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget));
     else if (c->kind == UI_NATIVE_SLIDER)
         value = c->value = (int32_t)gtk_range_get_value(GTK_RANGE(widget));
     else if (c->kind == UI_NATIVE_INPUT) text = gtk_entry_get_text(GTK_ENTRY(widget));
@@ -591,6 +612,13 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+    case UI_NATIVE_PROGRESS:
+        slot->widget = gtk_progress_bar_new();
+        break;
+    case UI_NATIVE_CHECKBOX:
+        slot->widget = gtk_check_button_new_with_label("");
+        signal = "toggled";
+        break;
     case UI_NATIVE_IMAGE:
         slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
@@ -599,7 +627,8 @@ static void add_control(NativeGtk *host, int index) {
         break;
     }
     gtk_fixed_put(GTK_FIXED(host->fixed), slot->widget, c->x, c->y);
-    if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_SLIDER)
+    if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_SLIDER ||
+        c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS)
         apply_skin(host, slot->widget);
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
 }

@@ -1,0 +1,71 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "native-base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/../../../build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MOCIDA_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "native",
+      "inherits": "native-base",
+      "displayName": "Standalone native desktop controls",
+      "cacheVariables": {
+        "MOCIDA_NATIVE_UI": "ON"
+      }
+    },
+    {
+      "name": "native-stub",
+      "inherits": "native-base",
+      "displayName": "Native desktop ABI without a host",
+      "cacheVariables": {
+        "MOCIDA_NATIVE_UI": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "native",
+      "configurePreset": "native",
+      "configuration": "Release"
+    },
+    {
+      "name": "native-stub",
+      "configurePreset": "native-stub",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "native",
+      "configurePreset": "native",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "native-stub",
+      "configurePreset": "native-stub",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}

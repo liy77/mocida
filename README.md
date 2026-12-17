@@ -60,7 +60,7 @@ For forms without an SDL runtime, use the [standalone C library](mocida/docs/NAT
 
 The `ui-backend=` line identifies the host. Use `--ui-backend native` to require native controls instead of falling back. See [backend selection, prerequisites and probes](mocida/docs/NATIVE_UI.md) or inspect the [Orbit Studio demo](mui/examples/native_studio.mui), [minimal form](mui/examples/native_controls.mui) and [material studio](mui/examples/materials.mui).
 
-The [Win32 Canvas painter](mocida/docs/EXPERIMENTAL_GRAPHICS.md) and [D3D12/Vulkan offscreen mesh API](mocida/src/native/scene3d/README.md) are separate, opt-in experiments. Neither replaces the SDL game renderer. There is no native Metal renderer yet.
+See [how the project is organized](mocida/docs/EXPERIMENTAL_GRAPHICS.md#pick-the-layer-you-need): platform controls, the portable Canvas painter, and the experimental offscreen 3D API are separate layers. The graphics experiments do not replace the SDL game renderer.
 
 [Shared appearance and anchors](mocida/docs/NATIVE_UI.md#shared-appearance-and-responsive-layout) shows which controls share visual defaults and how to verify their positions on both hosts.
 
@@ -68,7 +68,7 @@ The [Win32 Canvas painter](mocida/docs/EXPERIMENTAL_GRAPHICS.md) and [D3D12/Vulk
 
 ### UI
 
-- Native controls: text, buttons, toggles, sliders, single-line inputs and local PNG/JPEG images. Add a project font without installing it system-wide. Layout and events use a small [C interface](mocida/src/headers/uikit/native.h); the full renderer is not required for C-only forms.
+- Native controls: text, buttons, toggles, checkboxes, sliders, determinate progress bars, single-line inputs and local PNG/JPEG images. Add a project font without installing it system-wide. Layout and events use a small [C interface](mocida/src/headers/uikit/native.h); the full renderer is not required for C-only forms.
 - Portable Liquid Glass and Liquid Metal: a lightweight window backdrop on native hosts, or composited `Glass` regions on SDL. No extra decorative bars across panel tops. Set `MOCIDA_REDUCE_TRANSPARENCY=1` to use solid surfaces.
 
 - Component model on one `UIWidget` envelope: stacks (flex wrap / grow / shrink / stretch), text, buttons, inputs, dialogs, tabs, scroll/grid (`fr` + span), image (`srcset`), video, glass/backdrop, file drop, WebView.
