@@ -236,10 +236,16 @@ fn main() {
         let pkg_config = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
         // The C target is a portable stub when GTK development files are
         // absent, so missing pkg-config is not itself a build failure.
-        if let Ok(result) = std::process::Command::new(pkg_config)
-            .args(["--libs", "gtk+-3.0 >= 3.22", "pangocairo", "pangoft2 >= 1.38", "fontconfig >= 2.12.5"])
-            .output()
-        {
+        let native_packages: &[&[&str]] = &[
+            &["gtk+-3.0 >= 3.22", "pangocairo", "pangoft2 >= 1.38", "fontconfig >= 2.12.5"],
+            &["gstreamer-app-1.0 >= 1.16", "gstreamer-video-1.0 >= 1.16"],
+        ];
+        for &packages in native_packages {
+            let Ok(result) = std::process::Command::new(&pkg_config)
+                .arg("--libs")
+                .args(packages)
+                .output()
+            else { continue };
             if result.status.success() {
                 for flag in String::from_utf8_lossy(&result.stdout).split_whitespace() {
                     if let Some(dir) = flag.strip_prefix("-L") {

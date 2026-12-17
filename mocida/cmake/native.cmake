@@ -1,5 +1,6 @@
 # Shared by the full toolkit and the small no-SDL desktop library.
 option(MOCIDA_NATIVE_UI "Enable native desktop controls where available" ON)
+option(MOCIDA_NATIVE_GTK_VIDEO "Enable embedded GTK/GStreamer video when available" ON)
 option(MOCIDA_NATIVE_SURFACE_X11 "Enable GTK native graphics child surfaces on X11" OFF)
 option(MOCIDA_NATIVE_SURFACE_WAYLAND "Enable GTK native graphics child surfaces on Wayland" OFF)
 
@@ -34,6 +35,15 @@ function(mocida_add_native_ui target dir)
             target_sources(${target} PRIVATE "${dir}/gtk.c" "${dir}/canvas/gtk.c")
             target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_GTK=1)
             target_link_libraries(${target} PRIVATE PkgConfig::MOCIDA_HOST_GTK)
+            if(MOCIDA_NATIVE_GTK_VIDEO)
+                pkg_check_modules(MOCIDA_HOST_GST QUIET IMPORTED_TARGET
+                    "gstreamer-app-1.0>=1.16" "gstreamer-video-1.0>=1.16")
+                if(TARGET PkgConfig::MOCIDA_HOST_GST)
+                    target_sources(${target} PRIVATE "${dir}/video/gtk.c")
+                    target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_GTK_VIDEO=1)
+                    target_link_libraries(${target} PRIVATE PkgConfig::MOCIDA_HOST_GST)
+                endif()
+            endif()
             if(MOCIDA_NATIVE_SURFACE_X11)
                 find_package(X11 REQUIRED)
                 target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_SURFACE_X11=1)
