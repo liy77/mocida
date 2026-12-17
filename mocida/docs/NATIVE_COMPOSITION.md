@@ -3,9 +3,9 @@
 The standalone MUI host covers two kinds of static composition without SDL:
 
 - Full-window stretch columns, fixed-width horizontal rows, and their legacy `Stack` forms. `ZStack` layers use a fixed height, equal insets, and a shared alignment. The native launcher repositions centered/trailing layers on resize.
-- Opaque decorative `Rectangle` (`Rect`, `Box`) layers, plus a transparent `MouseArea` for primary clicks. Mouse areas deliver a click only after a press and an in-bounds release. They take one optional fixed-width decorative Text/Rectangle; inside a layered stack the rectangle is specified before the target.
+- Opaque decorative `Rectangle` (`Rect`, `Box`) layers, plus a transparent `MouseArea` for primary clicks, hover and drag. Mouse areas deliver a click only after a press and an in-bounds release; a drag starts after four logical points and cancels the click. They take one optional fixed-width decorative Text/Rectangle; inside a layered stack the rectangle is specified before the target.
 
-See [native_layers.mui](../../mui/examples/native_layers.mui). Use an actual button instead of a MouseArea if the interaction needs keyboard or accessibility activation. Complex nested stacking, arbitrary offsets, borders and material fills, translucent backgrounds, hover/drag, and non-primary buttons still need the SDL implementation.
+See [native_layers.mui](../../mui/examples/native_layers.mui) and [native_mouse_events.mui](../../mui/examples/native_mouse_events.mui). Use an actual button instead of a MouseArea if the interaction needs keyboard or accessibility activation. Complex nested stacking, arbitrary offsets, borders and material fills, translucent backgrounds, coordinate callback arguments and non-primary buttons still need the SDL implementation.
 
 ## Native Canvas
 

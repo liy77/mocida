@@ -3,6 +3,7 @@
 #include "platform.h"
 #include "material_region.h"
 #include "gesture_input.h"
+#include "mouse_events.h"
 #include "assets_posix.h"
 #include "canvas/painter.h"
 #include <uikit/appearance.h>
@@ -41,7 +42,8 @@ typedef struct {
     char *modelText;
     cairo_surface_t *image;
     GtkRegion *region;
-    int index, armed;
+    int index;
+    MocidaPointer pointer;
     int x, y, w, h;
 } GtkSlot;
 
@@ -1212,31 +1214,57 @@ static gboolean draw_rectangle(GtkWidget *widget, cairo_t *cr, gpointer data) {
     return FALSE;
 }
 
+static void mouse_notify(GtkSlot *slot, unsigned events) {
+    NativeGtk *host = slot->host;
+    events &= mocida_mouse_mask(&host->view->controls[slot->index]);
+    for (int e = UI_NATIVE_MOUSE_CLICK; e <= UI_NATIVE_MOUSE_DRAG_END; ++e)
+        if ((events & (1u << e)) && !host->closing && !host->syncing &&
+            accepts_input(host, slot->index)) dispatch(host, slot->index, e, NULL);
+}
+
 static gboolean mouse_area_press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
     (void)widget;
     GtkSlot *slot = data;
     if (event->button != 1) return FALSE;
-    if (event->type == GDK_BUTTON_PRESS) slot->armed = TRUE;
+    if (event->type == GDK_BUTTON_PRESS && accepts_input(slot->host, slot->index))
+        mouse_notify(slot, mocida_mouse_press(&slot->pointer, (float)event->x, (float)event->y));
     return TRUE;
 }
 
 static gboolean mouse_area_cancel(GtkWidget *widget, GdkEventGrabBroken *event, gpointer data) {
     (void)widget;
     (void)event;
-    ((GtkSlot *)data)->armed = FALSE;
+    GtkSlot *slot = data;
+    mouse_notify(slot, mocida_mouse_release(&slot->pointer, 0));
     return FALSE;
+}
+
+static int mouse_inside(GtkWidget *widget, double x, double y) {
+    return x >= 0 && y >= 0 && x < gtk_widget_get_allocated_width(widget) &&
+           y < gtk_widget_get_allocated_height(widget);
 }
 
 static gboolean mouse_area_release(GtkWidget *widget, GdkEventButton *event, gpointer data) {
     GtkSlot *slot = data;
     if (event->button != 1) return FALSE;
-    const int armed = slot->armed;
-    slot->armed = FALSE;
-    if (armed && !slot->host->closing && !slot->host->syncing &&
-        event->x >= 0 && event->x < gtk_widget_get_allocated_width(widget) &&
-        event->y >= 0 && event->y < gtk_widget_get_allocated_height(widget))
-        dispatch(slot->host, slot->index, 1, NULL);
+    mouse_notify(slot, mocida_mouse_release(&slot->pointer, mouse_inside(widget, event->x, event->y)));
     return TRUE;
+}
+
+static gboolean mouse_area_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data) {
+    GtkSlot *slot = data;
+    const unsigned mask = mocida_mouse_mask(&slot->host->view->controls[slot->index]);
+    mouse_notify(slot, mocida_mouse_motion(&slot->pointer, (float)event->x, (float)event->y,
+                                           mouse_inside(widget, event->x, event->y), mask));
+    return TRUE;
+}
+
+static gboolean mouse_area_crossing(GtkWidget *widget, GdkEventCrossing *event, gpointer data) {
+    (void)widget;
+    GtkSlot *slot = data;
+    if (event->detail != GDK_NOTIFY_INFERIOR)
+        mouse_notify(slot, mocida_mouse_hover(&slot->pointer, event->type == GDK_ENTER_NOTIFY));
+    return FALSE;
 }
 
 static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
@@ -1426,10 +1454,14 @@ static void add_control(NativeGtk *host, int index) {
         slot->widget = gtk_event_box_new();
         gtk_event_box_set_visible_window(GTK_EVENT_BOX(slot->widget), FALSE);
         gtk_event_box_set_above_child(GTK_EVENT_BOX(slot->widget), TRUE);
-        gtk_widget_add_events(slot->widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
+        gtk_widget_add_events(slot->widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                              GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
         g_signal_connect(slot->widget, "button-press-event", G_CALLBACK(mouse_area_press), slot);
         g_signal_connect(slot->widget, "button-release-event", G_CALLBACK(mouse_area_release), slot);
         g_signal_connect(slot->widget, "grab-broken-event", G_CALLBACK(mouse_area_cancel), slot);
+        g_signal_connect(slot->widget, "motion-notify-event", G_CALLBACK(mouse_area_motion), slot);
+        g_signal_connect(slot->widget, "enter-notify-event", G_CALLBACK(mouse_area_crossing), slot);
+        g_signal_connect(slot->widget, "leave-notify-event", G_CALLBACK(mouse_area_crossing), slot);
         break;
     case UI_NATIVE_MATERIAL_REGION:
         slot->widget = gtk_event_box_new();

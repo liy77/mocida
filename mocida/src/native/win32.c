@@ -13,6 +13,7 @@
 #include "platform.h"
 #include "material_region.h"
 #include "gesture_input.h"
+#include "mouse_events.h"
 #include "win32_assets.h"
 #include "win32_appearance.h"
 #include <uikit/appearance.h>
@@ -40,6 +41,7 @@ typedef struct NativeItem {
     HWND *segments;
     UIWin32Canvas *canvas;
     MocidaGesture *gesture;
+    MocidaPointer pointer;
     HFONT font;
     char *lastText;
     wchar_t *label;
@@ -774,8 +776,10 @@ static void dispatch(NativeHost *h, HWND w, int code) {
             return;
         }
         value = 0;
-    } else if ((c->kind != UI_NATIVE_BUTTON && c->kind != UI_NATIVE_MOUSE_AREA) ||
-               code != BN_CLICKED) {
+    } else if (c->kind == UI_NATIVE_MOUSE_AREA) {
+        if (code < UI_NATIVE_MOUSE_CLICK || code > UI_NATIVE_MOUSE_DRAG_END) return;
+        value = code;
+    } else if (c->kind != UI_NATIVE_BUTTON || code != BN_CLICKED) {
         return;
     }
     h->syncing = 1;
@@ -1189,22 +1193,54 @@ static LRESULT CALLBACK dialog_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+static void mouse_notify(NativeItem *item, unsigned events) {
+    const UINativeControl *control = &item->host->view->controls[item->index];
+    events &= mocida_mouse_mask(control);
+    for (int event = UI_NATIVE_MOUSE_CLICK; event <= UI_NATIVE_MOUSE_DRAG_END; ++event)
+        if (events & (1u << event)) dispatch(item->host, item->hwnd, event);
+}
+
 static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                         UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
+    const float scale = 96.f / (float)item->host->dpi;
+    const POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     switch (msg) {
     case WM_NCHITTEST: return HTCLIENT;
     case WM_LBUTTONDOWN:
         SetCapture(w);
+        if (GetCapture() == w)
+            mouse_notify(item, mocida_mouse_press(&item->pointer, pt.x * scale, pt.y * scale));
+        return 0;
+    case WM_MOUSEMOVE: {
+        RECT bounds;
+        GetClientRect(w, &bounds);
+        const int inside = PtInRect(&bounds, pt);
+        const unsigned mask = mocida_mouse_mask(&item->host->view->controls[item->index]);
+        if (inside && !item->pointer.inside && (mask & (1u << UI_NATIVE_MOUSE_LEAVE))) {
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, w, 0};
+            TrackMouseEvent(&track);
+        }
+        mouse_notify(item, mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        mouse_notify(item, mocida_mouse_hover(&item->pointer, 0));
         return 0;
     case WM_LBUTTONUP:
         if (GetCapture() == w) {
-            RECT r;
-            POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            GetClientRect(w, &r);
+            RECT bounds;
+            GetClientRect(w, &bounds);
+            const unsigned events = mocida_mouse_release(&item->pointer, PtInRect(&bounds, pt));
             ReleaseCapture();
-            if (PtInRect(&r, p)) dispatch(item->host, w, BN_CLICKED);
+            mouse_notify(item, events);
         }
+        return 0;
+    case WM_CAPTURECHANGED:
+        mouse_notify(item, mocida_mouse_release(&item->pointer, 0));
+        return 0;
+    case WM_CANCELMODE:
+        if (GetCapture() == w) ReleaseCapture();
         return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {

@@ -95,6 +95,7 @@ enum Binding {
     Input(String),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
+    Mouse(Vec<(i32, HandlerAction)>),
     Progress(String, f32),
     Check {
         source: Option<String>,
@@ -683,9 +684,10 @@ impl<'a> Form<'a> {
                 (ffi::UI_NATIVE_RECTANGLE, Binding::None, 48)
             }
             "MouseArea" => {
-                let action = self.mouse_click(el)?;
+                let actions = self.mouse_actions(el)?;
+                c.maximum = layers::mouse_mask(&actions);
                 label = None;
-                (ffi::UI_NATIVE_MOUSE_AREA, Binding::Click(action), 44)
+                (ffi::UI_NATIVE_MOUSE_AREA, Binding::Mouse(actions), 44)
             }
             "Glass" => {
                 let count = self
@@ -1028,6 +1030,14 @@ impl<'a> Form<'a> {
                 return Ok(());
             }
             Binding::Number(n) => (n.clone(), value.to_string()),
+            Binding::Mouse(actions) => {
+                let Some((_, action)) = actions.iter().find(|(event, _)| *event == value) else {
+                    return Ok(());
+                };
+                let name = action.name();
+                let old = self.env.get(name).and_then(|s| s.parse::<i32>().ok()).ok_or("invalid state")?;
+                (name.to_owned(), action.apply(old).to_string())
+            }
             Binding::Click(a)
             | Binding::Check {
                 action: Some(a), ..

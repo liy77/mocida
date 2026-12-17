@@ -7,6 +7,7 @@
 #include "appkit_glass.h"
 
 #include "platform.h"
+#include "mouse_events.h"
 #include "canvas/painter.h"
 #include "material_region.h"
 #include "gesture_input.h"
@@ -414,21 +415,56 @@ static BOOL appkitReducesTransparency(void) {
 @end
 
 @interface MocidaMouseTarget : NSView
-@property(nonatomic, copy) void (^activate)(void);
+@property(nonatomic, copy) void (^notify)(int32_t);
+@property(nonatomic) unsigned eventsMask;
+- (void)cancelPointer;
 @end
 
 @implementation MocidaMouseTarget {
-    BOOL _pressed;
+    MocidaPointer _pointer;
+    NSTrackingArea *_tracking;
 }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_tracking) [self removeTrackingArea:_tracking];
+    _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+                NSTrackingEnabledDuringMouseDrag | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+          owner:self userInfo:nil];
+    [self addTrackingArea:_tracking];
+}
+
+- (void)sendEvents:(unsigned)events {
+    events &= self.eventsMask;
+    for (int e = UI_NATIVE_MOUSE_CLICK; e <= UI_NATIVE_MOUSE_DRAG_END; ++e)
+        if ((events & (1u << e)) && self.notify) self.notify(e);
+}
+
 - (void)mouseDown:(NSEvent *)event {
-    _pressed = NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds);
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(p, self.bounds))
+        [self sendEvents:mocida_mouse_press(&_pointer, (float)p.x, (float)p.y)];
 }
+
 - (void)mouseUp:(NSEvent *)event {
-    const BOOL pressed = _pressed;
-    _pressed = NO;
-    if (pressed && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds)
-        && self.activate) self.activate();
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self sendEvents:mocida_mouse_release(&_pointer, NSPointInRect(p, self.bounds))];
 }
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self sendEvents:mocida_mouse_motion(&_pointer, (float)p.x, (float)p.y,
+                                         NSPointInRect(p, self.bounds), self.eventsMask)];
+}
+
+- (void)cancelPointer {
+    [self sendEvents:mocida_mouse_hover(&_pointer, 0) | mocida_mouse_release(&_pointer, 0)];
+}
+
+- (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseEntered:(NSEvent *)event { (void)event; [self sendEvents:mocida_mouse_hover(&_pointer, 1)]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; [self sendEvents:mocida_mouse_hover(&_pointer, 0)]; }
 @end
 
 @interface MocidaScrollDocument : NSView
@@ -933,7 +969,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     case UI_NATIVE_MOUSE_AREA: {
         MocidaMouseTarget *area = [[MocidaMouseTarget alloc] initWithFrame:NSZeroRect];
         __weak MocidaControlHost *host = self;
-        area.activate = ^{ [host dispatchIndex:index value:1 text:NULL]; };
+        area.eventsMask = mocida_mouse_mask(control);
+        area.notify = ^(int32_t event) { [host dispatchIndex:index value:event text:NULL]; };
         return area;
     }
     case UI_NATIVE_MATERIAL_REGION:
@@ -1276,6 +1313,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     else if (NSApp.modalWindow == _window) [NSApp stopModal];
 }
 
+- (void)windowDidResignKey:(NSNotification *)notification {
+    if (notification.object != _window || _closing) return;
+    for (NSView *view in _controls)
+        if ([view isKindOfClass:MocidaMouseTarget.class]) [(MocidaMouseTarget *)view cancelPointer];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     [self stop];
@@ -1303,7 +1346,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
-    if (![self acceptsInput:index]) return;
+    if (_closing || _syncing || ![self acceptsInput:index]) return;
     if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
         [self stop];
     else if (!_closing) {

@@ -1,0 +1,26 @@
+// Native Window event loop; moving across the surface updates integer signals.
+App() {
+    title: "Native Pointer Studio"
+    width: 440
+    height: 290
+    entry: PointerStudio
+}
+view PointerStudio() {
+    mut presses = signal(0)
+    mut enters = signal(0)
+    mut exits = signal(0)
+    mut drags = signal(0)
+    mut ended = signal(0)
+    VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 10) {
+        Text("Pressed ${presses} · entered ${enters} · left ${exits}", height: 30)
+        Text("Drag samples ${drags} · completed ${ended}", height: 28)
+        ZStack(height: 110, alignment: center) {
+            Rectangle(fill: #d7e5f7, radius: 20, height: 110)
+            MouseArea(height: 96, draggable: true, onPress: { presses += 1 }, onEnter: { enters += 1 },
+                      onLeave: { exits += 1 }, onDrag: { drags += 1 }, onDragEnd: { ended += 1 }) {
+                Text("Hover, press or drag here", width: 210, height: 30, color: #172130)
+            }
+        }
+        Button("Reset samples", onClick: { drags = 0 })
+    }
+}

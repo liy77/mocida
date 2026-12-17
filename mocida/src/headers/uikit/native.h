@@ -29,7 +29,7 @@ enum {
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
-    UI_NATIVE_MOUSE_AREA,          /* transparent top-level target; primary click = 1 */
+    UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
     UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
 };
 
@@ -55,6 +55,23 @@ enum {
 enum {
     UI_NATIVE_TEXTAREA_WRAP = 0,
     UI_NATIVE_TEXTAREA_NOWRAP
+};
+
+/* MouseArea onEvent receives one of these values (no text). Build maximum
+ * with 1u << event, or zero for the legacy click-only contract. Drag begins
+ * after 4 logical points of movement and replaces click; end also reports
+ * capture loss. Hover tracks the surface itself, not child controls. */
+enum {
+    UI_NATIVE_MOUSE_CLICK = 1,
+    UI_NATIVE_MOUSE_PRESS,
+    UI_NATIVE_MOUSE_ENTER,
+    UI_NATIVE_MOUSE_LEAVE,
+    UI_NATIVE_MOUSE_MOVE,
+    UI_NATIVE_MOUSE_DRAG_START,
+    UI_NATIVE_MOUSE_DRAG,
+    UI_NATIVE_MOUSE_DRAG_END,
+    UI_NATIVE_MOUSE_EVENTS_MASK = 0x1fe,
+    UI_NATIVE_MOUSE_DRAG_MASK = 0x1c0
 };
 
 enum {
@@ -169,7 +186,7 @@ typedef struct UINativeView {
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
      * text (also TextArea, with LF line endings; valid during this call only),
      * tabs/segments = zero-based index,
-     * mouse area primary click = 1 (press and release within bounds).
+     * MouseArea = UI_NATIVE_MOUSE_* code masked by control.maximum.
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
