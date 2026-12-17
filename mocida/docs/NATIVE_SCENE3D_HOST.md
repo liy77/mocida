@@ -40,10 +40,26 @@ with the mesh. The renderer uses the authored OBJ texture coordinates.
 The four colored texels regions are the decoded PNG, not authored mesh
 vertex colors. This is another visible Weston/Vulkan capture at 4× MSAA.
 
-For opaque color-only primitives, `shader: "hd2d"` accepts one static
-`DirectionalLight`. Face normals receive colored diffuse light. With
-`castsShadow: true`, a downward light projects real occluder triangles onto
-one static, unrotated horizontal plane; each shadow is clipped to that plane,
+For opaque geometry, `shader: "hd2d"` accepts one static
+`DirectionalLight`. Primitive face normals and authored OBJ per-corner
+normals receive colored diffuse light. Textured OBJ meshes keep their
+albedo and normalized UVs: lighting uses the rotated authored normals;
+every lit OBJ corner must specify a valid normal, even if untextured.
+
+| Authored normals | Inverted normals |
+| --- | --- |
+| ![Colored albedo lit by the authored directional light](images/native-scene3d/gtk-wayland-lit-albedo.png) | ![Same albedo in ambient light with normals inverted](images/native-scene3d/gtk-wayland-inverted-normals.png) |
+
+These 4× MSAA private Weston/Vulkan captures differ only in the authored
+OBJ normals. The comparison checks 11,328 pixels materially brighter in
+all three channels, preservation of all four texture quadrants, and zero
+changes to the GTK controls; the adjoining green cube sample is identical.
+This documents the visible compositor output on software Vulkan, not
+physical scanout or performance on a discrete GPU.
+
+With `castsShadow: true`, a downward light projects up to 4,096 opaque
+caster triangles onto one static, unrotated horizontal plane; each shadow
+is clipped to that plane,
 drawn at ambient color, and depth-tested on the GPU. This is a bounded
 planar shadow, not a general shadow-map renderer or the SDL HD2D appearance.
 The same visible form with only `DirectionalLight.castsShadow` changed:
@@ -60,6 +76,7 @@ For visible capture pairs, run the separate pixel comparison with libpng:
 ```sh
 cc mocida/tools/verify-native-scene3d-shadow.c $(pkg-config --cflags --libs libpng) -O2 -o build/verify-native-shadow
 build/verify-native-shadow with-shadow.png without-shadow.png
+build/verify-native-shadow --lit-texture with-lit-albedo.png with-inverted-normals.png
 ```
 
 The backend still does **not** accept general/dynamic lights, multi-surface
@@ -129,7 +146,9 @@ reject an attempted parent-directory reference. OBJ files are document-relative,
 limited to 2 MiB each, and use the authored opaque MUI color (no external
 materials). Use `--texture` for the albedo variation and the alpha,
 pixel-size, UV and path-rejection checks. See `native_scene3d_model.mui`
-and `native_scene3d_albedo.mui`. On Wayland, run the camera example
+and `native_scene3d_albedo.mui`. Run `--lit-texture` for
+`native_scene3d_lit_albedo.mui`, including malformed-normal rejections.
+On Wayland, run the camera example
 as a visible window: the hidden probe submits only once, as an unmapped parent
 does not advance compositor frame callbacks. Visible redraws wait for the
 child's frame callback and are submitted after the GTK parent paint.

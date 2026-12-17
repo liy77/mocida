@@ -1,0 +1,22 @@
+App() {
+  title: "Mocida - Lit Native Albedo"
+  width: 480
+  height: 360
+  minWidth: 320
+  minHeight: 360
+  background: #f5f7fa
+  entry: LitTexture
+}
+
+view LitTexture() {
+  mut clicks = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Directional light on authored albedo", size: 20, height: 32)
+    Scene3D(mode: "3d", shader: "hd2d", height: 240, background: #101828) {
+      DirectionalLight(dx: -0.35, dy: 0.25, dz: -1, intensity: 0.75, color: #ffefdf, castsShadow: false, enabled: true)
+      Mesh3D(source: "assets/native_scene3d_lit_uv.obj", albedo: "assets/native_scene3d_tiles.png", z: -180, scale: 100, yaw: 9, color: #ffffff)
+      Mesh3D(shape: "box", x: -97, z: -232, scale: 85, yaw: 10, color: #38ce65)
+    }
+    Button("Select texture ${clicks}", onClick: { clicks = 1 })
+  }
+}

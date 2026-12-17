@@ -218,11 +218,40 @@ fn token(el: &Element, name: &str) -> Option<String> {
 const MAX_OBJ_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SCENE_VERTICES: usize = 250_000;
 
-fn load_obj(
-    src: &str,
-    assets: &Assets,
-    textured: bool,
-) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>), String> {
+struct Geometry {
+    positions: Vec<f32>,
+    indices: Vec<u32>,
+    uvs: Vec<f32>,
+    normals: Option<Vec<[f32; 3]>>,
+}
+
+fn obj_index(raw: Option<&str>, count: usize) -> Option<usize> {
+    let raw = raw?.parse::<i32>().ok()?;
+    if raw == 0 {
+        return None;
+    }
+    let index = if raw < 0 {
+        (count as i32).checked_add(raw)?
+    } else {
+        raw - 1
+    };
+    let index = usize::try_from(index).ok()?;
+    (index < count).then_some(index)
+}
+
+fn obj_normal(fields: &mut std::str::SplitWhitespace<'_>) -> Option<[f32; 3]> {
+    let normal: [f32; 3] = [
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+    ];
+    if fields.next().is_some() || normal.iter().any(|n| !n.is_finite() || n.abs() > 1e6) {
+        return None;
+    }
+    lighting::normalize(normal)
+}
+
+fn load_obj(src: &str, assets: &Assets, textured: bool, lit: bool) -> Result<Geometry, String> {
     let path = assets.resolve_scene_asset(src, "obj", MAX_OBJ_BYTES)?;
     let mut source = String::new();
     std::fs::File::open(path)
@@ -233,29 +262,62 @@ fn load_obj(
     }
     // Prevent the legacy geometry-only parser from ignoring or interpreting
     // unsupported surface records. Only triangle faces are guaranteed here.
-    let mut uv_count = 0_i32;
+    let mut uv_count = 0_usize;
+    let mut normal_table = Vec::new();
+    let mut corner_normals = Vec::new();
     for line in source.lines() {
         let mut fields = line.split_whitespace();
         match fields.next() {
             Some("vt") => uv_count += 1,
+            Some("vn") if lit => {
+                normal_table.push(
+                    obj_normal(&mut fields)
+                        .ok_or("native lit OBJ requires finite nonzero normals")?,
+                );
+            }
             None | Some("v" | "vn" | "o" | "g" | "s") => (),
             Some(tag) if tag.starts_with('#') => (),
             Some("f") if fields.clone().count() == 3 => {
-                if textured
-                    && fields.any(|corner| {
-                        let uv = corner.split('/').nth(1).and_then(|n| n.parse::<i32>().ok());
-                        !matches!(uv, Some(n) if n != 0 && n >= -uv_count && n <= uv_count)
-                    })
-                {
-                    return Err(
-                        "native albedo requires a valid OBJ UV index for each face corner".into(),
-                    );
+                if textured || lit {
+                    for corner in fields {
+                        let mut attributes = corner.split('/');
+                        let _position = attributes.next();
+                        let uv = attributes.next();
+                        let normal = attributes.next();
+                        if attributes.next().is_some() {
+                            return Err(
+                                "native OBJ accepts v/vt/vn triangle corner attributes".into()
+                            );
+                        }
+                        if textured && obj_index(uv, uv_count).is_none() {
+                            return Err(
+                                "native albedo requires a valid OBJ UV index for each face corner"
+                                    .into(),
+                            );
+                        }
+                        if lit {
+                            let i = obj_index(normal, normal_table.len()).ok_or(
+                                "native lit OBJ requires a valid normal index for each face corner",
+                            )?;
+                            corner_normals.push(normal_table[i]);
+                        }
+                    }
                 }
             }
             _ => return Err("native OBJ requires triangle faces and no external materials".into()),
         }
     }
-    mesh3d_parse_obj(&source).ok_or_else(|| format!("invalid or empty native OBJ {src}"))
+    let (positions, indices, uvs) =
+        mesh3d_parse_obj(&source).ok_or_else(|| format!("invalid or empty native OBJ {src}"))?;
+    if lit && corner_normals.len() != positions.len() / 3 {
+        return Err("native OBJ normal and position counts differ".into());
+    }
+    Ok(Geometry {
+        positions,
+        indices,
+        uvs,
+        normals: lit.then_some(corner_normals),
+    })
 }
 
 pub(super) fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
@@ -432,9 +494,6 @@ impl Scene {
         }
         .ok_or("Mesh3D requires a static primitive or OBJ path")?;
         let shape_kind = shape.to_ascii_lowercase();
-        if lit && (shape_kind.ends_with(".obj") || find_prop(el, "albedo").is_some()) {
-            return Err("native hd2d currently lights opaque color-only primitives".into());
-        }
         if !lit && find_prop(el, "castsShadow").is_some() {
             return Err("native primitive castsShadow requires shader: hd2d".into());
         }
@@ -448,13 +507,23 @@ impl Scene {
         } else {
             None
         };
-        let (positions, indices, uvs) = if shape_kind.ends_with(".obj") {
-            load_obj(&shape, assets, texture.is_some())?
+        let Geometry {
+            positions,
+            indices,
+            uvs,
+            mut normals,
+        } = if shape_kind.ends_with(".obj") {
+            load_obj(&shape, assets, texture.is_some(), lit)?
         } else {
-            let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
+            let (positions, indices) = mesh3d_primitive(&shape).ok_or_else(|| {
                 format!("native Scene3D does not implement the mesh asset {shape}")
             })?;
-            (pos, ind, Vec::new())
+            Geometry {
+                positions,
+                indices,
+                uvs: Vec::new(),
+                normals: None,
+            }
         };
         if positions.len() / 3 + self.vertices.len() > MAX_SCENE_VERTICES
             || positions.iter().any(|n| !n.is_finite() || n.abs() > 1e6)
@@ -504,15 +573,23 @@ impl Scene {
         } else {
             None
         };
-        let offset = self.vertices.len() as u32;
-        let index_offset = self.indices.len();
-        for (i, p) in positions.chunks_exact(3).enumerate() {
-            let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
+        let rotate = |[lx, ly, lz]: [f32; 3]| {
             let rx = lx * cr - ly * sr;
             let ry = lx * sr + ly * cr;
             let py = ry * cp - lz * sp;
             let pz = ry * sp + lz * cp;
-            let xyz = [rx * cy + pz * sy + x, py + y, -rx * sy + pz * cy + z];
+            [rx * cy + pz * sy, py, -rx * sy + pz * cy]
+        };
+        if let Some(normals) = &mut normals {
+            for n in normals {
+                *n = rotate(*n);
+            }
+        }
+        let offset = self.vertices.len() as u32;
+        let index_offset = self.indices.len();
+        for (i, p) in positions.chunks_exact(3).enumerate() {
+            let [vx, vy, vz] = rotate([p[0] * scale, p[1] * scale, p[2] * scale]);
+            let xyz = [vx + x, vy + y, vz + z];
             self.vertices.push(Vertex {
                 xyz,
                 rgb,
@@ -532,6 +609,7 @@ impl Scene {
                 },
             ),
             is_plane,
+            normals,
             casts_shadow,
         }))
     }

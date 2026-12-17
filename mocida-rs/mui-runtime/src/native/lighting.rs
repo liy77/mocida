@@ -1,4 +1,4 @@
-//! Static diffuse lighting and clipped directional shadows for primitive-only
+//! Static diffuse lighting and clipped directional shadows for opaque
 //! native Scene3D. The resulting packet uses the same opaque GPU depth path.
 use super::scene::{color, number, Vertex};
 use super::{find_prop, only, Element};
@@ -7,6 +7,7 @@ use std::ops::Range;
 
 type Vec3 = [f32; 3];
 const AMBIENT: f32 = 0.38;
+const MAX_CASTER_TRIANGLES: usize = 4096;
 
 #[derive(Copy, Clone)]
 pub(super) struct Plane {
@@ -21,6 +22,7 @@ pub(super) struct Span {
     pub indices: Range<usize>,
     pub plane: Option<Plane>,
     pub is_plane: bool,
+    pub normals: Option<Vec<Vec3>>,
     pub casts_shadow: bool,
 }
 
@@ -64,7 +66,7 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
     ]
 }
 
-fn normalize(v: Vec3) -> Option<Vec3> {
+pub(super) fn normalize(v: Vec3) -> Option<Vec3> {
     let len = dot(v, v).sqrt();
     (len > 1e-6).then(|| mul(v, 1. / len))
 }
@@ -118,6 +120,14 @@ impl Light {
         camera_y: f32,
     ) -> Result<(), String> {
         let shadow_receiver = if self.shadows {
+            let caster_triangles: usize = spans
+                .iter()
+                .filter(|s| s.casts_shadow)
+                .map(|s| s.indices.len() / 3)
+                .sum();
+            if caster_triangles > MAX_CASTER_TRIANGLES {
+                return Err("native planar shadows accept up to 4096 caster triangles".into());
+            }
             if spans.iter().any(|s| s.is_plane && s.plane.is_none()) {
                 return Err("native shadows require an unrotated horizontal plane".into());
             }
@@ -135,10 +145,14 @@ impl Light {
         let mut baked = Vec::with_capacity(indices.len());
         for span in spans {
             let source = &vertices[span.vertices.clone()];
-            let center = mul(
-                source.iter().fold([0.; 3], |sum, v| add(sum, v.xyz)),
-                1. / source.len() as f32,
-            );
+            let center = if !span.is_plane && span.normals.is_none() {
+                mul(
+                    source.iter().fold([0.; 3], |sum, v| add(sum, v.xyz)),
+                    1. / source.len() as f32,
+                )
+            } else {
+                [0.; 3]
+            };
             for tri in indices[span.indices.clone()].chunks_exact(3) {
                 let mut triangle = [
                     vertices[tri[0] as usize],
@@ -149,14 +163,18 @@ impl Light {
                 let mut normal = normalize(cross(sub(b, a), sub(c, a))).unwrap_or([0.; 3]);
                 // Primitive winding differs by shape; use the volume center
                 // so outward directions agree for closed convex primitives.
-                if !span.is_plane {
+                if !span.is_plane && span.normals.is_none() {
                     let centroid = mul(add(add(a, b), c), 1. / 3.);
                     if dot(normal, sub(centroid, center)) < 0. {
                         normal = mul(normal, -1.);
                     }
                 }
-                let irradiance = dot(normal, mul(self.direction, -1.)).max(0.) * self.intensity;
-                for v in &mut triangle {
+                for (corner, v) in triangle.iter_mut().enumerate() {
+                    let normal = span
+                        .normals
+                        .as_ref()
+                        .map_or(normal, |n| n[tri[corner] as usize - span.vertices.start]);
+                    let irradiance = dot(normal, mul(self.direction, -1.)).max(0.) * self.intensity;
                     for (channel, rgb) in v.rgb.iter_mut().enumerate() {
                         *rgb = (*rgb * (AMBIENT + self.tint[channel] * irradiance)).min(1.);
                     }

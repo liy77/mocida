@@ -83,6 +83,7 @@ def verify():
     parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
     parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
     parser.add_argument('--lighting', action='store_true', help='verify static directional light and shadow form')
+    parser.add_argument('--lit-texture', action='store_true', help='verify lit OBJ normals and albedo in the same scene')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -159,6 +160,34 @@ def verify():
                 out = result.stdout + result.stderr
                 if result.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
                     raise SystemExit(f"expected lighting strict preflight: {out}")
+    if args.lit_texture:
+        scene = SOURCE.with_name("native_scene3d_lit_albedo.mui")
+        lit = run(runner, scene)
+        out = lit.stdout + lit.stderr
+        print(out, end="")
+        if lit.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit("the native launcher did not submit the lit textured OBJ")
+        with tempfile.TemporaryDirectory(prefix="mocida-native-lit-texture-") as tmp:
+            root = pathlib.Path(tmp)
+            assets = root / "assets"
+            assets.mkdir()
+            probe = root / scene.name
+            shutil.copyfile(scene, probe)
+            shutil.copyfile(scene.parent / "assets" / "native_scene3d_tiles.png",
+                            assets / "native_scene3d_tiles.png")
+            model = assets / "native_scene3d_lit_uv.obj"
+            shutil.copyfile(scene, probe)
+            source = (scene.parent / "assets" / model.name).read_text(encoding="utf-8")
+            for before, after, diagnostic in (
+                ("1/1/1", "1/1/20", "valid normal index"),
+                ("vn -0.40", "vn nan", "finite nonzero normals"),
+            ):
+                assert before in source, before
+                model.write_text(source.replace(before, after, 1), encoding="utf-8")
+                result = run(runner, probe)
+                out = result.stdout + result.stderr
+                if result.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
+                    raise SystemExit(f"expected lit texture strict preflight: {out}")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
