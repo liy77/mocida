@@ -104,6 +104,22 @@ These are **remaining milestones**, not features in the native controls ABI. [Ru
 - **Inside the scene:** SDL can draw rounded `Glass(effect: "liquid-glass")` regions with blur and refraction, or `Glass(effect: "liquid-metal")` with a reflective finish. Open [Material studio](../../mui/examples/materials.mui) and adjust the slider and toggle. See [MUI styling](../../mui/STYLE.md) for parameters.
 - **Reduced transparency:** set `MOCIDA_REDUCE_TRANSPARENCY=1` before launch. Keep panel tops free of added decorative bars; the operating system still owns its window title bar and controls.
 
+### Material studio demos
+
+These looping client-area captures show the real [Material studio](../../mui/examples/materials.mui)
+on Windows with SDL Direct3D 12. Glass blurs the authored disks and metal
+behind it from 0 to 28 px and back. Metal switches between blue titanium and
+copper with the rest of the scene fixed. GIF color is limited to its palette.
+
+| Liquid Glass: live blur sweep | Liquid Metal: blue titanium and copper |
+| --- | --- |
+| ![Mocida Material studio sweeping glass blur over painted disks](images/materials/liquid-glass.gif) | ![The same studio switching its metal ring from blue titanium to copper](images/materials/liquid-metal.gif) |
+
+Both are Mocida material recipes, not an effect that captures other desktop
+windows. The per-region showcase uses SDL. Native Win32, AppKit and GTK share
+the portable window-backdrop recipe; these GIFs are not captures from all three
+operating systems.
+
 ## Standalone C library
 
 This build does not need SDL, Cargo, the MUI parser, or the full toolkit's asset dependencies. For CMake 3.21+, the [standalone `native` and `native-stub` presets](EXPERIMENTAL_GRAPHICS.md#common-standalone-build-and-test-recipe) run the same build and test configuration as CI. Both the standalone and full CMake projects enable `MOCIDA_NATIVE_UI` by default. Configure with `-DMOCIDA_NATIVE_UI=OFF` to keep the C symbols but compile only the unavailable-host implementation. In the full build this leaves SDL available.
