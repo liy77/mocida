@@ -54,7 +54,7 @@ struct Backend {
 
 std::unique_ptr<Backend> createD3D12();
 std::unique_ptr<Backend> createVulkan();
-#ifdef MOCIDA_HAS_VULKAN_XLIB
+#if defined(MOCIDA_HAS_VULKAN_XLIB) || defined(MOCIDA_HAS_VULKAN_WAYLAND)
 std::unique_ptr<Backend> createVulkanForWindow(UINative3DWindowKind, void*);
 #endif
 std::unique_ptr<Backend> createMetal();

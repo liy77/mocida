@@ -21,7 +21,8 @@ typedef enum UINative3DBackend {
 typedef enum UINative3DWindowKind {
     UI_NATIVE_3D_WINDOW_WIN32 = 1,        /* borrowed HWND in this process */
     UI_NATIVE_3D_WINDOW_METAL_LAYER = 2,  /* attached CAMetalLayer*, not NSView */
-    UI_NATIVE_3D_WINDOW_XLIB = 3          /* UINative3DXlibWindow* */
+    UI_NATIVE_3D_WINDOW_XLIB = 3,         /* UINative3DXlibWindow* */
+    UI_NATIVE_3D_WINDOW_WAYLAND = 4       /* UINative3DWaylandWindow* */
 } UINative3DWindowKind;
 
 /* Optional Vulkan/Xlib host. Descriptor is borrowed during creation; the
@@ -32,6 +33,18 @@ typedef struct UINative3DXlibWindow {
     void* display;
     uintptr_t window;
 } UINative3DXlibWindow;
+
+/* Optional direct Vulkan/Wayland host. Keep the connection and surface
+ * alive until after renderer destruction. The host assigns/configures the
+ * surface role and handles the Wayland event loop and buffer scale. While
+ * this renderer is attached, no other code may attach buffers to this
+ * surface. A configured xdg_toplevel or a wl_subsurface may be used. */
+struct wl_display;
+struct wl_surface;
+typedef struct UINative3DWaylandWindow {
+    struct wl_display* display;
+    struct wl_surface* surface;
+} UINative3DWaylandWindow;
 
 typedef enum UINative3DPresentResult {
     UI_NATIVE_3D_PRESENT_ERROR = 0,
@@ -76,6 +89,7 @@ UINative3D* UINative3D_Create(UINative3DBackend backend);
  * context configures the attached layer; no simultaneous presentation to
  * the same target by other renderers. Xlib hosts must satisfy the
  * UINative3DXlibWindow initialization contract before calling this API.
+ * Wayland hosts must satisfy the UINative3DWaylandWindow contract.
  * No implicit backend or SDL fallback. */
 UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
                                      void* nativeWindow);
