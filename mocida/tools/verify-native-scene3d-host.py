@@ -110,6 +110,7 @@ def verify():
     parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
     parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
     parser.add_argument('--lighting', action='store_true', help='verify static directional light and shadow form')
+    parser.add_argument('--materials', action='store_true', help='verify native glTF, GLB, sprites and alpha batches')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -195,6 +196,23 @@ def verify():
                 out = result.stdout + result.stderr
                 if result.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
                     raise SystemExit(f"expected lighting strict preflight: {out}")
+    if args.materials:
+        for name in ("native_scene3d_gltf.mui", "native_sprite3d.mui", "native_scene3d_materials.mui"):
+            fixture = SOURCE.with_name(name)
+            result = run(runner, fixture)
+            out = result.stdout + result.stderr
+            print(out, end="")
+            if result.returncode or not all(re.search(pattern, out) for pattern in required):
+                raise SystemExit(f"native material scene did not submit a GPU frame: {name}")
+        shader = SOURCE.with_name("native_scene3d_pixel.mui")
+        result = run(runner, shader)
+        out = result.stdout + result.stderr
+        print(out, end="")
+        if args.host == "win32":
+            if result.returncode or not all(re.search(pattern, out) for pattern in required):
+                raise SystemExit("native Direct3D 12 pixel expression did not render")
+        elif result.returncode != 1 or "pixelShader requires Direct3D 12" not in out or "ui-backend=" in out:
+            raise SystemExit("unsupported native custom shader did not fail before mount")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
@@ -203,7 +221,7 @@ def verify():
         ('shader: "unlit"', 'shader: "unlit", msaa: 3', "msaa needs a literal 1, 2 or 4"),
         ('shader: "unlit"', 'shader: "unlit", nearZ: 500, farZ: 50', "nearZ and farZ must satisfy"),
         ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
-        ('#3062f4', '#3062f47f', "must be an opaque hex color"),
+        ('#101828', '#1018287f', "must be an opaque hex color"),
     )
     with tempfile.TemporaryDirectory(prefix="mocida-native-scene-") as tmp:
         for i, (before, after, diagnostic) in enumerate(cases):

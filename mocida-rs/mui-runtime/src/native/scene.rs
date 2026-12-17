@@ -1,8 +1,8 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
 use super::{
-    albedo, ffi, lighting, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue,
-    StrPart,
+    albedo, ffi, lighting, native_gltf, only, pixel_shader, sprite3d, Assets, Element, Env, Expr,
+    ExprKind, Literal, Node, PropValue, StrPart,
 };
 use crate::{find_prop, mesh3d_parse_obj, mesh3d_primitive};
 use mui_syntax::style;
@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::ptr;
 use std::rc::Rc;
 
@@ -70,6 +71,24 @@ struct Mesh {
     tex_bytes: usize,
 }
 
+const OPAQUE: u32 = 0;
+const MASK: u32 = 1;
+const BLEND: u32 = 2;
+
+#[repr(C)]
+struct Draw {
+    first_index: u32,
+    index_count: u32,
+    alpha_mode: u32,
+    billboard: u32,
+    opacity: f32,
+    cutoff: f32,
+    center: [f32; 3],
+    flags: u32,
+}
+const _: [(); 40] = [(); std::mem::size_of::<Draw>()];
+type TextureSpans = Vec<(Range<usize>, usize)>;
+
 extern "C" {
     fn UINative_RunSurface(
         view: *const ffi::UINativeView,
@@ -95,6 +114,14 @@ extern "C" {
     ) -> i32;
     fn UINative3D_CreateForWindow(api: i32, kind: i32, handle: *mut c_void) -> *mut c_void;
     fn UINative3D_Upload(context: *mut c_void, mesh: *const Mesh) -> i32;
+    fn UINative3D_UploadMaterials(
+        context: *mut c_void,
+        mesh: *const Mesh,
+        draws: *const Draw,
+        count: u32,
+    ) -> i32;
+    fn UINative3D_SetPixelExpression(context: *mut c_void, src: *const c_char, bytes: usize)
+        -> i32;
     fn UINative3D_SupportsSampleCount(context: *const c_void, samples: u32) -> i32;
     fn UINative3D_SetSampleCount(context: *mut c_void, samples: u32) -> i32;
     fn UINative3D_Set25DScale(context: *mut c_void, scale: f32) -> i32;
@@ -119,6 +146,8 @@ pub(super) struct Scene {
     requested_samples: Option<u32>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    draws: Vec<Draw>,
+    expression: Option<Vec<u8>>,
     atlas: Option<albedo::Atlas>,
     context: *mut c_void,
     last_frame: Option<(u32, u32, Camera)>,
@@ -337,9 +366,20 @@ impl Scene {
                 "nearZ",
                 "farZ",
                 "msaa",
+                "pixelShader",
             ],
         )?;
         let shader = token(el, "shader");
+        let expression = if find_prop(el, "pixelShader").is_some() {
+            if super::compiled_backend() != "win32" {
+                return Err("native pixelShader requires Direct3D 12".into());
+            }
+            let path = token(el, "pixelShader")
+                .ok_or("Scene3D: pixelShader needs a literal .hlsl asset path")?;
+            Some(pixel_shader::load(assets, &path)?)
+        } else {
+            None
+        };
         let mode = token(el, "mode");
         let affine = matches!(mode.as_deref(), Some("25d" | "2.5d" | "mode25d"))
             || (el.name == "Scene25D" && find_prop(el, "mode").is_none());
@@ -399,6 +439,8 @@ impl Scene {
             requested_samples: samples,
             vertices: Vec::new(),
             indices: Vec::new(),
+            draws: Vec::new(),
+            expression,
             atlas: None,
             context: ptr::null_mut(),
             last_frame: None,
@@ -420,12 +462,35 @@ impl Scene {
             };
             match element.name.as_str() {
                 "Mesh3D" | "Mesh" => {
-                    let start = scene.vertices.len();
-                    let (span, texture) = scene.add_mesh(element, assets, lit, &mut textures)?;
-                    if let Some(span) = span {
+                    if let Some(span) =
+                        scene.add_mesh(element, assets, lit, &mut textures, &mut texture_spans)?
+                    {
                         spans.push(span);
                     }
-                    if let Some(tile) = texture {
+                }
+                "Sprite3D" | "Sprite" if !lit => {
+                    if let Some(sprite) = sprite3d::Sprite::parse(element, assets)? {
+                        let tile = textures.add_rgba(sprite.path.clone(), true)?;
+                        let billboard = match sprite.billboard {
+                            sprite3d::Billboard::Fixed => 0,
+                            sprite3d::Billboard::Spherical => 1,
+                            sprite3d::Billboard::YAxis => 2,
+                        };
+                        let vertices = if billboard == 0 {
+                            sprite.vertices(0., 0.)
+                        } else {
+                            sprite.local_vertices()
+                        };
+                        let start = scene.vertices.len();
+                        scene.push_mesh(
+                            vertices.into_iter(),
+                            &sprite3d::INDICES,
+                            BLEND,
+                            sprite.opacity,
+                            0.5,
+                            billboard,
+                            Some(sprite.origin),
+                        )?;
                         texture_spans.push((start..scene.vertices.len(), tile));
                     }
                 }
@@ -461,6 +526,14 @@ impl Scene {
                 camera.get().y,
             )?;
         }
+        if lit
+            || scene
+                .draws
+                .iter()
+                .all(|d| d.alpha_mode == OPAQUE && d.billboard == 0)
+        {
+            scene.draws.clear();
+        }
         if let Some(atlas) = textures.build() {
             for (range, tile) in texture_spans {
                 for vertex in &mut scene.vertices[range] {
@@ -478,7 +551,8 @@ impl Scene {
         assets: &Assets,
         lit: bool,
         textures: &mut albedo::Textures,
-    ) -> Result<(Option<lighting::Span>, Option<usize>), String> {
+        texture_spans: &mut TextureSpans,
+    ) -> Result<Option<lighting::Span>, String> {
         only(
             el,
             &[
@@ -486,6 +560,7 @@ impl Scene {
                 "primitive",
                 "source",
                 "src",
+                "model",
                 "x",
                 "y",
                 "z",
@@ -497,10 +572,14 @@ impl Scene {
                 "albedo",
                 "castsShadow",
                 "visible",
+                "opacity",
+                "alphaMode",
+                "alphaCutoff",
+                "part",
             ],
         )?;
         let pos = el.positional.as_ref();
-        let mut names = ["shape", "primitive", "source", "src"]
+        let mut names = ["shape", "primitive", "source", "src", "model"]
             .into_iter()
             .filter(|p| find_prop(el, p).is_some());
         let named = names.next();
@@ -513,37 +592,26 @@ impl Scene {
             (None, Some(p)) => token(el, p),
             (None, None) => Some("box".into()),
         }
-        .ok_or("Mesh3D requires a static primitive or OBJ path")?;
+        .ok_or("Mesh3D requires a static primitive, OBJ, glTF or GLB path")?;
         let shape_kind = shape.to_ascii_lowercase();
-        if lit && (shape_kind.ends_with(".obj") || find_prop(el, "albedo").is_some()) {
+        let is_obj = shape_kind.ends_with(".obj");
+        let is_gltf = shape_kind.ends_with(".gltf") || shape_kind.ends_with(".glb");
+        let is_plane = matches!(shape_kind.as_str(), "plane" | "quad" | "ground");
+        if lit
+            && (is_obj
+                || is_gltf
+                || ["albedo", "alphaMode", "alphaCutoff", "opacity"]
+                    .iter()
+                    .any(|key| find_prop(el, key).is_some()))
+        {
             return Err("native hd2d currently lights opaque color-only primitives".into());
         }
         if !lit && find_prop(el, "castsShadow").is_some() {
             return Err("native primitive castsShadow requires shader: hd2d".into());
         }
-        let is_plane = matches!(shape_kind.as_str(), "plane" | "quad" | "ground");
         let casts_shadow = lit && lighting::flag(el, "castsShadow", !is_plane)?;
         if is_plane && casts_shadow {
             return Err("native horizontal planes receive shadows; they do not cast them".into());
-        }
-        let texture = if find_prop(el, "albedo").is_some() {
-            Some(token(el, "albedo").ok_or("native albedo requires a literal PNG asset name")?)
-        } else {
-            None
-        };
-        let (positions, indices, uvs) = if shape_kind.ends_with(".obj") {
-            load_obj(&shape, assets, texture.is_some())?
-        } else {
-            let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
-                format!("native Scene3D does not implement the mesh asset {shape}")
-            })?;
-            (pos, ind, Vec::new())
-        };
-        if positions.len() / 3 + self.vertices.len() > MAX_SCENE_VERTICES
-            || positions.iter().any(|n| !n.is_finite() || n.abs() > 1e6)
-            || uvs.iter().any(|n| !n.is_finite())
-        {
-            return Err("native scene exceeds the geometry or coordinate budget".into());
         }
         let x = number(el, "x", 0., 1e6)?;
         let y = number(el, "y", 0., 1e6)?;
@@ -558,14 +626,142 @@ impl Scene {
         let (sy, cy) = yaw.to_radians().sin_cos();
         let (sp, cp) = pitch.to_radians().sin_cos();
         let (sr, cr) = roll.to_radians().sin_cos();
-        let [r, g, b, _] = color(el, "color", [255; 4])?;
-        let rgb = [r, g, b].map(|c| f32::from(c) / 255.);
+        let transform = |p: [f32; 3]| {
+            let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
+            let rx = lx * cr - ly * sr;
+            let ry = lx * sr + ly * cr;
+            let py = ry * cp - lz * sp;
+            let pz = ry * sp + lz * cp;
+            [rx * cy + pz * sy + x, py + y, -rx * sy + pz * cy + z]
+        };
+        let rgba = if lit {
+            color(el, "color", [255; 4])?
+        } else if find_prop(el, "color").is_some() {
+            let c =
+                style::color_prop(el, "color").ok_or("Mesh3D: color needs a literal hex color")?;
+            [c.r, c.g, c.b, c.a]
+        } else {
+            [255; 4]
+        }
+        .map(|c| f32::from(c) / 255.);
+        let opacity = number(el, "opacity", 1., 1.)? * rgba[3];
+        if opacity < 0. {
+            return Err("Mesh3D: opacity must be in 0..=1".into());
+        }
         if find_prop(el, "visible").is_some() {
             match style::bool_prop(el, "visible") {
                 Some(true) => (),
-                Some(false) => return Ok((None, None)),
+                Some(false) => return Ok(None),
                 None => return Err("Mesh3D: visible must be literal true or false".into()),
             }
+        }
+
+        if is_gltf {
+            if ["alphaMode", "alphaCutoff", "albedo"]
+                .iter()
+                .any(|key| find_prop(el, key).is_some())
+            {
+                return Err(
+                    "native glTF reads alpha mode, cutoff and albedo from its materials".into(),
+                );
+            }
+            let part = if find_prop(el, "part").is_some() {
+                token(el, "part").ok_or("Mesh3D: part needs a literal glTF node name")?
+            } else {
+                String::new()
+            };
+            let mut found = false;
+            for primitive in native_gltf::load(&shape, assets)?
+                .into_iter()
+                .filter(|p| p.matches(&part))
+            {
+                found = true;
+                // The native batch currently disables culling for all materials.
+                let _authored_double_sided = primitive.double_sided;
+                let ignore_texture_alpha = primitive.alpha == native_gltf::Alpha::Opaque;
+                let (mode, cutoff, material_opacity) = match primitive.alpha {
+                    native_gltf::Alpha::Opaque => {
+                        (if opacity < 1. { BLEND } else { OPAQUE }, 0.5, 1.)
+                    }
+                    native_gltf::Alpha::Mask(cutoff) => (MASK, cutoff, primitive.rgba[3]),
+                    native_gltf::Alpha::Blend => (BLEND, 0.5, primitive.rgba[3]),
+                };
+                let tile = primitive
+                    .png
+                    .as_ref()
+                    .map(|png| textures.add_encoded(png.key.clone(), &png.bytes))
+                    .transpose()?;
+                let rgb = [
+                    rgba[0] * primitive.rgba[0],
+                    rgba[1] * primitive.rgba[1],
+                    rgba[2] * primitive.rgba[2],
+                ];
+                let start = self.vertices.len();
+                let vertices = primitive
+                    .positions
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(i, p)| Vertex {
+                        xyz: transform(p),
+                        rgb,
+                        uv: primitive.uvs.as_ref().map_or([0.; 2], |uv| uv[i]),
+                    });
+                self.push_mesh(
+                    vertices,
+                    &primitive.indices,
+                    mode,
+                    opacity * material_opacity,
+                    cutoff,
+                    0,
+                    None,
+                )?;
+                if ignore_texture_alpha {
+                    self.draws.last_mut().unwrap().flags = 1;
+                }
+                if let Some(tile) = tile {
+                    texture_spans.push((start..self.vertices.len(), tile));
+                }
+            }
+            if !found {
+                return Err(format!("native glTF has no node part {part}"));
+            }
+            return Ok(None);
+        }
+        if find_prop(el, "part").is_some() {
+            return Err("native Mesh3D part requires a glTF or GLB asset".into());
+        }
+        let mode = if find_prop(el, "alphaMode").is_some() {
+            match token(el, "alphaMode").as_deref() {
+                Some("opaque") if opacity == 1. => OPAQUE,
+                Some("mask") => MASK,
+                Some("blend") => BLEND,
+                _ => return Err("Mesh3D: alphaMode needs opaque (opacity 1), mask or blend".into()),
+            }
+        } else if opacity < 1. {
+            BLEND
+        } else {
+            OPAQUE
+        };
+        let cutoff = number(el, "alphaCutoff", 0.5, 1.)?;
+        if cutoff < 0. || (mode != MASK && find_prop(el, "alphaCutoff").is_some()) {
+            return Err("Mesh3D: alphaCutoff must be in 0..=1 and needs alphaMode: mask".into());
+        }
+        let texture = if find_prop(el, "albedo").is_some() {
+            Some(token(el, "albedo").ok_or("native albedo requires a literal PNG asset name")?)
+        } else {
+            None
+        };
+        let (positions, indices, uvs) = if is_obj {
+            load_obj(&shape, assets, texture.is_some())?
+        } else {
+            let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
+                format!("native Scene3D does not implement the mesh asset {shape}")
+            })?;
+            (pos, ind, Vec::new())
+        };
+        if positions.iter().any(|n| !n.is_finite() || n.abs() > 1e6) {
+            return Err("native scene exceeds the geometry or coordinate budget".into());
         }
         let tile = if let Some(src) = texture {
             if uvs.len() != positions.len() / 3 * 2
@@ -576,29 +772,24 @@ impl Scene {
                 );
             }
             let path = assets.resolve_scene_asset(&src, "png", albedo::MAX_BYTES)?;
-            Some(textures.add(path)?)
+            Some(textures.add_rgba(path, mode != OPAQUE)?)
         } else {
             None
         };
-        let offset = self.vertices.len() as u32;
-        let index_offset = self.indices.len();
-        for (i, p) in positions.chunks_exact(3).enumerate() {
-            let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
-            let rx = lx * cr - ly * sr;
-            let ry = lx * sr + ly * cr;
-            let py = ry * cp - lz * sp;
-            let pz = ry * sp + lz * cp;
-            let xyz = [rx * cy + pz * sy + x, py + y, -rx * sy + pz * cy + z];
-            self.vertices.push(Vertex {
-                xyz,
-                rgb,
-                uv: tile.map_or([0.; 2], |_| [uvs[i * 2], uvs[i * 2 + 1]]),
-            });
+        let start = self.vertices.len();
+        let first_index = self.indices.len();
+        let vertices = positions.chunks_exact(3).enumerate().map(|(i, p)| Vertex {
+            xyz: transform([p[0], p[1], p[2]]),
+            rgb: [rgba[0], rgba[1], rgba[2]],
+            uv: tile.map_or([0.; 2], |_| [uvs[i * 2], uvs[i * 2 + 1]]),
+        });
+        self.push_mesh(vertices, &indices, mode, opacity, cutoff, 0, None)?;
+        if let Some(tile) = tile {
+            texture_spans.push((start..self.vertices.len(), tile));
         }
-        self.indices.extend(indices.iter().map(|&i| i + offset));
-        let span = lit.then(|| lighting::Span {
-            vertices: offset as usize..self.vertices.len(),
-            indices: index_offset..self.indices.len(),
+        Ok(lit.then(|| lighting::Span {
+            vertices: start..self.vertices.len(),
+            indices: first_index..self.indices.len(),
             plane: (is_plane && yaw == 0. && pitch == 0. && roll == 0.).then_some(
                 lighting::Plane {
                     x,
@@ -609,8 +800,54 @@ impl Scene {
             ),
             is_plane,
             casts_shadow,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_mesh(
+        &mut self,
+        vertices: impl ExactSizeIterator<Item = Vertex>,
+        indices: &[u32],
+        alpha_mode: u32,
+        opacity: f32,
+        cutoff: f32,
+        billboard: u32,
+        anchor: Option<[f32; 3]>,
+    ) -> Result<(), String> {
+        if vertices.len() == 0
+            || self.vertices.len() + vertices.len() > MAX_SCENE_VERTICES
+            || self.indices.len() + indices.len() > 750_000
+            || self.draws.len() >= 4096
+        {
+            return Err("native Scene3D exceeds the geometry or draw budget".into());
+        }
+        let base = self.vertices.len() as u32;
+        let first_index = self.indices.len() as u32;
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for vertex in vertices {
+            for (i, &point) in vertex.xyz.iter().enumerate() {
+                if !point.is_finite() || point.abs() > 1e10 {
+                    return Err("native scene exceeds the transformed coordinate budget".into());
+                }
+                min[i] = min[i].min(point);
+                max[i] = max[i].max(point);
+            }
+            self.vertices.push(vertex);
+        }
+        self.indices.extend(indices.iter().map(|i| base + i));
+        let center = anchor.unwrap_or_else(|| std::array::from_fn(|i| (min[i] + max[i]) * 0.5));
+        self.draws.push(Draw {
+            first_index,
+            index_count: indices.len() as u32,
+            alpha_mode,
+            billboard,
+            opacity,
+            cutoff,
+            center,
+            flags: 0,
         });
-        Ok((span, tile))
+        Ok(())
     }
 
     fn descriptor(&mut self) -> Surface {
@@ -711,9 +948,23 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         tex_height,
         tex_bytes,
     };
-    if unsafe { UINative3D_SetSampleCount(renderer, samples) } == 0
-        || unsafe { UINative3D_Upload(renderer, &mesh) } == 0
-    {
+    let init = || unsafe {
+        UINative3D_SetSampleCount(renderer, samples) != 0
+            && scene.expression.as_ref().map_or(true, |src| {
+                UINative3D_SetPixelExpression(renderer, src.as_ptr().cast(), src.len()) != 0
+            })
+            && if scene.draws.is_empty() {
+                UINative3D_Upload(renderer, &mesh) != 0
+            } else {
+                UINative3D_UploadMaterials(
+                    renderer,
+                    &mesh,
+                    scene.draws.as_ptr(),
+                    scene.draws.len() as u32,
+                ) != 0
+            }
+    };
+    if !init() {
         scene.error = Some(driver_error());
         unsafe { UINative3D_Destroy(renderer) };
         return 0;
@@ -723,6 +974,8 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
     // duplicate of static geometry and decoded pixels for the window lifetime.
     scene.vertices = Vec::new();
     scene.indices = Vec::new();
+    scene.draws = Vec::new();
+    scene.expression = None;
     scene.atlas = None;
     scene.context = renderer;
     if scene.probe {

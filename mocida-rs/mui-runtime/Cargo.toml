@@ -13,7 +13,7 @@ native-scene3d = ["mocida/native-scene3d", "dep:png"]
 
 [dependencies]
 png = { version = "0.17.16", optional = true }
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
 mocida = { path = "../mocida" }
 # The MUI parser + component AST live in the sibling mikasa repository.
 mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }

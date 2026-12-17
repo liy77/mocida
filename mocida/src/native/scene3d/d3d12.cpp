@@ -10,6 +10,7 @@
 #include <cstdio>
 #include "backend.hpp"
 #include "mesh_source.h"
+#include "custom_pixel_d3d12.hpp"
 
 namespace mocida3d {
 namespace {
@@ -47,8 +48,8 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3DBlob> vs, ps;
-    std::array<ComPtr<ID3D12PipelineState>,3> pipelines;
+    ComPtr<ID3DBlob> vs, ps, defaultPS;
+    std::array<std::array<ComPtr<ID3D12PipelineState>,3>, 2> pipelines;
     ComPtr<ID3D12Fence> fence;
     Event completed;
     uint64_t tick = 0;
@@ -143,8 +144,8 @@ class Direct3D final : public Backend {
         image.NumDescriptors = 1;
         D3D12_ROOT_PARAMETER bindings[2]{};
         bindings[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        bindings[0].Constants.Num32BitValues = 16;
-        bindings[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+        bindings[0].Constants.Num32BitValues = sizeof(DrawUniforms) / sizeof(float);
+        bindings[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         bindings[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         bindings[1].DescriptorTable = {1, &image};
         bindings[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -166,11 +167,11 @@ class Direct3D final : public Backend {
         check(dev->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
                                        IID_PPV_ARGS(&root)), "root signature");
         vs = compile("vertMain", "vs_5_1");
-        ps = compile("fragMain", "ps_5_1");
+        ps = defaultPS = compile("fragMain", "ps_5_1");
     }
 
-    ID3D12PipelineState* getPipeline() {
-        auto& pipeline = pipelines[sampleSlot(sampleCount)];
+    ID3D12PipelineState* getPipeline(bool translucent = false) {
+        auto& pipeline = pipelines[translucent ? 1 : 0][sampleSlot(sampleCount)];
         if (pipeline) return pipeline.Get();
         const D3D12_INPUT_ELEMENT_DESC attrs[] = {
             {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -192,7 +193,8 @@ class Direct3D final : public Backend {
         state.RasterizerState.MultisampleEnable = sampleCount > 1;
         state.RasterizerState.DepthClipEnable = TRUE;
         state.DepthStencilState.DepthEnable = TRUE;
-        state.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        state.DepthStencilState.DepthWriteMask =
+            translucent ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
         state.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
         state.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         auto& blend = state.BlendState.RenderTarget[0];
@@ -201,6 +203,11 @@ class Direct3D final : public Backend {
         blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (translucent) {
+            blend.BlendEnable = TRUE;
+            blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+            blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        }
         check(dev->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "graphics pipeline");
         return pipeline.Get();
     }
@@ -429,12 +436,24 @@ class Direct3D final : public Backend {
         const auto& mesh = meshResources;
         ID3D12DescriptorHeap* heaps[] = {mesh.samples.Get()};
         commands->SetDescriptorHeaps(1, heaps);
-        commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
         commands->SetGraphicsRootDescriptorTable(1, mesh.samples->GetGPUDescriptorHandleForHeapStart());
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->IASetVertexBuffers(0, 1, &mesh.vertices);
         commands->IASetIndexBuffer(&mesh.indices);
-        commands->DrawIndexedInstanced(mesh.indexCount, 1, 0, 0, 0);
+        bool blending = false;
+        auto draw = [&](const UINative3DDraw* range) {
+            const bool translucent = range && range->alphaMode == UI_NATIVE_3D_ALPHA_BLEND;
+            if (blending != translucent) {
+                commands->SetPipelineState(getPipeline(translucent));
+                blending = translucent;
+            }
+            const auto uniforms = makeDrawUniforms(frame, range);
+            commands->SetGraphicsRoot32BitConstants(0, sizeof uniforms / sizeof(float), &uniforms, 0);
+            commands->DrawIndexedInstanced(range ? range->indexCount : mesh.indexCount, 1,
+                                           range ? range->firstIndex : 0, 0, 0);
+        };
+        if (!frame.drawCount) draw(nullptr);
+        for (uint32_t i = 0; i < frame.drawCount; ++i) draw(&frame.draws[i]);
     }
 
 public:
@@ -513,6 +532,16 @@ public:
         slot.submitted = signal();
         check(result, "present HWND");
         return result != DXGI_STATUS_OCCLUDED;
+    }
+
+    bool supportsMaterials() const override { return true; }
+    void setPixelExpression(const char* expression, size_t bytes) override {
+        auto next = bytes ? compileCustomPixelD3D12({expression, bytes},
+                                                    {kMeshShader, sizeof(kMeshShader) - 1}) : defaultPS;
+        waitFor(tick); // queued command lists can still reference cached PSOs
+        ps = std::move(next);
+        pipelines = {};
+        reuse.invalidate();
     }
 
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }

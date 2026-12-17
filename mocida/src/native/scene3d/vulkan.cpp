@@ -25,6 +25,9 @@ constexpr auto cpuMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPE
 constexpr auto colorRaster = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 constexpr auto colorOutput = colorRaster | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 constexpr auto depthRaster = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+constexpr VkShaderStageFlags drawStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+// Vulkan 1.1 guarantees at least 128 bytes for push constants.
+static_assert(sizeof(DrawUniforms) <= 128);
 
 void check(VkResult result, const char* operation) {
     if (result != VK_SUCCESS)
@@ -64,7 +67,7 @@ class Vulkan final : public Backend {
     VkPipelineLayout layout{};
     struct Raster {
         VkRenderPass pass{};
-        VkPipeline pipeline{};
+        VkPipeline opaque{}, translucent{};
     };
     std::array<Raster,3> rasters{};
     uint32_t sampleCount = 1;
@@ -176,7 +179,7 @@ class Vulkan final : public Backend {
             vkGetPhysicalDeviceFormatProperties(candidate, colorFormat, &rgba);
             vkGetPhysicalDeviceFormatProperties(candidate, depthFormat, &z);
             constexpr VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
             if ((rgba.optimalTilingFeatures & needed) != needed ||
                 !(z.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
@@ -314,7 +317,7 @@ class Vulkan final : public Backend {
         sample.magFilter = sample.minFilter = VK_FILTER_LINEAR;
         sample.addressModeU = sample.addressModeV = sample.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         check(vkCreateSampler(dev, &sample, nullptr, &sampler), "sampler");
-        const VkPushConstantRange constants{VK_SHADER_STAGE_VERTEX_BIT, 0, 16 * sizeof(float)};
+        const VkPushConstantRange constants{drawStages, 0, sizeof(DrawUniforms)};
         auto desc = init<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
         desc.pushConstantRangeCount = 1;
         desc.pPushConstantRanges = &constants;
@@ -323,7 +326,7 @@ class Vulkan final : public Backend {
         check(vkCreatePipelineLayout(dev, &desc, nullptr, &layout), "pipeline layout");
     }
 
-    void createPipeline(Raster& objects) {
+    void createPipeline(Raster& objects, bool translucent) {
         struct Modules {
             VkDevice device;
             VkShaderModule handles[2]{};
@@ -363,11 +366,21 @@ class Vulkan final : public Backend {
         auto ms = init<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
         ms.rasterizationSamples = rasterSamples();
         auto depthTest = init<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
-        depthTest.depthTestEnable = depthTest.depthWriteEnable = VK_TRUE;
+        depthTest.depthTestEnable = VK_TRUE;
+        depthTest.depthWriteEnable = translucent ? VK_FALSE : VK_TRUE;
         depthTest.depthCompareOp = VK_COMPARE_OP_LESS;
         VkPipelineColorBlendAttachmentState rgba{};
         rgba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (translucent) {
+            rgba.blendEnable = VK_TRUE;
+            rgba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            rgba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            rgba.colorBlendOp = VK_BLEND_OP_ADD;
+            rgba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            rgba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            rgba.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
         auto blend = init<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
         blend.attachmentCount = 1;
         blend.pAttachments = &rgba;
@@ -388,13 +401,23 @@ class Vulkan final : public Backend {
         cfg.pDynamicState = &dynamic;
         cfg.layout = layout;
         cfg.renderPass = objects.pass;
-        check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &cfg, nullptr, &objects.pipeline), "graphics pipeline");
+        auto& pipeline = translucent ? objects.translucent : objects.opaque;
+        check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &cfg, nullptr, &pipeline),
+              translucent ? "translucent graphics pipeline" : "opaque graphics pipeline");
     }
 
-    void prepareRaster() {
+    void prepareRaster(const Frame* frame = nullptr) {
         auto& objects = raster();
         if (!objects.pass) createPass(objects.pass);
-        if (!objects.pipeline) createPipeline(objects);
+        if (!objects.opaque) createPipeline(objects, false);
+        if (frame && !objects.translucent) {
+            for (uint32_t i = 0; i < frame->drawCount; ++i) {
+                if (frame->draws[i].alphaMode == UI_NATIVE_3D_ALPHA_BLEND) {
+                    createPipeline(objects, true);
+                    break;
+                }
+            }
+        }
     }
 
     VkMemoryPropertyFlags allocate(const VkMemoryRequirements& needs, VkMemoryPropertyFlags flags,
@@ -656,13 +679,29 @@ class Vulkan final : public Backend {
         VkViewport port{0, 0, float(size.width), float(size.height), 0, 1};
         vkCmdSetViewport(cmd, 0, 1, &port);
         vkCmdSetScissor(cmd, 0, 1, &render.renderArea);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, raster().pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptors, 0, nullptr);
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof frame.rows, frame.rows);
         const VkDeviceSize offset = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.handle, &offset);
         vkCmdBindIndexBuffer(cmd, geometry.handle, indexOffset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
+        VkPipeline bound{};
+        const auto recordDraw = [&](const UINative3DDraw* draw) {
+            const auto& objects = raster();
+            const auto pipeline = draw && draw->alphaMode == UI_NATIVE_3D_ALPHA_BLEND ?
+                objects.translucent : objects.opaque;
+            if (bound != pipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                bound = pipeline;
+            }
+            const auto constants = makeDrawUniforms(frame, draw);
+            vkCmdPushConstants(cmd, layout, drawStages, 0, sizeof constants, &constants);
+            vkCmdDrawIndexed(cmd, draw ? draw->indexCount : indexCount, 1,
+                             draw ? draw->firstIndex : 0, 0, 0);
+        };
+        if (frame.drawCount) {
+            for (uint32_t i = 0; i < frame.drawCount; ++i) recordDraw(&frame.draws[i]);
+        } else {
+            recordDraw(nullptr);
+        }
         vkCmdEndRenderPass(cmd);
     }
 
@@ -692,7 +731,8 @@ public:
             texture.reset(dev);
             if (sampler) vkDestroySampler(dev, sampler, nullptr);
             for (const auto& objects : rasters) {
-                if (objects.pipeline) vkDestroyPipeline(dev, objects.pipeline, nullptr);
+                if (objects.translucent) vkDestroyPipeline(dev, objects.translucent, nullptr);
+                if (objects.opaque) vkDestroyPipeline(dev, objects.opaque, nullptr);
                 if (objects.pass) vkDestroyRenderPass(dev, objects.pass, nullptr);
             }
             if (layout) vkDestroyPipelineLayout(dev, layout, nullptr);
@@ -706,6 +746,7 @@ public:
         if (instance) vkDestroyInstance(instance, nullptr);
     }
 
+    bool supportsMaterials() const override { return true; }
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
     void setSampleCount(uint32_t count) override {
         if (sampleCount == count) return;
@@ -774,7 +815,7 @@ public:
     bool present(const Frame& frame) override {
         if (!surface) throw std::runtime_error("Vulkan scene is not bound to a native window");
         if (!ensureSwapchain({frame.width, frame.height})) return false;
-        prepareRaster();
+        prepareRaster(&frame);
         if (!framebuffer || presentExtent.width != size.width || presentExtent.height != size.height)
             resize(presentExtent, false);
         reuse.invalidate();
@@ -810,7 +851,7 @@ public:
             std::memcpy(out, readback.mapped, size_t(size.width) * size.height * 4);
             return;
         }
-        prepareRaster();
+        prepareRaster(&frame);
         if (!framebuffer || frame.width != size.width || frame.height != size.height || !readback.mapped)
             resize({frame.width, frame.height}, true);
         begin();

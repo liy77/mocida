@@ -10,7 +10,32 @@ struct Frame {
     uint32_t width, height;
     float clear[4];
     float rows[4][4];
+    const UINative3DDraw* draws = nullptr;
+    uint32_t drawCount = 0;
+    float spriteScale[2]{};
 };
+
+struct DrawUniforms {
+    float rows[4][4], controls[4], anchor[4], scale[4];
+};
+static_assert(sizeof(DrawUniforms) == 28 * sizeof(float), "packed shader controls required");
+
+inline DrawUniforms makeDrawUniforms(const Frame& frame, const UINative3DDraw* draw) {
+    DrawUniforms value{};
+    std::memcpy(value.rows, frame.rows, sizeof value.rows);
+    value.controls[0] = 1;
+    if (draw) {
+        value.controls[0] = draw->opacity;
+        value.controls[1] = draw->alphaCutoff;
+        value.controls[2] = float(draw->alphaMode);
+        value.controls[3] = float(draw->flags & UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA);
+        std::memcpy(value.anchor, draw->center, sizeof draw->center);
+        value.anchor[3] = float(draw->billboard);
+        value.scale[0] = frame.spriteScale[0];
+        value.scale[1] = frame.spriteScale[1];
+    }
+    return value;
+}
 
 // Last completed synchronous readback. Compare actual values, never caller
 // pointers. The uploaded GPU mesh/atlas generation advances on every upload.
@@ -47,6 +72,10 @@ struct Backend {
     }
     virtual bool present(const Frame&) {
         throw std::runtime_error("Window presentation unsupported by the requested backend");
+    }
+    virtual bool supportsMaterials() const { return false; }
+    virtual void setPixelExpression(const char*, size_t bytes) {
+        if (bytes) throw std::runtime_error("Custom pixel expressions require Direct3D 12");
     }
     virtual bool supportsSampleCount(uint32_t count) const { return count == 1; }
     virtual void setSampleCount(uint32_t) {}

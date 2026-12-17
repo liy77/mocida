@@ -10,9 +10,9 @@ event loop, or open another top-level window. This is distinct from the
 standalone mesh-window demo and from single-surface layered UI. GTK retains
 ownership of its toplevel surface, configure cycle and ordinary input.
 
-The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
-background: #RRGGBB)` per form in a column. Inside it, opaque built-in
-`Mesh3D` primitives and local, triangle-only OBJ geometry use depth testing,
+Native forms accept one `Scene3D(mode: "3d", shader: "unlit", background: #RRGGBB)`
+per form in a column. Built-in `Mesh3D` primitives, local triangle-only OBJ
+geometry, bounded static glTF/GLB assets and PNG sprites use depth testing,
 model transforms (scale, roll, pitch, yaw and position), static `zoom`, and
 camera position (`camX`, `camY`, `camZ`) or angles (`yaw`, `pitch`) as
 literals or integer signals. Angles are in degrees; position updates outside
@@ -35,7 +35,7 @@ camera controls. Set `mode: "25d"` on either spelling, or omit the mode on
 and vertical position to Y + 0.35 Z. Zoom is in logical points per world
 unit. The GPU uses constant projected size, a symmetric depth range about
 the camera and opaque depth testing. Intersecting surfaces can differ
-from SDL painter ordering. Sprite billboards remain unsupported.
+from SDL painter ordering. The same affine projection supports billboards.
 The C API selects this projection with `UINative3D_Set25DScale` in physical
 pixels per unit. Pass zero to restore perspective without uploading again.
 
@@ -47,11 +47,13 @@ private headless desktop provided the screenshot; this is not a physical
 display/driver measurement or an offscreen renderer image.
 
 Textured OBJ meshes can author distinct `albedo: "assets/example.png"` images
-(up to eight per scene; each must be opaque 8-bit RGB/RGBA, at most 512×512 and
-2 MiB, with a valid normalized UV at every face corner). The native host
+(up to eight distinct PNGs per scene, including glTF and sprites; each is
+at most 512×512 and 2 MiB, with normalized UVs). Animated and 16-bit PNGs
+are rejected. The default OBJ path requires opaque PNGs; use
+`alphaMode: "mask"` or `alphaMode: "blend"` for texture transparency. The native host
 decodes each distinct local asset once, packs edge-padded tiles and a white
 fallback into one atlas, and uploads it with the batch. Color-only meshes
-remain in the same draw; no extra draw per material is required.
+can share the same atlas. Fully opaque scenes keep the single-draw path.
 
 ![The authored PNG on an OBJ, overlapping a color-only cube; native GTK Wayland form](images/native-scene3d/gtk-wayland-albedo.png)
 
@@ -80,13 +82,36 @@ cc mocida/tools/verify-native-scene3d-shadow.c $(pkg-config --cflags --libs libp
 build/verify-native-shadow with-shadow.png without-shadow.png
 ```
 
-The backend still does **not** accept general/dynamic lights, multi-surface
-shadows, arbitrary texture formats, GLB/glTF, MTL,
-sprites, simulation, blending,
-overlapping UI, camera capture, or
-custom shaders. These remain on SDL; explicit native mode must reject them
-rather than quietly dropping scene content. This experimental subset does
-not establish pixel parity with the SDL renderer.
+## Materials, sprites and shaders
+
+[The combined material example](../../mui/examples/native_scene3d_materials.mui)
+mounts real external `.gltf`, embedded `.glb`, an alpha PNG billboard and an
+overlapping translucent mesh. Use `--materials` to probe the native launcher.
+
+- **Static glTF/GLB:** triangle primitives with baked node transforms, the
+  base-color factor and optional PNG texture, and glTF's OPAQUE/MASK/BLEND
+  modes. No skinning, morph targets, animation, additional PBR maps, general
+  extensions or repeating UVs. The atlas uses linear-clamp sampling and
+  the current native renderer displays both faces regardless of a glTF
+  material's backface setting.
+- **Transparency:** mesh `color` may carry alpha; `opacity` and PNG alpha
+  multiply for blended draws. `alphaMode: "mask"` writes depth for pixels
+  at or above `alphaCutoff` (default 0.5). Blended draws test opaque depth
+  but do not write depth, and are sorted back-to-front by object anchor
+  for each camera. Intersecting or self-overlapping transparent surfaces
+  are not sorted per triangle; no order-independent transparency.
+- **Sprites:** a static PNG `Sprite3D`/`Sprite` uses a world-space bottom-center
+  anchor and `billboard: none`, `yAxis`, or `spherical`; the latter two
+  turn on the GPU without uploading geometry as the camera moves.
+  Sprite shadows and animated sprite sheets are not supported.
+- **Shaders:** Windows can load a bounded local [RGB HLSL pixel
+  expression](NATIVE_SCENE3D_PIXEL_SHADER.md) that preserves alpha.
+  This is not arbitrary HLSL, vertex shaders, SDL shader reuse, or portable
+  custom-program support on Vulkan or Metal.
+
+General/dynamic lights, multi-surface shadows, MTL, simulation, overlapping UI,
+and camera capture remain outside this native subset. Unsupported MUI input
+must fail rather than quietly drop content. This is not full SDL 3D parity.
 
 ## Build and probe
 
@@ -107,7 +132,7 @@ $env:MOCIDA_NATIVE_SCENE3D_LIB_DIR = (Resolve-Path build/scene3d/Release).Path
 $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
 cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
 build/rust/native/mui-native.exe mui/examples/native_scene3d.mui
-python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.exe
+python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.exe --materials
 ```
 
 ### macOS and Linux

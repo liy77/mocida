@@ -28,6 +28,10 @@ on:
       - "mocida/tests/native_appkit_*.mm"
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
+      - "mocida/tests/test_native_scene3d_materials.cpp"
+      - "mui/examples/assets/native-scene-gltf/**"
+      - "mui/examples/assets/native_sprite3d_alpha.png"
+      - "mocida/tests/test_native_custom_pixel_*.cpp"
       - "mocida/tests/test_native_scene3d_xlib.cpp"
       - "mocida/tests/test_native_scene3d_wayland.cpp"
       - "mocida/tests/native_scene3d_win32.cpp"
@@ -48,6 +52,7 @@ on:
       - "mocida-rs/mui-dev/src/**"
       - "mocida-rs/mui-runtime/src/**"
       - "mui/examples/native_*.mui"
+      - "mui/examples/assets/native_scene3d_pixel.hlsl"
       - "mui/examples/appearance.mui"
       - "mui/examples/materials.mui"
 
@@ -285,7 +290,7 @@ jobs:
         shell: pwsh
         run: |
           $inspector = Join-Path $env:ProgramFiles 'LLVM/bin/llvm-readobj.exe'
-          foreach ($name in 'test_native_scene3d', 'test_native_scene3d_win32') {
+          foreach ($name in 'test_native_scene3d', 'test_native_scene3d_win32', 'test_native_custom_pixel_d3d12') {
             $imports = & $inspector --coff-imports "build/d3d12-warp/Release/$name.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not ($imports -match '(?i)Name:\s*d3d12\.dll\b') -or
@@ -293,11 +298,11 @@ jobs:
               throw "Unexpected D3D12 test binary imports: $name"
             }
           }
-      - name: Check real D3D12 offscreen pixels and index format transitions on WARP
+      - name: Check D3D12 pixels, index formats and custom shading on WARP
         shell: pwsh
         run: |
           ctest --test-dir build/d3d12-warp -C Release --no-tests=error -V `
-            -R '^scene3d-(aa-)?d3d12$'
+            -R '^scene3d-(d3d12|aa-d3d12|materials-d3d12|pixel-d3d12|pixel-expression)$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -SimpleMatch 'WARP (software test adapter)' `
               build/d3d12-warp/Testing/Temporary/LastTest.log)) {
@@ -344,7 +349,7 @@ jobs:
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icds[0]}"
           export VK_ICD_FILENAMES="${icds[0]}"
-          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-(aa-)?vulkan$') | tee build/scene3d-vulkan/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-vulkan -V -R '^scene3d-(aa-|materials-)?vulkan$') | tee build/scene3d-vulkan/pixels.log
           grep -Ei 'Vulkan: (llvmpipe|lavapipe)' build/scene3d-vulkan/pixels.log
       - name: Verify actual Vulkan X11 pixels across resize under Xvfb
         shell: bash
@@ -440,7 +445,7 @@ jobs:
           runner=build/mui-native/native/mui-native
           xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
           xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" \
-            --camera --model --texture --lighting --host gtk3
+            --camera --model --texture --lighting --materials --host gtk3
           xvfb-run -a "$runner" --native-probe mui/examples/native_scene_canvas.mui 2>&1 | tee build/scene-canvas.log
           grep -E 'native Scene3D: submitted=[1-9][0-9]*' build/scene-canvas.log
           grep -F 'native-probe ok events=1' build/scene-canvas.log
@@ -505,7 +510,7 @@ jobs:
           MOCIDA_REQUIRE_MSAA: "1"
         run: |
           set -euo pipefail
-          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-(aa-)?metal$') | tee build/scene3d-metal/pixels.log
+          (cd mocida/src/native/scene3d && ctest --preset scene3d-metal -V -R '^scene3d-(aa-|materials-)?metal$') | tee build/scene3d-metal/pixels.log
           if grep -Fq 'Metal: no system default device' build/scene3d-metal/pixels.log; then
             echo '::notice::Metal compiled. No GPU exposed: pixel and MSAA checks skipped, not validated.'
           else

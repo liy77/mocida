@@ -35,6 +35,12 @@ mod albedo;
 mod lighting;
 #[cfg(feature = "native-scene3d")]
 mod scene;
+#[cfg(feature = "native-scene3d")]
+mod native_gltf;
+#[cfg(feature = "native-scene3d")]
+mod pixel_shader;
+#[cfg(feature = "native-scene3d")]
+mod sprite3d;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;

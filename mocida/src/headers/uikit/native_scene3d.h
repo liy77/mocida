@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Experimental, SDL-free opaque mesh target. Not a replacement
+/* Experimental, SDL-free native mesh target. Not a replacement
  * for UIScene3D or its material/shadow passes. No implicit driver fallback. */
 #ifdef __cplusplus
 extern "C" {
@@ -70,6 +70,28 @@ typedef struct UINative3DMesh {
     size_t texBytes;
 } UINative3DMesh;
 
+typedef enum UINative3DAlphaMode {
+    UI_NATIVE_3D_ALPHA_OPAQUE = 0,
+    UI_NATIVE_3D_ALPHA_MASK = 1,
+    UI_NATIVE_3D_ALPHA_BLEND = 2
+} UINative3DAlphaMode;
+
+typedef enum UINative3DBillboard {
+    UI_NATIVE_3D_BILLBOARD_NONE = 0,
+    UI_NATIVE_3D_BILLBOARD_SCREEN = 1,
+    UI_NATIVE_3D_BILLBOARD_Y_AXIS = 2
+} UINative3DBillboard;
+
+/* For fixed meshes, center is the world-space sort anchor. For billboards,
+ * xyz in the mesh are local XY offsets and center is the world-space anchor.
+ * Transparent batches are sorted back-to-front by anchor, not per triangle. */
+typedef struct UINative3DDraw {
+    uint32_t firstIndex, indexCount, alphaMode, billboard;
+    float opacity, alphaCutoff, center[3];
+    uint32_t flags;
+} UINative3DDraw;
+enum { UI_NATIVE_3D_IGNORE_TEXTURE_ALPHA = 1 };
+
 typedef struct UINative3DCamera {
     float x, y, z;             /* Mode3DAux FPS: +Y down, looking down -Z */
     float yaw, pitch;          /* degrees */
@@ -96,6 +118,15 @@ UINative3D* UINative3D_Create(UINative3DBackend backend);
 UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
                                      void* nativeWindow);
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh);
+/* Extended upload: nonempty draw ranges must partition the index buffer in
+ * ascending order. The renderer copies ranges and material data. Opaque and
+ * cutout batches write depth; blended batches test it without writing. */
+int UINative3D_UploadMaterials(UINative3D* scene, const UINative3DMesh* mesh,
+                              const UINative3DDraw* draws, uint32_t drawCount);
+/* Optional Direct3D 12 RGB expression, not a full shader program. It can read
+ * color, uv and alpha, but cannot override coverage or blending. Null/zero
+ * resets to the built-in shader. Other backends reject custom expressions. */
+int UINative3D_SetPixelExpression(UINative3D* scene, const char* expression, size_t bytes);
 /* Select the affine Mode25D mesh projection. Scale is physical pixels per
  * world unit. Zero restores perspective. Uses the same camera pose and a
  * symmetric depth interval [-farZ, farZ] with 0.35 vertical parallax. */

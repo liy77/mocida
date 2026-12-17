@@ -1,4 +1,4 @@
-//! A bounded, edge-padded texture atlas for the opaque native Scene3D pipeline.
+//! A bounded, edge-padded texture atlas for the native Scene3D pipeline.
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
@@ -19,6 +19,10 @@ impl Texture {
         std::fs::File::open(&path)
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|_| "cannot read native albedo PNG")?;
+        Self::decode(path, &bytes)
+    }
+
+    fn decode(path: PathBuf, bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("native albedo PNG exceeds 2 MiB".into());
         }
@@ -26,6 +30,7 @@ impl Texture {
         decoder.set_limits(png::Limits {
             bytes: 4 * 1024 * 1024,
         });
+        decoder.set_transformations(png::Transformations::EXPAND);
         decoder.set_ignore_iccp_chunk(true);
         decoder.set_ignore_text_chunk(true);
         let header = decoder
@@ -35,19 +40,14 @@ impl Texture {
         if w == 0 || h == 0 || w > MAX_EDGE || h > MAX_EDGE {
             return Err("native albedo PNG must be within 1..=512 pixels on each axis".into());
         }
-        if header.bit_depth != png::BitDepth::Eight
-            || !matches!(
-                header.color_type,
-                png::ColorType::Rgb | png::ColorType::Rgba
-            )
-        {
-            return Err("native albedo PNG must be 8-bit RGB or RGBA".into());
+        if header.bit_depth == png::BitDepth::Sixteen {
+            return Err("native albedo PNG does not support 16-bit samples".into());
         }
         let mut reader = decoder
             .read_info()
             .map_err(|_| "invalid native albedo PNG")?;
-        if reader.info().animation_control.is_some() || reader.info().trns.is_some() {
-            return Err("native albedo PNG cannot contain animation or transparency".into());
+        if reader.info().animation_control.is_some() {
+            return Err("native albedo PNG cannot contain animation".into());
         }
         let mut pixels = vec![0; reader.output_buffer_size()];
         let decoded = reader
@@ -57,20 +57,26 @@ impl Texture {
             return Err("native albedo PNG changed dimensions while decoding".into());
         }
         let stride = match decoded.color_type {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
             png::ColorType::Rgb => 3,
             png::ColorType::Rgba => 4,
             _ => return Err("unexpected native albedo PNG color format".into()),
         };
         let row_bytes = w as usize * stride;
-        if decoded.buffer_size() != row_bytes * h as usize {
+        if decoded.bit_depth != png::BitDepth::Eight
+            || decoded.buffer_size() != row_bytes * h as usize
+        {
             return Err("invalid decoded native albedo row length".into());
         }
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for pixel in pixels[..decoded.buffer_size()].chunks_exact(stride) {
-            if stride == 4 && pixel[3] != 255 {
-                return Err("native albedo PNG cannot contain animation or transparency".into());
-            }
-            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            rgba.extend_from_slice(&match stride {
+                1 => [pixel[0], pixel[0], pixel[0], 255],
+                2 => [pixel[0], pixel[0], pixel[0], pixel[1]],
+                3 => [pixel[0], pixel[1], pixel[2], 255],
+                _ => [pixel[0], pixel[1], pixel[2], pixel[3]],
+            });
         }
         Ok(Self {
             path,
@@ -85,8 +91,33 @@ impl Texture {
 pub(super) struct Textures(Vec<Texture>);
 
 impl Textures {
-    pub fn add(&mut self, path: PathBuf) -> Result<usize, String> {
-        if let Some(index) = self.0.iter().position(|tex| tex.path == path) {
+    #[cfg(test)]
+    fn add(&mut self, path: PathBuf) -> Result<usize, String> {
+        self.add_rgba(path, false)
+    }
+
+    pub fn add_rgba(&mut self, path: PathBuf, allow_alpha: bool) -> Result<usize, String> {
+        self.insert(path, allow_alpha, Texture::load)
+    }
+
+    pub fn add_encoded(&mut self, key: PathBuf, bytes: &[u8]) -> Result<usize, String> {
+        self.insert(key, true, |key| Texture::decode(key, bytes))
+    }
+
+    fn insert(
+        &mut self,
+        key: PathBuf,
+        allow_alpha: bool,
+        decode: impl FnOnce(PathBuf) -> Result<Texture, String>,
+    ) -> Result<usize, String> {
+        let check_alpha = |texture: &Texture| -> Result<(), String> {
+            if !allow_alpha && texture.rgba.chunks_exact(4).any(|pixel| pixel[3] != 255) {
+                return Err("native albedo PNG cannot contain animation or transparency unless the mesh opts in with an alpha mode".into());
+            }
+            Ok(())
+        };
+        if let Some(index) = self.0.iter().position(|tex| tex.path == key) {
+            check_alpha(&self.0[index])?;
             return Ok(index);
         }
         if self.0.len() == MAX_TEXTURES {
@@ -95,7 +126,9 @@ impl Textures {
             ));
         }
         let index = self.0.len();
-        self.0.push(Texture::load(path)?);
+        let texture = decode(key)?;
+        check_alpha(&texture)?;
+        self.0.push(texture);
         Ok(index)
     }
 

@@ -14,6 +14,7 @@ constexpr MTLPixelFormat windowColorFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat depthFormat = MTLPixelFormatDepth32Float;
 static_assert(offsetof(UINative3DVertex, r) == 12 && offsetof(UINative3DVertex, u) == 24,
               "Update Metal's packed mesh layout");
+static_assert(sizeof(DrawUniforms) == 112, "Update Metal's draw uniform layout");
 
 [[noreturn]] void fail(const char* operation, NSError* error = nil) {
     std::string message = "Metal: ";
@@ -27,8 +28,8 @@ class MetalBackend final : public Backend {
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLFunction> vertex = nil, fragment = nil;
-    id<MTLDepthStencilState> depthState = nil;
-    id<MTLRenderPipelineState> pipelines[3]{}, windowPipelines[3]{};
+    id<MTLDepthStencilState> depthState = nil, blendDepthState = nil;
+    id<MTLRenderPipelineState> pipelines[2][3]{}, windowPipelines[2][3]{};
     id<MTLBuffer> geometry = nil, readback = nil;
     id<MTLTexture> albedo = nil, color = nil;
     MTLRenderPassDescriptor* pass = nil;
@@ -43,14 +44,24 @@ class MetalBackend final : public Backend {
     bool appleGPU = false;
     ReadbackReuse cache;
 
-    id<MTLRenderPipelineState> pipeline(uint32_t count, bool window) {
+    id<MTLRenderPipelineState> pipeline(uint32_t count, bool window, bool blend = false) {
         const auto slot = sampleSlot(count);
-        auto& states = window ? windowPipelines : pipelines;
+        auto& states = window ? windowPipelines[blend] : pipelines[blend];
         if (states[slot]) return states[slot];
         MTLRenderPipelineDescriptor* state = [MTLRenderPipelineDescriptor new];
         state.vertexFunction = vertex;
         state.fragmentFunction = fragment;
-        state.colorAttachments[0].pixelFormat = window ? windowColorFormat : colorFormat;
+        auto attachment = state.colorAttachments[0];
+        attachment.pixelFormat = window ? windowColorFormat : colorFormat;
+        if (blend) {
+            attachment.blendingEnabled = YES;
+            attachment.rgbBlendOperation = MTLBlendOperationAdd;
+            attachment.alphaBlendOperation = MTLBlendOperationAdd;
+            attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            attachment.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        }
         state.depthAttachmentPixelFormat = depthFormat;
         state.rasterSampleCount = count;
         NSError* error = nil;
@@ -122,19 +133,41 @@ class MetalBackend final : public Backend {
     }
 
     void encode(const Frame& frame, id<MTLCommandBuffer> commands,
-                MTLRenderPassDescriptor* descriptor, id<MTLRenderPipelineState> state) {
+                MTLRenderPassDescriptor* descriptor, bool window) {
+        const auto opaque = pipeline(samples, window);
+        // Frame batches are sorted by the common layer; blended draws, if
+        // present, form a suffix. Create the second pipeline before encoding.
+        const bool needsBlend = frame.drawCount &&
+            frame.draws[frame.drawCount - 1].alphaMode == UI_NATIVE_3D_ALPHA_BLEND;
+        const auto blended = needsBlend ? pipeline(samples, window, true) : nil;
         descriptor.colorAttachments[0].clearColor = MTLClearColorMake(
             frame.clear[0], frame.clear[1], frame.clear[2], frame.clear[3]);
         auto encoder = [commands renderCommandEncoderWithDescriptor:descriptor];
         if (!encoder) fail("creating render encoder");
-        [encoder setRenderPipelineState:state];
+        [encoder setRenderPipelineState:opaque];
         [encoder setDepthStencilState:depthState];
         [encoder setCullMode:MTLCullModeNone];
         [encoder setVertexBuffer:geometry offset:0 atIndex:0];
-        [encoder setVertexBytes:frame.rows length:sizeof(frame.rows) atIndex:1];
         [encoder setFragmentTexture:albedo atIndex:0];
-        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:indexCount
-                 indexType:MTLIndexTypeUInt32 indexBuffer:geometry indexBufferOffset:indexOffset];
+
+        bool blending = false;
+        const auto encodeDraw = [&](const UINative3DDraw* draw) {
+            const bool blend = draw && draw->alphaMode == UI_NATIVE_3D_ALPHA_BLEND;
+            if (blend != blending) {
+                [encoder setRenderPipelineState:(blend ? blended : opaque)];
+                [encoder setDepthStencilState:(blend ? blendDepthState : depthState)];
+                blending = blend;
+            }
+            const auto uniforms = makeDrawUniforms(frame, draw);
+            [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+            [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+            const NSUInteger count = draw ? draw->indexCount : indexCount;
+            const NSUInteger offset = indexOffset + (draw ? NSUInteger(draw->firstIndex) * sizeof(uint32_t) : 0);
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count
+                     indexType:MTLIndexTypeUInt32 indexBuffer:geometry indexBufferOffset:offset];
+        };
+        if (!frame.drawCount) encodeDraw(nullptr);
+        else for (uint32_t i = 0; i < frame.drawCount; ++i) encodeDraw(&frame.draws[i]);
         [encoder endEncoding];
     }
 
@@ -151,7 +184,7 @@ class MetalBackend final : public Backend {
         ensurePass(frame);
         auto commands = [queue commandBuffer];
         if (!commands) fail("creating command buffer");
-        encode(frame, commands, pass, pipeline(samples, false));
+        encode(frame, commands, pass, false);
         // Render, hardware resolve and readback are ordered in one submission.
         auto blit = [commands blitCommandEncoder];
         if (!blit) fail("creating readback encoder");
@@ -188,7 +221,9 @@ public:
         desc.depthCompareFunction = MTLCompareFunctionLess;
         desc.depthWriteEnabled = YES;
         depthState = [device newDepthStencilStateWithDescriptor:desc];
-        if (!depthState) fail("creating depth state");
+        desc.depthWriteEnabled = NO;
+        blendDepthState = [device newDepthStencilStateWithDescriptor:desc];
+        if (!depthState || !blendDepthState) fail("creating depth states");
     }
 
     ~MetalBackend() override {
@@ -245,7 +280,7 @@ public:
             auto commands = [queue commandBuffer];
             if (!commands) fail("creating window command buffer");
             setColorTarget(windowPass, drawable.texture);
-            encode(frame, commands, windowPass, pipeline(samples, true));
+            encode(frame, commands, windowPass, true);
             setColorTarget(windowPass, nil);
             [commands presentDrawable:drawable];
             [commands commit];
@@ -254,6 +289,8 @@ public:
             return true;
         }
     }
+
+    bool supportsMaterials() const override { return true; }
 
     bool supportsSampleCount(uint32_t count) const override {
         return count == 1 || ((count == 2 || count == 4) && [device supportsTextureSampleCount:count]);
