@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "platform.h"
 #include "assets_posix.h"
+#include "canvas/painter.h"
 #include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
@@ -25,6 +26,7 @@ typedef struct {
 struct NativeGtk {
     const UINativeView *view;
     const UINativeContainerInfo *tree;
+    const UINativeCanvasBinding *canvases;
     GtkWidget *window;
     GtkWidget *fixed;
     GtkSlot *slots;
@@ -38,7 +40,7 @@ struct NativeGtk {
     int width, height;
     gboolean highContrast;
     gboolean syncing;
-    gboolean closing;
+    gboolean closing, failed;
 };
 
 static const char *label_text(const UINativeControl *control) {
@@ -470,6 +472,10 @@ static void sync_controls(NativeGtk *host) {
             slot->h = c->height;
         }
 
+        if (c->kind == UI_NATIVE_CANVAS) {
+            gtk_widget_queue_draw(w);
+            continue;
+        }
         if (mocida_native_is_segmented(c->kind)) {
             const int index = CLAMP(c->value, 0, host->tree[i].itemCount - 1);
             if (!gtk_toggle_button_get_active(slot->segments[index]))
@@ -672,6 +678,17 @@ static gboolean mouse_area_release(GtkWidget *widget, GdkEventButton *event, gpo
     return TRUE;
 }
 
+static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (!host->failed && !mocida_canvas_cairo(cr, gtk_widget_get_allocated_width(widget),
+            gtk_widget_get_allocated_height(widget), host->view, &host->canvases[slot->index])) {
+        host->failed = TRUE;
+        request_close(host);
+    }
+    return FALSE;
+}
+
 static void add_control(NativeGtk *host, int index) {
     GtkSlot *slot = &host->slots[index];
     const UINativeControl *c = &host->view->controls[index];
@@ -781,6 +798,11 @@ static void add_control(NativeGtk *host, int index) {
         slot->widget = gtk_check_button_new_with_label("");
         signal = "toggled";
         break;
+    case UI_NATIVE_CANVAS:
+        slot->widget = gtk_drawing_area_new();
+        gtk_widget_set_has_window(slot->widget, FALSE);
+        g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_canvas), slot);
+        break;
     case UI_NATIVE_RECTANGLE:
         slot->widget = gtk_drawing_area_new();
         gtk_widget_set_has_window(slot->widget, FALSE);
@@ -817,11 +839,13 @@ int mocida_native_check_assets(const UINativeView *view) {
     return valid;
 }
 
-int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
+                               const UINativeCanvasBinding *canvases) {
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
     NativeGtk host = {0};
     host.view = view;
     host.tree = tree;
+    host.canvases = canvases;
     host.highContrast = high_contrast();
     if (!prepare_images(&host, TRUE) || !prepare_fonts(&host) || !font_requests_fit(&host)) {
         release_assets(&host);
@@ -887,5 +911,5 @@ cleanup:
     cairo_surface_destroy(host.tile);
     g_main_loop_unref(host.loop);
     release_assets(&host);
-    return status;
+    return host.failed ? UI_NATIVE_ERROR : status;
 }

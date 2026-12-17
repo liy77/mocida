@@ -7,6 +7,7 @@
 #include "appkit_glass.h"
 
 #include "platform.h"
+#include "canvas/painter.h"
 #include "assets_posix.h"
 #include <uikit/appearance.h>
 #include <math.h>
@@ -278,6 +279,24 @@ static BOOL appkitReducesTransparency(void) {
 }
 @end
 
+@interface MocidaCanvasView : NSView
+@property(nonatomic) const UINativeView *spec;
+@property(nonatomic) const UINativeCanvasBinding *binding;
+@property(nonatomic, copy) void (^onFailure)(void);
+@end
+
+@implementation MocidaCanvasView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (!mocida_canvas_appkit(NSGraphicsContext.currentContext.CGContext, NSWidth(self.bounds),
+                              NSHeight(self.bounds), self.spec, self.binding) && self.onFailure)
+        self.onFailure();
+}
+@end
+
 @interface MocidaMouseTarget : NSView
 @property(nonatomic, copy) void (^activate)(void);
 @end
@@ -489,12 +508,16 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTabViewDelegate>
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text;
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
-- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree;
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
+      canvases:(const UINativeCanvasBinding *)canvases;
+- (void)canvasFailed;
 @end
 
 @implementation MocidaControlHost {
     const UINativeView *_spec;
     const UINativeContainerInfo *_tree;
+    const UINativeCanvasBinding *_canvases;
+    BOOL _canvasFailed;
     NSWindow *_window;
     NSMutableArray<NSView *> *_controls;
     NSMutableDictionary<NSNumber *, MocidaSegmentPlate *> *_glassPlates;
@@ -641,6 +664,14 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         checkbox.allowsMixedState = NO;
         return checkbox;
     }
+    case UI_NATIVE_CANVAS: {
+        MocidaCanvasView *canvas = [[MocidaCanvasView alloc] initWithFrame:NSZeroRect];
+        canvas.spec = _spec;
+        canvas.binding = &_canvases[index];
+        __weak MocidaControlHost *host = self;
+        canvas.onFailure = ^{ [host canvasFailed]; };
+        return canvas;
+    }
     case UI_NATIVE_RECTANGLE: {
         MocidaShapeView *shape = [[MocidaShapeView alloc] initWithFrame:NSZeroRect];
         shape.fill = nativeColor(control->textColor);
@@ -740,6 +771,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (progress.doubleValue != fraction) progress.doubleValue = fraction;
         } else if (c->kind != UI_NATIVE_SEGMENTED_SYSTEM_GLASS && !NSEqualRects(rect, view.frame)) {
             view.frame = rect;
+        }
+        if (c->kind == UI_NATIVE_CANVAS) {
+            [view setNeedsDisplay:YES];
+            continue;
         }
         if (c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
@@ -842,6 +877,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 }
 
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
+    if (_closing || _syncing) return;
     if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
         [self stop];
     else if (!_closing)
@@ -901,9 +937,18 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     return YES;
 }
 
-- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree {
+- (void)canvasFailed {
+    if (_canvasFailed) return;
+    _canvasFailed = YES;
+    // Stop the loop; the caller closes the window after drawRect unwinds.
+    [self stop];
+}
+
+- (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
+      canvases:(const UINativeCanvasBinding *)canvases {
     _spec = spec;
     _tree = tree;
+    _canvases = canvases;
     _syncing = YES;
     if (![self prepareAssets]) return UI_NATIVE_UNAVAILABLE;
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
@@ -939,7 +984,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
-                   c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA) {
+                   c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
+                   c->kind != UI_NATIVE_CANVAS) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])
@@ -1028,7 +1074,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     _closing = YES;
     _window.delegate = nil;
     [_window close];
-    return UI_NATIVE_COMPLETE;
+    return _canvasFailed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 }
 @end
 
@@ -1040,7 +1086,8 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
     }
 }
 
-extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree) {
+extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
+                                          const UINativeCanvasBinding *canvases) {
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;
     @autoreleasepool {
         static BOOL needsLaunch;
@@ -1058,6 +1105,6 @@ extern "C" int mocida_native_platform_run(const UINativeView *view, const UINati
             }
         }
         MocidaControlHost *host = [[MocidaControlHost alloc] init];
-        return [host runView:view tree:tree];
+        return [host runView:view tree:tree canvases:canvases];
     }
 }

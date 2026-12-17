@@ -52,7 +52,8 @@ int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
 #endif
 }
 
-static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) {
+static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
+                      const UINativeCanvasBinding *canvases) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
         v->minWidth < 0 || v->minWidth > v->width ||
@@ -72,7 +73,9 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
     }
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
-        const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA;
+        const int canvas = c->kind == UI_NATIVE_CANVAS;
+        if (canvas != !!(canvases && canvases[i].paint)) return 0;
+        const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         if ((!layer && (c->kind < UI_NATIVE_TEXT ||
              c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
@@ -127,32 +130,35 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info) 
     return 1;
 }
 
-static int check_assets(const UINativeView *view, const UINativeContainerInfo *info) {
+static int check_assets(const UINativeView *view, const UINativeContainerInfo *info,
+                        const UINativeCanvasBinding *canvases) {
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
-    return valid_view(view, info) && mocida_native_check_assets(view);
+    return valid_view(view, info, canvases) && mocida_native_check_assets(view);
 #else
     (void)view;
     (void)info;
+    (void)canvases;
     return 0;
 #endif
 }
 
 int UINative_CheckAssets(const UINativeView *view) {
-    return check_assets(view, NULL);
+    return check_assets(view, NULL, NULL);
 }
 
 int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info && check_assets(view, info);
+    return info && check_assets(view, info, NULL);
 }
 
-static int run_view(const UINativeView *view, const UINativeContainerInfo *info) {
-    if (!valid_view(view, info)) return UI_NATIVE_INVALID;
+static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
+                    const UINativeCanvasBinding *canvases) {
+    if (!valid_view(view, info, canvases)) return UI_NATIVE_INVALID;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
     /* The public contract restricts Run to the application UI thread. */
     static int running;
     if (running) return UI_NATIVE_ERROR;
     running = 1;
-    const int result = mocida_native_platform_run(view, info);
+    const int result = mocida_native_platform_run(view, info, canvases);
     running = 0;
     return result;
 #else
@@ -161,9 +167,19 @@ static int run_view(const UINativeView *view, const UINativeContainerInfo *info)
 }
 
 int UINative_Run(const UINativeView *view) {
-    return run_view(view, NULL);
+    return run_view(view, NULL, NULL);
 }
 
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info ? run_view(view, info) : UI_NATIVE_INVALID;
+    return info ? run_view(view, info, NULL) : UI_NATIVE_INVALID;
+}
+
+int UINative_RunCanvasTree(const UINativeView *view, const UINativeContainerInfo *info,
+                           const UINativeCanvasBinding *canvases) {
+    return canvases ? run_view(view, info, canvases) : UI_NATIVE_INVALID;
+}
+
+int UINative_CheckCanvasTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeCanvasBinding *canvases) {
+    return canvases && check_assets(view, info, canvases);
 }

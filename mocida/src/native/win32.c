@@ -14,6 +14,7 @@
 #include "win32_assets.h"
 #include "win32_appearance.h"
 #include <uikit/appearance.h>
+#include <uikit/native_canvas_win32.h>
 
 enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
@@ -23,17 +24,19 @@ typedef struct NativeHost NativeHost;
 typedef struct {
     HWND hwnd;
     HWND *segments;
+    UIWin32Canvas *canvas;
     HFONT font;
     char *lastText;
     wchar_t *label;
     NativeHost *host;
-    int index, hover, fontPx, scrollPos, wheelRemainder;
+    int index, hover, fontPx, scrollPos, wheelRemainder, canvasRejected;
     UINT scrollDpi;
 } NativeItem;
 
 struct NativeHost {
     const UINativeView *view;
     const UINativeContainerInfo *info;
+    const UINativeCanvasBinding *canvases;
     HWND window;
     UINT dpi;
     NativeItem *items;
@@ -387,6 +390,10 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
+        if (c->kind == UI_NATIVE_CANVAS) {
+            InvalidateRect(w, NULL, FALSE);
+            continue;
+        }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (mocida_native_is_segmented(c->kind)) {
@@ -831,6 +838,44 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+static int canvas_frame(const UICanvasPainter *p, void *data) {
+    NativeItem *item = (NativeItem *)data;
+    const int ok = mocida_native_canvas_paint(p, item->host->view, &item->host->canvases[item->index]);
+    item->canvasRejected = !ok;
+    return ok;
+}
+
+static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                    UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    switch (msg) {
+    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(w, &ps);
+        item->canvasRejected = 0;
+        if (!IsRectEmpty(&ps.rcPaint) && !UIWin32Canvas_PaintWindow(item->canvas, w, canvas_frame, item)
+            && item->canvasRejected) {
+            item->host->failed = 1;
+            PostMessageW(item->host->window, WM_NULL, 0, 0);
+        }
+        EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: {
+        RECT r;
+        GetClientRect(w, &r);
+        return UIWin32Canvas_PaintScaledDC(item->canvas, (HDC)wp, r.right, r.bottom,
+                                          item->host->dpi, canvas_frame, item);
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, canvas_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -838,6 +883,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         DWORD ex = 0;
         const wchar_t *name;
         switch (c->kind) {
+        case UI_NATIVE_CANVAS:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE;
+            break;
         case UI_NATIVE_RECTANGLE:
             name = L"STATIC";
             style = WS_CHILD; /* geometry only; painted by the parent */
@@ -905,6 +954,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (c->kind == UI_NATIVE_CANVAS) {
+            item->canvas = UIWin32Canvas_Create();
+            if (!item->canvas || !SetWindowSubclass(w, canvas_proc, (UINT_PTR)3, (DWORD_PTR)item))
+                return 0;
+        }
         if (c->kind == UI_NATIVE_MOUSE_AREA) {
             if (!SetWindowSubclass(w, mouse_area_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
             SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -917,6 +971,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
+            c->kind != UI_NATIVE_CANVAS &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -947,7 +1002,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
     return !h->failed;
 }
 
-int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info) {
+int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *info,
+                               const UINativeCanvasBinding *canvases) {
     NativeHost h = {0};
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -963,6 +1019,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     h.view = view;
     h.info = info;
+    h.canvases = canvases;
     h.palette = UIAppearance_GetPalette(view->flags & UI_NATIVE_DARK);
     if (!UIAppearance_UsesSystem()) {
         h.editBrush = CreateSolidBrush(mocida_win_color(h.palette.surface));
@@ -1045,6 +1102,7 @@ cleanup:
             free(h.items[i].lastText);
             free(h.items[i].label);
             free(h.items[i].segments);
+            UIWin32Canvas_Destroy(h.items[i].canvas);
         }
     }
     mocida_win_drop_assets(h.assets);
