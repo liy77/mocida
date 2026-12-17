@@ -30,7 +30,7 @@ widgets.
 | Scrolling and tabs | [Bounded nested, one- and two-axis Scroll](native-scroll.md); [plain-text tabs with conditional membership](native-tabbar.md) and segmented selection | Drag and scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced event patterns |
 | Styling, composition, input | Shared appearance, [static ZStack, rounded shapes and captured MouseArea drags](NATIVE_COMPOSITION.md), [portable regions over flat layers](native-material-regions.md), [primary-pointer gestures](native-gestures.md) | Arbitrary hit regions and transforms, touch, nested gesture arbitration, sampling Canvas/3D/native widgets, rich text wrapping |
 | Custom 2D | [SDL-free Canvas and decorative TabBarCanvas](NATIVE_COMPOSITION.md), using Direct2D/DirectWrite, Cairo/Pango or Core Graphics | General draw/clip/input and interactive tab parity, rich painter and complex nested composition |
-| 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport, bounded OBJ assets and camera signals; standalone mesh APIs remain separate | Materials, sprites, glTF, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
+| 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport, bounded OBJ assets, one PNG albedo and camera signals | Full materials, sprites, glTF, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
 | Media/platform | Local still images and scoped fonts, [bounded local file drops](native-file-drop.md) | Responsive/network images, video, web content, optional OS services and full accessible interaction |
 
 See [native controls](NATIVE_UI.md) for the supported form grammar and tests,
@@ -62,6 +62,11 @@ On macOS, use `--backend appkit` without Xvfb; on Windows, pass the
 pixel, GPU, performance or interactive gameplay test.
 
 ## A feature is done when the same app passes
+
+The [Range Lab action verifier](DOWNSTREAM_ACCEPTANCE.md) checks equal
+menu and camera state across SDL and strict Win32, including assets and
+Unicode editing. It does not establish equal renderer pixels or save/audio
+support.
 
 1. **Choose a feature and one reusable fixture.** Keep the exact source,
    resources, initial state and actions fixed. Check state, focus order,
