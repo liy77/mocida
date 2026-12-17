@@ -14,8 +14,10 @@ enum {
     UI_NATIVE_SURFACE = 100,
     UI_NATIVE_SURFACE_HWND = 1,
     UI_NATIVE_SURFACE_METAL_LAYER = 2,
-    UI_NATIVE_SURFACE_XLIB = 3  /* handle: borrowed UINative3DXlibWindow during attach */
+    UI_NATIVE_SURFACE_XLIB = 3,  /* borrowed UINative3DXlibWindow during attach */
+    UI_NATIVE_SURFACE_WAYLAND = 4 /* borrowed UINative3DWaylandWindow during attach */
 };
+enum { UI_NATIVE_SURFACE_PRESENTED = 2 }; /* onSize submitted a new frame */
 typedef struct UINativeSurface {
     int32_t index;         /* the sole UI_NATIVE_SURFACE leaf in controls */
     void *userData;
@@ -24,7 +26,8 @@ typedef struct UINativeSurface {
     int (*onAttach)(void *userData, int32_t kind, void *nativeHandle);
     /* Current drawable dimensions in physical pixels. A zero extent expires
      * any cached presentation without releasing GPU resources. Return 0 for
-     * device loss/failure, not temporary occlusion or a zero-size drawable. */
+     * device loss/failure, 1 for no new frame, or UI_NATIVE_SURFACE_PRESENTED
+     * if a new buffer was submitted to this compositor surface. */
     int (*onSize)(void *userData, uint32_t width, uint32_t height);
     void (*onDetach)(void *userData);
 } UINativeSurface;

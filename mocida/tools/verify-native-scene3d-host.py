@@ -29,16 +29,23 @@ def verify():
     parser.add_argument('--host', choices=('win32', 'appkit', 'gtk3'), default='win32')
     parser.add_argument('--camera', action='store_true', help='require signal-driven camera redraw')
     parser.add_argument('--model', action='store_true', help='require a local OBJ in the native form')
+    parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
     out = result.stdout + result.stderr
     print(out, end="")
     api = {"win32": "d3d12", "appkit": "metal", "gtk3": "vulkan"}[args.host]
-    required = (rf"ui-backend={args.host}", rf"api={api} samples=[124] ",
-                r"submitted=[1-9][0-9]*", r"native-probe ok events=1")
+    required = [
+        rf"ui-backend={args.host}", rf"api={api} samples=[124] ",
+        r"submitted=[1-9][0-9]*", r"native-probe ok events=1",
+    ]
+    if args.surface:
+        required.append(rf"surface={args.surface} ")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
         raise SystemExit("native form did not submit a GPU frame and activate its real button")
+    if args.camera and "surface=wayland " in out:
+        parser.error("--camera requires a mapped Wayland surface; use the visible camera example")
     if args.camera:
         scene = SOURCE.with_name("native_scene3d_camera.mui")
         interactive = run(runner, scene)
