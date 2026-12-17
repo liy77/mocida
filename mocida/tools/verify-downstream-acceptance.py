@@ -190,6 +190,28 @@ def probe_scene(exe, temp):
     return int(count.group(1)), log
 
 
+def verify_missing_assets(exe, temp):
+    logs = {}
+    for missing in ASSETS:
+        # Separate test-only copy; do not remove or edit any real project asset.
+        with tempfile.TemporaryDirectory(dir=temp, prefix="missing-asset-") as candidate:
+            test = Path(candidate)
+            shutil.copy2(temp / FIXTURE.name, test / FIXTURE.name)
+            for name in ASSETS:
+                if name != missing:
+                    (test / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(temp / name, test / name)
+            run = SP.run([str(exe), "--native-probe", FIXTURE.name], cwd=test, env=environment(),
+                         capture_output=True, encoding="utf-8", errors="replace",
+                         timeout=20, creationflags=SP.CREATE_NO_WINDOW)
+            log = run.stderr + run.stdout
+            require(run.returncode == 1 and "native UI unavailable" in log and
+                    "ui-backend=" not in log and Path(missing).name in log,
+                    f"missing {missing} didn't fail closed before mount:\n{log}")
+            logs[missing] = log
+    return logs
+
+
 def snapshot_stats(temp, sdl_log):
     from PIL import Image, ImageChops  # optional diagnostic, not required for semantic checks
     coords = re.search(r"\[mocida.script\] \d+ scene3d @ (\d+),(\d+) (\d+)x(\d+)", sdl_log)
@@ -265,6 +287,7 @@ def main():
         sdl_state, renderer, sdl_log = run_sdl(sdl, temp, bool(args.artifacts))
         native_state, native_log = run_native(native, temp)
         submissions, probe_log = probe_scene(native, temp)
+        missing = verify_missing_assets(native, temp)
         require(sdl_state == native_state, f"state mismatch: SDL={sdl_state}; Win32={native_state}")
         require(all(before == bytes_hash(path) for path, before in hashes.items()),
                 "input files changed during the run; repeat with stable binaries and fixture")
@@ -272,6 +295,7 @@ def main():
             "verified_state": native_state,
             "sdl_renderer": renderer,
             "native_scene_probe_submissions": submissions,
+            "native_missing_assets_rejected": list(missing),
             "fixture_sha256": hashes[FIXTURE],
             "asset_sha256": {name: hashes[path] for name, path in assets.items()},
             "executable_sha256": {"sdl": hashes[sdl], "native": hashes[native]},
@@ -288,6 +312,8 @@ def main():
                 shutil.copy2(temp / name, folder / name)
             for name, contents in (("sdl.log", sdl_log), ("native.log", native_log), ("probe.log", probe_log)):
                 (folder / name).write_text(contents, encoding="utf-8")
+            (folder / "missing-assets.log").write_text(
+                "\n".join(f"{name}\n{output}" for name, output in missing.items()), encoding="utf-8")
             (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                                                  encoding="utf-8")
         print(json.dumps(report, indent=2, ensure_ascii=False))
