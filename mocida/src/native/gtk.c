@@ -9,6 +9,9 @@
 #include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+#include "webview_gtk.h"
+#endif
 #ifdef MOCIDA_NATIVE_SURFACE_X11
 #include <gdk/gdkx.h>
 #endif
@@ -1187,6 +1190,15 @@ static gboolean poll_watcher(gpointer data) {
     return G_SOURCE_CONTINUE; /* unregistered synchronously after the loop */
 }
 
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+static void webview_ready(void *data, int value, const char *text) {
+    GtkSlot *slot = data;
+    NativeGtk *host = slot->host;
+    if (!(host->view->flags & UI_NATIVE_PROBE) && !host->syncing && !host->closing)
+        dispatch(host, slot->index, value, text);
+}
+#endif
+
 static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
     (void)widget;
     (void)event;
@@ -1325,6 +1337,11 @@ static void add_control(NativeGtk *host, int index) {
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
+#ifdef MOCIDA_NATIVE_WEBVIEW_GTK
+    case UI_NATIVE_WEBVIEW:
+        slot->widget = mocida_gtk_webview_create(c->text, webview_ready, slot);
+        break;
+#endif
     case UI_NATIVE_GESTURE:
         slot->widget = gtk_drawing_area_new();
         slot->gesture = g_new0(MocidaGesture, 1);

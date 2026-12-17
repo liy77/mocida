@@ -13,6 +13,9 @@
 #include "platform.h"
 #include "material_region.h"
 #include "gesture_input.h"
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+#include "webview_win32.h"
+#endif
 #include "mouse_events.h"
 #include "win32_assets.h"
 #include "win32_appearance.h"
@@ -41,6 +44,9 @@ typedef struct NativeItem {
     HWND *segments;
     UIWin32Canvas *canvas;
     MocidaGesture *gesture;
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+    MocidaWinWebView *webview;
+#endif
     MocidaPointer pointer;
     HFONT font;
     char *lastText;
@@ -409,7 +415,8 @@ static int update_fonts(NativeHost *h) {
         NativeItem *item = &h->items[i];
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
-            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE) continue;
+            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
+            c->kind == UI_NATIVE_WEBVIEW) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -708,7 +715,8 @@ static void sync_controls(NativeHost *h) {
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
-            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE) continue;
+            c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
+            c->kind == UI_NATIVE_WEBVIEW) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -1367,6 +1375,28 @@ static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+static void webview_ready(void *data, int value, const char *text) {
+    NativeItem *item = (NativeItem *)data;
+    if (!(item->host->view->flags & UI_NATIVE_PROBE)) gesture_event(item, value, text);
+}
+
+static LRESULT CALLBACK webview_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                     UINT_PTR token, DWORD_PTR data) {
+    NativeItem *item = (NativeItem *)data;
+    switch (msg) {
+    case WM_SIZE: mocida_win_webview_resize(item->webview); break;
+    case WM_SETFOCUS: mocida_win_webview_focus(item->webview); break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, webview_proc, token);
+        mocida_win_webview_destroy(item->webview);
+        item->webview = NULL;
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+#endif
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -1433,6 +1463,13 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (c->value == UI_NATIVE_TEXTAREA_NOWRAP) style |= ES_AUTOHSCROLL | WS_HSCROLL;
             ex = WS_EX_CLIENTEDGE;
             break;
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+        case UI_NATIVE_WEBVIEW:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN | SS_CENTER | SS_CENTERIMAGE;
+            ex = WS_EX_CONTROLPARENT;
+            break;
+#endif
         case UI_NATIVE_GESTURE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
@@ -1479,6 +1516,13 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+        if (c->kind == UI_NATIVE_WEBVIEW) {
+            if (!SetWindowSubclass(w, webview_proc, (UINT_PTR)6, (DWORD_PTR)item)) return 0;
+            item->webview = mocida_win_webview_create(w, c->text, webview_ready, item);
+            if (!item->webview) return 0;
+        }
+#endif
         if (c->kind == UI_NATIVE_GESTURE) {
             item->gesture = (MocidaGesture *)calloc(1, sizeof(*item->gesture));
             if (!item->gesture) return 0;
@@ -1511,6 +1555,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION && c->kind != UI_NATIVE_GESTURE &&
+            c->kind != UI_NATIVE_WEBVIEW &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier

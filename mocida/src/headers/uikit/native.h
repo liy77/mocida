@@ -27,6 +27,9 @@ enum {
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
+    UI_NATIVE_WEBVIEW = 38, /* optional stock browser; text = literal web URL */
+    /* top-level only; onEvent value = 1 after main-page load, borrowed title if ready;
+     * value = -1 means asynchronous Windows browser initialization failed. */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
@@ -186,7 +189,8 @@ typedef struct UINativeView {
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
      * text (also TextArea, with LF line endings; valid during this call only),
      * tabs/segments = zero-based index,
-     * MouseArea = UI_NATIVE_MOUSE_* code masked by control.maximum.
+     * MouseArea = UI_NATIVE_MOUSE_* code masked by control.maximum,
+     * WebView finished loading = 1 with a borrowed page title (may be NULL).
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
@@ -203,6 +207,8 @@ typedef struct UINativeView {
  * Callers own the view, controls and all strings for the duration of Run;
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
+/* 1 when the native browser was built and its platform runtime is available. */
+int UINative_WebViewAvailable(void);
 int UINative_Run(const UINativeView *view);
 /* Tree uses the same callbacks and result codes; info has view->count entries.
  * For UI_NATIVE_TABS_DYNAMIC only, onEvent may replace that control's

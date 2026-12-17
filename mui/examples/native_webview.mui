@@ -1,0 +1,16 @@
+// Neutral startup page; opening this example never contacts an external site.
+App() {
+  title: "Mocida - Native browser"
+  width: 540
+  height: 402
+  entry: BrowserPreview
+}
+
+view BrowserPreview() {
+  mut checked = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Native browser", size: 22, weight: bold)
+    WebView("about:blank", height: 218)
+    Button("Check the local form", onClick: { checked += 1 })
+  }
+}

@@ -1,4 +1,8 @@
 #include "platform.h"
+#include "web_input.h"
+#ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
+#include "webview_win32.h"
+#endif
 #include "material_region.h"
 #include <string.h>
 
@@ -13,6 +17,16 @@ const char *UINative_Backend(void) {
     return "gtk3";
 #else
     return "none";
+#endif
+}
+
+int UINative_WebViewAvailable(void) {
+#if defined(MOCIDA_NATIVE_WEBVIEW_WIN32)
+    return mocida_win_webview_available();
+#elif defined(MOCIDA_NATIVE_WEBVIEW_GTK) || defined(MOCIDA_NATIVE_WEBVIEW_APPKIT)
+    return 1;
+#else
+    return 0;
 #endif
 }
 
@@ -98,6 +112,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
+             c->kind != UI_NATIVE_WEBVIEW &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
@@ -118,6 +133,8 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if (c->kind == UI_NATIVE_WEBVIEW &&
+            ((info && info[i].parent != -1) || !mocida_native_web_url(c->text))) return 0;
         if (c->kind == UI_NATIVE_GESTURE &&
             (c->value <= 0 || (c->value & ~UI_NATIVE_GESTURE_MASK) ||
              c->minimum < 50 || c->minimum > 10000 || c->maximum < 1 || c->maximum > 128 ||
@@ -196,6 +213,9 @@ int UINative_CheckSurfaceAssets(const UINativeView *view, const UINativeContaine
 static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
                     const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
     if (!valid_view(view, info, surface, canvases)) return UI_NATIVE_INVALID;
+    for (int i = 0; i < view->count; ++i)
+        if (view->controls[i].kind == UI_NATIVE_WEBVIEW && !UINative_WebViewAvailable())
+            return UI_NATIVE_UNAVAILABLE;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
     /* The public contract restricts Run to the application UI thread. */
     static int running;

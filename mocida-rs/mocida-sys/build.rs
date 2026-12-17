@@ -213,6 +213,37 @@ fn main() {
     // CMake's PRIVATE link dependencies do not travel inside a static
     // archive. Mirror the system controls dependencies, not the SDL stack.
     if native_only {
+        println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_WEBVIEW");
+        println!("cargo:rerun-if-env-changed=MOCIDA_WEBVIEW2_NUGET_DIR");
+        if env::var("MOCIDA_NATIVE_WEBVIEW").as_deref() == Ok("1") {
+            if target.contains("darwin") {
+                println!("cargo:rustc-link-lib=framework=WebKit");
+            } else if target.contains("windows-msvc") {
+                let sdk = env::var("MOCIDA_WEBVIEW2_NUGET_DIR")
+                    .expect("MOCIDA_NATIVE_WEBVIEW=1 requires MOCIDA_WEBVIEW2_NUGET_DIR on Windows");
+                let arch = if target.starts_with("aarch64") { "arm64" }
+                    else if target.starts_with("x86_64") { "x64" } else { "x86" };
+                let loader = std::path::Path::new(&sdk).join("build/native").join(arch);
+                assert!(loader.join("WebView2LoaderStatic.lib").is_file(),
+                    "Official WebView2 loader is missing from the configured SDK");
+                println!("cargo:rustc-link-search=native={}", loader.display());
+                println!("cargo:rustc-link-lib=WebView2LoaderStatic");
+                println!("cargo:rustc-link-lib=shlwapi");
+            } else if target.contains("linux") {
+                let pkg = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
+                let flags = ["webkit2gtk-4.1", "webkit2gtk-4.0"].into_iter()
+                    .filter_map(|name| std::process::Command::new(&pkg).args(["--libs", name]).output().ok())
+                    .find(|result| result.status.success())
+                    .expect("MOCIDA_NATIVE_WEBVIEW=1 requires WebKitGTK development files");
+                for flag in String::from_utf8_lossy(&flags.stdout).split_whitespace() {
+                    if let Some(dir) = flag.strip_prefix("-L") {
+                        println!("cargo:rustc-link-search=native={dir}");
+                    } else if let Some(lib) = flag.strip_prefix("-l") {
+                        println!("cargo:rustc-link-lib={lib}");
+                    }
+                }
+            }
+        }
         if let Some(dir) = &lib_dir {
             let archive = if target.contains("windows-msvc") {
                 "mocida_native.lib"
