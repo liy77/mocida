@@ -18,6 +18,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 mod assets;
 mod containers;
+mod dynamic_tabs;
 mod indicators;
 pub use assets::image_dimensions;
 use assets::Assets;
@@ -110,6 +111,7 @@ struct Form<'a> {
     slots: Vec<Slot<'a>>,
     info: Vec<ffi::UINativeContainerInfo>,
     tab_labels: Vec<containers::TabLabels>,
+    dynamic_tabs: Vec<dynamic_tabs::DynamicTabs>,
     has_tree: bool,
     env: Env,
     integers: HashSet<String>,
@@ -294,6 +296,7 @@ impl<'a> Form<'a> {
             slots: Vec::new(),
             info: Vec::new(),
             tab_labels: Vec::new(),
+            dynamic_tabs: Vec::new(),
             has_tree: false,
             env: Env::default(),
             integers: HashSet::new(),
@@ -907,6 +910,15 @@ impl<'a> Form<'a> {
 
     fn update(&mut self, name: String, next: String) -> Result<(), &'static str> {
         self.env.vars.insert(name.clone(), next);
+        for tabs in &mut self.dynamic_tabs {
+            if tabs.listens_to(&name) {
+                tabs.write_model(
+                    &self.env,
+                    &mut self.controls[tabs.index],
+                    &mut self.info[tabs.index],
+                );
+            }
+        }
         for (slot, c) in self.slots.iter_mut().zip(&mut self.controls) {
             if matches!(&slot.binding, Binding::Number(n) if n == &name) {
                 let n = self

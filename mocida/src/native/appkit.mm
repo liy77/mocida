@@ -476,7 +476,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     NSMutableArray<NSString *> *_modelText;
     NSSize _lastSize;
     BOOL _syncing;
-    BOOL _closing;
+    BOOL _closing, _failed;
 }
 
 - (BOOL)prepareAssets {
@@ -592,7 +592,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         segments.action = @selector(activate:);
         return segments;
     }
-    case UI_NATIVE_TABS: {
+    case UI_NATIVE_TABS:
+    case UI_NATIVE_TABS_DYNAMIC: {
         NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tabs.tabViewType = NSTopTabsBezelBorder;
         tabs.allowsTruncatedLabels = YES;
@@ -710,8 +711,29 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             }
             continue;
         }
-        if (c->kind == UI_NATIVE_TABS) {
+        if (mocida_native_is_tabs(c->kind)) {
             NSTabView *tabs = (NSTabView *)view;
+            if (c->kind == UI_NATIVE_TABS_DYNAMIC) {
+                const UINativeContainerInfo *info = &_tree[i];
+                if (!mocida_native_valid_tabs(c, info)) {
+                    _failed = YES;
+                    break;
+                }
+                while (tabs.numberOfTabViewItems > info->itemCount)
+                    [tabs removeTabViewItem:[tabs tabViewItemAtIndex:tabs.numberOfTabViewItems - 1]];
+                for (int j = 0; j < info->itemCount; ++j) {
+                    NSTabViewItem *item = j < tabs.numberOfTabViewItems ? [tabs tabViewItemAtIndex:j] : nil;
+                    if (item) {
+                        NSString *name = nativeString(info->items[j]);
+                        if (![item.label isEqualToString:name]) item.label = name;
+                    } else {
+                        item = [[NSTabViewItem alloc] initWithIdentifier:@(j)];
+                        item.label = nativeString(info->items[j]);
+                        item.view = [[NSView alloc] initWithFrame:NSZeroRect];
+                        [tabs addTabViewItem:item];
+                    }
+                }
+            }
             if (!NSEqualRects(rect, tabs.frame)) tabs.frame = rect;
             const NSInteger selected = [tabs indexOfTabViewItem:tabs.selectedTabViewItem];
             if (c->value >= 0 && c->value < _tree[i].itemCount && selected != c->value)
@@ -840,8 +862,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
     if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
         [self stop];
-    else if (!_closing)
+    else if (!_closing) {
         [self syncControls];
+        if (_failed) [self stop];
+    }
 }
 
 - (void)tabView:(NSTabView *)tabs didSelectTabViewItem:(NSTabViewItem *)item {
@@ -945,7 +969,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             row.toggle.tag = i;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
-                   c->kind != UI_NATIVE_SCROLL && c->kind != UI_NATIVE_TABS &&
+                   c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
                    c->kind != UI_NATIVE_TEXTAREA) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
@@ -993,7 +1017,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     for (int i = 0; i < spec->count; ++i) {
         const UINativeControl *control = &spec->controls[i];
         if (control->kind == UI_NATIVE_PROGRESS) continue; /* fitted above */
-        if (control->kind == UI_NATIVE_TABS) {
+        if (mocida_native_is_tabs(control->kind)) {
             const NSSize minimum = ((NSTabView *)_controls[i]).minimumSize;
             if (minimum.width > control->width || minimum.height > control->height) {
                 if (spec->flags & UI_NATIVE_PROBE)
@@ -1035,7 +1059,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
     _closing = YES;
     _window.delegate = nil;
     [_window close];
-    return UI_NATIVE_COMPLETE;
+    return _failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 }
 @end
 

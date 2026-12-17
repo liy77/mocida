@@ -52,6 +52,12 @@ static inline int mocida_native_scroll_document_width(const UINativeControl *scr
         ? scroll->minimum : scroll->width - UI_NATIVE_SCROLL_GUTTER;
 }
 
+static inline int mocida_native_is_tabs(int32_t kind) {
+    return kind == UI_NATIVE_TABS || kind == UI_NATIVE_TABS_DYNAMIC;
+}
+
+int mocida_native_valid_tabs(const UINativeControl *control, const UINativeContainerInfo *info);
+
 static inline int mocida_native_is_segmented(int32_t kind) {
     return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
 }
