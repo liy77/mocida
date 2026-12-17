@@ -23,6 +23,8 @@ STATE: Árvore 7 | tab 1 | yaw 12 | calibrated 1 | applied 1
 
 The SDL driver uses the existing SDL event-script path. The Win32 driver sends messages only to HWNDs belonging to the process it starts. It verifies that the calibration button moves into its actual viewport before sending the click, and that Windows' Unicode edit updates the model. The harness does not use the desktop pointer, focus, clipboard, screen capture or global input injection. Selection uses a click in SDL and an arrow key in Win32; scrolling uses SDL's wheel handler and the Win32 scrollbar command. These are equivalent actions, not identical hardware event streams.
 
+The strict launcher is also run against three isolated copies, each omitting one of the PNG, TTF or OBJ. Each missing input must fail before the UI mounts rather than silently substituting a default asset.
+
 SDL's capture checks that the authored image is nonblank and camera motion changes pixels inside the mesh viewport. The standalone native probe separately requires actual D3D12 submissions for both an initial frame and a changed camera frame. The existing native Canvas tests cover pixels and clipping directly; this fixture mounts Canvas alongside the scene. It does not compare native versus SDL scene pixels: a hidden Win32 `PrintWindow` returned success but only a flat color in both asset and 3D regions. No such unusable native screenshot is published as a comparison.
 
 ## What is not covered
