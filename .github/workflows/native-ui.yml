@@ -297,14 +297,16 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libclang-dev pkg-config \
-            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth
-          cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_SURFACE_X11=ON
+            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev libwayland-dev weston xvfb xauth
+          cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release \
+            -DMOCIDA_NATIVE_SURFACE_X11=ON -DMOCIDA_NATIVE_SURFACE_WAYLAND=ON
           cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release \
-            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON -DMOCIDA_NATIVE_VULKAN_WAYLAND=ON
           cmake --build build/host --parallel 2
           cmake --build build/scene3d --parallel 2
           export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/host"
           export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d"
+          export MOCIDA_NATIVE_SCENE3D_WAYLAND=1
           cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
             --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
       - name: Verify camera-driven Vulkan submission from a real GTK button
@@ -330,6 +332,28 @@ jobs:
             trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
             build/scene-visible-x11
           ' bash "$runner"
+      - name: Require direct Vulkan Wayland on a private Weston compositor
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          export XDG_RUNTIME_DIR="$(mktemp -d)" WAYLAND_DISPLAY=mocida-ci GDK_BACKEND=wayland
+          unset DISPLAY WAYLAND_SOCKET
+          weston --no-config --backend=headless-backend.so --use-pixman \
+            --socket="$WAYLAND_DISPLAY" --idle-time=0 > build/weston.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat build/weston.log' EXIT
+          for attempt in {1..50}; do
+            if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
+            kill -0 "$pid"
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          python3 mocida/tools/verify-native-scene3d-host.py \
+            build/mui-native/native/mui-native --host gtk3 --surface wayland --model
 
   metal-offscreen:
     name: Metal / offscreen and AppKit presentation (no SDL)

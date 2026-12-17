@@ -46,9 +46,9 @@
     { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [], "limits": "" }
   ],
   "property_classes": {
-    "layout": "Native logical boxes, compatible explicit dimensions/anchors and bounded stacks; no overlapping or free-layout composition, general grid, style cascade or arbitrary transforms.",
+    "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks and fixed collections; no arbitrary overlaps, free layout, style cascade or transforms.",
     "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
-    "style": "Shared appearance/material tokens and bounded typography. Universal tint, gradient, filter/blur, advanced shadows, masks, blend, animation and regional effects remain SDL.",
+    "style": "Shared appearance/material tokens, bounded typography and separate portable material regions. General filter/blur, masks, animation, shadows, blending and arbitrary material composition remain SDL.",
     "input": "Native underlying controls supply focus/input and accessibility semantics. Application-wide key handlers, general mouse/gesture hit regions, file drop and automation scripts are SDL routes.",
     "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
     "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
@@ -60,15 +60,15 @@
       "macos": "native window backdrop",
       "linux": "native window backdrop",
       "integrated_mui": true,
-      "limits": "Per-region Glass/refraction is SDL."
+      "limits": "Separate portable Glass regions can use the app backdrop; general sibling/scene sampling and Apple's compositor are distinct."
     },
     {
       "surface": "Canvas painter API",
       "windows": "Direct2D + DirectWrite API pixel/resize proof",
-      "macos": "no MUI Canvas integration",
-      "linux": "no MUI Canvas integration",
-      "integrated_mui": false,
-      "limits": "Direct drawing demo does not implement existing Canvas, TabBarCanvas, or rich painter semantics."
+      "macos": "Core Graphics adapter for the experimental MUI route; no physical display validation",
+      "linux": "Cairo/Pango adapter, clipped/scaled pixels and MUI route",
+      "integrated_mui": true,
+      "limits": "Register separately using the backend-neutral painter; only clipped simple drawing and decorative tab strips."
     },
     {
       "surface": "Opaque offscreen 3D",
@@ -84,7 +84,15 @@
       "macos": "Metal CAMetalLayer/AppKit preview; real presentation timestamps gated in CI",
       "linux": "Opt-in Vulkan Xlib/XWayland swapchain; 43,200/43,200 initial and 62,449/62,449 resized drawable pixels matched on WSLg Lavapipe; Xvfb CI smoke",
       "integrated_mui": false,
-      "limits": "No direct Wayland path, production Scene3D composition, physical monitor certification, or frame rate comparison."
+      "limits": "Standalone test is separate from the Scene3D widget. No physical monitor certification or frame rate comparison."
+    },
+    {
+      "surface": "Dedicated viewport in a declarative native form",
+      "windows": "D3D12 HWND with hardware submissions on RTX 3060 at 4x MSAA",
+      "macos": "CAMetalLayer in AppKit; physical scanout not verified",
+      "linux": "Vulkan Xlib / XWayland or direct Wayland subsurface; Mesa CPU proof, not physical GPU",
+      "integrated_mui": true,
+      "limits": "One opt-in unlit Scene3D next to controls; not the full scene renderer or an arbitrary layered UI."
     }
   ]
 }
