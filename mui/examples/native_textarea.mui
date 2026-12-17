@@ -1,0 +1,19 @@
+// SDL-free plain multiline editing. The two editors share a single signal.
+App() {
+  title: "Mocida - Scratchpad"
+  width: 480
+  height: 426
+  entry: Scratchpad
+}
+
+view Scratchpad() {
+  mut notes = signal("Project notes\nCafé")
+  mut opened = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Scratchpad", size: 23, weight: bold)
+    TextArea(value: notes, onChange: { |text| notes = text }, wrap: word, height: 126)
+    Text("Unwrapped preview")
+    TextArea(value: notes, onChange: { |text| notes = text }, wrap: none, height: 102)
+    Button("Confirm notes", onClick: { opened += 1 })
+  }
+}

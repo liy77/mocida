@@ -21,7 +21,14 @@ enum {
     UI_NATIVE_SCROLL,   /* native viewport: see axis and document fields below */
     UI_NATIVE_TABS,     /* static labels, native single-selection tab bar */
     UI_NATIVE_SEGMENTED, /* static labels, native single-selection radio group */
-    UI_NATIVE_SEGMENTED_SYSTEM_GLASS /* AppKit 26 glass; stock segmented elsewhere */
+    UI_NATIVE_SEGMENTED_SYSTEM_GLASS, /* AppKit 26 glass; stock segmented elsewhere */
+    UI_NATIVE_TEXTAREA = 32 /* multiline plain text, LF-delimited UTF-8 */
+};
+
+/* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
+enum {
+    UI_NATIVE_TEXTAREA_WRAP = 0,
+    UI_NATIVE_TEXTAREA_NOWRAP
 };
 
 enum {
@@ -106,7 +113,8 @@ typedef struct UINativeView {
     int32_t count;
     void *userData;
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
-     * text (valid during this call only), tabs/segments = zero-based index.
+     * text (also TextArea, with LF line endings; valid during this call only),
+     * tabs/segments = zero-based index.
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
