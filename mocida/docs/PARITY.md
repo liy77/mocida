@@ -37,6 +37,30 @@ See [native controls](NATIVE_UI.md) for the supported form grammar and tests,
 or [graphics routing](EXPERIMENTAL_GRAPHICS.md) for the differences between
 rendering experiments and the SDL production path.
 
+## Game-settings acceptance fixture
+
+[`native_field_settings.mui`](../../mui/examples/native_field_settings.mui)
+is a self-contained settings form with tabs, a scroll viewport, sliders, a
+toggle and an apply action. It uses only authored demo data. Use this same
+file for the native/SDL comparison; it does not change audio, write a save
+file, or imply a downstream game has been migrated.
+
+The desktop workflow stages the standalone binary in an empty directory,
+checks for the expected platform linkage and rejects SDL or the hybrid
+Mocida library. It probes a real control event in four forms, including
+this fixture, and requires strict mode to reject an unknown control before
+mounting a window. To rerun with an already-built executable:
+
+```sh
+xvfb-run -a python3 mocida/tools/check-native-artifact.py \
+  build/mui-native/native/mui-native --backend gtk3
+```
+
+On macOS, use `--backend appkit` without Xvfb; on Windows, pass the
+`.exe` with `--backend win32` and provide LLVM's `llvm-readobj` on
+`PATH` or with `--pe-inspector`. The hidden probe is not a keyboard,
+pixel, GPU, performance or interactive gameplay test.
+
 ## A feature is done when the same app passes
 
 1. **Choose a feature and one reusable fixture.** Keep the exact source,
