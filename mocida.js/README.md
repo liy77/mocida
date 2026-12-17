@@ -63,12 +63,14 @@ are not shipped into the other process.
 Import from the root or use Rust-style subpaths such as `mocida.js/app`,
 `mocida.js/window`, `mocida.js/widget`, `mocida.js/stack`,
 `mocida.js/container`, `mocida.js/chrome`, `mocida.js/text`,
-`mocida.js/controls`, and `mocida.js/event`. First-class factories provide
-typed options for everyday controls and layout. The checked
-`components` catalog supports all **56** dispatched widget names and aliases
-as document nodes; other properties can be supplied as MUI values through
-`components.Name({ props, positional, children })`. For parent-specific
-children or custom views, use `node()`. Catalog membership does not certify
+`mocida.js/controls`, and `mocida.js/event`. First-class factories provide typed options for everyday controls and layout.
+The checked `components` catalog exposes component-specific property types for
+all dispatched widget names and aliases, for example
+`components.Video({ props: { src: "clip.mp4", loop: true } })`. Import
+`ComponentProps<"Video">` to reuse those types in your own helper. These are the
+known properties, not every MUI extension. For advanced or custom options and
+parent-specific children use `node(name, props, children, positional)`.
+Catalog membership does not certify
 all properties or drivers. To update it after editing the MUI dispatcher,
 update and check [the inventory](../mocida/docs/mui-parity.json), then run
 `npm run gen:catalog`.
@@ -221,7 +223,7 @@ backend to enable the GPU pixel test.
 
 | Surface | Available in TypeScript | Still separate in mocida.rs / the engine |
 | --- | --- | --- |
-| Document components | Every catalog name is authorable; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
+| Document components | Typed property signatures by catalog name; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
 | App and window | Real host selection, typed SDL event replay, and in-process `NativeWindow` with typed window-owned controls and subscriptions | Full Rust `UIApp`/widget ownership, per-key input and IME composition stages, async UI integration, reactive signals |
 | Canvas and Scene3D | Real MUI graphics document nodes and opt-in native indexed mesh uploads, texture, camera, MSAA and owned readback | Direct Canvas drawing callbacks, painter contexts, shader libraries, picking and native swapchain integration |
 | Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |

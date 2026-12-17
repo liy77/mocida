@@ -6,6 +6,10 @@ export interface SelectionProps extends BoxProps {
   readonly onChange?: Action;
 }
 
+export interface SegmentedControlProps extends SelectionProps {
+  readonly material?: "system-liquid-glass";
+}
+
 export const TabItem = (label: Label) => node("TabItem", {}, [], [label]);
 export const Segment = (label: Label) => node("Segment", {}, [], [label]);
 
@@ -13,7 +17,7 @@ export function TabBar(props: SelectionProps, tabs: readonly Widget<"TabItem" | 
   return node("TabBar", { ...props }, tabs);
 }
 
-export function SegmentedControl(props: SelectionProps, segments: readonly Widget<"Segment" | "SegmentItem" | "Item">[]) {
+export function SegmentedControl(props: SegmentedControlProps, segments: readonly Widget<"Segment" | "SegmentItem" | "Item">[]) {
   return node("SegmentedControl", { ...props }, segments);
 }
 

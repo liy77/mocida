@@ -34,3 +34,20 @@ Scroll({ direction: "right" });
 Text("Bad", { width: '0) { Button("X") }' });
 // @ts-expect-error A raw command is not a typed automation step.
 steps.push({ kind: "command", value: "quit" });
+
+import { components } from "mocida.js/catalog";
+components.Glass({ props: { effect: "liquid-metal", metalPreset: "gunmetal", radius: 18, pointerLight: true } });
+components.TextArea({ props: { text: "abc", lineNumbers: true, onChange: fromEvent("buffer") } });
+components.GridView({ props: { columns: 3, cellWidth: 135 } });
+components.MouseArea({ props: { dragData: "mesh", onClick: fromEvent("picked") } });
+components.Scene3D({ props: { cameraX: 120, nearExit: channel } });
+// @ts-expect-error Glass effect opacity is numeric.
+components.Glass({ props: { opacity: "bright" } });
+// @ts-expect-error TextArea does not accept an untyped callback.
+components.TextArea({ props: { onChange: () => {} } });
+// @ts-expect-error GridView column count is not an arbitrary CSS string.
+components.GridView({ props: { columns: "3 columns" } });
+// @ts-expect-error A geometric property belongs to its own component.
+components.WebView({ props: { metalPreset: "chrome" } });
+// @ts-expect-error Wrong type on an alias.
+components.Radio({ props: { selected: "yes" } });

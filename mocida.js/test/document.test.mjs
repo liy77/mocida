@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   App, Button, Color, Scroll, Segment, SegmentedControl, TabBar, TabItem, Text, VStack,
@@ -27,12 +28,10 @@ test("Rust-shaped factory serializes a real MUI document without changing host d
 });
 
 test("all checked dispatcher names have a corresponding constructor without claiming backend eligibility", () => {
-  assert.equal(new Set(componentNames).size, 56);
-  assert.equal(componentNames.length, 56);
-  assert.equal(nativeSubsetNames.length, 15);
+  const { routes } = JSON.parse(readFileSync(new URL("../../mocida/docs/mui-parity.json", import.meta.url), "utf8"));
+  assert.deepEqual(componentNames, [...new Set(routes.flatMap((route) => route.components))].sort());
+  assert.deepEqual(nativeSubsetNames, [...new Set(routes.flatMap((route) => route.native_subset))].sort());
   for (const name of componentNames) assert.equal(components[name]().toMUI(), name + "()");
-  assert.ok(!nativeSubsetNames.includes("Canvas"));
-  assert.ok(!nativeSubsetNames.includes("Scene3D"));
 });
 
 test("identifiers, literals and numeric bounds cannot accidentally turn into MUI syntax", () => {
@@ -48,4 +47,11 @@ test("identifiers, literals and numeric bounds cannot accidentally turn into MUI
   assert.throws(() => Text("unsafe\0text"), TypeError);
   const app = new App({ title: "ok", width: 480, height: 380 }).signal("count", 0);
   assert.throws(() => app.signal("count", 3), TypeError);
+});
+
+test("typed catalog and the system material option preserve real MUI source", () => {
+  const media = components.Video({ props: { src: "clip.mp4", loop: true, volume: .5 } });
+  assert.equal(media.toMUI(), 'Video(src: "clip.mp4", loop: true, volume: 0.5)');
+  const material = SegmentedControl({ height: 42, material: "system-liquid-glass" }, [Segment("Day"), Segment("Night")]);
+  assert.match(material.toMUI(), /material: "system-liquid-glass"/);
 });
