@@ -14,11 +14,13 @@ pub(super) const CONTROL: i32 = 100; // UI_NATIVE_SURFACE
 const WIN32: i32 = 1; // UI_NATIVE_SURFACE_HWND / UI_NATIVE_3D_WINDOW_WIN32
 const METAL_LAYER: i32 = 2; // UI_NATIVE_SURFACE_METAL_LAYER / UI_NATIVE_3D_WINDOW_METAL_LAYER
 const XLIB: i32 = 3; // UI_NATIVE_SURFACE_XLIB / UI_NATIVE_3D_WINDOW_XLIB
+const WAYLAND: i32 = 4; // UI_NATIVE_SURFACE_WAYLAND / UI_NATIVE_3D_WINDOW_WAYLAND
 const D3D12: i32 = 1; // UI_NATIVE_3D_D3D12
 const VULKAN: i32 = 2; // UI_NATIVE_3D_VULKAN
 const METAL: i32 = 3; // UI_NATIVE_3D_METAL
 const SUBMITTED: i32 = 1;
 const SKIPPED: i32 = 2;
+const HOST_PRESENTED: i32 = 2; // UI_NATIVE_SURFACE_PRESENTED
 
 // These small FFI structs mirror uikit/native_surface.h and
 // uikit/native_scene3d.h. Older mocida installs still compile when the Cargo
@@ -482,10 +484,11 @@ fn driver_error() -> String {
 
 unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void) -> i32 {
     let scene = unsafe { &mut *context.cast::<Scene>() };
-    let (api, name) = match kind {
-        WIN32 => (D3D12, "d3d12"),
-        METAL_LAYER => (METAL, "metal"),
-        XLIB => (VULKAN, "vulkan"),
+    let (api, name, surface) = match kind {
+        WIN32 => (D3D12, "d3d12", "hwnd"),
+        METAL_LAYER => (METAL, "metal", "metal-layer"),
+        XLIB => (VULKAN, "vulkan", "xlib"),
+        WAYLAND => (VULKAN, "vulkan", "wayland"),
         _ => {
             scene.error = Some("unsupported native Scene3D window type".into());
             return 0;
@@ -522,7 +525,7 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
         let adapter = unsafe { CStr::from_ptr(UINative3D_Adapter(renderer)) }.to_string_lossy();
         let _ = writeln!(
             std::io::stderr(),
-            "native Scene3D: api={name} samples={samples} adapter={adapter}"
+            "native Scene3D: api={name} samples={samples} surface={surface} adapter={adapter}"
         );
     }
     1
@@ -544,7 +547,7 @@ unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i3
         SUBMITTED => {
             scene.last_frame = Some(frame);
             scene.submitted += 1;
-            1
+            HOST_PRESENTED
         }
         SKIPPED => 1,
         _ => {

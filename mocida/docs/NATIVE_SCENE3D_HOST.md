@@ -3,20 +3,23 @@
 The opt-in MUI host can place an opaque `Scene3D` in the same desktop form as a
 native button, label or other supported control. The graphics context presents
 directly to a compositor child (Win32 HWND/Direct3D 12, AppKit CAMetalLayer/Metal,
-or GTK 3 X11 child/Vulkan). It does not load SDL, read scene pixels back to the
-CPU, replace the event loop, or open another top-level window. This is distinct
-from the standalone mesh-window demo and from single-surface layered UI.
-The GTK viewport requires X11 or XWayland; it does not negotiate a Wayland
-subsurface. Other GTK controls still work on Wayland independently.
+or GTK 3/Vulkan). The GTK host can bind either an X11 child (including XWayland)
+or a real Wayland subsurface, depending on the active GDK display and build
+options. The scene does not load SDL, read pixels back to the CPU, replace the
+event loop, or open another top-level window. This is distinct from the
+standalone mesh-window demo and from single-surface layered UI. GTK retains
+ownership of its toplevel surface, configure cycle and ordinary input.
 
 The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
 background: #RRGGBB)` per form in a column. Inside it, opaque built-in
-`Mesh3D` primitives and local, triangle-only OBJ geometry use depth testing, model transforms (scale, roll, pitch,
-yaw and position), a static origin and zoom (`camX`, `camY`, `camZ`, `zoom`),
+`Mesh3D` primitives and local, triangle-only OBJ geometry use depth testing,
+model transforms (scale, roll, pitch, yaw and position), a static origin and
+zoom (`camX`, `camY`, `camZ`, `zoom`),
 and literal or integer-signal `yaw` and `pitch`. Connect these angles to an
 OS-native button or slider (see `native_scene3d_camera.mui`), measured in degrees.
 Width defaults to the available space; height defaults to 240 DIPs. Resizing or
-changing camera signals redraws without uploading the same geometry again. Supported hardware MSAA is selected from 4×, 2×, then 1×.
+changing camera signals redraws without uploading the same geometry again.
+Supported hardware MSAA is selected from 4×, 2×, then 1×.
 There is no continuously running renderer for a static viewport.
 
 The backend deliberately does **not** accept textures, GLB/glTF, OBJ materials, lights,
@@ -50,17 +53,20 @@ python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.e
 ### macOS and Linux
 
 Use an active macOS display with a usable Metal device, or a GTK 3 development
-environment with Vulkan headers/loader, glslc, and X11 development headers on
-Linux. Build both CMake projects with the same architecture as Rust:
+environment with Vulkan headers/loader and glslc on Linux. Use X11 development
+headers for X11/XWayland, and GTK's Wayland development package and
+`wayland-client` for direct Wayland. Build both CMake projects with the same
+architecture as Rust:
 
 ```sh
 # macOS
 cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release
 cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_METAL=ON
 
-# Linux (X11/XWayland; the two additional CMake options enable WSI)
-cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_SURFACE_X11=ON
-cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+# Linux (both protocol backends; omit the Wayland switches/env for X11 only)
+cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_SURFACE_X11=ON -DMOCIDA_NATIVE_SURFACE_WAYLAND=ON
+cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON -DMOCIDA_NATIVE_VULKAN_WAYLAND=ON
+export MOCIDA_NATIVE_SCENE3D_WAYLAND=1
 
 # Both
 cmake --build build/host
@@ -71,14 +77,18 @@ cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profi
 
 # Probe for the matching desktop host
 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host appkit
-GDK_BACKEND=x11 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host gtk3
+GDK_BACKEND=x11 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host gtk3 --surface xlib
+GDK_BACKEND=wayland python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host gtk3 --surface wayland
 ```
 
 Add `--camera` to check an additional GPU submission after a native button
 changes an authored camera angle, or `--model` to exercise a local OBJ and
 reject an attempted parent-directory reference. OBJ files are document-relative,
 limited to 2 MiB each, and use the authored opaque MUI color (no external
-materials). See `native_scene3d_model.mui`.
+materials). See `native_scene3d_model.mui`. On Wayland, run the camera example
+as a visible window: the hidden probe submits only once, as an unmapped parent
+does not advance compositor frame callbacks. Visible redraws wait for the
+child's frame callback and are submitted after the GTK parent paint.
 
 On Linux, the additional (optional) visible-frame regression inspects a private
 X11 desktop, not Vulkan readback. It checks the three geometry colors, scene

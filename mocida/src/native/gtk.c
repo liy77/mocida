@@ -9,7 +9,14 @@
 #include <gtk/gtk.h>
 #ifdef MOCIDA_NATIVE_SURFACE_X11
 #include <gdk/gdkx.h>
+#endif
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+#include <gdk/gdkwayland.h>
+#include <wayland-client.h>
+#endif
+#if defined(MOCIDA_NATIVE_SURFACE_X11) || defined(MOCIDA_NATIVE_SURFACE_WAYLAND)
 #include <uikit/native_scene3d.h>
+#define MOCIDA_GTK_SURFACE 1
 #endif
 #include <pango/pangofc-fontmap.h>
 #include <string.h>
@@ -41,6 +48,14 @@ struct NativeGtk {
     const UINativeSurface *surface;
     gboolean surfaceAttached, surfaceFailed;
     const UINativeCanvasBinding *canvases;
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    struct wl_surface *waylandSurface;
+    struct wl_subsurface *waylandRole;
+    struct wl_callback *waylandFrame;
+    guint waylandIdle;
+    gboolean waylandDirty;
+    int waylandX, waylandY, waylandScale;
+#endif
     GtkWidget *window;
     GtkWidget *fixed;
     GtkSlot *slots;
@@ -714,26 +729,110 @@ static void request_close(NativeGtk *host) {
 }
 
 static void detach_surface(NativeGtk *host) {
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    if (host->waylandIdle) g_source_remove(host->waylandIdle);
+    if (host->waylandFrame) wl_callback_destroy(host->waylandFrame);
+    host->waylandIdle = 0;
+    host->waylandFrame = NULL;
+#endif
     if (host->surfaceAttached) {
         host->surfaceAttached = FALSE;
         host->surface->onDetach(host->surface->userData);
     }
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    /* Vulkan releases the swapchain before removing its role and surface. */
+    if (host->waylandRole) wl_subsurface_destroy(host->waylandRole);
+    if (host->waylandSurface) wl_surface_destroy(host->waylandSurface);
+    host->waylandRole = NULL;
+    host->waylandSurface = NULL;
+#endif
 }
 
-#ifdef MOCIDA_NATIVE_SURFACE_X11
+#ifdef MOCIDA_GTK_SURFACE
 static void surface_unrealize(GtkWidget *widget, gpointer data) {
     (void)widget;
     detach_surface(data);
 }
 
-static gboolean present_surface(NativeGtk *host) {
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+static gboolean update_wayland_position(NativeGtk *host, GtkWidget *viewport, int scale) {
+    if (!host->waylandRole) return TRUE;
+    int x, y;
+    if (gtk_widget_translate_coordinates(viewport, host->window, 0, 0, &x, &y) &&
+        (x != host->waylandX || y != host->waylandY)) {
+        wl_subsurface_set_position(host->waylandRole, x, y);
+        host->waylandX = x;
+        host->waylandY = y;
+    }
+    if (scale != host->waylandScale) {
+        if (wl_surface_get_version(host->waylandSurface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
+            wl_surface_set_buffer_scale(host->waylandSurface, scale);
+        else if (scale != 1)
+            return FALSE;
+        host->waylandScale = scale;
+    }
+    return TRUE;
+}
+#endif
+
+static int present_surface(NativeGtk *host) {
     if (!host->surfaceAttached) return TRUE;
     GtkWidget *widget = host->slots[host->surface->index].widget;
     uint32_t scale = (uint32_t)gtk_widget_get_scale_factor(widget);
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    if (!update_wayland_position(host, widget, (int)scale)) return FALSE;
+#endif
     uint32_t width = (uint32_t)gtk_widget_get_allocated_width(widget) * scale;
     uint32_t height = (uint32_t)gtk_widget_get_allocated_height(widget) * scale;
     return host->surface->onSize(host->surface->userData, width, height);
 }
+
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+static void queue_wayland_draw(NativeGtk *host);
+
+static void wayland_frame_done(void *data, struct wl_callback *frame, uint32_t time) {
+    (void)time;
+    NativeGtk *host = data;
+    wl_callback_destroy(frame);
+    host->waylandFrame = NULL;
+    if (host->waylandDirty) queue_wayland_draw(host);
+}
+
+static gboolean submit_wayland_frame(gpointer data) {
+    static const struct wl_callback_listener listener = {wayland_frame_done};
+    NativeGtk *host = data;
+    host->waylandIdle = 0;
+    GtkWidget *widget = host->slots[host->surface->index].widget;
+    if (!host->surfaceAttached || host->closing || !gtk_widget_get_mapped(widget)) return G_SOURCE_REMOVE;
+    host->waylandDirty = FALSE;
+    /* Wait for the compositor to acknowledge this child before another FIFO
+     * present. A GDK draw may still be preparing the parent's first commit. */
+    host->waylandFrame = wl_surface_frame(host->waylandSurface);
+    if (!host->waylandFrame) {
+        host->surfaceFailed = TRUE;
+        request_close(host);
+        return G_SOURCE_REMOVE;
+    }
+    wl_callback_add_listener(host->waylandFrame, &listener, host);
+    const int result = present_surface(host);
+    if (result != UI_NATIVE_SURFACE_PRESENTED) {
+        wl_callback_destroy(host->waylandFrame);
+        host->waylandFrame = NULL;
+    }
+    if (!result) {
+        host->surfaceFailed = TRUE;
+        request_close(host);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void queue_wayland_draw(NativeGtk *host) {
+    if (host->closing || !host->surfaceAttached) return;
+    host->waylandDirty = TRUE;
+    if (!host->waylandIdle && !host->waylandFrame)
+        host->waylandIdle = g_idle_add(submit_wayland_frame, host);
+}
+#endif
 
 static void map_surface(GtkWidget *widget, gpointer data) {
     NativeGtk *host = data;
@@ -752,6 +851,17 @@ static gboolean draw_surface(GtkWidget *widget, cairo_t *cr, gpointer data) {
     (void)widget;
     (void)cr;
     NativeGtk *host = data;
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    if (host->waylandRole && !host->closing) {
+        if (update_wayland_position(host, widget, gtk_widget_get_scale_factor(widget))) {
+            queue_wayland_draw(host);
+        } else {
+            host->surfaceFailed = TRUE;
+            request_close(host);
+        }
+        return TRUE;
+    }
+#endif
     if (!host->closing && !present_surface(host)) {
         host->surfaceFailed = TRUE;
         request_close(host);
@@ -759,21 +869,104 @@ static gboolean draw_surface(GtkWidget *widget, cairo_t *cr, gpointer data) {
     return TRUE; /* Vulkan, not Cairo, owns this child's pixels. */
 }
 
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+static void wayland_global(void *data, struct wl_registry *registry, uint32_t name,
+                           const char *interface, uint32_t version) {
+    struct wl_subcompositor **subcompositor = data;
+    if (!*subcompositor && version >= 1 && !strcmp(interface, "wl_subcompositor"))
+        *subcompositor = wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
+}
+
+static void wayland_global_gone(void *data, struct wl_registry *registry, uint32_t name) {
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static struct wl_subcompositor *get_subcompositor(struct wl_display *display) {
+    /* Dispatch only this short-lived queue while GDK owns its own objects.
+     * Never perform a round trip on GDK's event queue. */
+    static const struct wl_registry_listener listener = {wayland_global, wayland_global_gone};
+    struct wl_subcompositor *subcompositor = NULL;
+    struct wl_event_queue *queue = wl_display_create_queue(display);
+    if (!queue) return NULL;
+    struct wl_display *wrapped = wl_proxy_create_wrapper(display);
+    if (wrapped) {
+        wl_proxy_set_queue((struct wl_proxy *)wrapped, queue);
+        struct wl_registry *registry = wl_display_get_registry(wrapped);
+        wl_proxy_wrapper_destroy(wrapped);
+        if (registry) {
+            wl_registry_add_listener(registry, &listener, &subcompositor);
+            if (wl_display_roundtrip_queue(display, queue) < 0 && subcompositor) {
+                wl_subcompositor_destroy(subcompositor);
+                subcompositor = NULL;
+            }
+            wl_registry_destroy(registry);
+        }
+    }
+    /* A wl_subcompositor carries no events; move it to the default queue
+     * before removing the registry discovery queue. */
+    if (subcompositor) wl_proxy_set_queue((struct wl_proxy *)subcompositor, NULL);
+    wl_event_queue_destroy(queue);
+    return subcompositor;
+}
+
+static gboolean attach_wayland_surface(NativeGtk *host, GdkDisplay *gdkDisplay) {
+    GdkWindow *gdkWindow = gtk_widget_get_window(host->window);
+    struct wl_surface *parent = gdk_wayland_window_get_wl_surface(gdkWindow);
+    struct wl_compositor *compositor = gdk_wayland_display_get_wl_compositor(gdkDisplay);
+    struct wl_display *display = gdk_wayland_display_get_wl_display(gdkDisplay);
+    if (!parent || !compositor || !display) return FALSE;
+    struct wl_subcompositor *subcompositor = get_subcompositor(display);
+    if (!subcompositor) return FALSE;
+    host->waylandSurface = wl_compositor_create_surface(compositor);
+    if (host->waylandSurface)
+        host->waylandRole = wl_subcompositor_get_subsurface(subcompositor, host->waylandSurface, parent);
+    wl_subcompositor_destroy(subcompositor);
+    if (!host->waylandRole) return FALSE;
+    /* GDK continues to own parent commits; only GPU-owned child buffers are
+     * committed independently. Keep native GTK input on the parent. */
+    wl_subsurface_set_desync(host->waylandRole);
+    struct wl_region *input = wl_compositor_create_region(compositor);
+    if (!input) return FALSE;
+    wl_surface_set_input_region(host->waylandSurface, input);
+    wl_region_destroy(input);
+    UINative3DWaylandWindow handle = {display, host->waylandSurface};
+    return host->surface->onAttach(host->surface->userData, UI_NATIVE_SURFACE_WAYLAND, &handle) != 0;
+}
+#endif
+
 static gboolean attach_surface(NativeGtk *host, GtkWidget *overlay) {
     GtkWidget *widget = host->slots[host->surface->index].widget;
     GtkAllocation allocation = {0, 0, host->view->width, host->view->height};
     gtk_widget_realize(host->window);
     gtk_widget_size_allocate(overlay, &allocation);
     gtk_widget_realize(widget);
-    GdkWindow *window = gtk_widget_get_window(widget);
-    if (!window || !gdk_window_ensure_native(window)) return FALSE;
-    UINative3DXlibWindow handle = {
-        GDK_WINDOW_XDISPLAY(window), (uintptr_t)GDK_WINDOW_XID(window)
-    };
-    if (!host->surface->onAttach(host->surface->userData, UI_NATIVE_SURFACE_XLIB, &handle))
-        return FALSE;
-    host->surfaceAttached = TRUE;
-    return present_surface(host);
+    GdkDisplay *display = gtk_widget_get_display(widget);
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+    if (GDK_IS_X11_DISPLAY(display)) {
+        GdkWindow *window = gtk_widget_get_window(widget);
+        if (!window || !gdk_window_ensure_native(window)) return FALSE;
+        UINative3DXlibWindow handle = {
+            GDK_WINDOW_XDISPLAY(window), (uintptr_t)GDK_WINDOW_XID(window)
+        };
+        host->surfaceAttached =
+            host->surface->onAttach(host->surface->userData, UI_NATIVE_SURFACE_XLIB, &handle) != 0;
+        return host->surfaceAttached && present_surface(host);
+    }
+#endif
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(display)) {
+        host->surfaceAttached = attach_wayland_surface(host, display);
+        if (!host->surfaceAttached ||
+            !update_wayland_position(host, widget, gtk_widget_get_scale_factor(widget)))
+            return FALSE;
+        /* An unmapped hidden probe can prove WSI with one submission. A real
+         * app waits for the buffer of its GTK parent to become visible first. */
+        return !(host->view->flags & UI_NATIVE_PROBE) || present_surface(host);
+    }
+#endif
+    return FALSE;
 }
 #endif
 
@@ -800,9 +993,13 @@ static void dispatch(NativeGtk *host, int index, int value, const char *text) {
             request_close(host);
             return;
         }
-#ifdef MOCIDA_NATIVE_SURFACE_X11
+#ifdef MOCIDA_GTK_SURFACE
         if (host->surfaceAttached) {
             if (host->view->flags & UI_NATIVE_PROBE) {
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+                /* The compositor may not release frames for this unmapped parent. */
+                if (host->waylandRole) return;
+#endif
                 if (!present_surface(host)) {
                     host->surfaceFailed = TRUE;
                     request_close(host);
@@ -1102,7 +1299,7 @@ static void add_control(NativeGtk *host, int index) {
         slot->widget = gtk_check_button_new_with_label("");
         signal = "toggled";
         break;
-#ifdef MOCIDA_NATIVE_SURFACE_X11
+#ifdef MOCIDA_GTK_SURFACE
     case UI_NATIVE_SURFACE:
         slot->widget = gtk_drawing_area_new();
         gtk_widget_set_has_window(slot->widget, TRUE);
@@ -1171,14 +1368,19 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                                const UINativeCanvasBinding *canvases) {
 #ifdef MOCIDA_NATIVE_SURFACE_X11
     /* See the native 3D Xlib handle contract. GDK itself also uses Xlib. */
-    if (!XInitThreads() && surface) return UI_NATIVE_UNAVAILABLE;
-#else
-    if (surface) return UI_NATIVE_UNAVAILABLE;
+    const int xlibReady = XInitThreads();
 #endif
     if (!gtk_init_check(NULL, NULL) || !gdk_display_get_default()) return UI_NATIVE_UNAVAILABLE;
+    if (surface) {
+        gboolean supported = FALSE;
 #ifdef MOCIDA_NATIVE_SURFACE_X11
-    if (surface && !GDK_IS_X11_DISPLAY(gdk_display_get_default())) return UI_NATIVE_UNAVAILABLE;
+        supported = xlibReady && GDK_IS_X11_DISPLAY(gdk_display_get_default());
 #endif
+#ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
+        supported |= GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default());
+#endif
+        if (!supported) return UI_NATIVE_UNAVAILABLE;
+    }
     NativeGtk host = {0};
     host.view = view;
     host.tree = tree;
@@ -1224,7 +1426,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (host.dialogIndex >= 0) gtk_widget_show_all(host.slots[host.dialogIndex].document);
     int status = UI_NATIVE_UNAVAILABLE;
     if (!controls_fit(&host)) goto cleanup;
-#ifdef MOCIDA_NATIVE_SURFACE_X11
+#ifdef MOCIDA_GTK_SURFACE
     if (surface && !attach_surface(&host, overlay)) goto cleanup;
 #endif
     status = UI_NATIVE_COMPLETE;

@@ -150,6 +150,10 @@ fn main() {
             for lib in ["vulkan", "X11", "stdc++"] {
                 println!("cargo:rustc-link-lib={lib}");
             }
+            println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_WAYLAND");
+            if env::var("MOCIDA_NATIVE_SCENE3D_WAYLAND").as_deref() == Ok("1") {
+                println!("cargo:rustc-link-lib=wayland-client");
+            }
         }
     }
 
