@@ -12,7 +12,7 @@
     { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box" ], "limits": "Opaque solid rounded decoration. No gradients, borders, transparency, material fills or arbitrary positions." },
     { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "Stack", "HStack", "VStack", "ZStack" ], "limits": "Bounded stretch columns, fixed leaf rows and static aligned ZStack layers. Arbitrary offsets, nesting and transforms are not equivalent." },
     { "handler": "stack_layout::spacer", "category": "layout", "components": [ "Spacer" ], "native_subset": [ "Spacer" ], "limits": "Fixed spaces and one permitted flexible gap per supported container; not the full SDL layout contract." },
-    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [], "limits": "" },
+    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [ "Divider" ], "limits": "An explicit opaque horizontal rule in a vertical layout. Default translucent color and vertical rule in horizontal stacks retain SDL." },
     { "handler": "build_glass", "category": "material", "components": [ "Glass" ], "native_subset": [ "Glass" ], "limits": "Pointer-reactive Glass, Metal and Vibrancy; glass/vibrancy can sample earlier solid Rectangle layers. No Canvas, OS widget or 3D sampling, or Apple compositor equivalence." },
     { "handler": "build_grid", "category": "layout", "components": [ "Grid" ], "native_subset": [ "Grid" ], "limits": "Fixed cell size/gaps, static children; no fractional spans, reordering, or adaptive layout." },
     { "handler": "build_scroll", "category": "layout", "components": [ "Scroll" ], "native_subset": [ "Scroll" ], "limits": "Fixed-dimension nested viewports with vertical, horizontal or both axes; no drag-to-pan, reactive X/Y offsets, custom bar styling or dynamic children." },
@@ -21,7 +21,7 @@
     { "handler": "build_text", "category": "text", "components": [ "Text" ], "native_subset": [ "Text" ], "limits": "Plain positional label, simple interpolation, typography and opaque color; rich/styled text, wrapping and selection differ." },
     { "handler": "build_button", "category": "control", "components": [ "Button" ], "native_subset": [ "Button" ], "limits": "One plain label and an integer signal assignment or increment; custom visual and handler semantics not complete." },
     { "handler": "build_link", "category": "control", "components": [ "Link", "A", "Hyperlink" ], "native_subset": [], "limits": "" },
-    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField" ], "limits": "Single-line two-way string signal with limited typography; aliases and styled fields remain SDL-only." },
+    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField", "Input", "TextInput" ], "limits": "Single-line two-way string signal and limited typography, shared by all three spellings; styled fields remain incomplete." },
     { "handler": "build_textarea", "category": "control", "components": [ "TextArea" ], "native_subset": [ "TextArea" ], "limits": "Plain multiline model binding and word/no wrapping. No editor gutters, syntax highlighting, custom typography or onSave parity." },
     { "handler": "build_checkbox", "category": "control", "components": [ "Checkbox" ], "native_subset": [ "Checkbox" ], "limits": "Plain label, boolean or integer-signal state and narrow callbacks; stock drawing differs." },
     { "handler": "build_radio", "category": "control", "components": [ "RadioButton", "Radio" ], "native_subset": [], "limits": "" },
@@ -43,13 +43,13 @@
     { "handler": "build_popup", "category": "overlay", "components": [ "Popup" ], "native_subset": [], "limits": "" },
     { "handler": "build_mouse_area", "category": "input", "components": [ "MouseArea" ], "native_subset": [ "MouseArea" ], "limits": "Primary-pointer hover, press, click and captured drag with one optional decorative child. No secondary buttons, coordinate callbacks, or keyboard activation." },
     { "handler": "build_gesture_area", "category": "input", "components": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "native_subset": [ "GestureArea", "TapGesture", "LongPressGesture", "DragGesture", "SwipeGesture", "SpatialTapGesture" ], "limits": "Fixed leaf surfaces accept primary-pointer gestures and narrow integer actions. No touch-specific gestures, nested arbitration, or long-press progress." },
-    { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [], "limits": "" }
+    { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [ "FileDrop" ], "limits": "Local absolute paths only, callback per file, bounded count. No remote paths, auto-open, or automatic content access." }
   ],
   "property_classes": {
     "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks and fixed collections; no arbitrary overlaps, free layout, style cascade or transforms.",
     "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
     "style": "Shared appearance/material tokens, bounded typography and separate portable material regions. General filter/blur, masks, animation, shadows, blending and arbitrary material composition remain SDL.",
-    "input": "Native controls supply focus/input and accessibility semantics. Primary-pointer targets and gestures have bounded routes; application-wide key handlers, general hit regions, file drop and automation scripts remain SDL.",
+    "input": "Native controls supply focus/input and accessibility semantics. Primary-pointer targets, gestures and local file drops have bounded routes; application-wide key handlers, general hit regions and automation scripts remain SDL.",
     "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
     "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
   },

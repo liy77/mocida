@@ -614,6 +614,9 @@ impl<'a> Form<'a> {
                 }
                 x += length;
             } else {
+                if el.name == "Divider" {
+                    return Err("native Divider in a horizontal stack requires SDL".into());
+                }
                 if find_prop(el, "width").is_none() {
                     return Err(format!(
                         "{} in a native HStack needs an explicit width",
@@ -684,6 +687,26 @@ impl<'a> Form<'a> {
                 layers::rectangle(el, &mut c)?;
                 label = None;
                 (ffi::UI_NATIVE_RECTANGLE, Binding::None, 48)
+            }
+            "Divider" => {
+                only(el, &["width", "height", "thickness", "color", "background"])?;
+                if el.positional.is_some() {
+                    return Err("native Divider expects named properties".into());
+                }
+                let key = match (
+                    find_prop(el, "color").is_some(),
+                    find_prop(el, "background").is_some(),
+                ) {
+                    (true, false) => "color",
+                    (false, true) => "background",
+                    _ => return Err("native Divider needs one explicit opaque color".into()),
+                };
+                let color = style::color_prop(el, key)
+                    .filter(|color| color.a == 255)
+                    .ok_or("native Divider needs an opaque static color")?;
+                c.textColor = u32::from_be_bytes([255, color.r, color.g, color.b]);
+                let thickness = metric(el, "thickness", 1, 1, 64)?;
+                (ffi::UI_NATIVE_RECTANGLE, Binding::None, thickness)
             }
             "MouseArea" => {
                 let actions = self.mouse_actions(el)?;
@@ -895,7 +918,7 @@ impl<'a> Form<'a> {
                     124,
                 )
             }
-            "TextField" => {
+            "TextField" | "Input" | "TextInput" => {
                 only(
                     el,
                     &[
@@ -946,7 +969,7 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Image" | "Rectangle" | "Rect" | "Box" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            "Image" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,
@@ -1470,6 +1493,19 @@ pub unsafe fn try_run(
 mod tests {
     use super::*;
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
+
+    #[test]
+    fn native_field_aliases_and_explicit_divider_match_the_shared_route() {
+        let source = include_str!("../../../mui/examples/native_aliases.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "SceneMetadata");
+        let form = Form::prepare(&doc, &cfg).expect("valid native field aliases and divider");
+        assert_eq!(form.controls[1].kind, ffi::UI_NATIVE_INPUT.0 as i32);
+        assert_eq!(form.controls[2].kind, ffi::UI_NATIVE_RECTANGLE.0 as i32);
+        assert_eq!(form.controls[2].height, 2);
+        assert_eq!(form.controls[2].textColor, 0xff64748b);
+        assert_eq!(form.controls[3].kind, ffi::UI_NATIVE_INPUT.0 as i32);
+    }
 
     #[test]
     fn authored_rectangles_precede_glass_in_the_native_zstack() {
