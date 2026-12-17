@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { isMainThread } from "node:worker_threads";
+import { recordCanvas, type NativeCanvasPainter, type Command } from "./canvas-painter.js";
 
 export interface NativeBounds {
   readonly x: number;
@@ -37,6 +38,7 @@ export type NativeControl = NativeBounds & { readonly parent?: NativeControlHand
   | ({ readonly kind: "toggle" | "checkbox"; readonly checked?: boolean } & Caption & Font)
   | { readonly kind: "slider" | "progress"; readonly min?: number; readonly max?: number; readonly value?: number }
   | ({ readonly kind: "textarea"; readonly wrap?: boolean } & Caption & Font)
+  | { readonly kind: "canvas"; readonly paint: (painter: NativeCanvasPainter) => void }
   | ScrollOptions
   | { readonly kind: "tabs"; readonly items: readonly string[]; readonly selected?: number }
   | { readonly kind: "segmented"; readonly items: readonly string[]; readonly selected?: number; readonly material?: "system-liquid-glass" }
@@ -80,7 +82,7 @@ type Listener<T> = (event: T) => void;
 const kinds = ["text", "button", "toggle", "slider", "input", "image", "progress", "checkbox", "scroll", "tabs", "segmented"] as const;
 const scrollAxes = ["horizontal", "vertical", "both"] as const;
 // UINativeControl ABI: minimum is document width for horizontally scrolling views.
-const GUTTER = 24, AXIS_X = 1, AXIS_Y = 2, UI_TEXTAREA = 32;
+const GUTTER = 24, AXIS_X = 1, AXIS_Y = 2, UI_TEXTAREA = 32, UI_CANVAS = 72;
 const materials = ["none", "liquid-glass", "liquid-metal", "vibrancy"] as const;
 const fits = ["contain", "cover", "stretch", "intrinsic", "center"] as const;
 type Row = [
@@ -94,7 +96,8 @@ type NativeCall = (phase: number, index: number, value: number, input: string | 
 interface Binding {
   windowBackend(): NativeBackend;
   runWindow(title: string, w: number, h: number, minWidth: number, minHeight: number,
-    flags: number, material: number, controls: Row[], tree: Tree[], call: NativeCall): number;
+    flags: number, material: number, controls: Row[], tree: Tree[], call: NativeCall,
+    draw: (index: number, width: number, height: number) => Command[]): number;
 }
 
 const require = createRequire(import.meta.url);
@@ -160,6 +163,7 @@ export class NativeWindow {
   #listeners: { [K in keyof WindowEvents]: Set<Listener<WindowEvents[K]>> } = {
     layout: new Set(), change: new Set(), poll: new Set(),
   };
+  #painters = new Map<number, (painter: NativeCanvasPainter) => void>();
   #controlListeners: Array<Set<Listener<string | number | boolean | undefined>>> = [];
   #state: "ready" | "running" | "closed" = "ready";
   #phase = -1;
@@ -192,6 +196,10 @@ export class NativeWindow {
     const kind = control.kind;
     const isNumeric = kind === "slider" || kind === "progress";
     const isChecked = kind === "checkbox" || kind === "toggle";
+    if (kind === "canvas" && typeof control.paint !== "function")
+      throw new TypeError("NativeWindow Canvas requires a paint callback");
+    if (kind === "canvas" && control.parent !== undefined)
+      throw new TypeError("NativeWindow Canvas must be top-level");
     const isSelection = kind === "tabs" || kind === "segmented";
     const isTextual = kind === "text" || kind === "button" || (kind === "input" || kind === "textarea") || isChecked;
     const parent = control.parent ? this.#ids.get(control.parent) : -1;
@@ -243,7 +251,7 @@ export class NativeWindow {
       ? int(control.max ?? 100, min + 1, Math.min(min + 2147483647, 2147483647), "maximum range")
       : isSelection ? items.length - 1 : kind === "scroll" ? documentWidth : isChecked || kind === "button" || kind === "textarea" ? 1 : 0;
     const row: Row = [
-      systemGlass ? 12 : kind === "textarea" ? UI_TEXTAREA : member(kinds, kind, "control kind") + 1,
+      systemGlass ? 12 : kind === "textarea" ? UI_TEXTAREA : kind === "canvas" ? UI_CANVAS : member(kinds, kind, "control kind") + 1,
       controlText(data.text ?? ""),
       ...box, isNumeric ? int(control.value ?? min, min, max, "value range")
         : isSelection ? int(control.selected ?? 0, 0, max, "selection range")
@@ -310,6 +318,7 @@ export class NativeWindow {
         return subscribe(handlers, handler);
       },
     }) as unknown as NativeControlHandle<C["kind"]>;
+    if (kind === "canvas") this.#painters.set(index, control.paint);
     this.#rows.push(row);
     this.#tree.push([parent, contentHeight, items]);
     this.#ids.set(handle, index);
@@ -380,6 +389,16 @@ export class NativeWindow {
     }
   };
 
+  #draw = (index: number, width: number, height: number): Command[] => {
+    if (this.#closeRequested) return [];
+    const painter = this.#painters.get(index);
+    if (!painter) throw new Error("Native Canvas has no owned callback");
+    const phase = this.#phase;
+    this.#phase = 3;
+    try { return recordCanvas(width, height, painter); }
+    finally { this.#phase = phase; }
+  };
+
   run(options: { readonly hidden?: boolean } = {}): void {
     if (!isMainThread) throw new Error("NativeWindow must run on the Node main thread");
     if (this.#state !== "ready") throw new Error(`NativeWindow is ${this.#state}`);
@@ -389,13 +408,14 @@ export class NativeWindow {
     this.#state = "running";
     try {
       const status = addon().runWindow(title, width, height, minWidth, minHeight, flags,
-        member(materials, backdrop, "backdrop"), this.#rows, this.#tree, this.#dispatch);
+        member(materials, backdrop, "backdrop"), this.#rows, this.#tree, this.#dispatch, this.#draw);
       if (status !== 1) throw new Error(status === 0 ? "Native desktop host or display is unavailable"
         : `Native desktop host failed (${status})`);
     } finally {
       this.#state = "closed";
       for (const set of Object.values(this.#listeners)) set.clear();
       for (const set of this.#controlListeners) set.clear();
+      this.#painters.clear();
     }
   }
 }

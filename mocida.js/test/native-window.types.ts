@@ -40,3 +40,11 @@ notes.onChange((text) => notes.setText(text.trim()));
 win.add({ kind: "scroll", ...box, direction: "horizontal", contentHeight: 32 });
 // @ts-expect-error TextArea wrapping is a boolean.
 win.add({ kind: "textarea", ...box, wrap: "off" });
+
+win.add({ kind: "canvas", ...box, paint(frame) {
+  frame.fillRect(0, 0, frame.width, frame.height, 0xffffffff);
+  // @ts-expect-error Backing colors must be packed RGBA integers.
+  frame.fillCircle(10, 10, 2, "blue");
+} });
+// @ts-expect-error A native window Canvas requires a paint callback.
+win.add({ kind: "canvas", ...box });

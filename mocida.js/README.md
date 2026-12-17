@@ -193,6 +193,28 @@ the solid paper color. Rendering is synchronous; use a worker for large
 tiles in a responsive Node program. The addon neither captures the desktop
 nor creates real OS translucency.
 
+## Paint inside a native window
+
+```ts
+import { NativeWindow } from "mocida.js/native-window";
+
+const win = new NativeWindow({ title: "Native drawing", width: 330, height: 200 });
+win.add({ kind: "canvas", x: 18, y: 16, width: 294, height: 168, paint: (frame) => {
+  frame.fillRect(0, 0, frame.width, frame.height, 0x172637ff);
+  frame.fillCircle(45, 64, 22, 0xffca76ff);
+  frame.drawText("Native window Canvas", { x: 82, y: 51, size: 18, color: 0xffffffff });
+} });
+win.run();
+```
+
+Paint callbacks run on the window UI thread. The native host clips to the
+Canvas and paints the shared paper before invoking the callback. Rectangles,
+circles, simple polygons, and single-line text use the same bounded painter
+as the offscreen API. The frame object expires when its synchronous callback
+returns. An exception closes the native host and is rethrown from `run()`.
+The Canvas is top-level only; don't mutate other controls from paint. This
+doesn't add arbitrary shaders, animations, or the MUI `TabBarCanvas` widget.
+
 ## Draw a native offscreen Canvas (experimental, Windows)
 
 ```ts
@@ -261,7 +283,7 @@ backend to enable the GPU pixel test.
 | --- | --- | --- |
 | Document components | Typed property signatures by catalog name; typed common controls, layout, colors, input bindings, and signal actions | Full per-property typed wrappers, imported/custom view runtimes, arbitrary reactive callbacks, arena/children ownership |
 | App and window | Real host selection, typed SDL event replay, and in-process `NativeWindow` with typed window-owned controls and subscriptions | Full Rust `UIApp`/widget ownership, per-key input and IME composition stages, async UI integration, reactive signals |
-| Canvas and Scene3D | Real MUI graphics nodes; experimental Direct2D offscreen Canvas; opt-in native mesh upload, camera, MSAA and readback | Cross-platform window Canvas and full painter callbacks, shader libraries, picking and native swapchain integration |
+| Canvas and Scene3D | Real MUI graphics nodes; top-level native window Canvas and Direct2D offscreen Canvas; opt-in mesh upload/MSAA/readback | Full painter and TabBarCanvas semantics, shader libraries, picking and native swapchain integration |
 | Desktop APIs | Shared palettes and backdrop tiles; existing host's component behavior | Clipboard, menus/dialog handles, sound, window services, GPU-specific controls and Rust system bindings |
 | Strict SDL-free UI | Whatever the OS host accepts, such as supported scroll, tab and segmented forms | Full renderer on native hosts. Unsupported nodes or properties are rejected by strict native, not silently omitted. |
 
