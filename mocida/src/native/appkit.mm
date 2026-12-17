@@ -261,6 +261,41 @@ static BOOL appkitReducesTransparency(void) {
 
 /* A CLI host may have no NSMenu. Leave the application's menu and delegate
  * alone, but keep the usual editing shortcuts in its text fields. */
+@interface MocidaShapeView : NSView
+@property(nonatomic, strong) NSColor *fill;
+@property(nonatomic) CGFloat radius;
+@end
+
+@implementation MocidaShapeView
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (BOOL)wantsUpdateLayer { return NO; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    const CGFloat r = fmin(self.radius, fmin(NSWidth(self.bounds), NSHeight(self.bounds)) / 2);
+    [self.fill setFill];
+    if (r > 0) [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:r yRadius:r] fill];
+    else NSRectFill(self.bounds);
+}
+@end
+
+@interface MocidaMouseTarget : NSView
+@property(nonatomic, copy) void (^activate)(void);
+@end
+
+@implementation MocidaMouseTarget {
+    BOOL _pressed;
+}
+- (void)mouseDown:(NSEvent *)event {
+    _pressed = NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds);
+}
+- (void)mouseUp:(NSEvent *)event {
+    const BOOL pressed = _pressed;
+    _pressed = NO;
+    if (pressed && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds)
+        && self.activate) self.activate();
+}
+@end
+
 @interface MocidaScrollDocument : NSView
 @end
 @implementation MocidaScrollDocument
@@ -473,6 +508,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 @end
 
 @interface MocidaControlHost : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSTabViewDelegate>
+- (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text;
 - (BOOL)checkAssetsForView:(const UINativeView *)spec;
 - (void)stop;
 - (int)runView:(const UINativeView *)spec tree:(const UINativeContainerInfo *)tree
@@ -639,6 +675,18 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         NSButton *checkbox = [NSButton checkboxWithTitle:@"" target:self action:@selector(activate:)];
         checkbox.allowsMixedState = NO;
         return checkbox;
+    }
+    case UI_NATIVE_RECTANGLE: {
+        MocidaShapeView *shape = [[MocidaShapeView alloc] initWithFrame:NSZeroRect];
+        shape.fill = nativeColor(control->textColor);
+        shape.radius = control->minimum;
+        return shape;
+    }
+    case UI_NATIVE_MOUSE_AREA: {
+        MocidaMouseTarget *area = [[MocidaMouseTarget alloc] initWithFrame:NSZeroRect];
+        __weak MocidaControlHost *host = self;
+        area.activate = ^{ [host dispatchIndex:index value:1 text:NULL]; };
+        return area;
     }
     case UI_NATIVE_IMAGE:
         return [[MocidaImageView alloc] initWithImage:_images[nativeString(control->assetPath)]
@@ -836,6 +884,7 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             view.frame = rect;
         }
         if (c->kind == UI_NATIVE_SURFACE) continue;
+        if (c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS) {
             NSString *label = nativeString(c->text);
             if (![_modelText[i] isEqualToString:label]) {
@@ -1096,7 +1145,8 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             if (_styled) row.caption.font = [NSFont systemFontOfSize:UI_APPEARANCE_LABEL_SIZE];
         } else if (c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_PROGRESS &&
                    c->kind != UI_NATIVE_SCROLL && !mocida_native_is_tabs(c->kind) &&
-                   c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG) {
+                   c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_DIALOG &&
+                   c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA) {
             NSControl *control = (NSControl *)widget;
             control.tag = i;
             if ([control isKindOfClass:NSButton.class])

@@ -44,9 +44,10 @@ struct NativeHost {
     NativeItem *items;
     NativeAssets *assets;
     MocidaWinPaint *paint;
+    MocidaWinPaint *shapePaint; /* also used with the stock/system control appearance */
     UIAppearancePalette palette;
     HBRUSH editBrush, disabledBrush;
-    int ready, syncing, failed, done, highContrast, solidBackdrop;
+    int ready, syncing, failed, done, highContrast, solidBackdrop, hasShapes;
     int dialogIndex, dialogActive;
     HWND modalFocus;
     BITMAPINFO bitmap;
@@ -149,7 +150,7 @@ static void refresh_tile(NativeHost *h) {
     DwmSetWindowAttribute(h->window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
 }
 
-static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
+static void paint_paper_at(NativeHost *h, HDC dc, POINT origin) {
     RECT parent;
     GetClientRect(h->window, &parent);
     OffsetRect(&parent, origin.x, origin.y);
@@ -171,6 +172,25 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
     StretchDIBits(dc, origin.x, origin.y, parent.right - parent.left, parent.bottom - parent.top,
                   0, 0, TILE, TILE, h->tile, &h->bitmap, DIB_RGB_COLORS, SRCCOPY);
     if (saved) RestoreDC(dc, saved);
+}
+
+/* Decorative shapes are painted in source order onto the host, not onto
+ * separately opaque child windows. Labels reuse this background so the
+ * shape underneath remains visible through their text. */
+static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
+    paint_paper_at(h, dc, origin);
+    if (!h->hasShapes) return;
+    RECT clip;
+    if (GetClipBox(dc, &clip) <= NULLREGION) return;
+    for (int i = 0; i < h->view->count; ++i) {
+        const UINativeControl *c = &h->view->controls[i];
+        if (c->kind != UI_NATIVE_RECTANGLE) continue;
+        RECT r = {origin.x + pixels(h, c->x), origin.y + pixels(h, c->y),
+                  origin.x + pixels(h, c->x + c->width), origin.y + pixels(h, c->y + c->height)};
+        RECT intersection;
+        if (IntersectRect(&intersection, &r, &clip))
+            mocida_win_round_fill(h->shapePaint, dc, r, pixels(h, c->minimum), c->textColor);
+    }
 }
 
 static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
@@ -517,7 +537,8 @@ static void sync_controls(NativeHost *h) {
         const UINativeControl *c = &h->view->controls[i];
         NativeItem *item = &h->items[i];
         HWND w = item->hwnd;
-        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG) continue;
+        if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
+            c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -586,7 +607,8 @@ static void dispatch(NativeHost *h, HWND w, int code) {
             return;
         }
         value = 0;
-    } else if (c->kind != UI_NATIVE_BUTTON || code != BN_CLICKED) {
+    } else if ((c->kind != UI_NATIVE_BUTTON && c->kind != UI_NATIVE_MOUSE_AREA) ||
+               code != BN_CLICKED) {
         return;
     }
     h->syncing = 1;
@@ -1000,6 +1022,37 @@ static LRESULT CALLBACK dialog_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                        UINT_PTR token, DWORD_PTR context) {
+    NativeItem *item = (NativeItem *)context;
+    switch (msg) {
+    case WM_NCHITTEST: return HTCLIENT;
+    case WM_LBUTTONDOWN:
+        SetCapture(w);
+        return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == w) {
+            RECT r;
+            POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            GetClientRect(w, &r);
+            ReleaseCapture();
+            if (PtInRect(&r, p)) dispatch(item->host, w, BN_CLICKED);
+        }
+        return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(w, &ps);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, mouse_area_proc, token);
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
 static int add_controls(NativeHost *h, HINSTANCE instance) {
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -1010,6 +1063,17 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         case UI_NATIVE_SURFACE:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+            break;
+        case UI_NATIVE_RECTANGLE:
+            name = L"STATIC";
+            style = WS_CHILD; /* geometry only; painted by the parent */
+            if (!h->hasShapes) h->shapePaint = mocida_win_paint_create();
+            h->hasShapes = 1;
+            break;
+        case UI_NATIVE_MOUSE_AREA:
+            name = L"STATIC";
+            style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
+            ex = WS_EX_TRANSPARENT;
             break;
         case UI_NATIVE_IMAGE:
             name = L"STATIC";
@@ -1093,6 +1157,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             item->nextSibling = h->items[parent].firstChild;
             h->items[parent].firstChild = item;
         }
+        if (c->kind == UI_NATIVE_MOUSE_AREA) {
+            if (!SetWindowSubclass(w, mouse_area_proc, (UINT_PTR)3, (DWORD_PTR)item)) return 0;
+            SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
@@ -1100,6 +1168,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (h->paint && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE && c->kind != UI_NATIVE_SURFACE &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
+            c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1243,6 +1312,7 @@ cleanup:
     }
     mocida_win_drop_assets(h.assets);
     mocida_win_paint_destroy(h.paint);
+    mocida_win_paint_destroy(h.shapePaint);
     if (h.editBrush) DeleteObject(h.editBrush);
     if (h.disabledBrush) DeleteObject(h.disabledBrush);
     free(h.items);

@@ -23,7 +23,7 @@ typedef struct {
     GtkToggleButton **segments; /* allocated only for segmented controls */
     char *modelText;
     cairo_surface_t *image;
-    int index;
+    int index, armed;
     int x, y, w, h;
 } GtkSlot;
 
@@ -812,6 +812,54 @@ static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
     return TRUE; /* only an authored action closes this modal */
 }
 
+static gboolean draw_rectangle(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    GtkSlot *slot = data;
+    const UINativeControl *c = &slot->host->view->controls[slot->index];
+    const double w = gtk_widget_get_allocated_width(widget);
+    const double h = gtk_widget_get_allocated_height(widget);
+    const double r = MIN(c->minimum, MIN(w, h) * 0.5);
+    if (r == 0) cairo_rectangle(cr, 0, 0, w, h);
+    else {
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, w - r, r, r, -G_PI_2, 0);
+        cairo_arc(cr, w - r, h - r, r, 0, G_PI_2);
+        cairo_arc(cr, r, h - r, r, G_PI_2, G_PI);
+        cairo_arc(cr, r, r, r, G_PI, 3 * G_PI_2);
+        cairo_close_path(cr);
+    }
+    cairo_set_source_rgb(cr, ((c->textColor >> 16) & 255) / 255.0,
+                         ((c->textColor >> 8) & 255) / 255.0, (c->textColor & 255) / 255.0);
+    cairo_fill(cr);
+    return FALSE;
+}
+
+static gboolean mouse_area_press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+    (void)widget;
+    GtkSlot *slot = data;
+    if (event->button != 1) return FALSE;
+    if (event->type == GDK_BUTTON_PRESS) slot->armed = TRUE;
+    return TRUE;
+}
+
+static gboolean mouse_area_cancel(GtkWidget *widget, GdkEventGrabBroken *event, gpointer data) {
+    (void)widget;
+    (void)event;
+    ((GtkSlot *)data)->armed = FALSE;
+    return FALSE;
+}
+
+static gboolean mouse_area_release(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+    GtkSlot *slot = data;
+    if (event->button != 1) return FALSE;
+    const int armed = slot->armed;
+    slot->armed = FALSE;
+    if (armed && !slot->host->closing && !slot->host->syncing &&
+        event->x >= 0 && event->x < gtk_widget_get_allocated_width(widget) &&
+        event->y >= 0 && event->y < gtk_widget_get_allocated_height(widget))
+        dispatch(slot->host, slot->index, 1, NULL);
+    return TRUE;
+}
+
 static void add_control(NativeGtk *host, int index) {
     GtkSlot *slot = &host->slots[index];
     const UINativeControl *c = &host->view->controls[index];
@@ -965,6 +1013,20 @@ static void add_control(NativeGtk *host, int index) {
         g_signal_connect(slot->widget, "unrealize", G_CALLBACK(surface_unrealize), host);
         break;
 #endif
+    case UI_NATIVE_RECTANGLE:
+        slot->widget = gtk_drawing_area_new();
+        gtk_widget_set_has_window(slot->widget, FALSE);
+        g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_rectangle), slot);
+        break;
+    case UI_NATIVE_MOUSE_AREA:
+        slot->widget = gtk_event_box_new();
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(slot->widget), FALSE);
+        gtk_event_box_set_above_child(GTK_EVENT_BOX(slot->widget), TRUE);
+        gtk_widget_add_events(slot->widget, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
+        g_signal_connect(slot->widget, "button-press-event", G_CALLBACK(mouse_area_press), slot);
+        g_signal_connect(slot->widget, "button-release-event", G_CALLBACK(mouse_area_release), slot);
+        g_signal_connect(slot->widget, "grab-broken-event", G_CALLBACK(mouse_area_cancel), slot);
+        break;
     case UI_NATIVE_IMAGE:
         slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
