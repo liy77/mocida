@@ -194,7 +194,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         const int isSurface = surface && i == surface->index;
         if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW && c->kind != UI_NATIVE_RADIO &&
-             c->kind != UI_NATIVE_LINK &&
+             c->kind != UI_NATIVE_LINK && c->kind != UI_NATIVE_SPINNER &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
@@ -219,7 +219,8 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
             return 0;
-        if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if ((c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_SPINNER) &&
+            c->value != 0 && c->value != 1) return 0;
         if (c->kind == UI_NATIVE_RADIO) {
             if (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
                 c->minimum < 1 || c->minimum > v->count ||

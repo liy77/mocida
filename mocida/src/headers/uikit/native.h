@@ -36,7 +36,8 @@ enum {
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
     UI_NATIVE_CANVAS,              /* top-level owner-painted surface, not a pointer target */
-    UI_NATIVE_LINK = 84 /* stock link; text = label, assetPath = immutable trusted URL */,
+    UI_NATIVE_LINK = 84, /* stock link; text = label, assetPath = immutable trusted URL */
+    UI_NATIVE_SPINNER = 85 /* stock indeterminate indicator; value = 0 stopped and hidden, 1 active */,
     UI_NATIVE_RADIO = 90           /* grouped native option: see UINativeControl below */
 };
 

@@ -61,7 +61,8 @@ typedef struct NativeItem {
     RECT placedBounds; /* last logical model frame, not scrolled device pixels */
     WinRegion *region;
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected;
-    struct NativeItem *firstChild, *nextSibling;
+    struct NativeItem *firstChild, *nextSibling, *nextSpinner;
+    int spinnerRunning;
     UINT scrollDpi;
 } NativeItem;
 
@@ -73,7 +74,7 @@ struct NativeHost {
     const UINativeCanvasBinding *canvases;
     HWND window;
     UINT dpi;
-    NativeItem *items;
+    NativeItem *items, *spinners;
     NativeAssets *assets;
     MocidaWinPaint *paint;
     MocidaWinPaint *shapePaint; /* also used with the stock/system control appearance */
@@ -436,7 +437,7 @@ static int update_fonts(NativeHost *h) {
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SLIDER || c->kind == UI_NATIVE_PROGRESS ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
-            c->kind == UI_NATIVE_WEBVIEW) continue;
+            c->kind == UI_NATIVE_WEBVIEW || c->kind == UI_NATIVE_SPINNER) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -742,7 +743,24 @@ static void sync_modal(NativeHost *h) {
     }
 }
 
+/* Let the system animate only while the control can be seen. */
+static void sync_spinners(NativeHost *h) {
+    const int shown = !(h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) &&
+        IsWindowVisible(h->window) && !IsIconic(h->window);
+    for (NativeItem *item = h->spinners; item; item = item->nextSpinner) {
+        const int active = h->view->controls[item->index].value == 1;
+        const int childShown = !!(GetWindowLongPtrW(item->hwnd, GWL_STYLE) & WS_VISIBLE);
+        if (childShown != active) ShowWindow(item->hwnd, active ? SW_SHOWNA : SW_HIDE);
+        const int running = shown && active && !!IsWindowVisible(item->hwnd);
+        if (running != item->spinnerRunning) {
+            item->spinnerRunning = running;
+            SendMessageW(item->hwnd, PBM_SETMARQUEE, running, 0);
+        }
+    }
+}
+
 static void sync_controls(NativeHost *h) {
+    if (h->spinners) sync_spinners(h);
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
@@ -755,7 +773,7 @@ static void sync_controls(NativeHost *h) {
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
-            c->kind == UI_NATIVE_WEBVIEW) continue;
+            c->kind == UI_NATIVE_WEBVIEW || c->kind == UI_NATIVE_SPINNER) continue;
         if (mocida_native_is_segmented(c->kind)) {
             if (!sync_segments(item, c->value)) {
                 h->failed = 1;
@@ -1165,7 +1183,13 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_SIZE:
         if (h->ready && wp != SIZE_MINIMIZED) layout(h);
+        if (h->ready && h->spinners) sync_spinners(h);
         return 0;
+    case WM_WINDOWPOSCHANGED:
+        if (h->ready && h->spinners &&
+            (((const WINDOWPOS *)lp)->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)))
+            sync_spinners(h);
+        break;
     case WM_DPICHANGED: {
         UINT dpi = LOWORD(wp);
         if (dpi) h->dpi = dpi;
@@ -1587,6 +1611,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
                     (c->maximum & UI_NATIVE_RADIO_DISABLED ? WS_DISABLED : 0) |
                     (c->maximum & UI_NATIVE_RADIO_LINK ? BS_PUSHLIKE : 0);
             break;
+        case UI_NATIVE_SPINNER:
+            name = PROGRESS_CLASSW;
+            style = WS_CHILD | PBS_MARQUEE | (c->value ? WS_VISIBLE : 0);
+            break;
         case UI_NATIVE_LINK:
             name = L"SysLink";
             style |= LWS_TRANSPARENT | LWS_NOPREFIX;
@@ -1674,6 +1702,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         item->hwnd = w;
         item->host = h;
         item->index = i;
+        if (c->kind == UI_NATIVE_SPINNER) {
+            item->nextSpinner = h->spinners;
+            h->spinners = item;
+        }
         if (c->kind == UI_NATIVE_FILE_DROP &&
             !SetWindowSubclass(w, file_drop_proc, (UINT_PTR)5, (DWORD_PTR)item)) return 0;
 #ifdef MOCIDA_NATIVE_WEBVIEW_WIN32
@@ -1721,6 +1753,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
             c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW &&
             c->kind != UI_NATIVE_LINK &&
+            c->kind != UI_NATIVE_SPINNER &&
             !mocida_native_is_segmented(c->kind) &&
             !SetWindowSubclass(w, themed_control, (UINT_PTR)1, (DWORD_PTR)item)) {
             /* Continue fully native using the stock paints. Earlier
@@ -1824,6 +1857,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     } else {
         if (!(view->flags & UI_NATIVE_HIDDEN)) {
             ShowWindow(h.window, SW_SHOWNORMAL);
+            sync_spinners(&h);
             UpdateWindow(h.window);
             if (!resize_surface(&h)) h.failed = 1;
             HWND first = GetNextDlgTabItem(h.window, NULL, FALSE);

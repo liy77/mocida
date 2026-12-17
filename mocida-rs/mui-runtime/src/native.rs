@@ -703,13 +703,21 @@ impl<'a> Form<'a> {
         if max_width <= 0 {
             return Err("empty content area".into());
         }
+        let spinner_diameter = if el.name == "Spinner" {
+            Some(2 * metric(el, "radius", 16, 6, 40)?)
+        } else {
+            None
+        };
         let fixed_width = if find_prop(el, "width").is_some() {
             Some(metric(el, "width", 0, 1, max_width)?)
         } else if el.name == "Video" {
             Some(320.min(max_width))
         } else {
-            None
+            spinner_diameter
         };
+        if fixed_width.is_some_and(|w| w > max_width) {
+            return Err("native Spinner does not fit available width".into());
+        }
         c.width = fixed_width.unwrap_or(max_width);
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
@@ -811,6 +819,18 @@ impl<'a> Form<'a> {
                     Binding::None,
                     stack_layout::default_text_line(c.fontSize as f32) as i32,
                 )
+            }
+            "Spinner" => {
+                only(el, &["radius", "visible"])?;
+                if label.is_some() {
+                    return Err("native Spinner has no positional arguments".into());
+                }
+                c.value = match find_prop(el, "visible").map(|p| &p.value) {
+                    None => 1,
+                    Some(PropValue::Expr(Expr { kind: ExprKind::Literal(Literal::Bool(on)), .. })) => i32::from(*on),
+                    _ => return Err("native Spinner visibility must be literal true or false".into()),
+                };
+                (ffi::UI_NATIVE_SPINNER, Binding::None, spinner_diameter.unwrap_or(32))
             }
             "Link" | "A" | "Hyperlink" => {
                 let url = links::url(el)?;
@@ -1049,6 +1069,7 @@ impl<'a> Form<'a> {
             "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
+            "Spinner" => 12,
             "Checkbox" | "RadioButton" | "Radio" => 24,
             "Text" => c.fontSize + 2,
             "Toggle" => 28,

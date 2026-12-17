@@ -632,6 +632,38 @@ static void sync_modal(NativeGtk *host) {
     }
 }
 
+static void sync_spinner(GtkWidget *widget, GtkSlot *slot) {
+    const UINativeView *view = slot->host->view;
+    GdkWindow *window = gtk_widget_get_window(slot->host->window);
+    const gboolean canAnimate = !(view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) &&
+        gtk_widget_get_mapped(widget) && window &&
+        !(gdk_window_get_state(window) & GDK_WINDOW_STATE_ICONIFIED);
+    gboolean running = FALSE;
+    g_object_get(widget, "active", &running, NULL);
+    const gboolean active = view->controls[slot->index].value == 1 && canAnimate;
+    if (active == running) return;
+    if (active) gtk_spinner_start(GTK_SPINNER(widget));
+    else gtk_spinner_stop(GTK_SPINNER(widget));
+}
+
+static void stop_spinner(GtkWidget *widget, GtkSlot *slot) {
+    (void)slot;
+    gtk_spinner_stop(GTK_SPINNER(widget));
+}
+
+static gboolean spinner_window_state(GtkWidget *window, GdkEventWindowState *event, NativeGtk *host) {
+    (void)window;
+    if (event->changed_mask & GDK_WINDOW_STATE_ICONIFIED) {
+        for (int i = 0; i < host->view->count; ++i) {
+            if (host->view->controls[i].kind != UI_NATIVE_SPINNER || !host->slots[i].widget) continue;
+            GtkSlot *slot = &host->slots[i];
+            if (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) stop_spinner(slot->widget, slot);
+            else sync_spinner(slot->widget, slot);
+        }
+    }
+    return FALSE;
+}
+
 static void sync_controls(NativeGtk *host) {
     host->syncing = TRUE;
     for (int i = 0; i < host->view->count; ++i) {
@@ -656,6 +688,11 @@ static void sync_controls(NativeGtk *host) {
             slot->h = c->height;
         }
 
+        if (c->kind == UI_NATIVE_SPINNER) {
+            gtk_widget_set_visible(w, c->value == 1);
+            sync_spinner(w, slot);
+            continue;
+        }
         if (c->kind == UI_NATIVE_CANVAS) {
             gtk_widget_queue_draw(w);
             continue;
@@ -1382,6 +1419,13 @@ static gboolean add_control(NativeGtk *host, int index) {
         slot->widget = gtk_button_new_with_label("");
         signal = "clicked";
         break;
+    case UI_NATIVE_SPINNER:
+        slot->widget = gtk_spinner_new();
+        gtk_widget_set_no_show_all(slot->widget, TRUE);
+        atk_object_set_name(gtk_widget_get_accessible(slot->widget), "In progress");
+        g_signal_connect_after(slot->widget, "map", G_CALLBACK(sync_spinner), slot);
+        g_signal_connect_after(slot->widget, "unmap", G_CALLBACK(stop_spinner), slot);
+        break;
     case UI_NATIVE_LINK:
         slot->widget = gtk_link_button_new_with_label(c->assetPath, label_text(c));
         g_signal_connect(slot->widget, "activate-link", G_CALLBACK(activate_link), slot);
@@ -1675,6 +1719,11 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_widget_set_size_request(host.window, MAX(1, view->minWidth), MAX(1, view->minHeight));
     if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
+    for (int i = 0; i < view->count; ++i) {
+        if (view->controls[i].kind != UI_NATIVE_SPINNER) continue;
+        g_signal_connect(host.window, "window-state-event", G_CALLBACK(spinner_window_state), &host);
+        break;
+    }
 
     /* The overlay keeps fixed control requisitions out of the top-level
      * minimum: a responsive view must be able to shrink after it grows. */
