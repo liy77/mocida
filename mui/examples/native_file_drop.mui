@@ -1,0 +1,17 @@
+App() {
+  title: "Mocida - Import preview"
+  width: 486
+  height: 300
+  entry: ImportPreview
+}
+
+view ImportPreview() {
+  mut recent = signal("")
+  mut checked = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Import preview", size: 22, weight: bold)
+    FileDrop(prompt: "Drop local files here to show their paths", onDrop: "recent", height: 109)
+    Text("Last path: ${recent}")
+    Button("Test the local host", onClick: { checked += 1 })
+  }
+}

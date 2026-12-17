@@ -27,6 +27,7 @@ enum {
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
+    UI_NATIVE_FILE_DROP, /* native local file drop, see onEvent text contract */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level target; primary click = 1 */
@@ -169,7 +170,9 @@ typedef struct UINativeView {
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
      * text (also TextArea, with LF line endings; valid during this call only),
      * tabs/segments = zero-based index,
-     * mouse area primary click = 1 (press and release within bounds).
+     * mouse area primary click = 1 (press and release within bounds),
+     * file drop = 1 with a borrowed absolute UTF-8 path. A drop can deliver one
+     * callback per file (maximum 128). The host does not open dropped files.
      * Update controls to change the UI.
      * Return nonzero to close the view. Do not change count or kinds. */
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
