@@ -9,6 +9,8 @@ on:
       - "mocida/docs/mui-parity.json"
       - "mocida/tools/check-mui-parity.py"
       - "mocida/tools/check-native-artifact.py"
+      - "mocida/tools/verify-native-scene3d-host.py"
+      - "mocida/src/headers/uikit/native_surface.h"
       - "mocida/src/native/**"
       - "mocida/src/headers/uikit/native.h"
       - "mocida/src/headers/uikit/appearance.h"
@@ -266,6 +268,55 @@ jobs:
               ctest --preset scene3d-vulkan -V -R '^scene3d-vulkan-xlib$'
           ) | tee build/scene3d-vulkan/xlib.log
           grep -F 'event received' build/scene3d-vulkan/xlib.log
+
+  gtk-scene3d:
+    name: GTK / declarative Scene3D + native controls (Mesa CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: liy77/mikasa
+          ref: adcacbfd8226a7ccef1bf99a3f3b939ea747096b
+          path: mikasa
+          persist-credentials: false
+          sparse-checkout: |
+            crates/mikasa-syntax
+            crates/mui-syntax
+      - name: Build SDL-free MUI with Vulkan viewport support
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libclang-dev pkg-config \
+            libvulkan-dev glslc mesa-vulkan-drivers libx11-dev xvfb xauth
+          cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_SURFACE_X11=ON
+          cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release \
+            -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+          cmake --build build/host --parallel 2
+          cmake --build build/scene3d --parallel 2
+          export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/host"
+          export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d"
+          cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/mui-native \
+            --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
+      - name: Verify camera-driven Vulkan submission from a real GTK button
+        working-directory: source
+        shell: bash
+        env:
+          GDK_BACKEND: x11
+        run: |
+          set -euo pipefail
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
+          runner=build/mui-native/native/mui-native
+          xvfb-run -a python3 mocida/tools/check-native-artifact.py "$runner" --backend gtk3
+          xvfb-run -a python3 mocida/tools/verify-native-scene3d-host.py "$runner" --camera --host gtk3
 
   metal-offscreen:
     name: Metal / offscreen and AppKit presentation (no SDL)

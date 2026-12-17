@@ -27,10 +27,10 @@ widgets.
 | Layer | Native now or staged | Still missing for parity |
 | --- | --- | --- |
 | Forms | Text, button, slider, toggle, checkbox, determinate progress, single-line entry, local still images, shared appearance and bounded stacks | Aliases and style/handler breadth, multiline, general radio controls, collection views, navigation and dialogs |
-| Scrolling and tabs | Bounded vertical scroll with direct children; static plain-text tab and segmented selection, distinct from Canvas tabs | Nested and two-axis scroll, drag and scripted offsets, styled bars, pages/Canvas tabs, icons and advanced event patterns |
+| Scrolling and tabs | [Bounded nested, one- and two-axis Scroll](native-scroll.md); static plain-text tab and segmented selection, distinct from Canvas tabs | Drag and scripted offsets, styled bars, dynamic pages/Canvas tabs, icons and advanced event patterns |
 | Styling, composition, input | Platform controls, shared color/type tokens and portable window backdrop | Shapes/overlays and custom hit regions, general layout and transforms, per-region glass/metal, text wrapping, arbitrary input and drawing |
 | Custom 2D | Experimental Win32 Direct2D/DirectWrite painter | AppKit and GTK adapters, general draw/clip/input parity, presentation and integration into MUI Canvas/TabBarCanvas |
-| 2.5D/3D | Experimental GPU offscreen meshes and native window presenters, separate from MUI | Complete material/sprite/shadow/lighting/post passes, transparency order, custom shaders, editor picking, production GPU-to-GPU scene composition and actual `Scene3D` widget routing |
+| 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport and camera signals; standalone mesh APIs remain separate | Materials, sprites, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
 | Media/platform | Local still images and scoped fonts | Responsive/network images, video, web content, file drop, optional OS services and full accessible interaction |
 
 See [native controls](NATIVE_UI.md) for the supported form grammar and tests,

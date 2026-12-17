@@ -68,6 +68,7 @@ export const nativeSubsetNames = Object.freeze([
   "HStack",
   "Image",
   "ProgressBar",
+  "Scene3D",
   "Scroll",
   "Segmented",
   "SegmentedControl",
