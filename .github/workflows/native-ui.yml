@@ -22,6 +22,8 @@ on:
       - "mocida/tests/test_native_ui.c"
       - "mocida/tests/native_appkit_glass.mm"
       - "mocida/tests/native_win32_*.c"
+      - "mocida/tests/native_gtk_*.c"
+      - "mocida/tests/native_appkit_*.mm"
       - "mocida/tests/canvas*.h"
       - "mocida/tests/test_native_scene3d.cpp"
       - "mocida/tests/test_native_scene3d_xlib.cpp"
