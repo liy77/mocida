@@ -118,6 +118,43 @@ static int check_invalid(UINativeView view) {
     return EXIT_SUCCESS;
 }
 
+static int activate_nested(void *data, int32_t index, int32_t value, const char *text) {
+    int *events = data;
+    (void)text;
+    if (index != 2 || value != 1) *events = -100;
+    else (*events)++;
+    return 0;
+}
+
+static int check_scroll_tree(const char *backend) {
+    UINativeControl controls[3] = {
+        { .kind = UI_NATIVE_SCROLL, .x = 12, .y = 12, .width = 244, .height = 108 },
+        { .kind = UI_NATIVE_SCROLL, .y = 150, .width = 200, .height = 98,
+          .value = UI_NATIVE_SCROLL_BOTH, .minimum = 320 },
+        { .kind = UI_NATIVE_BUTTON, .text = "Nested action", .x = 210, .y = 135,
+          .width = 110, .height = 36 },
+    };
+    const UINativeContainerInfo tree[3] = {
+        { .parent = -1, .contentHeight = 248 },
+        { .parent = 0, .contentHeight = 171 },
+        { .parent = 1 },
+    };
+    int events = 0;
+    const UINativeView view = {
+        .title = "Mocida nested scroll probe", .width = 270, .height = 135, .flags = UI_NATIVE_PROBE,
+        .controls = controls, .count = 3, .userData = &events, .onEvent = activate_nested,
+    };
+    controls[1].value = 4;
+    CHECK(UINative_RunTree(&view, tree) == UI_NATIVE_INVALID && events == 0);
+    controls[1].value = UI_NATIVE_SCROLL_HORIZONTAL;
+    CHECK(UINative_RunTree(&view, tree) == UI_NATIVE_INVALID && events == 0);
+    controls[1].value = UI_NATIVE_SCROLL_BOTH;
+    const int present = strcmp(backend, "none") != 0;
+    CHECK(UINative_RunTree(&view, tree) == (present ? UI_NATIVE_COMPLETE : UI_NATIVE_UNAVAILABLE));
+    CHECK(events == present);
+    return EXIT_SUCCESS;
+}
+
 int main(void) {
     const char* expected = getenv("MOCIDA_EXPECT_BACKEND");
     const char* backend = UINative_Backend();
@@ -185,6 +222,7 @@ int main(void) {
         CHECK(probe.polls == 1 && probe.layouts >= 1);
         CHECK(probe.events == 0 && probe.errors == 0);
     }
+    CHECK(check_scroll_tree(backend) == EXIT_SUCCESS);
     printf("Mocida native probe passed: backend=%s\n", backend);
     return EXIT_SUCCESS;
 }

@@ -464,7 +464,7 @@ static void sync_controls(NativeGtk *host) {
             /* The viewport expands the document to its available width.
              * Keep its minimum smaller when persistent scrollbars use space. */
             if (slot->document)
-                gtk_widget_set_size_request(slot->document, c->width - UI_NATIVE_SCROLL_GUTTER,
+                gtk_widget_set_size_request(slot->document, mocida_native_scroll_document_width(c),
                                             host->tree[i].contentHeight);
             slot->w = c->width;
             slot->h = c->height;
@@ -673,15 +673,22 @@ static void add_control(NativeGtk *host, int index) {
     case UI_NATIVE_SCROLL: {
         slot->widget = gtk_scrolled_window_new(NULL, NULL);
         GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(slot->widget);
-        gtk_scrolled_window_set_policy(scroll, GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
+        const int axes = mocida_native_scroll_axes(c);
+        gtk_scrolled_window_set_policy(scroll,
+            axes & UI_NATIVE_SCROLL_HORIZONTAL ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL,
+            axes & UI_NATIVE_SCROLL_VERTICAL ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL);
         gtk_scrolled_window_set_overlay_scrolling(scroll, TRUE);
         gtk_scrolled_window_set_propagate_natural_width(scroll, FALSE);
         gtk_scrolled_window_set_propagate_natural_height(scroll, FALSE);
         slot->document = gtk_fixed_new();
         if (host->fontMap) gtk_widget_set_font_map(slot->document, host->fontMap);
         gtk_container_add(GTK_CONTAINER(scroll), slot->document);
-        gtk_container_set_focus_vadjustment(GTK_CONTAINER(slot->document),
-                                            gtk_scrolled_window_get_vadjustment(scroll));
+        if (axes & UI_NATIVE_SCROLL_VERTICAL)
+            gtk_container_set_focus_vadjustment(GTK_CONTAINER(slot->document),
+                                                gtk_scrolled_window_get_vadjustment(scroll));
+        if (axes & UI_NATIVE_SCROLL_HORIZONTAL)
+            gtk_container_set_focus_hadjustment(GTK_CONTAINER(slot->document),
+                                                gtk_scrolled_window_get_hadjustment(scroll));
         break;
     }
     case UI_NATIVE_SEGMENTED_SYSTEM_GLASS:

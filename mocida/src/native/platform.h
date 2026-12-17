@@ -43,6 +43,15 @@ extern "C" {
 #endif
 
 int mocida_native_check_assets(const UINativeView *view);
+static inline int mocida_native_scroll_axes(const UINativeControl *scroll) {
+    return scroll->value ? scroll->value : UI_NATIVE_SCROLL_VERTICAL;
+}
+
+static inline int mocida_native_scroll_document_width(const UINativeControl *scroll) {
+    return (mocida_native_scroll_axes(scroll) & UI_NATIVE_SCROLL_HORIZONTAL)
+        ? scroll->minimum : scroll->width - UI_NATIVE_SCROLL_GUTTER;
+}
+
 static inline int mocida_native_is_segmented(int32_t kind) {
     return kind == UI_NATIVE_SEGMENTED || kind == UI_NATIVE_SEGMENTED_SYSTEM_GLASS;
 }

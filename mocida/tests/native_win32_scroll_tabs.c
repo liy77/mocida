@@ -136,6 +136,104 @@ static int poll(void *context) {
     return 1;
 }
 
+
+enum { OUTER, LEAD, INNER, WIDE, END, SCROLL_COUNT };
+static const wchar_t nested_title[] = L"Mocida nested two-axis scroll regression";
+
+static BOOL CALLBACK find_nested(HWND hwnd, LPARAM param) {
+    wchar_t label[64];
+    GetWindowTextW(hwnd, label, 64);
+    if (wcscmp(label, nested_title) != 0) return TRUE;
+    ((Test *)param)->window = hwnd;
+    return FALSE;
+}
+
+static int nested_event(void *context, int32_t index, int32_t value, const char *text) {
+    Test *t = context;
+    (void)text;
+    CHECK(t, index == WIDE && value == 1);
+    ++t->last_events;
+    return 0;
+}
+
+static int axis_pos(HWND w, int bar, int *end) {
+    SCROLLINFO si = { sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS };
+    if (!GetScrollInfo(w, bar, &si)) return -1;
+    if (end) *end = si.nMax + 1 - (int)si.nPage;
+    return si.nPos;
+}
+
+static int poll_nested(void *context) {
+    Test *t = context;
+    EnumThreadWindows(GetCurrentThreadId(), find_nested, (LPARAM)t);
+    CHECK(t, t->window && !IsWindowVisible(t->window));
+    HWND outer = child(t->window, L"Static", NULL, WS_VSCROLL);
+    HWND inner = child(outer, L"Static", NULL, WS_HSCROLL | WS_VSCROLL);
+    HWND wide = child(inner, L"Button", L"Nested button", 0);
+    CHECK(t, outer && inner && wide);
+    int v_end = 0, h_end = 0;
+    CHECK(t, axis_pos(inner, SB_VERT, &v_end) == 0 && v_end > 0);
+    CHECK(t, axis_pos(inner, SB_HORZ, &h_end) == 0 && h_end > 0);
+    SendMessageW(inner, WM_HSCROLL, SB_RIGHT, 0);
+    CHECK(t, axis_pos(inner, SB_HORZ, NULL) == h_end);
+    CHECK(t, axis_pos(inner, SB_VERT, NULL) == 0);
+    SendMessageW(inner, WM_VSCROLL, SB_BOTTOM, 0);
+    CHECK(t, axis_pos(inner, SB_VERT, NULL) == v_end);
+    RECT r;
+    const UINT dpi = GetDpiForWindow(t->window);
+    CHECK(t, GetWindowRect(wide, &r));
+    MapWindowPoints(HWND_DESKTOP, inner, (POINT *)&r, 2);
+    CHECK(t, r.left == MulDiv(220, dpi, 96) - h_end);
+    CHECK(t, r.top == MulDiv(155, dpi, 96) - v_end);
+    SendMessageW(wide, BM_CLICK, 0, 0);
+    CHECK(t, t->last_events == 1);
+
+    /* Boundary wheel events chain to a scrollable ancestor. A vertical
+       focus reveal subsequently exposes the nested viewport and its child. */
+    UINT lines = 3;
+    (void)SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    SendMessageW(inner, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)-WHEEL_DELTA), 0);
+    CHECK(t, lines ? axis_pos(outer, SB_VERT, NULL) > 0 : axis_pos(outer, SB_VERT, NULL) == 0);
+    SendMessageW(outer, WM_VSCROLL, SB_TOP, 0);
+    SendMessageW(inner, WM_VSCROLL, SB_TOP, 0);
+    SendMessageW(inner, WM_HSCROLL, SB_LEFT, 0);
+    SendMessageW(wide, WM_SETFOCUS, 0, 0);
+    CHECK(t, axis_pos(outer, SB_VERT, NULL) > 0 && axis_pos(inner, SB_VERT, NULL) > 0);
+    CHECK(t, axis_pos(inner, SB_HORZ, NULL) > 0);
+    return 1;
+}
+
+static int test_nested(void) {
+    UINativeControl controls[SCROLL_COUNT] = {
+        [OUTER] = { .kind = UI_NATIVE_SCROLL, .x = 10, .y = 10, .width = 240, .height = 120 },
+        [LEAD] = { .kind = UI_NATIVE_TEXT, .text = "Leading", .width = 140, .height = 36 },
+        [INNER] = { .kind = UI_NATIVE_SCROLL, .y = 134, .width = 160, .height = 88,
+                    .value = UI_NATIVE_SCROLL_BOTH, .minimum = 315 },
+        [WIDE] = { .kind = UI_NATIVE_BUTTON, .text = "Nested button", .x = 220, .y = 155,
+                   .width = 90, .height = 36 },
+        [END] = { .kind = UI_NATIVE_TEXT, .text = "Trailing", .y = 240, .width = 140, .height = 30 },
+    };
+    UINativeContainerInfo tree[SCROLL_COUNT] = {
+        [OUTER] = { .parent = -1, .contentHeight = 270 },
+        [LEAD] = { .parent = OUTER },
+        [INNER] = { .parent = OUTER, .contentHeight = 191 },
+        [WIDE] = { .parent = INNER },
+        [END] = { .parent = OUTER },
+    };
+    Test t = { .controls = controls };
+    UINativeView view = {
+        .title = "Mocida nested two-axis scroll regression", .width = 320, .height = 220,
+        .flags = UI_NATIVE_HIDDEN, .controls = controls, .count = SCROLL_COUNT, .userData = &t,
+        .onEvent = nested_event, .onPoll = poll_nested,
+    };
+    controls[INNER].minimum = 309;
+    CHECK(&t, UINative_RunTree(&view, tree) == UI_NATIVE_INVALID);
+    controls[INNER].minimum = 315;
+    CHECK(&t, UINative_RunTree(&view, tree) == UI_NATIVE_COMPLETE);
+    CHECK(&t, !t.failure && t.last_events == 1);
+    return 0;
+}
+
 int main(void) {
     UINativeControl controls[COUNT] = {
         [TABS] = { .kind = UI_NATIVE_TABS, .x = 24, .y = 71, .width = 432, .height = 56, .maximum = 1 },
@@ -170,6 +268,7 @@ int main(void) {
     containers[LAST].parent = VIEWPORT;
     int result = UINative_RunTree(&view, containers);
     CHECK(&t, result == UI_NATIVE_COMPLETE && !t.failure && t.first_events == 1 && t.last_events == 1);
-    puts("Win32: tabs keyboard/selection, wheel, clipped hit, resize and focus reveal verified");
+    CHECK(&t, test_nested() == 0);
+    puts("Win32: nested/two-axis scroll, tabs keyboard/selection, wheel, clipped hit, resize and focus reveal verified");
     return 0;
 }

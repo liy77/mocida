@@ -565,8 +565,9 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
         NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
         scroll.borderType = NSNoBorder;
         scroll.drawsBackground = NO;
-        scroll.hasVerticalScroller = YES;
-        scroll.hasHorizontalScroller = NO;
+        const int axes = mocida_native_scroll_axes(c);
+        scroll.hasVerticalScroller = (axes & UI_NATIVE_SCROLL_VERTICAL) != 0;
+        scroll.hasHorizontalScroller = (axes & UI_NATIVE_SCROLL_HORIZONTAL) != 0;
         scroll.autohidesScrollers = YES;
         scroll.scrollerStyle = NSScrollerStyleOverlay;
         scroll.documentView = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
@@ -664,8 +665,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
             NSScrollView *scroll = (NSScrollView *)view;
             if (!NSEqualRects(rect, scroll.frame)) scroll.frame = rect;
             NSClipView *clip = scroll.contentView;
-            const NSRect document = NSMakeRect(0, 0, NSWidth(clip.bounds),
-                                                fmax(NSHeight(clip.bounds), _tree[i].contentHeight));
+            const int axes = mocida_native_scroll_axes(c);
+            const NSRect document = NSMakeRect(0, 0,
+                fmax(NSWidth(clip.bounds), axes & UI_NATIVE_SCROLL_HORIZONTAL ? c->minimum : 0),
+                fmax(NSHeight(clip.bounds), axes & UI_NATIVE_SCROLL_VERTICAL ? _tree[i].contentHeight : 0));
             if (!NSEqualRects(document, scroll.documentView.frame)) {
                 scroll.documentView.frame = document;
                 const NSPoint offset = [clip constrainBoundsRect:clip.bounds].origin;
