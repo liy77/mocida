@@ -28,6 +28,7 @@ def verify():
     parser.add_argument("launcher", type=pathlib.Path, help="feature-enabled mui-native executable")
     parser.add_argument('--host', choices=('win32', 'appkit', 'gtk3'), default='win32')
     parser.add_argument('--camera', action='store_true', help='require signal-driven camera redraw')
+    parser.add_argument('--model', action='store_true', help='require a local OBJ in the native form')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -47,6 +48,21 @@ def verify():
         if (interactive.returncode or not frames or int(frames[1]) < 2
                 or "native-probe ok events=1" not in out):
             raise SystemExit("native camera signal did not redraw after the button event")
+    if args.model:
+        scene = SOURCE.with_name("native_scene3d_model.mui")
+        imported = run(runner, scene)
+        out = imported.stdout + imported.stderr
+        print(out, end="")
+        if imported.returncode or not all(re.search(pattern, out) for pattern in required):
+            raise SystemExit("the native host did not render the imported OBJ")
+        with tempfile.TemporaryDirectory(prefix="mocida-native-model-") as tmp:
+            file = pathlib.Path(tmp) / "reject.mui"
+            source = scene.read_text(encoding="utf-8")
+            file.write_text(source.replace("assets/native_scene3d_probe.obj", "../escaped.obj"), encoding="utf-8")
+            rejected = run(runner, file)
+            out = rejected.stdout + rejected.stderr
+            if rejected.returncode != 1 or "document-relative obj" not in out or "ui-backend=" in out:
+                raise SystemExit(f"expected an out-of-project mesh path to fail preflight: {out}")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (

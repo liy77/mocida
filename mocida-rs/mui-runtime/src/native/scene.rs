@@ -1,12 +1,12 @@
 //! Narrow, fail-closed Scene3D packet for the SDL-free desktop compositor.
 //! Reuses the legacy primitives and Mode3DAux camera/transform conventions.
-use super::{ffi, only, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart};
-use crate::{find_prop, mesh3d_primitive};
+use super::{ffi, only, Assets, Element, Env, Expr, ExprKind, Literal, Node, PropValue, StrPart};
+use crate::{find_prop, mesh3d_parse_obj, mesh3d_primitive};
 use mui_syntax::style;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::ptr;
 use std::rc::Rc;
 
@@ -196,6 +196,32 @@ fn token(el: &Element, name: &str) -> Option<String> {
     }
 }
 
+const MAX_OBJ_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SCENE_VERTICES: usize = 250_000;
+
+fn load_obj(src: &str, assets: &Assets) -> Result<(Vec<f32>, Vec<u32>, Vec<f32>), String> {
+    let path = assets.resolve_obj(src, MAX_OBJ_BYTES)?;
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_OBJ_BYTES + 1).read_to_string(&mut source))
+        .map_err(|_| format!("cannot read native OBJ {src}"))?;
+    if source.len() as u64 > MAX_OBJ_BYTES {
+        return Err("native OBJ exceeds 2 MiB".into());
+    }
+    // Prevent the legacy geometry-only parser from ignoring or interpreting
+    // unsupported surface records. Only triangle faces are guaranteed here.
+    for line in source.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            None | Some("v" | "vt" | "vn" | "o" | "g" | "s") => (),
+            Some(tag) if tag.starts_with('#') => (),
+            Some("f") if fields.count() == 3 => (),
+            _ => return Err("native OBJ requires triangle faces and no external materials".into()),
+        }
+    }
+    mesh3d_parse_obj(&source).ok_or_else(|| format!("invalid or empty native OBJ {src}"))
+}
+
 fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4], String> {
     if find_prop(el, name).is_none() {
         return Ok(default);
@@ -212,6 +238,7 @@ impl Scene {
         index: usize,
         integers: &HashSet<String>,
         env: &Env,
+        assets: &Assets,
     ) -> Result<(Self, CameraSignals), String> {
         if !matches!(super::compiled_backend(), "win32" | "appkit" | "gtk3") {
             return Err("native Scene3D needs a compatible compositor host".into());
@@ -275,7 +302,7 @@ impl Scene {
             probe: false,
         };
         if el.children.is_empty() || el.children.len() > 128 {
-            return Err("native Scene3D needs 1 to 128 static Mesh3D primitives".into());
+            return Err("native Scene3D needs 1 to 128 static Mesh3D children".into());
         }
         for child in &el.children {
             let Node::Element(mesh) = child else {
@@ -284,7 +311,7 @@ impl Scene {
             if !matches!(mesh.name.as_str(), "Mesh3D" | "Mesh") {
                 return Err(format!("native Scene3D does not implement {}", mesh.name));
             }
-            scene.add_mesh(mesh)?;
+            scene.add_mesh(mesh, assets)?;
         }
         if scene.indices.is_empty() {
             return Err("native Scene3D needs a visible mesh".into());
@@ -299,12 +326,14 @@ impl Scene {
         ))
     }
 
-    fn add_mesh(&mut self, el: &Element) -> Result<(), String> {
+    fn add_mesh(&mut self, el: &Element, assets: &Assets) -> Result<(), String> {
         only(
             el,
             &[
                 "shape",
                 "primitive",
+                "source",
+                "src",
                 "x",
                 "y",
                 "z",
@@ -317,24 +346,34 @@ impl Scene {
             ],
         )?;
         let pos = el.positional.as_ref();
-        let named = if find_prop(el, "shape").is_some() && find_prop(el, "primitive").is_some() {
-            return Err("Mesh3D needs a single shape".into());
-        } else if find_prop(el, "shape").is_some() {
-            Some("shape")
-        } else if find_prop(el, "primitive").is_some() {
-            Some("primitive")
-        } else {
-            None
-        };
+        let mut names = ["shape", "primitive", "source", "src"]
+            .into_iter()
+            .filter(|p| find_prop(el, p).is_some());
+        let named = names.next();
+        if names.next().is_some() {
+            return Err("Mesh3D needs a single source or shape".into());
+        }
         let shape = match (pos, named) {
             (Some(_), Some(_)) => None,
             (Some(expr), None) => static_text(expr),
             (None, Some(p)) => token(el, p),
             (None, None) => Some("box".into()),
         }
-        .ok_or("Mesh3D requires a static primitive name")?;
-        let (positions, indices) = mesh3d_primitive(&shape)
-            .ok_or_else(|| format!("native Scene3D does not implement the mesh asset {shape}"))?;
+        .ok_or("Mesh3D requires a static primitive or OBJ path")?;
+        let (positions, indices, uvs) = if shape.to_ascii_lowercase().ends_with(".obj") {
+            load_obj(&shape, assets)?
+        } else {
+            let (pos, ind) = mesh3d_primitive(&shape).ok_or_else(|| {
+                format!("native Scene3D does not implement the mesh asset {shape}")
+            })?;
+            (pos, ind, Vec::new())
+        };
+        if positions.len() / 3 + self.vertices.len() > MAX_SCENE_VERTICES
+            || positions.iter().any(|n| !n.is_finite() || n.abs() > 1e6)
+            || uvs.iter().any(|n| !n.is_finite())
+        {
+            return Err("native scene exceeds the geometry or coordinate budget".into());
+        }
         let x = number(el, "x", 0., 1e6)?;
         let y = number(el, "y", 0., 1e6)?;
         let z = number(el, "z", 0., 1e6)?;
@@ -355,7 +394,7 @@ impl Scene {
             }
         }
         let offset = self.vertices.len() as u32;
-        for p in positions.chunks_exact(3) {
+        for (i, p) in positions.chunks_exact(3).enumerate() {
             let (lx, ly, lz) = (p[0] * scale, p[1] * scale, p[2] * scale);
             let rx = lx * cr - ly * sr;
             let ry = lx * sr + ly * cr;
@@ -365,7 +404,9 @@ impl Scene {
             self.vertices.push(Vertex {
                 xyz,
                 rgb,
-                uv: [0.; 2],
+                uv: uvs
+                    .get(i * 2..i * 2 + 2)
+                    .map_or([0.; 2], |uv| [uv[0], uv[1]]),
             });
         }
         self.indices.extend(indices.iter().map(|&i| i + offset));
