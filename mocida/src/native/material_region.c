@@ -96,13 +96,18 @@ uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
         if (c->kind != UI_NATIVE_RECTANGLE || !intersects(region, c, pad)) continue;
         source->shapes[source->shapeCount++] = (MocidaRegionShape){
             (float)c->x, (float)c->y, (float)c->width, (float)c->height,
-            fminf((float)c->minimum, fminf(c->width, c->height) * 0.5f), c->textColor & 0xffffffu};
+            fminf((float)c->minimum, fminf(c->width, c->height) * 0.5f),
+            c->textColor & 0xffffffu, (uint32_t)c->maximum, c->value};
         key = region_hash(key, (uint32_t)c->x);
         key = region_hash(key, (uint32_t)c->y);
         key = region_hash(key, (uint32_t)c->width);
         key = region_hash(key, (uint32_t)c->height);
         key = region_hash(key, (uint32_t)c->minimum);
         key = region_hash(key, c->textColor);
+        if (c->value) {
+            key = region_hash(key, (uint32_t)c->value);
+            key = region_hash(key, (uint32_t)c->maximum);
+        }
     }
     return key;
 }
@@ -146,6 +151,18 @@ static float rounded_depth(float x, float y, float width, float height, float ra
     return rad - qy;
 }
 
+static uint32_t shape_fill(int mode, uint32_t from, uint32_t to, float u, float v) {
+    float t;
+    switch (mode) {
+        case UI_NATIVE_SHAPE_VERTICAL: t = v; break;
+        case UI_NATIVE_SHAPE_HORIZONTAL: t = u; break;
+        case UI_NATIVE_SHAPE_DIAGONAL: t = (u + v) * 0.5f; break;
+        case UI_NATIVE_SHAPE_DIAGONAL_ALT: t = (u + 1.f - v) * 0.5f; break;
+        default: return from;
+    }
+    return UIMaterial_MixRGB(from, to, t);
+}
+
 uint32_t mocida_native_region_window(void *source, float x, float y) {
     const MocidaRegionWindowSource *w = (const MocidaRegionWindowSource *)source;
     uint32_t rgb = mocida_native_sample(w->view, UIMaterial_Unit(x / w->width),
@@ -157,8 +174,11 @@ uint32_t mocida_native_region_window(void *source, float x, float y) {
             continue;
         float nx, ny;
         const float coverage = rounded_depth(px, py, shape->width, shape->height, shape->radius, &nx, &ny) + 0.5f;
-        if (coverage >= 1.f) rgb = shape->rgb;
-        else if (coverage > 0.f) rgb = UIMaterial_MixRGB(rgb, shape->rgb, coverage);
+        if (coverage > 0.f) {
+            const uint32_t ink = shape_fill(shape->gradient, shape->rgb, shape->end,
+                px / shape->width, py / shape->height);
+            rgb = coverage >= 1.f ? ink : UIMaterial_MixRGB(rgb, ink, coverage);
+        }
     }
     return rgb;
 }
@@ -278,7 +298,44 @@ int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c
     const uint64_t revision = cache->revision + 1;
     *cache = (MocidaRegionCache){pixels, tw, th, x, y, width, height, scale,
         sourceGeneration, revision, tint, c->value, c->minimum, c->maximum, c->fontSize,
-        c->italic, c->imageFit, lu, lv, ls, reduced};
+        c->italic, c->imageFit, lu, lv, ls, reduced, 0};
+    return 1;
+}
+
+int mocida_native_gradient_tile(MocidaRegionCache *cache, const UINativeControl *c,
+        float width, float height, float scale) {
+    if (!cache || !c || c->kind != UI_NATIVE_RECTANGLE ||
+        c->value < UI_NATIVE_SHAPE_VERTICAL || c->value > UI_NATIVE_SHAPE_DIAGONAL_ALT ||
+        !(width > 0.f && width <= 32767.f && height > 0.f && height <= 32767.f)) return 0;
+    const int kind = UI_NATIVE_RECTANGLE + c->value;
+    const uint32_t first = c->textColor & 0xffffffu, second = (uint32_t)c->maximum;
+    scale = fminf(fmaxf(scale, .25f), 2.f);
+    scale = fminf(scale, fminf(MAX_REGION_SIDE / width, MAX_REGION_SIDE / height));
+    scale = fminf(scale, sqrtf(MAX_REGION_PIXELS / (width * height)));
+    const int tw = (int)fmaxf(1.f, floorf(width * scale));
+    const int th = (int)fmaxf(1.f, floorf(height * scale));
+    if (cache->pixels && cache->material == kind && cache->radius == c->minimum &&
+        cache->tint == first && cache->gradientEnd == second &&
+        cache->logicalWidth == width && cache->logicalHeight == height && cache->density == scale) return 1;
+    uint32_t *pixels = cache->pixels;
+    if (!pixels || (size_t)tw * th != (size_t)cache->width * cache->height) {
+        pixels = (uint32_t *)realloc(cache->pixels, (size_t)tw * th * sizeof(*pixels));
+        if (!pixels) return 0;
+    }
+    const float r = fminf((float)c->minimum, fminf(width, height) * 0.5f);
+    for (int j = 0; j < th; ++j) {
+        for (int i = 0; i < tw; ++i) {
+            const float u = (i + 0.5f) / tw, v = (j + 0.5f) / th;
+            float nx, ny;
+            const float depth = rounded_depth(u * width, v * height, width, height, r, &nx, &ny);
+            const int alpha = unit_byte(depth * scale + .5f);
+            pixels[j * tw + i] = alpha ? premultiply(shape_fill(c->value, first, second, u, v), alpha) : 0;
+        }
+    }
+    const uint64_t revision = cache->revision + 1;
+    *cache = (MocidaRegionCache){ .pixels = pixels, .width = tw, .height = th,
+        .logicalWidth = width, .logicalHeight = height, .density = scale, .revision = revision,
+        .material = kind, .radius = c->minimum, .tint = first, .gradientEnd = second };
     return 1;
 }
 

@@ -9,7 +9,7 @@
   },
   "native_policy": "A native_subset name is only eligible inside supported documents and property limits. An unsupported control/style rejects the entire strict native view; auto may use SDL. No component is marked complete.",
   "routes": [
-    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box" ], "limits": "Opaque solid rounded decoration. No gradients, borders, transparency, material fills or arbitrary positions." },
+    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box", "Gradient" ], "limits": "Opaque solid and two-stop static linear gradients (vertical, horizontal, both diagonals). No radial/conic or multistop color, transparency, borders, material fills or arbitrary positions." },
     { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "Stack", "HStack", "VStack", "ZStack" ], "limits": "Bounded stretch columns, fixed leaf rows and static aligned ZStack layers. Arbitrary offsets, nesting and transforms are not equivalent." },
     { "handler": "stack_layout::spacer", "category": "layout", "components": [ "Spacer" ], "native_subset": [ "Spacer" ], "limits": "Fixed spaces and one permitted flexible gap per supported container; not the full SDL layout contract." },
     { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [ "Divider" ], "limits": "An explicit opaque horizontal rule in a vertical layout. Default translucent color and vertical rule in horizontal stacks retain SDL." },

@@ -84,6 +84,22 @@ struct NativeGtk {
 
 static gboolean high_contrast(void);
 
+static void draw_argb_tile(cairo_t *cr, const MocidaRegionCache *tile, int width, int height) {
+    cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)tile->pixels,
+        CAIRO_FORMAT_ARGB32, tile->width, tile->height, 4 * tile->width);
+    if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
+        cairo_save(cr);
+        cairo_scale(cr, (double)width / tile->width, (double)height / tile->height);
+        cairo_set_source_surface(cr, image, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+        cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+        cairo_rectangle(cr, 0, 0, tile->width, tile->height);
+        cairo_fill(cr);
+        cairo_restore(cr);
+    }
+    cairo_surface_destroy(image);
+}
+
 static gboolean draw_region(GtkWidget *widget, cairo_t *cr, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -102,19 +118,7 @@ static gboolean draw_region(GtkWidget *widget, cairo_t *cr, gpointer data) {
             mocida_native_reduce() || high_contrast(), region->light,
             mocida_native_region_window, &source, generation)) return FALSE;
     MocidaRegionCache *tile = &region->tile;
-    cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)tile->pixels,
-        CAIRO_FORMAT_ARGB32, tile->width, tile->height, 4 * tile->width);
-    if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
-        cairo_save(cr);
-        cairo_scale(cr, (double)width / tile->width, (double)height / tile->height);
-        cairo_set_source_surface(cr, image, 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-        cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
-        cairo_rectangle(cr, 0, 0, tile->width, tile->height);
-        cairo_fill(cr);
-        cairo_restore(cr);
-    }
-    cairo_surface_destroy(image);
+    draw_argb_tile(cr, tile, width, height);
     return TRUE;
 }
 
@@ -1231,6 +1235,15 @@ static gboolean keep_modal(GtkWidget *widget, GdkEvent *event, gpointer data) {
 static gboolean draw_rectangle(GtkWidget *widget, cairo_t *cr, gpointer data) {
     GtkSlot *slot = data;
     const UINativeControl *c = &slot->host->view->controls[slot->index];
+    if (slot->region) {
+        const int width = gtk_widget_get_allocated_width(widget);
+        const int height = gtk_widget_get_allocated_height(widget);
+        if (mocida_native_gradient_tile(&slot->region->tile, c, (float)width, (float)height,
+                (float)gtk_widget_get_scale_factor(widget))) {
+            draw_argb_tile(cr, &slot->region->tile, width, height);
+            return FALSE;
+        }
+    }
     const double w = gtk_widget_get_allocated_width(widget);
     const double h = gtk_widget_get_allocated_height(widget);
     const double r = MIN(c->minimum, MIN(w, h) * 0.5);
@@ -1512,6 +1525,7 @@ static gboolean add_control(NativeGtk *host, int index) {
         break;
     case UI_NATIVE_RECTANGLE:
         slot->widget = gtk_drawing_area_new();
+        if (c->value) slot->region = g_new0(GtkRegion, 1);
         gtk_widget_set_has_window(slot->widget, FALSE);
         g_signal_connect(slot->widget, "draw", G_CALLBACK(draw_rectangle), slot);
         break;
