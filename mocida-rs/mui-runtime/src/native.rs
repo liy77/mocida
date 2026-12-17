@@ -122,6 +122,8 @@ struct Form<'a> {
     assets: Assets,
     #[cfg(feature = "native-scene3d")]
     scene: Option<scene::Scene>,
+    #[cfg(feature = "native-scene3d")]
+    camera: Option<scene::CameraSignals>,
 }
 
 fn only(el: &Element, supported: &[&str]) -> Result<(), String> {
@@ -308,6 +310,8 @@ impl<'a> Form<'a> {
             assets: Assets::new(doc, base)?,
             #[cfg(feature = "native-scene3d")]
             scene: None,
+            #[cfg(feature = "native-scene3d")]
+            camera: None,
         };
         let Some((Node::Element(stack), declarations)) = view.body.split_last() else {
             return Err("expected a top-level VStack".into());
@@ -415,7 +419,7 @@ impl<'a> Form<'a> {
                     if self.scene.is_some() {
                         return Err("native forms support one Scene3D viewport".into());
                     }
-                    let scene = scene::Scene::parse(el, self.controls.len())?;
+                    let (scene, camera) = scene::Scene::parse(el, self.controls.len(), &self.integers, &self.env)?;
                     let viewport_width = metric(el, "width", available, 1, available)?;
                     let height = metric(el, "height", 240, 1, 4096)?;
                     let index = self.container(
@@ -432,6 +436,7 @@ impl<'a> Form<'a> {
                         self.min_width = self.min_width.max(x * 2 + viewport_width);
                     }
                     self.scene = Some(scene);
+                    self.camera = Some(camera);
                     height
                 }
                 "TabBar" | "SegmentedControl" | "Segmented" => {
@@ -866,6 +871,10 @@ impl<'a> Form<'a> {
 
     fn update(&mut self, name: String, next: String) -> Result<(), &'static str> {
         self.env.vars.insert(name.clone(), next);
+        #[cfg(feature = "native-scene3d")]
+        if let Some(camera) = &self.camera {
+            camera.update(&name, &self.env);
+        }
         for (slot, c) in self.slots.iter_mut().zip(&mut self.controls) {
             if matches!(&slot.binding, Binding::Number(n) if n == &name) {
                 let n = self

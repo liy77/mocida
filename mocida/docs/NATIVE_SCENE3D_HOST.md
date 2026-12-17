@@ -12,14 +12,15 @@ subsurface. Other GTK controls still work on Wayland independently.
 The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
 background: #RRGGBB)` per form in a column. Inside it, opaque built-in
 `Mesh3D` primitives use depth testing, model transforms (scale, roll, pitch,
-yaw and position) and a static camera (`camX`, `camY`, `camZ`, `yaw`,
-`pitch`, `zoom`). Width defaults to the available space; height defaults to
-240 DIPs. Resizing updates physical drawable size without uploading the same
-geometry again. Supported hardware MSAA is selected from 4×, 2×, then 1×.
+yaw and position), a static origin and zoom (`camX`, `camY`, `camZ`, `zoom`),
+and literal or integer-signal `yaw` and `pitch`. Connect these angles to an
+OS-native button or slider (see `native_scene3d_camera.mui`), measured in degrees.
+Width defaults to the available space; height defaults to 240 DIPs. Resizing or
+changing camera signals redraws without uploading the same geometry again. Supported hardware MSAA is selected from 4×, 2×, then 1×.
 There is no continuously running renderer for a static viewport.
 
 The backend deliberately does **not** accept textures, imported assets, lights,
-shadows, sprites, simulation, blending, overlapping UI, camera controls, or
+shadows, sprites, simulation, blending, overlapping UI, camera capture, or
 custom shaders. These remain on SDL; explicit native mode must reject them
 rather than quietly dropping scene content. This experimental subset does
 not establish pixel parity with the SDL renderer.
@@ -72,6 +73,9 @@ cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profi
 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host appkit
 GDK_BACKEND=x11 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host gtk3
 ```
+
+Add `--camera` to the probe to check an additional GPU submission after a
+native button changes an authored camera angle.
 
 The automated probe requires a real GPU submission and one native button event
 from the same declarative form; it does not claim visible scanout. Use the

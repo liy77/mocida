@@ -489,7 +489,10 @@ static void dispatch(NativeHost *h, HWND w, int code) {
     h->syncing = 1;
     if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value, text)) h->done = 1;
     h->syncing = 0;
-    if (!h->done && h->view->onEvent) sync_controls(h);
+    if (!h->done && h->view->onEvent) {
+        sync_controls(h);
+        if (!h->failed && !resize_surface(h)) h->failed = 1;
+    }
     free(text);
 }
 
@@ -504,7 +507,10 @@ static void select_segment(NativeItem *item, int value, int keyboard) {
         if (h->view->onEvent && h->view->onEvent(h->view->userData, item->index, value, NULL))
             h->done = 1;
         h->syncing = 0;
-        if (!h->done) sync_controls(h);
+        if (!h->done) {
+            sync_controls(h);
+            if (!h->failed && !resize_surface(h)) h->failed = 1;
+        }
     }
     if (keyboard && !h->done && !h->failed) SetFocus(item->segments[control->value]);
 }

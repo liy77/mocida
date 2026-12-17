@@ -839,8 +839,10 @@ static constexpr CGFloat glassInsetX = 8.0, glassInsetY = 5.0;
 - (void)dispatchIndex:(int32_t)index value:(int32_t)value text:(const char *)text {
     if (_spec->onEvent && _spec->onEvent(_spec->userData, index, value, text))
         [self stop];
-    else if (!_closing)
+    else if (!_closing) {
         [self syncControls];
+        [self refreshSurface];
+    }
 }
 
 - (void)tabView:(NSTabView *)tabs didSelectTabViewItem:(NSTabViewItem *)item {

@@ -627,8 +627,22 @@ static void window_destroyed(GtkWidget *window, gpointer data) {
 static void dispatch(NativeGtk *host, int index, int value, const char *text) {
     if (host->view->onEvent && host->view->onEvent(host->view->userData, index, value, text))
         request_close(host);
-    else if (!host->closing)
+    else if (!host->closing) {
         sync_controls(host);
+#ifdef MOCIDA_NATIVE_SURFACE_X11
+        if (host->surfaceAttached) {
+            if (host->view->flags & UI_NATIVE_PROBE) {
+                if (!present_surface(host)) {
+                    host->surfaceFailed = TRUE;
+                    request_close(host);
+                }
+            } else {
+                /* Coalesce input while GTK is scheduling a single paint. */
+                gtk_widget_queue_draw(host->slots[host->surface->index].widget);
+            }
+        }
+#endif
+    }
 }
 
 static void selected_segment(GtkToggleButton *button, gpointer data) {

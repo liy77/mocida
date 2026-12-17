@@ -27,6 +27,7 @@ def verify():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=pathlib.Path, help="feature-enabled mui-native executable")
     parser.add_argument('--host', choices=('win32', 'appkit', 'gtk3'), default='win32')
+    parser.add_argument('--camera', action='store_true', help='require signal-driven camera redraw')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -37,6 +38,15 @@ def verify():
                 r"submitted=[1-9][0-9]*", r"native-probe ok events=1")
     if result.returncode or not all(re.search(pattern, out) for pattern in required):
         raise SystemExit("native form did not submit a GPU frame and activate its real button")
+    if args.camera:
+        scene = SOURCE.with_name("native_scene3d_camera.mui")
+        interactive = run(runner, scene)
+        out = interactive.stdout + interactive.stderr
+        print(out, end="")
+        frames = re.search(r"submitted=(\d+)", out)
+        if (interactive.returncode or not frames or int(frames[1]) < 2
+                or "native-probe ok events=1" not in out):
+            raise SystemExit("native camera signal did not redraw after the button event")
     # Unsupported effects must reject the whole scene before the host starts.
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
