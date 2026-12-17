@@ -65,7 +65,7 @@ int mocida_native_valid_tabs(const UINativeControl *c, const UINativeContainerIn
     return 1;
 }
 static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
-                      const UINativeSurface *surface) {
+                      const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
         v->width < 1 || v->width > 32767 || v->height < 1 || v->height > 32767 ||
         v->minWidth < 0 || v->minWidth > v->width ||
@@ -91,8 +91,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
     int dialogs = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
+        const int canvas = c->kind == UI_NATIVE_CANVAS;
+        if (canvas != !!(canvases && canvases[i].paint)) return 0;
+        const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
-        const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA;
         if ((!layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
@@ -156,39 +158,40 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
 }
 
 static int check_assets(const UINativeView *view, const UINativeContainerInfo *info,
-                        const UINativeSurface *surface) {
+                        const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
-    return valid_view(view, info, surface) && mocida_native_check_assets(view);
+    return valid_view(view, info, surface, canvases) && mocida_native_check_assets(view);
 #else
     (void)view;
     (void)info;
     (void)surface;
+    (void)canvases;
     return 0;
 #endif
 }
 
 int UINative_CheckAssets(const UINativeView *view) {
-    return check_assets(view, NULL, NULL);
+    return check_assets(view, NULL, NULL, NULL);
 }
 
 int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info && check_assets(view, info, NULL);
+    return info && check_assets(view, info, NULL, NULL);
 }
 
 int UINative_CheckSurfaceAssets(const UINativeView *view, const UINativeContainerInfo *info,
                                const UINativeSurface *surface) {
-    return info && surface && check_assets(view, info, surface);
+    return info && surface && check_assets(view, info, surface, NULL);
 }
 
 static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
-                    const UINativeSurface *surface) {
-    if (!valid_view(view, info, surface)) return UI_NATIVE_INVALID;
+                    const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
+    if (!valid_view(view, info, surface, canvases)) return UI_NATIVE_INVALID;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
     /* The public contract restricts Run to the application UI thread. */
     static int running;
     if (running) return UI_NATIVE_ERROR;
     running = 1;
-    const int result = mocida_native_platform_run(view, info, surface);
+    const int result = mocida_native_platform_run(view, info, surface, canvases);
     running = 0;
     return result;
 #else
@@ -197,14 +200,36 @@ static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
 }
 
 int UINative_Run(const UINativeView *view) {
-    return run_view(view, NULL, NULL);
+    return run_view(view, NULL, NULL, NULL);
 }
 
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info) {
-    return info ? run_view(view, info, NULL) : UI_NATIVE_INVALID;
+    return info ? run_view(view, info, NULL, NULL) : UI_NATIVE_INVALID;
 }
 
 int UINative_RunSurface(const UINativeView *view, const UINativeContainerInfo *info,
                         const UINativeSurface *surface) {
-    return info && surface ? run_view(view, info, surface) : UI_NATIVE_INVALID;
+    return info && surface ? run_view(view, info, surface, NULL) : UI_NATIVE_INVALID;
+}
+
+int UINative_RunCanvasTree(const UINativeView *view, const UINativeContainerInfo *info,
+                           const UINativeCanvasBinding *canvases) {
+    return canvases ? run_view(view, info, NULL, canvases) : UI_NATIVE_INVALID;
+}
+
+int UINative_CheckCanvasTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeCanvasBinding *canvases) {
+    return canvases && check_assets(view, info, NULL, canvases);
+}
+
+int UINative_RunCanvasSurfaceTree(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeSurface *surface,
+                                  const UINativeCanvasBinding *canvases) {
+    return info && surface && canvases ? run_view(view, info, surface, canvases) : UI_NATIVE_INVALID;
+}
+
+int UINative_CheckCanvasSurfaceTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                          const UINativeSurface *surface,
+                                          const UINativeCanvasBinding *canvases) {
+    return info && surface && canvases && check_assets(view, info, surface, canvases);
 }

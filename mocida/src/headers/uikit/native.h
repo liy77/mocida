@@ -2,6 +2,7 @@
 #define MOCIDA_UIKIT_NATIVE_H
 
 #include <stdint.h>
+#include <uikit/canvas_painter.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +27,8 @@ enum {
     UI_NATIVE_TABS_DYNAMIC, /* mutable selection and item sidecar; see RunTree */
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
-    UI_NATIVE_MOUSE_AREA           /* transparent top-level target; primary click = 1 */
+    UI_NATIVE_MOUSE_AREA,          /* transparent top-level target; primary click = 1 */
+    UI_NATIVE_CANVAS               /* top-level owner-painted surface, not a pointer target */
 };
 
 /* Immutable UINativeControl.value for UI_NATIVE_TEXTAREA. */
@@ -146,12 +148,35 @@ int UINative_Run(const UINativeView *view);
  * visibility may change inside onEvent; the platform gates input to its
  * children while shown and the main form while hidden. */
 int UINative_RunTree(const UINativeView *view, const UINativeContainerInfo *info);
+/* Optional immutable sidecar, indexed exactly like the controls (NULL paint
+ * for every non-Canvas slot). A Canvas paints when invalidated or resized,
+ * not on an animation timer. Paint/userData are borrowed until Run returns.
+ * The host first clears the Canvas to its theme paper. The frame is clipped
+ * to local Canvas bounds. A false paint result after launch closes the view
+ * with UI_NATIVE_ERROR. Do not re-enter the UI host from a paint callback. */
+typedef struct UINativeCanvasBinding {
+    UICanvasPaint paint;
+    void *userData;
+} UINativeCanvasBinding;
+
+int UINative_RunCanvasTree(const UINativeView *view, const UINativeContainerInfo *info,
+                           const UINativeCanvasBinding *canvases);
+/* A GPU surface and one or more disjoint painted Canvas slots in one view. */
+int UINative_RunCanvasSurfaceTree(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeSurface *surface,
+                                  const UINativeCanvasBinding *canvases);
+int UINative_CheckCanvasSurfaceTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                          const UINativeSurface *surface,
+                                          const UINativeCanvasBinding *canvases);
+
 /* UI thread only. Validate and decode a proposed view's assets without
  * opening a window or invoking callbacks. May be called inside onPoll.
  * Returns 1 if assets are usable now; 0 on invalid input or failure.
  * This does not reserve files or guarantee future window creation. */
 int UINative_CheckAssets(const UINativeView *view);
 int UINative_CheckTreeAssets(const UINativeView *view, const UINativeContainerInfo *info);
+int UINative_CheckCanvasTreeAssets(const UINativeView *view, const UINativeContainerInfo *info,
+                                  const UINativeCanvasBinding *canvases);
 /* Check intrinsic dimensions before decoding pixels. Returns 1 on success,
  * 0 on a missing/unsupported/oversized image or a native-disabled build. */
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height);
