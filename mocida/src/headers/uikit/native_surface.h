@@ -1,0 +1,35 @@
+#ifndef MOCIDA_UIKIT_NATIVE_SURFACE_H
+#define MOCIDA_UIKIT_NATIVE_SURFACE_H
+
+#include <uikit/native.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Experimental compositor child: one top-level, opaque viewport per view.
+ * All callbacks are synchronous UI-thread calls. The parent owns position,
+ * clipping, visibility and child handle; the client owns GPU resources. */
+enum {
+    UI_NATIVE_SURFACE = 100,
+    UI_NATIVE_SURFACE_HWND = 1
+};
+typedef struct UINativeSurface {
+    int32_t index;         /* the sole UI_NATIVE_SURFACE leaf in controls */
+    void *userData;
+    /* On success the handle stays valid until onDetach returns. On failure,
+     * release any partial resources and return 0; no detach is then called. */
+    int (*onAttach)(void *userData, int32_t kind, void *nativeHandle);
+    /* Current drawable dimensions in physical pixels. Return 0 for device
+     * loss/failure, not temporary occlusion or a zero-size drawable. */
+    int (*onSize)(void *userData, uint32_t width, uint32_t height);
+    void (*onDetach)(void *userData);
+} UINativeSurface;
+
+int UINative_CheckSurfaceAssets(const UINativeView *, const UINativeContainerInfo *, const UINativeSurface *);
+int UINative_RunSurface(const UINativeView *, const UINativeContainerInfo *, const UINativeSurface *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -13,6 +13,7 @@ readme = "../README.md"
 mocida-sys = { workspace = true }
 
 [features]
+native-scene3d = ["mocida-sys/native-scene3d"]
 default = []
 docs-only = ["mocida-sys/docs-only"]
 

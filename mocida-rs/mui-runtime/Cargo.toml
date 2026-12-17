@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 description = "MUI dev runtime: builds + reconciles a mocida widget tree from the MUI component AST (see mocida/mui/ARCHITECTURE.md)."
 
+[features]
+native-scene3d = ["mocida/native-scene3d"]
+
 [dependencies]
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 mocida = { path = "../mocida" }

@@ -11,6 +11,7 @@ description = "MUI live-design host: render a .mui / .crm file in a mocida windo
 
 [features]
 standalone-native = []
+native-scene3d = ["mui-runtime/native-scene3d"]
 
 [[bin]]
 name = "mui-native"
