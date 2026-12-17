@@ -129,6 +129,24 @@ static CGFontRef load_native_font(const char *path) {
     return font;
 }
 
+@interface MocidaSpinner : NSProgressIndicator
+- (void)syncActive:(BOOL)active animate:(BOOL)animate;
+@end
+
+@implementation MocidaSpinner {
+    BOOL _running;
+}
+- (void)syncActive:(BOOL)active animate:(BOOL)animate {
+    if (self.hidden == active) self.hidden = !active;
+    const BOOL running = active && animate && self.window.isVisible &&
+        !self.window.isMiniaturized && ![self isHiddenOrHasHiddenAncestor];
+    if (running == _running) return;
+    _running = running;
+    if (running) [self startAnimation:nil];
+    else [self stopAnimation:nil];
+}
+@end
+
 @interface MocidaImageView : NSView
 - (instancetype)initWithImage:(NSImage *)image fit:(int32_t)fit;
 @end
@@ -941,6 +959,14 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         label.textColor = nativeColor(rgb);
         return label;
     }
+    case UI_NATIVE_SPINNER: {
+        MocidaSpinner *indicator = [[MocidaSpinner alloc] initWithFrame:NSZeroRect];
+        indicator.style = NSProgressIndicatorStyleSpinning;
+        indicator.indeterminate = YES;
+        indicator.displayedWhenStopped = NO;
+        [indicator setAccessibilityLabel:@"In progress"];
+        return indicator;
+    }
     case UI_NATIVE_LINK: {
         NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(activate:)];
         button.bordered = NO;
@@ -1291,6 +1317,11 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             continue;
         }
         if (c->kind == UI_NATIVE_GESTURE) continue;
+        if (c->kind == UI_NATIVE_SPINNER) {
+            [(MocidaSpinner *)view syncActive:c->value == 1
+                                     animate:!(_spec->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE))];
+            continue;
+        }
         NSControl *widget = (NSControl *)view;
         if (mocida_native_is_segmented(c->kind)) {
             NSSegmentedControl *segments = (NSSegmentedControl *)widget;
@@ -1380,12 +1411,32 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     [self refreshSurface];
 }
 
+- (void)syncSpinners:(BOOL)animate {
+    if (_spec->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) animate = NO;
+    for (NSUInteger i = 0; i < _controls.count; ++i) {
+        if (_spec->controls[i].kind == UI_NATIVE_SPINNER)
+            [(MocidaSpinner *)_controls[i] syncActive:_spec->controls[i].value == 1 animate:animate];
+    }
+}
+
+- (void)windowDidMiniaturize:(NSNotification *)notification {
+    (void)notification;
+    [self syncSpinners:NO];
+}
+
+- (void)windowDidDeminiaturize:(NSNotification *)notification {
+    (void)notification;
+    [self syncSpinners:YES];
+}
+
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification {
     (void)notification;
+    [self syncSpinners:!_closing];
     if (_window.occlusionState & NSWindowOcclusionStateVisible) [self refreshSurface];
 }
 
 - (void)stop {
+    [self syncSpinners:NO];
     _closing = YES;
     if (_spec->flags & UI_NATIVE_PROBE) return;
     if (_spec->flags & UI_NATIVE_HIDDEN) CFRunLoopStop(CFRunLoopGetMain());
@@ -1415,6 +1466,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     (void)notification;
     [self syncModal];
+    [self syncSpinners:!_closing];
 }
 
 - (void)windowDidMove:(NSNotification *)notification {

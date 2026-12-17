@@ -1,0 +1,17 @@
+App() {
+    title: "Native loading indicators"
+    width: 430
+    height: 275
+    entry: Loading
+}
+
+view Loading() {
+    mut clicks = signal(0)
+    VStack(width: Window.width, height: Window.height, padding: 24, spacing: 8, alignment: stretch) {
+        Text("Waiting for a local task", size: 22)
+        Spinner(radius: 17)
+        Spinner(radius: 12, visible: false)
+        Button("Acknowledge", onClick: { clicks += 1 })
+        Text("Local acknowledgements: ${clicks}")
+    }
+}
