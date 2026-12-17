@@ -1,4 +1,4 @@
-#include <node_api.h>
+#include "canvas_commands.h"
 #include <uikit/native.h>
 
 #include <limits.h>
@@ -6,14 +6,22 @@
 #include <string.h>
 
 enum { LIMIT_CONTROLS = 1024, LIMIT_TEXT = 65535, ROW_FIELDS = 16, EDIT_FIELDS = 7 };
+typedef struct WindowBridge WindowBridge;
 typedef struct {
+    WindowBridge *bridge;
+    int32_t index;
+} CanvasSlot;
+
+struct WindowBridge {
     napi_env env;
-    napi_value callback;
+    napi_value callback, draw;
     napi_value exception; /* escaped into run_window's callback handle scope */
     UINativeView view;
     UINativeContainerInfo *tree;
+    UINativeCanvasBinding *canvases;
+    CanvasSlot *canvasSlots;
     int failed, closing;
-} WindowBridge;
+};
 
 static napi_value argument_error(napi_env env, const char *message) {
     bool pending = false;
@@ -80,8 +88,8 @@ static int read_row(napi_env env, napi_value value, UINativeControl *c) {
     napi_value r[ROW_FIELDS];
     int32_t rect[4];
     if (!fields(env, value, ROW_FIELDS, r) ||
-        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_TEXTAREA, &c->kind) ||
-        (c->kind > UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->kind != UI_NATIVE_TEXTAREA) ||
+        !read_int(env, r[0], UI_NATIVE_TEXT, UI_NATIVE_CANVAS, &c->kind) ||
+        (c->kind > UI_NATIVE_SEGMENTED_SYSTEM_GLASS && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_CANVAS) ||
         !read_rect(env, r + 2, rect) ||
         !read_int(env, r[7], INT32_MIN, INT32_MAX, &c->minimum) ||
         !read_int(env, r[8], c->minimum, INT32_MAX, &c->maximum) ||
@@ -164,6 +172,16 @@ static int dispatch_inner(WindowBridge *bridge, int phase, int32_t a, int32_t b,
     return 1;
 }
 
+static void capture_exception(WindowBridge *bridge, napi_escapable_handle_scope scope) {
+    napi_value error;
+    bool pending;
+    bridge->failed = 1;
+    // Do not unwind through an OS message handler or painter.
+    if (napi_is_exception_pending(bridge->env, &pending) == napi_ok && pending &&
+        napi_get_and_clear_last_exception(bridge->env, &error) == napi_ok)
+        (void)napi_escape_handle(bridge->env, scope, error, &bridge->exception);
+}
+
 static int dispatch(WindowBridge *bridge, int phase, int32_t a, int32_t b, const char *text) {
     if (bridge->failed || bridge->closing) return 1;
     napi_env env = bridge->env;
@@ -172,16 +190,7 @@ static int dispatch(WindowBridge *bridge, int phase, int32_t a, int32_t b, const
         bridge->failed = 1;
         return 1;
     }
-    if (!dispatch_inner(bridge, phase, a, b, text)) {
-        napi_value error;
-        bool pending;
-        bridge->failed = 1;
-        // Do not let a JS exception unwind through an OS message handler.
-        // Keep the original JS value (including primitives) for rethrow after cleanup.
-        if (napi_is_exception_pending(env, &pending) == napi_ok && pending &&
-            napi_get_and_clear_last_exception(env, &error) == napi_ok)
-            (void)napi_escape_handle(env, scope, error, &bridge->exception);
-    }
+    if (!dispatch_inner(bridge, phase, a, b, text)) capture_exception(bridge, scope);
     (void)napi_close_escapable_handle_scope(env, scope);
     return bridge->failed || bridge->closing;
 }
@@ -196,8 +205,51 @@ static int poll(void *data) {
     return dispatch(data, 2, 0, 0, NULL);
 }
 
+static int draw_canvas(const UICanvasPainter *p, void *data) {
+    const CanvasSlot *slot = data;
+    WindowBridge *bridge = slot->bridge;
+    if (bridge->failed) return 0;
+    if (bridge->closing) return 1;
+    const napi_env env = bridge->env;
+    napi_escapable_handle_scope scope;
+    napi_value recv, args[3], commands;
+    if (napi_open_escapable_handle_scope(env, &scope) != napi_ok) {
+        bridge->failed = 1;
+        return 0;
+    }
+    const int painted =
+        napi_get_undefined(env, &recv) == napi_ok &&
+        napi_create_int32(env, slot->index, &args[0]) == napi_ok &&
+        napi_create_double(env, p->width, &args[1]) == napi_ok &&
+        napi_create_double(env, p->height, &args[2]) == napi_ok &&
+        napi_call_function(env, recv, bridge->draw, 3, args, &commands) == napi_ok &&
+        mocida_js_canvas_submit(env, p, commands);
+    if (!painted) capture_exception(bridge, scope);
+    (void)napi_close_escapable_handle_scope(env, scope);
+    return painted;
+}
+
+static int bind_canvases(WindowBridge *bridge) {
+    const size_t count = (size_t)bridge->view.count;
+    for (size_t i = 0; i < count; ++i) {
+        if (bridge->view.controls[i].kind != UI_NATIVE_CANVAS) continue;
+        if (!bridge->canvases) {
+            bridge->canvases = calloc(count, sizeof(*bridge->canvases));
+            bridge->canvasSlots = calloc(count, sizeof(*bridge->canvasSlots));
+            if (!bridge->canvases || !bridge->canvasSlots) return 0;
+        }
+        bridge->canvasSlots[i].bridge = bridge;
+        bridge->canvasSlots[i].index = (int32_t)i;
+        bridge->canvases[i].paint = draw_canvas;
+        bridge->canvases[i].userData = bridge->canvasSlots + i;
+    }
+    return 1;
+}
+
 static void release_view(WindowBridge *bridge) {
     UINativeView *view = &bridge->view;
+    free(bridge->canvases);
+    free(bridge->canvasSlots);
     if (bridge->tree) {
         for (int32_t i = 0; i < view->count; ++i) {
             const UINativeContainerInfo *entry = &bridge->tree[i];
@@ -221,12 +273,12 @@ static napi_value run_window(napi_env env, napi_callback_info info) {
     WindowBridge bridge = {0};
     bridge.env = env;
     UINativeView *view = &bridge.view;
-    napi_value args[10], row, sidecar, result;
-    size_t argc = 10;
+    napi_value args[11], row, sidecar, result;
+    size_t argc = 11;
     uint32_t count;
     uint32_t tree_count;
     napi_valuetype callback_type;
-    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 10 ||
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 11 ||
         !read_int(env, args[1], 1, 32767, &view->width) || !read_int(env, args[2], 1, 32767, &view->height) ||
         !read_int(env, args[3], 0, view->width, &view->minWidth) ||
         !read_int(env, args[4], 0, view->height, &view->minHeight) ||
@@ -235,7 +287,8 @@ static napi_value run_window(napi_env env, napi_callback_info info) {
         !read_int(env, args[6], UI_NATIVE_MATERIAL_NONE, UI_NATIVE_MATERIAL_VIBRANCY, &view->material) ||
         !array_length(env, args[7], &count) || count == 0 || count > LIMIT_CONTROLS ||
         (!array_length(env, args[8], &tree_count) || tree_count != count) ||
-        napi_typeof(env, args[9], &callback_type) != napi_ok || callback_type != napi_function)
+        napi_typeof(env, args[9], &callback_type) != napi_ok || callback_type != napi_function ||
+        napi_typeof(env, args[10], &callback_type) != napi_ok || callback_type != napi_function)
         return argument_error(env, "Invalid native window options");
     view->title = read_string(env, args[0]);
     if (!view->title) return argument_error(env, "Invalid native window title");
@@ -256,12 +309,20 @@ static napi_value run_window(napi_env env, napi_callback_info info) {
             return argument_error(env, "Invalid native widget");
         }
     }
+    if (!bind_canvases(&bridge)) {
+        release_view(&bridge);
+        napi_throw_error(env, NULL, "Could not allocate native Canvas bindings");
+        return NULL;
+    }
     bridge.callback = args[9];
+    bridge.draw = args[10];
     view->userData = &bridge;
     view->onEvent = event;
     view->onLayout = layout;
     view->onPoll = poll;
-    const int status = UINative_RunTree(view, bridge.tree);
+    const int status = bridge.canvases
+        ? UINative_RunCanvasTree(view, bridge.tree, bridge.canvases)
+        : UINative_RunTree(view, bridge.tree);
     release_view(&bridge);
     if (bridge.exception) {
         napi_throw(env, bridge.exception);
