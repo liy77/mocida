@@ -12,7 +12,9 @@ extern "C" {
  * clipping, visibility and child handle; the client owns GPU resources. */
 enum {
     UI_NATIVE_SURFACE = 100,
-    UI_NATIVE_SURFACE_HWND = 1
+    UI_NATIVE_SURFACE_HWND = 1,
+    UI_NATIVE_SURFACE_METAL_LAYER = 2,
+    UI_NATIVE_SURFACE_XLIB = 3  /* handle: borrowed UINative3DXlibWindow during attach */
 };
 typedef struct UINativeSurface {
     int32_t index;         /* the sole UI_NATIVE_SURFACE leaf in controls */

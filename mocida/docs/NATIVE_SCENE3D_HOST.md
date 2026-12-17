@@ -1,12 +1,13 @@
 # Scene3D in the native desktop host (experimental)
 
-On Windows, the opt-in MUI host can place an opaque `Scene3D` in the same
-Win32 form as a native button, label or other supported control. The graphics
-context presents directly to the viewport's dedicated child HWND with
-Direct3D 12. It does not load SDL, copy scene pixels back to the CPU, replace
-the UI message loop, or open another top-level window. The OS compositor
-combines the child swapchain with the actual controls. This is distinct
+The opt-in MUI host can place an opaque `Scene3D` in the same desktop form as a
+native button, label or other supported control. The graphics context presents
+directly to a compositor child (Win32 HWND/Direct3D 12, AppKit CAMetalLayer/Metal,
+or GTK 3 X11 child/Vulkan). It does not load SDL, read scene pixels back to the
+CPU, replace the event loop, or open another top-level window. This is distinct
 from the standalone mesh-window demo and from single-surface layered UI.
+The GTK viewport requires X11 or XWayland; it does not negotiate a Wayland
+subsurface. Other GTK controls still work on Wayland independently.
 
 The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
 background: #RRGGBB)` per form in a column. Inside it, opaque built-in
@@ -23,7 +24,9 @@ custom shaders. These remain on SDL; explicit native mode must reject them
 rather than quietly dropping scene content. This experimental subset does
 not establish pixel parity with the SDL renderer.
 
-## Build and probe on Windows
+## Build and probe
+
+### Windows
 
 Use the same Visual Studio target architecture for both CMake builds and Rust.
 From the repository root, in PowerShell:
@@ -41,6 +44,33 @@ $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
 cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
 build/rust/native/mui-native.exe mui/examples/native_scene3d.mui
 python mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native.exe
+```
+
+### macOS and Linux
+
+Use an active macOS display with a usable Metal device, or a GTK 3 development
+environment with Vulkan headers/loader, glslc, and X11 development headers on
+Linux. Build both CMake projects with the same architecture as Rust:
+
+```sh
+# macOS
+cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release
+cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_METAL=ON
+
+# Linux (X11/XWayland; the two additional CMake options enable WSI)
+cmake -S mocida/src/native -B build/host -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_SURFACE_X11=ON
+cmake -S mocida/src/native/scene3d -B build/scene3d -DCMAKE_BUILD_TYPE=Release -DMOCIDA_NATIVE_VULKAN=ON -DMOCIDA_NATIVE_VULKAN_XLIB=ON
+
+# Both
+cmake --build build/host
+cmake --build build/scene3d
+export MOCIDA_INCLUDE_DIR="$PWD/mocida/src/headers" MOCIDA_LIB_DIR="$PWD/build/host"
+export MOCIDA_LIB_NAME=mocida_native MOCIDA_NATIVE_SCENE3D_LIB_DIR="$PWD/build/scene3d"
+cargo build --manifest-path mocida-rs/Cargo.toml --target-dir build/rust --profile native -p mui-dev --features standalone-native,native-scene3d --bin mui-native
+
+# Probe for the matching desktop host
+python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host appkit
+GDK_BACKEND=x11 python3 mocida/tools/verify-native-scene3d-host.py build/rust/native/mui-native --host gtk3
 ```
 
 The automated probe requires a real GPU submission and one native button event
