@@ -31,7 +31,7 @@ widgets.
 | Styling, composition, input | Shared appearance, [static ZStack, rounded shapes and captured MouseArea drags](NATIVE_COMPOSITION.md), [portable regions over flat layers](native-material-regions.md), [primary-pointer gestures](native-gestures.md) | Arbitrary hit regions and transforms, touch, nested gesture arbitration, sampling Canvas/3D/native widgets, rich text wrapping |
 | Custom 2D | [SDL-free Canvas and decorative TabBarCanvas](NATIVE_COMPOSITION.md), using Direct2D/DirectWrite, Cairo/Pango or Core Graphics | General draw/clip/input and interactive tab parity, rich painter and complex nested composition |
 | 2.5D/3D | [Opt-in Scene3D widget](NATIVE_SCENE3D_HOST.md) with an opaque unlit viewport, bounded OBJ assets, one PNG albedo and camera signals | Full materials, sprites, glTF, shadows, lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
-| Media/platform | Local still images and scoped fonts, [bounded local file drops](native-file-drop.md), [opt-in GTK local video](NATIVE_VIDEO.md) | Responsive/network images, cross-host video and controls, web content, optional OS services and full accessible interaction |
+| Media/platform | Local still images, scoped fonts, [local file drops](native-file-drop.md), [local video](NATIVE_VIDEO.md) and [opt-in WebView](native-webview.md) | Responsive/network images, remaining video hosts and controls, richer web features, optional OS services and accessible interaction |
 
 See [native controls](NATIVE_UI.md) for the supported form grammar and tests,
 or [graphics routing](EXPERIMENTAL_GRAPHICS.md) for the differences between

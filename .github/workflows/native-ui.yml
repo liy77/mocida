@@ -73,8 +73,10 @@ jobs:
             backend: appkit
             label: appkit-26
             glass: system
+            webview: "ON"
           - os: ubuntu-latest
             backend: gtk3
+            webview: "ON"
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -90,7 +92,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libclang-dev pkg-config xvfb xauth \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libwebkit2gtk-4.1-dev
       - name: Verify the selected macOS SDK and runtime
         if: runner.os == 'macOS'
         shell: bash
@@ -119,7 +122,7 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
       - name: Configure native controls
         working-directory: source/mocida/src/native
-        run: cmake --preset native
+        run: cmake --preset native -DMOCIDA_NATIVE_WEBVIEW=${{ matrix.webview || 'OFF' }}
       - name: Compile
         working-directory: source/mocida/src/native
         run: cmake --build --preset native --parallel 2
@@ -176,6 +179,7 @@ jobs:
         shell: bash
         env:
           GDK_BACKEND: x11
+          MOCIDA_NATIVE_WEBVIEW: "1"
         run: |
           set -euo pipefail
           cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
@@ -188,11 +192,16 @@ jobs:
             --native-probe mui/examples/native_video.mui 2>&1 | tee build/native-video.log
           grep -F 'ui-backend=gtk3' build/native-video.log
           grep -F 'native-probe ok events=1' build/native-video.log
+          xvfb-run -a build/mui-native/native/mui-native \
+            --native-probe mui/examples/native_webview.mui 2>&1 | tee build/native-webview.log
+          grep -F 'ui-backend=gtk3' build/native-webview.log
+          grep -F 'native-probe ok events=1' build/native-webview.log
       - name: Build and probe standalone MUI on AppKit
         if: runner.os == 'macOS'
         shell: bash
         env:
           EXPECTED_GLASS: ${{ matrix.glass }}
+          MOCIDA_NATIVE_WEBVIEW: ${{ matrix.webview == 'ON' && '1' || '0' }}
         run: |
           set -euo pipefail
           LIBCLANG_PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib"
@@ -221,6 +230,11 @@ jobs:
           test "$(grep -c '^Mocida AppKit surface ' build/glass-reduced.log)" -eq 1
           grep -E '^Mocida AppKit surface [0-9]+: solid-accessible$' build/glass-reduced.log
           grep -F 'native-probe ok events=1' build/glass-reduced.log
+          if [[ "$MOCIDA_NATIVE_WEBVIEW" == 1 ]]; then
+            "$runner" --native-probe mui/examples/native_webview.mui 2>&1 | tee build/native-webview.log
+            grep -F 'ui-backend=appkit' build/native-webview.log
+            grep -F 'native-probe ok events=1' build/native-webview.log
+          fi
           if "$runner" --native-probe mui/examples/materials.mui > build/unsupported.log 2>&1; then
             exit 1
           fi

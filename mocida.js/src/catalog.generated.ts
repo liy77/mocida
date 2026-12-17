@@ -103,6 +103,8 @@ export const nativeSubsetNames = Object.freeze([
   "Toggle",
   "VStack",
   "Video",
+  "WebView",
+  "Webview",
   "ZStack"
 ] as const);
 export type ComponentName = (typeof componentNames)[number];
