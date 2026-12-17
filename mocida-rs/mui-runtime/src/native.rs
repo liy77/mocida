@@ -676,6 +676,8 @@ impl<'a> Form<'a> {
         }
         let fixed_width = if find_prop(el, "width").is_some() {
             Some(metric(el, "width", 0, 1, max_width)?)
+        } else if el.name == "Video" {
+            Some(320.min(max_width))
         } else {
             None
         };
@@ -737,6 +739,11 @@ impl<'a> Form<'a> {
                 }
                 regions::style(el, &mut c)?;
                 (ffi::UI_NATIVE_MATERIAL_REGION, Binding::None, 36)
+            }
+            "Video" => {
+                self.assets.video(el, &mut c, self.controls.len())?;
+                label = None;
+                (ffi::UI_NATIVE_VIDEO, Binding::None, 180)
             }
             "Image" => {
                 only(el, &["width", "height", "src", "source", "fillMode"])?;
@@ -978,7 +985,7 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Image" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
+            "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
             | "Glass" => 1,
             "ProgressBar" => 4,
             "Checkbox" => 24,

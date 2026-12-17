@@ -28,6 +28,7 @@ enum {
     UI_NATIVE_DIALOG /* owned modal card; text = title, value = visibility (0 or 1) */,
     UI_NATIVE_GESTURE = 35, /* pointer surface; see gesture event enum below */
     UI_NATIVE_FILE_DROP, /* native local file drop, see onEvent text contract */
+    UI_NATIVE_VIDEO = 37, /* optional local-only movie, see file/flags slots below */
     UI_NATIVE_MATERIAL_REGION = 64 /* portable in-app material; no system effect */,
     UI_NATIVE_RECTANGLE = 70,       /* decorative, top-level; ARGB in textColor; radius in minimum */
     UI_NATIVE_MOUSE_AREA,          /* transparent top-level input; maximum = pointer event bitmask */
@@ -88,6 +89,19 @@ enum {
     UI_NATIVE_FIT_CENTER     /* intrinsic size, centered in the box */
 };
 
+/* Immutable Video controls: assetPath is a canonical local file; value is
+ * these flags, minimum is radius (0..512 DIP), maximum is volume (0..1000).
+ * imageFit uses CONTAIN, COVER or STRETCH. No media callbacks or UI controls. */
+enum {
+    UI_NATIVE_VIDEO_AUTOPLAY = 1,
+    UI_NATIVE_VIDEO_REPEAT = 2,
+    UI_NATIVE_VIDEO_MUTED = 4,
+    UI_NATIVE_VIDEO_MASK = 7
+};
+/* 1 if the compiled desktop host has a native video path. Files/codecs and
+ * their runtime plugins still need native asset verification. */
+int UINative_VideoAvailable(void);
+
 typedef struct UINativeFont {
     const char *family; /* exact alias, not a system-wide registration */
     const char *path;   /* canonical local single-face TTF/OTF */
@@ -143,7 +157,7 @@ typedef struct UINativeControl {
     int32_t value, minimum, maximum;
     int32_t fontSize; /* 0 uses the platform font */
     int32_t bold;
-    const char *assetPath; /* canonical local PNG/JPEG for UI_NATIVE_IMAGE */
+    const char *assetPath; /* canonical local PNG/JPEG or native video */
     const char *fontFamily; /* alias declared in fonts, or an installed family */
     int32_t imageFit;
     int32_t italic;

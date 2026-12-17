@@ -16,6 +16,14 @@ const char *UINative_Backend(void) {
 #endif
 }
 
+int UINative_VideoAvailable(void) {
+#if defined(MOCIDA_NATIVE_GTK_VIDEO)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 static int valid_utf8(const char *text) {
     const unsigned char *s = (const unsigned char *)text;
     if (!s) return 1; /* NULL is an empty label. */
@@ -89,15 +97,16 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
         for (int j = 0; j < i; ++j)
             if (strcmp(f->family, v->fonts[j].family) == 0) return 0;
     }
-    int dialogs = 0, regions = 0;
+    int dialogs = 0, regions = 0, videos = 0;
     for (int i = 0; i < v->count; ++i) {
         const UINativeControl *c = &v->controls[i];
         const int region = c->kind == UI_NATIVE_MATERIAL_REGION;
+        const int video = c->kind == UI_NATIVE_VIDEO;
         const int canvas = c->kind == UI_NATIVE_CANVAS;
         if (canvas != !!(canvases && canvases[i].paint)) return 0;
         const int layer = c->kind == UI_NATIVE_RECTANGLE || c->kind == UI_NATIVE_MOUSE_AREA || canvas;
         const int isSurface = surface && i == surface->index;
-        if ((!region && !layer && !isSurface && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
+        if ((!region && !layer && !isSurface && !video && c->kind != UI_NATIVE_TEXTAREA && c->kind != UI_NATIVE_GESTURE &&
              c->kind != UI_NATIVE_FILE_DROP &&
              !(info && (c->kind == UI_NATIVE_TABS_DYNAMIC || c->kind == UI_NATIVE_DIALOG)) &&
              (c->kind < UI_NATIVE_TEXT ||
@@ -115,6 +124,10 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
             (c->kind == UI_NATIVE_MOUSE_AREA && ((c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK) ||
                 (c->value != 0 && c->value != UI_NATIVE_MOUSE_COORDINATES))) ||
+            (video && (++videos > 1 || !c->assetPath ||
+                !*c->assetPath || !valid_utf8(c->assetPath) || (c->value & ~UI_NATIVE_VIDEO_MASK) ||
+                c->minimum < 0 || c->minimum > 512 || c->maximum < 0 || c->maximum > 1000 ||
+                c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_STRETCH)) ||
             (c->kind == UI_NATIVE_IMAGE &&
                 (!c->assetPath || !*c->assetPath || !valid_utf8(c->assetPath) ||
                  c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_CENTER)))
@@ -174,7 +187,11 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
 static int check_assets(const UINativeView *view, const UINativeContainerInfo *info,
                         const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
-    return valid_view(view, info, surface, canvases) && mocida_native_check_assets(view);
+    if (!valid_view(view, info, surface, canvases)) return 0;
+    if (!UINative_VideoAvailable())
+        for (int i = 0; i < view->count; ++i)
+            if (view->controls[i].kind == UI_NATIVE_VIDEO) return 0;
+    return mocida_native_check_assets(view);
 #else
     (void)view;
     (void)info;
@@ -201,6 +218,10 @@ static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
                     const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
     if (!valid_view(view, info, surface, canvases)) return UI_NATIVE_INVALID;
 #if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+    if (!UINative_VideoAvailable()) {
+        for (int i = 0; i < view->count; ++i)
+            if (view->controls[i].kind == UI_NATIVE_VIDEO) return UI_NATIVE_UNAVAILABLE;
+    }
     /* The public contract restricts Run to the application UI thread. */
     static int running;
     if (running) return UI_NATIVE_ERROR;

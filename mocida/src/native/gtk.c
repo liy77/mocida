@@ -10,6 +10,9 @@
 #include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
+#ifdef MOCIDA_NATIVE_GTK_VIDEO
+#include "video/gtk.h"
+#endif
 #ifdef MOCIDA_NATIVE_SURFACE_X11
 #include <gdk/gdkx.h>
 #endif
@@ -1318,7 +1321,16 @@ static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
     return FALSE;
 }
 
-static void add_control(NativeGtk *host, int index) {
+#ifdef MOCIDA_NATIVE_GTK_VIDEO
+static void video_failed(void *data) {
+    NativeGtk *host = data;
+    host->failed = TRUE;
+    host->closing = TRUE;
+    g_main_loop_quit(host->loop);
+}
+#endif
+
+static gboolean add_control(NativeGtk *host, int index) {
     GtkSlot *slot = &host->slots[index];
     const UINativeControl *c = &host->view->controls[index];
     slot->host = host;
@@ -1402,7 +1414,7 @@ static void add_control(NativeGtk *host, int index) {
         if (host->fontMap) gtk_widget_set_font_map(slot->document, host->fontMap);
         gtk_widget_set_size_request(slot->document, c->width, c->height);
         gtk_container_add(GTK_CONTAINER(dialog), slot->document);
-        return; /* separate owned top-level; not a child of the form's GtkFixed */
+        return TRUE; /* separate owned top-level; not a child of the form's GtkFixed */
     }
     case UI_NATIVE_TEXTAREA: {
         slot->widget = gtk_scrolled_window_new(NULL, NULL);
@@ -1529,6 +1541,12 @@ static void add_control(NativeGtk *host, int index) {
             g_signal_connect(slot->widget, "event", G_CALLBACK(region_event), slot);
         }
         break;
+#ifdef MOCIDA_NATIVE_GTK_VIDEO
+    case UI_NATIVE_VIDEO:
+        slot->widget = mocida_gtk_video_new(c, video_failed, host);
+        if (!slot->widget) return FALSE;
+        break;
+#endif
     case UI_NATIVE_IMAGE:
         slot->widget = gtk_drawing_area_new();
         slot->image = g_hash_table_lookup(host->images, c->assetPath);
@@ -1541,11 +1559,17 @@ static void add_control(NativeGtk *host, int index) {
         c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS)
         apply_skin(host, slot->widget);
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
+    return TRUE;
 }
 
 int mocida_native_check_assets(const UINativeView *view) {
     NativeGtk host = {0};
     host.view = view;
+#ifdef MOCIDA_NATIVE_GTK_VIDEO
+    for (int i = 0; i < view->count; ++i)
+        if (view->controls[i].kind == UI_NATIVE_VIDEO && !mocida_gtk_video_check(&view->controls[i]))
+            return 0;
+#endif
     const int valid = prepare_images(&host, FALSE) && prepare_fonts(&host) && font_requests_fit(&host);
     release_assets(&host);
     return valid;
@@ -1608,11 +1632,12 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     host.slots = g_new0(GtkSlot, view->count);
     /* The validated sidecar always puts scroll parents before their leaves. */
     host.syncing = TRUE;
-    for (int i = 0; i < view->count; ++i) add_control(&host, i);
+    int status = UI_NATIVE_UNAVAILABLE;
+    for (int i = 0; i < view->count; ++i)
+        if (!add_control(&host, i)) goto cleanup;
     sync_controls(&host);
     gtk_widget_show_all(overlay);
     if (host.dialogIndex >= 0) gtk_widget_show_all(host.slots[host.dialogIndex].document);
-    int status = UI_NATIVE_UNAVAILABLE;
     if (!controls_fit(&host)) goto cleanup;
 #ifdef MOCIDA_GTK_SURFACE
     if (surface && !attach_surface(&host, overlay)) goto cleanup;

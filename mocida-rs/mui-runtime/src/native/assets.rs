@@ -56,6 +56,7 @@ pub(super) struct Assets {
     strings: Vec<CString>,
     font_paths: Vec<String>,
     image_paths: Vec<(usize, String)>,
+    video_path: Option<(usize, String)>,
 }
 
 impl Assets {
@@ -183,11 +184,57 @@ impl Assets {
         Ok(())
     }
 
+    pub(super) fn video(
+        &mut self,
+        el: &Element,
+        c: &mut ffi::UINativeControl,
+        index: usize,
+    ) -> Result<(), String> {
+        only(el, &["width", "height", "src", "source", "fillMode", "autoplay",
+            "repeat", "loop", "muted", "volume", "radius"])?;
+        if self.video_path.is_some() {
+            return Err("native forms support one Video".into());
+        }
+        let src = value(el, &["source", "src"], el.positional.as_ref().map(literal).transpose()?)?
+            .ok_or("missing video source")?;
+        Self::supported(&src, &["mp4", "m4v", "mov", "webm", "mkv", "ogv"])?;
+        c.imageFit = match style::enum_member(el, "fillMode").as_deref() {
+            None if find_prop(el, "fillMode").is_none() => ffi::UI_NATIVE_FIT_CONTAIN,
+            Some("fit") => ffi::UI_NATIVE_FIT_CONTAIN,
+            Some("cover") => ffi::UI_NATIVE_FIT_COVER,
+            Some("stretch" | "scale") => ffi::UI_NATIVE_FIT_STRETCH,
+            _ => return Err("Video: native fillMode requires fit, cover or stretch".into()),
+        }.0 as i32;
+        let boolean = |name| {
+            if find_prop(el, name).is_none() { return Ok(false); }
+            style::bool_prop(el, name).ok_or_else(|| format!("Video: {name} requires a literal bool"))
+        };
+        if find_prop(el, "repeat").is_some() && find_prop(el, "loop").is_some() {
+            return Err("Video: specify repeat only once".into());
+        }
+        let number = |name, default, max| {
+            if find_prop(el, name).is_none() { return Ok(default); }
+            style::f32_prop(el, name).filter(|n| (0.0..=max).contains(n))
+                .ok_or_else(|| format!("Video: {name} must be a fixed number in 0..={max}"))
+        };
+        for (enabled, flag) in [
+            (boolean("autoplay")?, ffi::UI_NATIVE_VIDEO_AUTOPLAY),
+            (boolean("repeat")? || boolean("loop")?, ffi::UI_NATIVE_VIDEO_REPEAT),
+            (boolean("muted")?, ffi::UI_NATIVE_VIDEO_MUTED),
+        ] {
+            if enabled { c.value |= flag.0 as i32; }
+        }
+        c.minimum = number("radius", 0.0, 512.0)?.round() as i32;
+        c.maximum = (number("volume", 1.0, 1.0)? * 1000.0).round() as i32;
+        self.video_path = Some((index, src));
+        Ok(())
+    }
+
     // Separate format/shape checks from filesystem and decoder errors.
     // Unsupported trees can go to SDL without touching any assets. Once
     // eligible, a failed read during hot reload leaves the old form intact.
     pub(super) fn load(&mut self, controls: &mut [ffi::UINativeControl]) -> Result<(), String> {
-        if self.font_paths.is_empty() && self.image_paths.is_empty() {
+        if self.font_paths.is_empty() && self.image_paths.is_empty() && self.video_path.is_none() {
             return Ok(());
         }
         let base = self
@@ -199,6 +246,14 @@ impl Assets {
         for (i, src) in std::mem::take(&mut self.font_paths).into_iter().enumerate() {
             let path = Self::resolve(&base, &src, 16 << 20)?;
             self.fonts[i].path = self.store(path.to_str().ok_or("non-UTF8 font path")?)?;
+        }
+        if let Some((i, src)) = self.video_path.take() {
+            // This constant C capability check does not open any files or OS windows.
+            if unsafe { ffi::UINative_VideoAvailable() } == 0 {
+                return Err("native Video was not built for this host".into());
+            }
+            let file = Self::resolve(&base, &src, 256 << 20)?;
+            controls[i].assetPath = self.store(file.to_str().ok_or("non-UTF8 video path")?)?;
         }
         let mut images = HashMap::new();
         let mut pixels = 0_i64;
