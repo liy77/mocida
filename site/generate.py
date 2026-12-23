@@ -1015,7 +1015,9 @@ def build_home(modules: list[Module], lang: str) -> str:
         <h2>{ui('mikasa_title')}</h2>
         <p>{ui('mikasa_body')}</p>
         <p>{ui('mikasa_build')}</p>
-        <div class="resources"><a href="https://github.com/liy77/mikasa">Mikasa ↗</a>
+        <div class="resources"><a href="https://liy77.github.io/mikasa/">Mikasa ↗</a>
+        <a href="https://liy77.github.io/mikasa/docs/{'pt-br/' if lang == 'pt' else ''}mocidaui/">Mikasa × MocidaUI ↗</a>
+        <a href="https://github.com/liy77/mikasa">GitHub ↗</a>
         <a href="../play/?example=counter">{ui('counter')} ↗</a></div>
       </div>
       <div class="demo">

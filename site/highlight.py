@@ -31,6 +31,7 @@ def highlight(source, language):
         if kind == "string" and language == "mui":
             escaped = re.sub(r"(\$\{[^{}\n]*\})", r'<span class="tok-call">\1</span>', escaped)
         out.append(escaped if kind == "name" else f'<span class="tok-{kind}"{extra}>{escaped}</span>')
+    out.append(html.escape(source[pos:]))
     return "".join(out)
 
 
