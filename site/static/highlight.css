@@ -1,0 +1,9 @@
+pre code .tok-keyword{color:#daabff}
+pre code .tok-type{color:#7ac7ff}
+pre code .tok-prop{color:#96dcdb}
+pre code .tok-string{color:#b9e896}
+pre code .tok-number,pre code .tok-hex{color:#ffc48c}
+pre code .tok-comment{color:#949cb5;font-style:italic}
+pre code .tok-call{color:#ff94bd}
+pre code .tok-op{color:#d2b5ff}
+pre code .tok-hex::before{content:"";display:inline-block;width:.78em;height:.78em;margin:0 .35em 0 .05em;border-radius:3px;background:var(--swatch);box-shadow:0 0 0 1px #ffffff54;vertical-align:baseline}

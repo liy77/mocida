@@ -40,11 +40,7 @@ run.hidden=false;
 run.onclick=()=>{if(!loading){playing=!playing;update()}};
 new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;update()}).observe(art);
 $('.watch').onclick=()=>{ $('video').play().catch(()=>{}); };
-const text=await fetch('drop.mui').then(r=>r.text());
-for(const piece of text.trim().split(/("[^"]*"|\b(?:App|Glass|Stack|Drop|view)\b)/g)){
-  const node=/^("|[A-Za-z])/.test(piece)?document.createElement('span'):document.createTextNode('');
-  node.textContent=piece;$('code').append(node);
-}
+const text=$('code').textContent;
 $('#copy').onclick=async e=>{
   try{await navigator.clipboard.writeText(text);e.target.textContent=tr('Copied','Copiado')}
   catch{const range=document.createRange();range.selectNodeContents($('code'));getSelection().removeAllRanges();getSelection().addRange(range);e.target.textContent='Ctrl+C'}

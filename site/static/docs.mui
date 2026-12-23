@@ -1,0 +1,35 @@
+App() {
+  title: "Mocida Docs"
+  width: 512
+  height: 4400
+  minWidth: 512
+  minHeight: 4400
+  background: #0f1723
+  entry: Documentation
+}
+
+view Documentation() {
+  mut count = signal(0)
+  mut query = signal("")
+  mut menuClicks = signal(0)
+  mut motionClicks = signal(0)
+  VStack(width: Window.width, height: Window.height, padding: 0, spacing: 0, alignment: stretch) {
+    Link("Mocida", url: "ROOT/index.html")
+    Link("NAV_GUIDE", url: "ROOT/guide.html")
+    Link("MocidaUI", url: "ROOT/mui.html")
+    Link("NAV_STYLE", url: "ROOT/style.html")
+    Link("NAV_VISUAL", url: "ROOT/visual.html")
+    Link("API", url: "ROOT/api.html")
+    TextField(value: query, placeholder: "SEARCH", height: 38, onChange: { |s| query = s })
+    Button("Menu", height: 36, onClick: { menuClicks += 1 })
+    // Home
+    Canvas(id: "brandCube", height: 512)
+    Button("Motion", height: 36, onClick: { motionClicks += 1 })
+    Link("START", url: "ROOT/guide.html")
+    Link("EXPLORE", url: "ROOT/api.html")
+    Text("${count}", height: 40)
+    Button("+1", height: 40, onClick: { count += 1 })
+    // End home
+    // Document controls
+  }
+}

@@ -7,7 +7,12 @@ python site/generate.py           # gera site/out
 python site/generate.py --serve   # gera + serve em http://127.0.0.1:8765
 ```
 
-Logo: `assets/logo.svg` (quadrados `#5271ff` × `#ff3131`).
+A interface em `static/docs.mui` controla navegação, busca, filtros, animação
+e o exemplo de sinais do Mikasa. O host monta os controles no fluxo do HTML
+com `documentFlow`. O texto dos guias e os links são gerados em HTML para
+leitura sem JavaScript. O desenho em `static/cube.js` projeta uma malha
+arredondada no Canvas do MocidaUI. A página respeita a redução de movimento.
+O gerador colore os exemplos durante o build com `highlight.py`.
 
 ## GitHub Pages
 

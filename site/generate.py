@@ -18,6 +18,7 @@ import socketserver
 import sys
 import webbrowser
 from dataclasses import dataclass, field
+from highlight import code_block
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
@@ -701,6 +702,9 @@ def preprocess_md(md: str) -> str:
     md = re.sub(r"@ref\s+([A-Za-z0-9_./-]+)", r"`\1`", md)
     md = re.sub(r"\]\(VISUAL\.md\)", "](visual.html)", md)
     md = re.sub(r"\]\([^)]*STYLE\.md\)", "](style.html)", md)
+    md = md.replace("](../mocida/README.md)", "](guide.html)").replace("](examples/)", "](../play/examples.html)")
+    md = re.sub(r"\]\(\.\./mocida/([^)]*)\)", r"](https://github.com/liy77/mocida/blob/main/mocida/\1)", md)
+    md = re.sub(r"\]\((SPEC|ARCHITECTURE)\.md\)", r"](https://github.com/liy77/mocida/blob/main/mui/\1.md)", md)
     return md
 
 
@@ -746,7 +750,7 @@ def markdown_to_html(md: str) -> str:
         line = lines[i]
         if line.startswith("```"):
             if in_code:
-                out.append(f'<pre><code class="lang-{html.escape(code_lang)}">{html.escape(chr(10).join(code_buf))}</code></pre>')
+                out.append(code_block("\n".join(code_buf), code_lang))
                 code_buf = []
                 in_code = False
                 code_lang = ""
@@ -794,7 +798,7 @@ def markdown_to_html(md: str) -> str:
                 close_lists()
                 out.append("<ul>")
                 in_ul = True
-            out.append(f"<li>{md_inline(re.sub(r'^[-*]\\s+', '', line))}</li>")
+            out.append(f"<li>{md_inline(line[2:].strip())}</li>")
             i += 1
             continue
 
@@ -803,14 +807,17 @@ def markdown_to_html(md: str) -> str:
                 close_lists()
                 out.append("<ol>")
                 in_ol = True
-            out.append(f"<li>{md_inline(re.sub(r'^\\d+\\.\\s+', '', line))}</li>")
+            out.append(f"<li>{md_inline(line.split('.', 1)[1].strip())}</li>")
             i += 1
             continue
 
         if line.startswith(">"):
             close_lists()
-            out.append(f"<blockquote><p>{md_inline(line.lstrip('> ').strip())}</p></blockquote>")
-            i += 1
+            quote = []
+            while i < len(lines) and lines[i].startswith(">"):
+                quote.append(lines[i].lstrip("> ").strip())
+                i += 1
+            out.append(f"<blockquote><p>{md_inline(' '.join(quote))}</p></blockquote>")
             continue
 
         if re.fullmatch(r"-{3,}|_{3,}|\*{3,}", line.strip()):
@@ -820,13 +827,19 @@ def markdown_to_html(md: str) -> str:
             continue
 
         close_lists()
-        out.append(f"<p>{md_inline(line)}</p>")
+        paragraph = [line.strip()]
         i += 1
+        while i < len(lines) and lines[i].strip() and not re.match(
+            r"^\s*(?:[#>|]|[-*]\s|\d+\.\s|```|---|___|\*\*\*)", lines[i]
+        ):
+            paragraph.append(lines[i].strip())
+            i += 1
+        out.append(f"<p>{md_inline(' '.join(paragraph))}</p>")
 
     close_lists()
     flush_table()
     if in_code:
-        out.append(f"<pre><code>{html.escape(chr(10).join(code_buf))}</code></pre>")
+        out.append(code_block("\n".join(code_buf), code_lang))
     return "\n".join(out)
 
 
@@ -856,7 +869,7 @@ def page_shell(
 
     def nav_link(slug: str, label: str, href: str) -> str:
         cur = ' aria-current="page"' if active == slug else ""
-        return f'<a href="{href}"{cur}>{label}</a>'
+        return f'<a data-ui="{slug}" href="{href}"{cur}>{label}</a>'
 
     return f"""<!DOCTYPE html>
 <html lang="{HTML_LANG[lang]}">
@@ -865,14 +878,13 @@ def page_shell(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} · Mocida</title>
 <meta name="description" content="{html.escape(description)}">
-<link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
+<link rel="icon" href="../assets/cube.svg" type="image/svg+xml">
 <link rel="alternate" hreflang="en" href="../en/{page}">
 <link rel="alternate" hreflang="pt" href="../pt/{page}">
 <link rel="alternate" hreflang="ja" href="../ja/{page}">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../play/mui.css">
 <link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../highlight.css">
 {extra_head}
 <script>
 (() => {{
@@ -884,34 +896,38 @@ def page_shell(
 }})();
 </script>
 </head>
-<body>
+<body data-page="{active}" data-copy="{ui('copy')}" data-copied="{ui('copied')}">
+<div id="docs">
 <header class="nav">
   <div class="wrap nav-inner">
-    <a class="brand" href="index.html">
-      <img src="../assets/logo.jpg" alt="Mocida" width="34" height="34">
-      Mocida
-    </a>
-    <nav class="nav-links" aria-label="Primary">
-      {nav_link("home", ui("nav_home"), "index.html")}
+    <a class="brand" data-ui="brand" href="index.html">Mocida</a>
+    <nav id="topics" class="nav-links" aria-label="{ui('guides')}">
       {nav_link("guide", ui("nav_guide"), "guide.html")}
+      {nav_link("mui", "MocidaUI", "mui.html")}
       {nav_link("style", ui("nav_style"), "style.html")}
       {nav_link("visual", ui("nav_visual"), "visual.html")}
       {nav_link("api", ui("nav_api"), "api.html")}
-      {nav_link("mui", ui("nav_mui"), "mui.html")}
     </nav>
+    <div class="finder">
+      <input data-ui="query" type="search" autocomplete="off" aria-label="{ui('search')}" placeholder="{ui('search')}" aria-controls="results">
+      <kbd>/</kbd><div id="results" hidden data-empty="{ui('nothing')}"></div>
+    </div>
     {lang_switcher(lang, page)}
+    <a class="github" href="https://github.com/liy77/mocida" aria-label="GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1a11 11 0 0 0-3.5 21.4c.56.1.75-.24.75-.53v-2.06c-3.07.66-3.71-1.31-3.71-1.31-.5-1.27-1.23-1.61-1.23-1.61-1-.69.08-.68.08-.68 1.1.08 1.69 1.14 1.69 1.14.98 1.68 2.57 1.2 3.2.92.1-.71.38-1.2.69-1.47-2.45-.28-5.02-1.22-5.02-5.45 0-1.2.43-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.91 0 0 .93-.29 3.03 1.13a10.45 10.45 0 0 1 5.56 0c2.1-1.42 3.02-1.13 3.02-1.13.61 1.51.23 2.63.12 2.91.7.77 1.13 1.75 1.13 2.95 0 4.24-2.58 5.16-5.04 5.43.4.35.75 1.02.75 2.06v3.04c0 .29.2.64.76.53A11 11 0 0 0 12 1Z"/></svg>
+    </a>
+    <button class="menu" data-ui="menu" aria-controls="topics" aria-expanded="false" aria-label="Menu" hidden>Menu</button>
   </div>
 </header>
 {body}
-<footer class="footer">
-  <div class="wrap footer-inner">
-    <div class="mark">
-      <img src="../assets/logo.jpg" alt="">
-      <span>{html.escape(ui("footer"))}</span>
-    </div>
-    <span style="color:var(--dim)">azul {BRAND_BLUE} · vermelho {BRAND_RED}</span>
-  </div>
+<footer class="footer wrap">
+  <a href="../" class="brand">Mocida</a>
+  <a href="../play/examples.html">{ui('examples')} ↗</a>
+  <a href="https://github.com/liy77/mocida/blob/main/LICENSE.md">MITNC-1.0</a>
 </footer>
+</div>
+<div id="runtime"></div>
+<script type="module" src="../docs.js"></script>
 </body>
 </html>
 """
@@ -935,8 +951,8 @@ def side_nav(modules: list[Module], active: str, lang: str) -> str:
     links.append(f"<h4>{html.escape(ui('guides'))}</h4>")
     for slug, label, href in [
         ("guide", ui("nav_guide"), "guide.html"),
-        ("style", "STYLE", "style.html"),
-        ("visual", "VISUAL", "visual.html"),
+        ("style", ui("nav_style"), "style.html"),
+        ("visual", ui("nav_visual"), "visual.html"),
         ("mui", "MocidaUI", "mui.html"),
     ]:
         links.append(link(href, label, slug))
@@ -949,54 +965,66 @@ def write(path: Path, text: str) -> None:
     print(f"  wrote {path.relative_to(OUT)}")
 
 
-def build_home(modules: list[Module], lang: str) -> str:
-    ui = lambda k: t(lang, k)
-    n_fn = sum(1 for m in modules for e in m.entries if e.kind == "fn")
-    n_mod = sum(1 for m in modules if m.entries)
-    body = f"""
-<main>
-  <section class="wrap hero">
-    <div class="reveal">
-      <div class="eyebrow">{html.escape(ui("hero_eyebrow"))}</div>
-      <h1>{html.escape(ui("hero_title"))}<br><span class="grad">Mocida</span></h1>
-      <p class="hero-lead">{html.escape(ui("hero_lead"))}</p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href="guide.html">{html.escape(ui("hero_start"))}</a>
-        <a class="btn btn-ghost" href="api.html">{html.escape(ui("hero_api").format(n=n_fn))}</a>
-      </div>
-    </div>
-    <div class="hero-mark reveal" aria-hidden="true">
-      <img src="../assets/logo.jpg" alt="">
-    </div>
-  </section>
+COUNTER = """view Counter() {
+  mut count = signal(0)
+  VStack(spacing: 12) {
+    Text("${count}")
+    Button("+1", onClick: { count += 1 })
+  }
+}"""
 
-  <section class="wrap section">
-    <div class="section-head">
-      <div>
-        <div class="eyebrow">{html.escape(ui("map_eyebrow"))}</div>
-        <h2>{html.escape(ui("map_title"))}</h2>
+
+def build_home(modules: list[Module], lang: str) -> str:
+    ui = lambda k: html.escape(t(lang, k))
+    n_mod = sum(1 for m in modules if m.entries)
+    cards = ""
+    for key, title, desc, icon in [
+        ("mui", "MocidaUI", ui("mui_intro"), "M7 7 2 12l5 5m10-10 5 5-5 5M14 4l-4 16"),
+        ("style", ui("nav_style"), ui("style_intro"), "M3 6h8m5 0h5M3 18h5m5 0h8M13.5 3.5a2.5 2.5 0 1 0 .01 5 2.5 2.5 0 0 0 0-5M10.5 15.5a2.5 2.5 0 1 0 .01 5 2.5 2.5 0 0 0 0-5"),
+        ("visual", ui("nav_visual"), ui("visual_intro"), "M12 2 2 7l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5"),
+        ("api", "UIKit API", ui("api_intro").format(n=n_mod), "M9 4H5a2 2 0 0 0-2 2v14h7l2 1 2-1h7V6a2 2 0 0 0-2-2h-4l-3 1-3-1Zm3 1v16"),
+    ]:
+        cards += f"""<a class="card card-{key}" href="{key}.html">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{icon}"/></svg>
+          <h3>{title}</h3><p>{desc}</p></a>"""
+    body = f"""
+<main class="home wrap">
+  <section class="hero">
+    <div class="intro">
+      <div class="eyebrow"><i></i>{ui("hero_eyebrow")}</div>
+      <h1>Mocida <span>{ui("short_docs")}</span></h1>
+      <p class="hero-lead">{ui("hero_copy")}</p>
+      <div class="hero-actions">
+        <a data-ui="start" class="btn primary" href="guide.html">{ui("hero_start")}</a>
+        <a data-ui="explore" class="btn" href="api.html">{ui("explore")}</a>
       </div>
     </div>
-    <div class="cards">
-      <a class="card reveal" href="style.html">
-        <h3>STYLE</h3>
-        <p>{md_inline(ui("card_style_p"))}</p>
-        <span class="chip">{html.escape(ui("chip_guide"))}</span>
-      </a>
-      <a class="card reveal" href="visual.html">
-        <h3>VISUAL</h3>
-        <p>{md_inline(ui("card_visual_p"))}</p>
-        <span class="chip">{html.escape(ui("chip_guide"))}</span>
-      </a>
-      <a class="card reveal" href="api.html">
-        <h3>API C</h3>
-        <p>{md_inline(ui("card_api_p").format(n=n_mod))}</p>
-        <span class="chip">{html.escape(ui("chip_ref"))}</span>
-      </a>
+    <div class="hero-mark">
+      <div class="orbit" aria-hidden="true"></div>
+      <img data-ui="cube" src="../assets/cube.svg" alt="" width="400" height="400">
+      <button class="motion" hidden data-ui="motion" data-pause="{ui('pause')}" data-play="{ui('play')}"></button>
     </div>
   </section>
-</main>
-"""
+  <section class="section">
+    <h2>{ui("map_title")}</h2>
+    <div class="cards">{cards}</div>
+  </section>
+    <section id="mikasa" class="integration">
+      <div>
+        <div class="eyebrow">MocidaUI × Mikasa</div>
+        <h2>{ui('mikasa_title')}</h2>
+        <p>{ui('mikasa_body')}</p>
+        <p>{ui('mikasa_build')}</p>
+        <div class="resources"><a href="https://github.com/liy77/mikasa">Mikasa ↗</a>
+        <a href="../play/?example=counter">{ui('counter')} ↗</a></div>
+      </div>
+      <div class="demo">
+        {code_block(COUNTER, 'mui')}
+        <div class="live" hidden><span aria-live="polite"><span data-ui="count">0</span></span>
+          <button data-ui="increment">+1</button></div>
+      </div>
+    </section>
+</main>"""
     return page_shell(ui("docs_title"), body, lang=lang, page="index.html", active="home")
 
 
@@ -1021,6 +1049,7 @@ def build_guide_page(
   {side_nav(modules, active, lang)}
   <article class="content">
     {note_html}
+    {'<p class="related"><a href="index.html#mikasa">MocidaUI × Mikasa ↗</a></p>' if active in ("mui", "style") else ""}
     {markdown_to_html(md)}
   </article>
 </main>
@@ -1090,25 +1119,13 @@ def build_api_module(mod: Module, modules: list[Module], lang: str) -> str:
             [e.name.lower(), e.doc.lower()] + [m.name.lower() + " " + m.doc.lower() for m in e.members]
         )
         items.append(
-            f'<div class="api-item" data-name="{html.escape(search_blob)}">'
+            f'<div class="api-item" id="{html.escape(e.name)}" data-name="{html.escape(search_blob)}">'
             f'<div class="sig-row">{kind_chip}<div class="sig">{sig}</div></div>'
             f"{doc_html}{members_html}</div>"
         )
     ph = html.escape(ui("filter"))
     search = f"""
-<input class="search" type="search" placeholder="{ph}" id="api-filter" autocomplete="off">
-<script>
-(() => {{
-  const q = document.getElementById('api-filter');
-  const items = [...document.querySelectorAll('.api-item')];
-  q.addEventListener('input', () => {{
-    const v = q.value.trim().toLowerCase();
-    items.forEach(el => {{
-      el.style.display = !v || el.dataset.name.includes(v) ? '' : 'none';
-    }});
-  }});
-}})();
-</script>
+<input data-ui="filter" class="search" type="search" placeholder="{ph}" aria-label="{ph}" id="api-filter" autocomplete="off">
 """
     body = f"""
 <main class="wrap docs-layout">
@@ -1142,7 +1159,7 @@ ROOT_REDIRECT = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mocida Docs</title>
-<link rel="icon" href="assets/logo.jpg" type="image/jpeg">
+<link rel="icon" href="assets/cube.svg" type="image/svg+xml">
 <script>
 (function () {
   var supported = ['en', 'pt', 'ja'];
@@ -1208,7 +1225,19 @@ def generate() -> None:
             if not dst.exists():
                 shutil.copy2(extra, dst)
 
-    shutil.copy2(STATIC / "site.css", OUT / "site.css")
+    for asset in ("site.css", "docs.js", "cube.js", "docs.mui", "highlight.css"):
+        shutil.copy2(STATIC / asset, OUT / asset)
+    # Both the standalone docs build and Pages use the actual web host.
+    web = OUT / "play"
+    shutil.copytree(MONOREPO / "mocida-rs" / "mui-dev" / "web", web)
+    for asset in ("mui-web.js", "mui_web.wasm"):
+        shutil.copy2(SITE / "runtime" / asset, web)
+    for notice in (MONOREPO / "LICENSE.md", LIB / "licenses" / "Rune-MIT.txt"):
+        shutil.copy2(notice, web)
+    sys.path.insert(0, str(MONOREPO))
+    from build import package_mui_examples
+    sys.path.pop(0)
+    package_mui_examples(MONOREPO / "mui" / "examples", web)
 
     modules = discover_modules()
     print(f"  modules: {len(modules)} · symbols: {sum(len(m.entries) for m in modules)}")
@@ -1220,6 +1249,9 @@ def generate() -> None:
 
     write(OUT / "index.html", ROOT_REDIRECT)
 
+    search = [[e.name, m.title, f"api-{m.slug}.html#{e.name}"]
+              for m in modules for e in m.entries]
+    write(OUT / "symbols.json", json.dumps(search, ensure_ascii=False))
     for lang in LANGS:
         base = OUT / lang
         write(base / "index.html", build_home(modules, lang))

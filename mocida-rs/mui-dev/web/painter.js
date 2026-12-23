@@ -63,6 +63,27 @@ export function paintCanvas(node,painter,signals,invalidate,fallback) {
     batches.at(-1).count++;
     vertices.push(...transform(x,y),...rgba,u,v);
   }
+  // Interpolated, packed RGBA at each vertex. Canvas2D uses a linear
+  // gradient along the highest-contrast edge when WebGPU is unavailable.
+  function fillTriangle(a,b,c,ca,cb,cc) {
+    if (!ctx) {
+      vertex(a,ink(ca)); vertex(b,ink(cb)); vertex(c,ink(cc));
+      return;
+    }
+    const points=[a,b,c], colors=[ca,cb,cc];
+    const delta=(x,y)=>[8,16,24].reduce((s,n)=>s+((x>>>n&255)-(y>>>n&255))**2,0);
+    const d=colors.map((col,i)=>delta(col,colors[(i+1)%3]));
+    const i=d.indexOf(Math.max(...d)), j=(i+1)%3;
+    const gradient=ctx.createLinearGradient(...points[i],...points[j]);
+    for (const [t,k] of [[0,i],[1,j]])
+      gradient.addColorStop(t,'#'+(colors[k]>>>0).toString(16).padStart(8,'0'));
+    ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.lineTo(...c);ctx.closePath();
+    ctx.fillStyle=gradient;ctx.fill();
+    // Seal antialiasing gaps between adjacent opaque triangles.
+    if ((ca&cb&cc&255)===255) {
+      ctx.strokeStyle=gradient;ctx.lineJoin='round';ctx.lineWidth=.8;ctx.stroke();
+    }
+  }
   function fillPolygon(points,color) {
     if (points.length<3) return;
     const rgba=ink(color);
@@ -131,7 +152,7 @@ export function paintCanvas(node,painter,signals,invalidate,fallback) {
     pen.fillText(text,2,top+1);
     sprite(x-2,y-1,w,h,rgba);
   }
-  const api={width,height,invalidate,fillPolygon,fillRect,drawText,drawPixels,line,clipRect,
+  const api={width,height,invalidate,fillTriangle,fillPolygon,fillRect,drawText,drawPixels,line,clipRect,
     save(){stack.push({matrix,clip});ctx?.save();},
     restore(){if(stack.length) {({matrix,clip}=stack.pop());ctx?.restore();}},
     translate(x,y){setTransform(matrix.translate(x,y));},

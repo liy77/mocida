@@ -211,7 +211,6 @@ function control(c, send) {
     default: throw Error('Unsupported MUI control '+c.kind);
   }
   el.classList.add('control');
-  if (c.parent<0 && c.kind===2) el.classList.add('painted');
   if (c.size) el.style.fontSize=px(c.size);
   if (c.bold) el.style.fontWeight='bold';
   if (c.italic) el.style.fontStyle='italic';
@@ -281,7 +280,7 @@ function sync(el,c,send) {
 }
 
 // Each mount owns an isolated WASM module, signal environment and GPU device.
-export async function mount(root, source, {painters={}}={}) {
+export async function mount(root, source, {painters={},onSignals,documentFlow=false}={}) {
   if (source.includes('\0') || new TextEncoder().encode(source).length>512*1024)
     throw Error('Expected a UTF-8 MUI document up to 512 KiB without NUL bytes');
   const module=await createModule();
@@ -386,6 +385,9 @@ export async function mount(root, source, {painters={}}={}) {
   }
   const groupId=crypto.randomUUID?.() || Math.random().toString(36).slice(2);
   function paint() {
+    // Embedded documents let CSS lay out real form controls. Only custom
+    // graphics need a GPU pass, with their own transparent presentation.
+    if (documentFlow) { graphics?.draw(model); return; }
     const boxes=paintBoxes(model);
     if (gpu) gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background);
     else paintFallback(fallback,boxes);
@@ -460,6 +462,7 @@ export async function mount(root, source, {painters={}}={}) {
     const previous=synced?model:null;
     model=next;
     synced=true;
+    if (onSignals) onSignals({...model.signals});
     if (!motion&&(model.nodes.some(n=>n.scene?.moving)||model.layers.some(l=>l.scene?.moving))) {
       motion=requestAnimationFrame(()=>{motion=0;send(0)(14);});
     }
@@ -494,6 +497,7 @@ export async function mount(root, source, {painters={}}={}) {
       controls.push(el);
       if (el) {
         el.dataset.index=i;
+        if (!documentFlow && c.parent<0 && c.kind===2) el.classList.add('painted');
         if (composed&&[2,5].includes(c.kind)) {
           el.classList.toggle('painted',c.accessibility?.role==='textbox');
           el.onfocus=()=>send(i)(11,'1');
