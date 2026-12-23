@@ -54,7 +54,7 @@ body[data-page=home]{background:radial-gradient(ellipse 50% 500px at 74% 26%,#16
 .eyebrow{gap:11px;color:#a6b5ff;letter-spacing:2px;text-transform:uppercase;font:600 12px/1.3 var(--font-mono)}
 .eyebrow i{width:7px;height:7px;border-radius:50%;background:#a7b9ff;box-shadow:0 0 13px #809dff}
 .hero h1{font:650 clamp(60px,6.45vw,94px)/1.06 var(--font-display);letter-spacing:-.067em;margin:20px 0 22px}
-.hero h1 span{color:#b9c7ff;background:linear-gradient(115deg,#a5bfff,#cebbff 65%,#f5bacc);background-clip:text;-webkit-text-fill-color:transparent}
+.hero h1 span{padding-inline:.035em .115em;margin-inline:-.035em -.115em;color:#b9c7ff;background:linear-gradient(115deg,#a5bfff,#cebbff 65%,#f5bacc);background-clip:text;-webkit-text-fill-color:transparent}
 :lang(ja) .hero h1{font-size:clamp(40px,4vw,64px);letter-spacing:-.04em}
 .hero-lead{font-size:clamp(17px,1.4vw,20px);line-height:1.58;color:#b4bacd;max-width:530px;margin:0;text-wrap:pretty}
 .hero-actions{gap:14px;margin-top:32px}

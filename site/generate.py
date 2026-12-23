@@ -1333,6 +1333,8 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     generate()
+    from document.pages import build as compile_views
+    compile_views(OUT)
     if args.serve:
         serve(args.port)
 

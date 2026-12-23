@@ -1,0 +1,275 @@
+view Page() {
+  Document() {
+    Header(class: "wrap") {
+      Link(href: "./", class: "brand") {
+        Image(src: "symbol.svg", width: "34", height: "34", alt: "")
+        Text("Mocida")
+      }
+      Navigation() {
+        Link(href: "\x23explore", data_hpt: "Exemplos") {
+          Text("Examples")
+        }
+        Link(href: "en/", data_hdoc: "index.html", data_hpt: "Documentação") {
+          Text("Docs")
+        }
+        Button(id: "language", aria_hlabel: "Mudar para português") {
+          Text("PT")
+        }
+        Link(class: "git", href: "https://github.com/liy77/mocida") {
+          Text("GitHub ")
+          Span() {
+            Text("↗")
+          }
+        }
+      }
+    }
+    Main() {
+      Section(class: "intro wrap") {
+        VStack(class: "copy") {
+          VStack(class: "eyebrow") {
+            Italic()
+            Span(data_hpt: "Toolkit de UI para desktop e web") {
+              Text("Desktop & web UI toolkit")
+            }
+          }
+          Heading() {
+            Span() {
+              Text("Interfaces")
+            }
+            LineBreak()
+            Emphasis(data_hpt: "em movimento.") {
+              Text("in motion.")
+            }
+          }
+          Paragraph(data_hpt: "Crie interfaces para desktop e web com Mocida. Combine controles nativos, materiais líquidos e cenas 3D no mesmo arquivo .mui.") {
+            Text("Build for desktop and web with Mocida. Combine native controls, liquid materials and 3D scenes in one .mui file.")
+          }
+          HStack(class: "actions") {
+            Link(class: "cta", href: "play/?example=native_liquid_controls") {
+              Span(data_hpt: "Abrir o Órbita") {
+                Text("Launch playground")
+              }
+              Text(" ↗")
+            }
+            Link(class: "watch", href: "\x23film") {
+              Span(class: "triangle") {
+                Text("▶")
+              }
+              Span(data_hpt: "Ver vídeo") {
+                Text("Watch demo")
+              }
+              Text(" ")
+              Small() {
+                Text("0:20")
+              }
+            }
+          }
+        }
+        Figure(class: "instrument") {
+          ZStack(class: "art") {
+            Image(class: "poster", src: "media/mark.webp", alt: "Chrome Mocida monogram", width: "640", height: "552")
+            VStack(id: "hero")
+          }
+          Caption() {
+            Button(id: "run", hidden: "") {
+              Text("Play")
+            }
+            Span(id: "status", aria_hlive: "polite") {
+              Text("MocidaUI")
+            }
+            Span(aria_hhidden: "true") {
+              Text(" / ")
+            }
+            Link(href: "mark.mui", data_hpt: "Ver código") {
+              Text("View source")
+            }
+          }
+        }
+      }
+      Section(id: "explore", class: "wrap block") {
+        HStack(class: "row") {
+          Title(data_hpt: "Experimente os materiais.") {
+            Text("Try the materials.")
+          }
+          Link(href: "play/examples.html") {
+            Span(data_hpt: "Ver os {{count}} exemplos") {
+              Text("All {{count}} examples")
+            }
+            Text(" ↗")
+          }
+        }
+        Grid(class: "materials") {
+          Link(href: "play/?example=native_liquid_controls") {
+            Picture() {
+              Source(media: "(prefers-reduced-motion:reduce)", srcset: "media/metal.webp")
+              Image(loading: "lazy", src: "media/metal.gif", width: "480", height: "186", alt: "")
+            }
+            Subtitle() {
+              Text("LiquidMetal ")
+              Span() {
+                Text("↗")
+              }
+            }
+            Paragraph(data_hpt: "Pressione o metal para criar ondas. Experimente cromo, ouro, grafite e rosé e ajuste a fluidez ao vivo.") {
+              Text("Press the metal to send a ripple through it. Try chrome, gold, gunmetal and rose, then change how quickly the surface flows.")
+            }
+          }
+          Link(href: "play/?example=native_surface_lab") {
+            Picture() {
+              Source(media: "(prefers-reduced-motion:reduce)", srcset: "media/glass.webp")
+              Image(loading: "lazy", src: "media/glass.gif", width: "480", height: "186", alt: "")
+            }
+            Subtitle() {
+              Text("LiquidGlass ")
+              Span() {
+                Text("↗")
+              }
+            }
+            Paragraph(data_hpt: "Arraste a lente pelo gráfico. Veja as barras se curvarem nas bordas e ajuste cor, desfoque e refração.") {
+              Text("Drag the lens across the chart and watch the bars bend at its edges. Tune tint, blur and refraction as you go.")
+            }
+          }
+        }
+      }
+      Section(class: "wrap block studio") {
+        VStack() {
+          VStack(class: "eyebrow") {
+            Text("Scene3D · WebGPU")
+          }
+          Title(data_hpt: "A luz segue você.") {
+            Text("Move the light.")
+          }
+          Paragraph(data_hpt: "O exemplo Prisma conecta sliders à posição da luz, transparência, bloom e foco. Veja como a cena reage e abra o código para entender cada ligação.") {
+            Text("Prisma binds sliders to light position, opacity, bloom and focus. See the scene respond, then trace each change back to a signal.")
+          }
+          HStack(class: "links") {
+            Link(href: "play/?example=native_prism") {
+              Span(data_hpt: "Abrir Prisma") {
+                Text("Run Prisma")
+              }
+              Text(" ↗")
+            }
+            Link(href: "https://github.com/liy77/mocida/blob/main/mui/examples/native_prism.mui", data_hpt: "Ver código") {
+              Text("View source")
+            }
+          }
+        }
+        Link(href: "play/?example=native_prism") {
+          Picture() {
+            Source(media: "(prefers-reduced-motion:reduce)", srcset: "media/prism.webp")
+            Image(loading: "lazy", src: "media/prism.gif", width: "480", height: "186", alt: "Prisma")
+          }
+        }
+      }
+      Section(id: "film", class: "wrap block") {
+        HStack(class: "row") {
+          Title(data_hpt: "Cinco estudos em 20 segundos.") {
+            Text("Five studies in 20 seconds.")
+          }
+          Link(href: "media/mocida.mp4", download: "") {
+            Text("MP4 ↓")
+          }
+        }
+        Video(controls: "", playsinline: "", preload: "none", poster: "media/film.webp", width: "1280", height: "720", aria_hlabel: "MocidaUI demo") {
+          Source(src: "media/mocida.mp4", type: "video/mp4")
+        }
+        HStack(class: "links") {
+          Link(href: "play/?example=native_menu") {
+            Span(data_hpt: "Campos e menu de vidro") {
+              Text("Glass fields and menu")
+            }
+            Text(" ↗")
+          }
+          Link(href: "play/?example=native_dialog") {
+            Span(data_hpt: "Diálogo") {
+              Text("Dialog")
+            }
+            Text(" ↗")
+          }
+          Link(href: "play/?example=native_rig") {
+            Span(data_hpt: "Animação esquelética") {
+              Text("Skeletal animation")
+            }
+            Text(" ↗")
+          }
+          Link(href: "play/?example=native_nacre") {
+            Text("Morph targets ↗")
+          }
+          Link(href: "play/?example=native_composition") {
+            Text("3D + Canvas ↗")
+          }
+          Link(href: "play/?example=native_shader") {
+            Text("Shaders ↗")
+          }
+        }
+      }
+      Section(class: "wrap block code") {
+        VStack() {
+          VStack(class: "eyebrow") {
+            Text("MocidaUI · .mui")
+          }
+          Title(data_hpt: "Sua primeira superfície.") {
+            Text("Your first surface.")
+          }
+          Paragraph(data_hpt: "Comece com um arquivo .mui. Altere o acabamento, adicione um slider e conecte o valor dele a uma propriedade.") {
+            Text("Start with a .mui file. Change the finish, add a slider and bind its value to a material property.")
+          }
+          Paragraph(data_hpt: "O MocidaUI usa a sintaxe do Mikasa para expressões, sinais e eventos. Veja como ligar um botão ao estado de uma tela.") {
+            Text("MocidaUI uses Mikasa syntax for expressions, signals and event handlers. See how a button updates a view.")
+          }
+          HStack(class: "links") {
+            Link(href: "en/index.html\x23mikasa", data_hdoc: "index.html\x23mikasa") {
+              Text("MocidaUI × Mikasa ↗")
+            }
+            Link(href: "https://github.com/liy77/mocida\x23quick-start") {
+              Span(data_hpt: "Primeiros passos") {
+                Text("Quick start")
+              }
+              Text(" ↗")
+            }
+            Link(href: "en/api.html", data_hdoc: "api.html") {
+              Text("C API")
+            }
+          }
+        }
+        VStack(class: "sample") {
+          HStack(class: "row") {
+            Link(href: "play/?example=drop") {
+              Text("drop.mui ↗")
+            }
+            Button(id: "copy", data_hpt: "Copiar") {
+              Text("Copy")
+            }
+          }
+          CodeBlock() {
+            Code()
+          }
+        }
+      }
+    }
+    Footer(class: "wrap") {
+      Link(class: "brand", href: "./") {
+        Image(src: "symbol.svg", alt: "", width: "28", height: "28")
+        Text("Mocida")
+      }
+      Link(href: "en/") {
+        Text("English")
+      }
+      Link(href: "pt/") {
+        Text("Português")
+      }
+      Link(href: "ja/") {
+        Text("日本語")
+      }
+      Link(href: "https://github.com/liy77/mocida/blob/main/LICENSE.md", data_hpt: "Licença · MITNC-1.0") {
+        Text("License · MITNC-1.0")
+      }
+      Link(href: "credits.html", data_hpt: "Créditos") {
+        Text("Credits")
+      }
+      Link(href: "https://github.com/liy77/mocida") {
+        Text("GitHub ↗")
+      }
+    }
+  }
+}

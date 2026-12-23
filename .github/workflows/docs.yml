@@ -53,6 +53,9 @@ jobs:
           test -s build/pages/media/mocida.mp4
           test -s build/pages/pt/index.html
 
+      - name: Compile the generated C reference with MocidaUI
+        run: python3 site/document/pages.py build/pages
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

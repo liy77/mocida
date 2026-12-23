@@ -7,12 +7,27 @@ python site/generate.py           # gera site/out
 python site/generate.py --serve   # gera + serve em http://127.0.0.1:8765
 ```
 
-A interface em `static/docs.mui` controla navegação, busca, filtros, animação
-e o exemplo de sinais do Mikasa. O host monta os controles no fluxo do HTML
-com `documentFlow`. O texto dos guias e os links são gerados em HTML para
-leitura sem JavaScript. O desenho em `static/cube.js` projeta uma malha
-arredondada no Canvas do MocidaUI. A página respeita a redução de movimento.
-O gerador colore os exemplos durante o build com `highlight.py`.
+O backend de documentos do MocidaUI usa Python 3 e Node 20+. A página
+inicial vem de `views/Home.mui` e o layout dos artigos de `views/Guide.mui`.
+O compilador importa o conteúdo rico dos guias, tabelas e a referência C.
+Cada rota tem uma árvore completa em `*.page.mui`, inclusive títulos, texto,
+links, imagens, blocos de código e rodapé. O parser `mui-syntax` em WebAssembly
+valida a árvore. O backend emite HTML semântico a partir dela durante o build,
+com CSS para o tema e layout responsivo. O build falha se perder conteúdo.
+As views de documento são específicas do alvo web.
+
+A camada de sinais em `static/docs.mui` ativa busca, filtros, animação
+e o exemplo do Mikasa. O desenho em `static/cube.js` projeta a malha no Canvas.
+Os artigos continuam acessíveis com JavaScript desativado.
+
+Para recompilar o parser, use o repositório Mikasa ao lado de Mocida, com
+as crates da revisão 5ef57b2, e execute na raiz de Mocida
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path mocida-rs/mui-document/Cargo.toml --release --locked --target wasm32-unknown-unknown
+cp mocida-rs/mui-document/target/wasm32-unknown-unknown/release/mui_document.wasm site/document/
+```
 
 ## GitHub Pages
 

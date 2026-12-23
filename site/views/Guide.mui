@@ -1,0 +1,6 @@
+view Guide() {
+  Main(class: "wrap docs-layout") {
+    Sidebar(class: "side")
+    Article(class: "content")
+  }
+}

@@ -342,6 +342,13 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
       }
     } finally {busy=false;}
   }
+  // Custom Canvas painters can append a depth-tested mesh after the
+  // vector batches. Keep the same transparent, multisampled color target.
+  const canvasLayers = await Promise.all(nodes.map(c=>{
+    const id=c.canvas?.id;
+    return gpu && id && Object.hasOwn(painters,id)
+      ? painters[id].createLayer?.(gpu) : null;
+  }));
   nodes.forEach((c,i)=>{
     if (!c.scene&&!c.canvas) return;
     const id=c.canvas?.id;
@@ -352,7 +359,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
     const paint=(node,signals)=>node.canvas?.frame
       ? compositionTile(module,node.canvas.frame,gpu?null:el)
       : paintCanvas(node,painter,signals,invalidate,gpu?null:el);
-    surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint):{draw:paint,destroy(){}});
+    surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint,false,canvasLayers[i]):{draw:paint,destroy(){}});
   });
   return {
     draw(model) {
@@ -362,7 +369,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
   };
 }
 
-function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
+function surface({device,format},module,el,scene,pipe,paint,offscreen=false,layer=null) {
   const {solid,blend,post}=pipe;
   if (solid) pipe=solid;
   const ctx=offscreen?null:el.getContext('webgpu');
@@ -467,7 +474,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
             {binding:0,resource:{buffer:stageBuffers[i]}},{binding:1,resource:(i%2?ping:source).createView()},
             {binding:2,resource:sampler},{binding:3,resource:depth.createView()}
           ]}));
-        } else if (scene) depth=attachment('depth32float');
+        } else if (scene||layer) depth=attachment('depth32float');
         lastCamera=null;
       }
       let batches=[];
@@ -507,8 +514,8 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
       const encoder=device.createCommandEncoder();
       const target=output||ctx.getCurrentTexture();
       const pass=encoder.beginRenderPass({colorAttachments:[{
-        view:msaa.createView(),resolveTarget:(source||target).createView(),
-        clearValue:scene?scene.clear.map(x=>x/255):[0,0,0,0],loadOp:'clear',storeOp:'discard'
+        view:msaa.createView(),resolveTarget:layer?undefined:(source||target).createView(),
+        clearValue:scene?scene.clear.map(x=>x/255):[0,0,0,0],loadOp:'clear',storeOp:layer?'store':'discard'
       }],depthStencilAttachment:scene?{view:depth.createView(),depthClearValue:1,
         depthLoadOp:'clear',depthStoreOp:post?'store':'discard'}:undefined});
       pass.setPipeline(pipe);
@@ -532,6 +539,16 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
         }
       }
       pass.end();
+      if(layer){
+        const mesh=encoder.beginRenderPass({
+          colorAttachments:[{view:msaa.createView(),resolveTarget:target.createView(),
+            loadOp:'load',storeOp:'discard'}],
+          depthStencilAttachment:{view:depth.createView(),depthClearValue:1,
+            depthLoadOp:'clear',depthStoreOp:'discard'}
+        });
+        layer.draw(mesh,signals);
+        mesh.end();
+      }
       if(post) for(const [i,stage] of post.entries()) {
         const dest=i+1===post.length?target:(i%2?source:ping);
         const screen=encoder.beginRenderPass({colorAttachments:[{
@@ -559,6 +576,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
       device.queue.submit([encoder.finish()]);
     },
     destroy() {
+      layer?.destroy();
       ctx?.unconfigure(); output?.destroy();
       for (const r of [matrix,vertices,indices,texture,depth,msaa,attrs,params,source,shadowTree,ping,...stageBuffers]) r?.destroy();
     }

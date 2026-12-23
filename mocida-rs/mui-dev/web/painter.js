@@ -174,6 +174,9 @@ export function paintCanvas(node,painter,signals,invalidate,fallback) {
     fill(color){fillPolygon(path,color);},
     stroke(weight,color){for (let i=1;i<path.length;i++) line(...path[i-1],...path[i],weight,color);}
   };
+  // Let a layered painter supply its premultiplied bitmap sequence on
+  // browsers without WebGPU, using the same logical coordinates and clip.
+  if (ctx) api.drawImage=(...args)=>ctx.drawImage(...args);
   if (painter) {
     if (painter(api,Object.freeze(signals))===false) throw Error('Canvas paint failed: '+node.canvas.id);
   } else for (const [op,...args] of node.canvas.commands) api[op](...args);
