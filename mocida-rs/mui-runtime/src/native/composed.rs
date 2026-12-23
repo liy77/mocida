@@ -1,0 +1,1685 @@
+//! Layout for styled, overlapping subtrees. Stock buttons and editors remain
+//! real controls. A shared backing layer holds clipped decorations and labels.
+use super::*;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+#[path = "composed_controls.rs"]
+mod materials;
+#[path = "composed_motion.rs"]
+mod motion;
+#[path = "composed_paint.rs"]
+mod paint;
+#[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+#[path = "scene_layers.rs"]
+mod viewports;
+fn is_viewport(e: &Element) -> bool {
+    matches!(e.name.as_str(), "Scene3D" | "Scene25D" | "Canvas")
+}
+fn layered_scene(e: &Element) -> bool {
+    (e.name == "ZStack"
+        && e.children
+            .iter()
+            .any(|c| matches!(c,Node::Element(v) if is_viewport(v)))
+        && (e.children.len() != 2
+            || !matches!(e.children.get(1),Some(Node::Element(t)) if t.name=="Text")))
+        || e.children
+            .iter()
+            .any(|c| matches!(c,Node::Element(child) if layered_scene(child)))
+}
+#[cfg(test)]
+#[path = "composed_tests.rs"]
+mod tests;
+pub(super) use paint::Frame;
+use paint::{Ink, Label};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Rect {
+    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    fn offset(self, x: f32, y: f32) -> Self {
+        Self {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+    fn inset(self, n: f32) -> Self {
+        Self::new(
+            self.x + n,
+            self.y + n,
+            (self.w - 2. * n).max(0.),
+            (self.h - 2. * n).max(0.),
+        )
+    }
+    fn intersection(self, b: Self) -> Self {
+        let x = self.x.max(b.x);
+        let y = self.y.max(b.y);
+        Self::new(
+            x,
+            y,
+            ((self.x + self.w).min(b.x + b.w) - x).max(0.),
+            ((self.y + self.h).min(b.y + b.h) - y).max(0.),
+        )
+    }
+}
+type Edges = (f32, f32, f32, f32);
+fn sides(el: &Element, key: &str) -> Edges {
+    style::box_spacing(el, key).unwrap_or_default()
+}
+fn flag(el: &Element, key: &str) -> bool {
+    style::bool_prop(el, key) == Some(true)
+}
+fn keyword(el: &Element, key: &str) -> String {
+    style::enum_member(el, key)
+        .or_else(|| style::string_prop(el, key))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+fn packed(c: style::Rgba) -> u32 {
+    u32::from_be_bytes([c.a, c.r, c.g, c.b])
+}
+fn color(el: &Element, key: &str) -> Option<u32> {
+    style::color_prop(el, key).map(packed)
+}
+fn lit(el: &Element, key: &str, default: f32) -> f32 {
+    style::f32_prop(el, key)
+        .filter(|x| x.is_finite())
+        .unwrap_or(default)
+}
+fn horizontal(el: &Element) -> bool {
+    el.name == "HStack" || keyword(el, "orientation") == "horizontal"
+}
+fn glyph_em(ch: char) -> f32 {
+    match ch {
+        'i' | 'l' | 'I' | 'j' | ' ' | '.' | ',' | '!' | ':' | ';' | '\'' => 0.28,
+        'm' | 'w' | 'M' | 'W' | '@' => 0.85,
+        'A'..='Z' => 0.65,
+        _ if ch as u32 > 0x2fff => 1.,
+        _ => 0.53,
+    }
+}
+fn line_width(s: &str, size: f32, bold: bool) -> f32 {
+    let em: f32 = s.chars().map(glyph_em).sum();
+    (em * size * if bold { 1.06 } else { 1. }).ceil() + 2.
+}
+
+// Use the same wrap vocabulary as the SDL dispatcher. Break on UTF-8
+// boundaries and keep layout and paint on the same set of lines.
+fn text_lines(text: &str, mode: &str, size: &mut f32, bold: bool, width: f32) -> Vec<String> {
+    if matches!(mode, "fit" | "shrink") {
+        let longest = text
+            .lines()
+            .map(|s| line_width(s, *size, bold))
+            .fold(1., f32::max);
+        if longest > width {
+            *size = (*size * (width - 2.).max(1.) / (longest - 2.).max(1.)).max(1.);
+        }
+    }
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if !matches!(
+            mode,
+            "word" | "true" | "char" | "character" | "ellipsis" | "truncate"
+        ) || line_width(line, *size, bold) <= width
+        {
+            out.push(line.to_owned());
+            continue;
+        }
+        let word = matches!(mode, "word" | "true");
+        let truncate = matches!(mode, "ellipsis" | "truncate");
+        let limit = if truncate {
+            width - line_width("…", *size, bold)
+        } else {
+            width
+        };
+        let mut rest = line;
+        while !rest.is_empty() {
+            let mut used = 2.;
+            let (mut end, mut space) = (0, 0);
+            for (i, ch) in rest.char_indices() {
+                let adv = glyph_em(ch) * *size * if bold { 1.06 } else { 1. };
+                if used + adv > limit && (end > 0 || truncate) {
+                    break;
+                }
+                used += adv;
+                end = i + ch.len_utf8();
+                if ch.is_whitespace() {
+                    space = end;
+                }
+            }
+            if truncate {
+                out.push(format!("{}…", rest[..end].trim_end()));
+                break;
+            }
+            if word && end < rest.len() && space > 0 {
+                end = space;
+            }
+            out.push(rest[..end].trim_end().to_owned());
+            rest = &rest[end..];
+            if word {
+                rest = rest.trim_start();
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn needed(root: &Element) -> bool {
+    materials::uses_material(root) || (matches!(root.name.as_str(),"Stack"|"ZStack"|"HStack"|"VStack")
+        && root.children.iter().any(|n| matches!(n,Node::Element(e) if e.name=="Glass" &&
+           ["glassStyle","glassShape","glassGroup","interactive","tintRed","tintGreen","tintBlue","rimWidth","specular","dispersion","saturation","bevel"].iter().any(|k|find_prop(e,k).is_some()))))
+        || layered_scene(root)
+        || (root.name == "ZStack"
+            && root
+                .children
+                .iter()
+                .any(|c| matches!(c,Node::Element(v) if is_viewport(v))))
+        || matches!(root.name.as_str(), "App" | "Scroll")
+        || (matches!(root.name.as_str(), "ZStack" | "Stack" | "VStack" | "HStack")
+            && ["gradientFrom", "background", "clipRadius", "flexGrow"]
+                .iter()
+                .any(|k| find_prop(root, k).is_some()))
+        || (flag(root, "freeLayout")
+            && root.children.iter().any(|n| match n {
+                Node::If { .. } => true,
+                Node::Element(e) => !e.children.is_empty() || find_prop(e, "gradientMid").is_some(),
+                _ => false,
+            }))
+}
+
+struct Eval<'a> {
+    env: &'a Env,
+    values: style::ReactiveEnv,
+    dims: style::DimEnv,
+    remaining: usize,
+}
+impl Eval<'_> {
+    fn number(&self, el: &Element, k: &str, default: f32) -> f32 {
+        style::f32_prop_reactive(el, k, Some(&self.values))
+            .or_else(|| style::dim_prop(el, k, &self.dims))
+            .filter(|n| n.is_finite())
+            .unwrap_or(default)
+            .clamp(-32767., 32767.)
+    }
+    fn dim(&self, el: &Element, k: &str, available: f32) -> Option<f32> {
+        find_prop(el, k)?;
+        if let Some(s) = style::string_prop(el, k) {
+            if let Some(v) = s.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()) {
+                return Some((v * available / 100.).clamp(0., 32767.));
+            }
+        }
+        Some(self.number(el, k, available).max(0.))
+    }
+    fn text(&self, el: &Element, k: &str) -> String {
+        if let Some(PropValue::Expr(e)) = find_prop(el, k).map(|p| &p.value) {
+            if let ExprKind::Ident(name) = &e.kind {
+                if let Some(value) = self.env.get(name) {
+                    return value.to_owned();
+                }
+            }
+        }
+        keyword(el, k)
+    }
+    fn expand<'a>(
+        &mut self,
+        nodes: &'a [Node],
+        out: &mut Vec<Item<'a>>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 32 {
+            return Err("composed layout exceeds 32 levels".into());
+        }
+        for n in nodes {
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or("layout expansion exceeds 4096 nodes")?;
+            match n {
+                Node::Element(el) => {
+                    let mut item = Item::new(el, self)?;
+                    if !is_viewport(el) {
+                        self.expand(&el.children, &mut item.children, depth + 1)?;
+                    }
+                    out.push(item);
+                }
+                Node::If {
+                    cond_raw,
+                    then,
+                    els,
+                    ..
+                } => {
+                    let selected = condition(
+                        cond_raw,
+                        self.env,
+                        self.dims.window_w.unwrap() as i32,
+                        self.dims.window_h.unwrap() as i32,
+                    );
+                    self.expand(
+                        if selected {
+                            then
+                        } else {
+                            els.as_deref().unwrap_or_default()
+                        },
+                        out,
+                        depth + 1,
+                    )?;
+                }
+                Node::For {
+                    iter,
+                    body,
+                    pattern,
+                    ..
+                } => {
+                    let ExprKind::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = &iter.kind
+                    else {
+                        return Err("composed for needs a bounded range".into());
+                    };
+                    let integer = |e: &Expr| match e.kind {
+                        ExprKind::Literal(Literal::Int(i)) => Ok(i),
+                        _ => Err("range bounds must be integers"),
+                    };
+                    let (a, b) = (
+                        integer(start)?,
+                        integer(end)?.saturating_add(i64::from(*inclusive)),
+                    );
+                    if b.saturating_sub(a) > 1024 {
+                        return Err("range exceeds 1024 rows".into());
+                    }
+                    let mut local = self.env.clone();
+                    for i in a..b {
+                        local.vars.insert(pattern.clone(), i.to_string());
+                        let mut nested = Eval {
+                            env: &local,
+                            values: style::ReactiveEnv {
+                                signals: local.vars.clone(),
+                            },
+                            dims: self.dims.clone(),
+                            remaining: self.remaining,
+                        };
+                        nested.expand(body, out, depth + 1)?;
+                        self.remaining = nested.remaining;
+                    }
+                }
+                _ => return Err("unsupported dynamic layout statement".into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Item<'a> {
+    el: &'a Element,
+    children: Vec<Item<'a>>,
+    rect: Rect,
+    pad: Edges,
+    margin: Edges,
+    gap: f32,
+    label: String,
+    lines: Vec<String>,
+    size: f32,
+    bold: bool,
+    content: f32,
+    sticky: bool,
+    focus: u32,
+}
+impl<'a> Item<'a> {
+    fn new(el: &'a Element, ev: &Eval) -> Result<Self, String> {
+        if el.name == "Canvas" {
+            only(el, &["id", "x", "y", "width", "height"])?;
+            if !el.children.is_empty() || crate::id_name(el).is_none() {
+                return Err("invalid Canvas layer".into());
+            }
+        }
+        if !is_viewport(el) {
+            if !matches!(
+                el.name.as_str(),
+                "Stack"
+                    | "VStack"
+                    | "HStack"
+                    | "ZStack"
+                    | "Grid"
+                    | "Scroll"
+                    | "Spacer"
+                    | "Divider"
+                    | "Rectangle"
+                    | "Rect"
+                    | "Box"
+                    | "Gradient"
+                    | "Glass"
+                    | "Text"
+                    | "Button"
+                    | "Input"
+                    | "TextField"
+                    | "Slider"
+                    | "Switch"
+                    | "Radio"
+                    | "RadioButton"
+                    | "Checkbox"
+                    | "ProgressBar"
+                    | "SegmentedControl"
+                    | "Segment"
+                    | "TextInput"
+                    | "Toggle"
+                    | "MouseArea"
+            ) {
+                return Err(format!("unsupported composed element {}", el.name));
+            }
+            only(
+                el,
+                &[
+                    "id",
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "minLength",
+                    "orientation",
+                    "gap",
+                    "spacing",
+                    "rowGap",
+                    "padding",
+                    "paddingLeft",
+                    "paddingRight",
+                    "paddingTop",
+                    "paddingBottom",
+                    "margin",
+                    "marginTop",
+                    "marginBottom",
+                    "marginLeft",
+                    "marginRight",
+                    "align",
+                    "alignment",
+                    "justify",
+                    "wrap",
+                    "lineSpacing",
+                    "flexGrow",
+                    "freeLayout",
+                    "position",
+                    "top",
+                    "z",
+                    "columns",
+                    "colSpan",
+                    "cellHeight",
+                    "overflow",
+                    "clipRadius",
+                    "radius",
+                    "radiusTL",
+                    "radiusTR",
+                    "radiusBR",
+                    "radiusBL",
+                    "fill",
+                    "background",
+                    "color",
+                    "gradientFrom",
+                    "gradientTo",
+                    "gradientMid",
+                    "gradientDir",
+                    "borderWidth",
+                    "borderColor",
+                    "borderStyle",
+                    "shadow",
+                    "textShadow",
+                    "scale",
+                    "hoverScale",
+                    "hoverBackground",
+                    "transition",
+                    "transitionEase",
+                    "filterBlur",
+                    "blendMode",
+                    "sheen",
+                    "reflect",
+                    "reflectHeight",
+                    "reflectOpacity",
+                    "animateIn",
+                    "fadeIn",
+                    "size",
+                    "fontSize",
+                    "bold",
+                    "weight",
+                    "placeholder",
+                    "onClick",
+                    "focusRingColor",
+                    "focusRing",
+                    "focusRingWidth",
+                    "trackColor",
+                    "fillColor",
+                    "knobColor",
+                    "onColor",
+                    "offColor",
+                    "isOn",
+                    "bind",
+                    "min",
+                    "max",
+                    "cursor",
+                    "effect",
+                    "metalPreset",
+                    "material",
+                    "flow",
+                    "flowSpeed",
+                    "metalness",
+                    "iridescence",
+                    "glassEffectID",
+                    "glassVisibility",
+                    "reduceMotion",
+                    "selected",
+                    "checked",
+                    "group",
+                    "onChange",
+                    "onSubmit",
+                    "password",
+                    "value",
+                    "enabled",
+                    "label",
+                    "glassGroup",
+                    "glassStyle",
+                    "glassShape",
+                    "glassSpacing",
+                    "interactive",
+                    "tintRed",
+                    "tintGreen",
+                    "tintBlue",
+                    "specular",
+                    "rimWidth",
+                    "dispersion",
+                    "saturation",
+                    "bevel",
+                    "tint",
+                    "tintOpacity",
+                    "refraction",
+                    "blur",
+                    "noise",
+                    "pointerLight",
+                    "lightStrength",
+                    "dragXSignal",
+                    "dragYSignal",
+                    "propagatingEvents",
+                    "thickness",
+                ],
+            )?;
+        }
+        let label = match &el.positional {
+            Some(expr) if plain_label(expr) => render_label(expr, ev.env),
+            Some(_) => return Err("unsupported composed label".into()),
+            None => String::new(),
+        };
+        if label.contains('\0') || label.len() > 65535 {
+            return Err("invalid composed label".into());
+        }
+        let size = ev
+            .number(el, "size", ev.number(el, "fontSize", 15.))
+            .clamp(1., 512.);
+        let bold = flag(el, "bold") || keyword(el, "weight") == "bold";
+        Ok(Self {
+            el,
+            children: Vec::new(),
+            rect: Rect::default(),
+            pad: sides(el, "padding"),
+            margin: sides(el, "margin"),
+            gap: ev.number(el, "spacing", ev.number(el, "gap", 0.)),
+            label,
+            lines: Vec::new(),
+            size,
+            bold,
+            content: 0.,
+            sticky: keyword(el, "position") == "sticky",
+            focus: color(el, "focusRingColor")
+                .or_else(|| color(el, "focusRing"))
+                .unwrap_or(0),
+        })
+    }
+    fn measure(&mut self, ev: &Eval, aw: f32, ah: f32, row_parent: bool) {
+        let el = self.el;
+        let (l, t, r, b) = self.pad;
+        let (ml, mt, mr, mb) = self.margin;
+        let w = ev.dim(el, "width", aw);
+        let h = ev.dim(el, "height", ah);
+        let inner = (w.unwrap_or(aw - ml - mr) - l - r).max(1.);
+        let high = (h.unwrap_or(ah - mt - mb) - t - b).max(1.);
+        let row = horizontal(el);
+        let axis = keyword(
+            el,
+            if el.name == "Stack" {
+                "align"
+            } else {
+                "alignment"
+            },
+        );
+        let stretch = axis == "stretch";
+        if el.name == "SegmentedControl" {
+            self.rect.w = w.unwrap_or(inner);
+            self.rect.h = h.unwrap_or(40.);
+            return;
+        }
+        let stack = matches!(
+            el.name.as_str(),
+            "Stack" | "VStack" | "HStack" | "ZStack" | "Grid" | "Scroll"
+        );
+        let mut cw = 0f32;
+        let mut ch = 0f32;
+        for child in &mut self.children {
+            child.measure(ev, inner, high, row);
+        }
+        let gap = self.gap;
+        if flag(el, "freeLayout") {
+            for c in &mut self.children {
+                c.rect.x = ev.number(c.el, "x", 0.);
+                c.rect.y = ev.number(c.el, "y", 0.);
+                cw = cw.max(c.rect.x + c.rect.w);
+                ch = ch.max(c.rect.y + c.rect.h);
+            }
+        } else if el.name == "ZStack" {
+            for c in &mut self.children {
+                let (a, b, d, e) = c.margin;
+                c.rect.x = if axis.ends_with("leading") {
+                    a
+                } else if axis.ends_with("trailing") {
+                    inner - c.rect.w - d
+                } else {
+                    (inner - c.rect.w + a - d) * 0.5
+                };
+                c.rect.y = if axis.starts_with("top") {
+                    b
+                } else if axis.starts_with("bottom") {
+                    high - c.rect.h - e
+                } else {
+                    (high - c.rect.h + b - e) * 0.5
+                };
+            }
+            cw = inner;
+            ch = high;
+        } else if el.name == "Grid" {
+            let mut tracks: Vec<f32> = keyword(el, "columns")
+                .split_whitespace()
+                .filter_map(|s| s.trim_end_matches("fr").parse().ok())
+                .filter(|v: &f32| v.is_finite() && *v > 0.)
+                .take(128)
+                .collect();
+            if tracks.is_empty() {
+                tracks.push(1.);
+            }
+            let unit =
+                (inner - gap * (tracks.len() - 1) as f32).max(1.) / tracks.iter().sum::<f32>();
+            let height = ev.number(el, "cellHeight", 44.);
+            let (mut col, mut line) = (0, 0);
+            for c in &mut self.children {
+                let span = (lit(c.el, "colSpan", 1.) as usize).clamp(1, tracks.len());
+                if col + span > tracks.len() {
+                    col = 0;
+                    line += 1;
+                }
+                let x = tracks[..col].iter().sum::<f32>() * unit + gap * col as f32;
+                let width =
+                    tracks[col..col + span].iter().sum::<f32>() * unit + gap * (span - 1) as f32;
+                c.rect = Rect::new(x, line as f32 * (height + gap), width, height);
+                col += span;
+                ch = c.rect.y + height;
+            }
+            cw = inner;
+        } else if row && flag(el, "wrap") {
+            let mut x = 0.;
+            let mut y = 0.;
+            let mut line = 0f32;
+            for c in &mut self.children {
+                if x > 0. && x + c.rect.w > inner {
+                    x = 0.;
+                    y += line + ev.number(el, "rowGap", gap);
+                    line = 0.;
+                }
+                c.rect.x = x;
+                c.rect.y = y;
+                x += c.rect.w + gap;
+                line = line.max(c.rect.h);
+            }
+            cw = inner;
+            ch = y + line;
+        } else if !self.children.is_empty() {
+            let mut used = gap * (self.children.len() - 1) as f32;
+            let mut cross = 0f32;
+            let mut weight = 0.;
+            for c in &self.children {
+                let (a, b, d, e) = c.margin;
+                used += if row {
+                    c.rect.w + a + d
+                } else {
+                    c.rect.h + b + e
+                };
+                cross = cross.max(if row {
+                    c.rect.h + b + e
+                } else {
+                    c.rect.w + a + d
+                });
+                weight += c.grow(row);
+            }
+            let main = if row { inner } else { high };
+            let free = if row || h.is_some() {
+                (main - used).max(0.)
+            } else {
+                0.
+            };
+            let mut pos = if keyword(el, "justify") == "center" && weight == 0. {
+                free * 0.5
+            } else {
+                0.
+            };
+            let extent = if row && h.is_some() {
+                high
+            } else if !row && (w.is_some() || !row_parent) {
+                inner
+            } else {
+                cross
+            };
+            for c in &mut self.children {
+                let (a, b, d, e) = c.margin;
+                let grow = if weight > 0. {
+                    free * c.grow(row) / weight
+                } else {
+                    0.
+                };
+                if row {
+                    c.rect.w += grow;
+                    if (stretch || c.el.name == "Divider") && find_prop(c.el, "height").is_none() {
+                        c.rect.h = (extent - b - e).max(1.)
+                    }
+                    c.rect.x = pos + a;
+                    let slack = extent - c.rect.h - b - e;
+                    c.rect.y = b + match axis.as_str() {
+                        "end" | "bottom" => slack,
+                        "start" | "top" | "stretch" => 0.,
+                        _ => slack * 0.5,
+                    };
+                    pos += a + c.rect.w + d + gap;
+                } else {
+                    c.rect.h += grow;
+                    if (stretch || c.el.name == "Divider") && find_prop(c.el, "width").is_none() {
+                        c.rect.w = (extent - a - d).max(1.);
+                    }
+                    let slack = extent - a - d - c.rect.w;
+                    c.rect.x = a + match axis.as_str() {
+                        "center" => slack * 0.5,
+                        "trailing" | "end" => slack,
+                        _ => 0.,
+                    };
+                    c.rect.y = pos + b;
+                    pos += b + c.rect.h + e + gap;
+                }
+            }
+            if row {
+                cw = pos - gap;
+                ch = extent;
+            } else {
+                ch = pos - gap;
+                cw = extent;
+            }
+        } else {
+            let text = line_width(&self.label, self.size, self.bold);
+            (cw, ch) = match el.name.as_str() {
+                "Text" => {
+                    let mode = if flag(el, "wrap") {
+                        "word".to_owned()
+                    } else {
+                        keyword(el, "wrap")
+                    };
+                    self.lines = text_lines(&self.label, &mode, &mut self.size, self.bold, inner);
+                    let count = self.lines.len() as f32;
+                    let width = self
+                        .lines
+                        .iter()
+                        .map(|s| line_width(s, self.size, self.bold))
+                        .fold(0., f32::max);
+                    (
+                        width,
+                        (self.size * 1.25).ceil() * count
+                            + (count - 1.).max(0.) * lit(el, "lineSpacing", 0.).max(0.),
+                    )
+                }
+                "Input" | "TextField" | "TextInput" => (180., 38.),
+                "Switch" => (50., 28.),
+                "Radio" | "RadioButton" | "Checkbox" => (text + 42., 36.),
+                "ProgressBar" => (inner, 14.),
+                "SegmentedControl" => (inner, 40.),
+                "Button" => ((text + 32.).max(48.), 36.),
+                "Slider" => (inner, 28.),
+                "Toggle" => (46., 26.),
+                "Divider" => {
+                    if row_parent {
+                        (lit(el, "thickness", 1.), 1.)
+                    } else {
+                        (inner, lit(el, "thickness", 1.))
+                    }
+                }
+                "Spacer" => {
+                    if row_parent {
+                        (lit(el, "minLength", 0.), 0.)
+                    } else {
+                        (0., lit(el, "minLength", 0.))
+                    }
+                }
+                "Scene3D" | "Scene25D" | "Canvas" => (inner, 240.),
+                _ => (0., 0.),
+            };
+        }
+        self.content = ch + t + b;
+        let full = stack && !row_parent && axis == "stretch";
+        self.rect.w = w.unwrap_or(if full { inner + l + r } else { cw + l + r });
+        self.rect.h = h.unwrap_or(self.content);
+        for child in &mut self.children {
+            child.rect = child.rect.offset(l, t);
+        }
+    }
+    fn grow(&self, row: bool) -> f32 {
+        if self.el.name == "Spacer"
+            && find_prop(self.el, if row { "width" } else { "height" }).is_none()
+        {
+            1.
+        } else {
+            lit(self.el, "flexGrow", 0.).max(0.)
+        }
+    }
+}
+
+fn signal(el: &Element, k: &str) -> String {
+    if let Some(PropValue::Expr(e)) = find_prop(el, k).map(|p| &p.value) {
+        if let ExprKind::Ident(name) = &e.kind {
+            return name.clone();
+        }
+    }
+    style::string_prop(el, k).unwrap_or_default()
+}
+struct Hit<'a> {
+    el: &'a Element,
+    area: Rect,
+    visible: Rect,
+    kind: i32,
+    label: String,
+}
+#[derive(Default)]
+struct Interaction<'a> {
+    browser: bool,
+    #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+    layers: Vec<viewports::Layer>,
+    hits: Vec<Hit<'a>>,
+    scroll: Vec<(Rect, f32, f32)>,
+    scroll_count: usize,
+    pointer: Option<(f32, f32)>,
+    previous: Option<(f32, f32)>,
+    pressed: bool,
+    active: usize,
+    feedback: HashMap<usize, motion::Feedback>,
+    springs: HashMap<(usize, u8), motion::Spring>,
+    contours: HashMap<usize, [motion::Spring; 5]>,
+    matched: HashMap<String, usize>,
+    focus: usize,
+    hover: HashMap<usize, f32>,
+    appeared: HashMap<usize, f32>,
+    elapsed: f32,
+    delta: f32,
+    animate: bool,
+    dark: bool,
+}
+impl<'a> Interaction<'a> {
+    fn target(&mut self, item: &Item<'a>, area: Rect, kind: i32) -> usize {
+        self.hits.push(Hit {
+            el: item.el,
+            area,
+            visible: area,
+            kind,
+            label: item.label.clone(),
+        });
+        self.hits.len()
+    }
+    fn scroll_offset(&mut self, r: Rect, content: f32) -> f32 {
+        let i = self.scroll_count;
+        self.scroll_count += 1;
+        if self.scroll.len() <= i {
+            self.scroll.push((r, 0., 0.));
+        }
+        let max = (content - r.h).max(0.);
+        let y = self.scroll[i].1.clamp(0., max);
+        self.scroll[i] = (r, y, max);
+        y
+    }
+    fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
+        for (area, off, max) in self.scroll.iter_mut().rev() {
+            if area.contains(x, y) {
+                let old = *off;
+                *off = (old + dy).clamp(0., *max);
+                dy -= *off - old;
+            }
+        }
+    }
+    fn contour(
+        &mut self,
+        item: &Item<'a>,
+        ev: &Eval,
+        mut r: Rect,
+    ) -> Result<paint::Contour, String> {
+        let el = item.el;
+        if flag(el, "pointerLight")
+            || find_prop(el, "interactive").is_some()
+            || matches!(keyword(el, "effect").as_str(), "metal" | "liquid-metal")
+            || matches!(keyword(el, "material").as_str(), "metal" | "liquid-metal")
+        {
+            self.target(item, r, 6);
+        }
+        let extent = r.w.min(r.h).max(0.);
+        let radius = match ev.text(el, "glassShape").as_str() {
+            "" | "rounded" => ev
+                .number(el, "radius", extent * 0.5)
+                .clamp(0., extent * 0.5),
+            "circle" => {
+                r = Rect::new(
+                    r.x + (r.w - extent) * 0.5,
+                    r.y + (r.h - extent) * 0.5,
+                    extent,
+                    extent,
+                );
+                extent * 0.5
+            }
+            "capsule" => extent * 0.5,
+            "rectangle" => 0.,
+            other => return Err(format!("unknown glassShape {other}")),
+        };
+        let visible = ev.number(el, "glassVisibility", 1.).clamp(0., 1.);
+        if visible < 1. {
+            r = Rect::new(
+                r.x + r.w * 0.5 * (1. - visible),
+                r.y + r.h * 0.5 * (1. - visible),
+                r.w * visible,
+                r.h * visible,
+            );
+        }
+        let next = paint::Contour {
+            r,
+            radius: radius * visible,
+        };
+        let duration = if flag(el, "reduceMotion") || self.pressed {
+            0.
+        } else {
+            ev.number(el, "transition", 0.)
+        };
+        let name = keyword(el, "glassEffectID");
+        let id = if name.is_empty() {
+            motion::key(el)
+        } else {
+            let next = self.matched.len() + 1;
+            *self.matched.entry(name).or_insert(next)
+        };
+        let coords = [next.r.x, next.r.y, next.r.w, next.r.h, next.radius];
+        let springs = self.contours.entry(id).or_default();
+        let [x, y, w, h, radius] = std::array::from_fn(|i| {
+            springs[i].advance(coords[i], duration, self.delta, &mut self.animate)
+        });
+        Ok(paint::Contour {
+            r: Rect::new(x, y, w.max(0.), h.max(0.)),
+            radius: radius.clamp(0., w.min(h).max(0.) * 0.5),
+        })
+    }
+    fn draw(
+        &mut self,
+        item: &Item<'a>,
+        frame: &mut Frame,
+        ev: &Eval,
+        origin: (f32, f32),
+        clip: Rect,
+        sticky_y: f32,
+        mut opacity: f32,
+    ) -> Result<(), String> {
+        let el = item.el;
+        let mut r = item.rect.offset(origin.0, origin.1);
+        if item.sticky {
+            r.y = r.y.max(sticky_y + lit(el, "top", 0.));
+        }
+        let mut scale = lit(el, "scale", 1.);
+        let mut hover = 0.;
+        if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
+            let id = self.target(item, r, 4);
+            let active = self.pointer.is_some_and(|(x, y)| r.contains(x, y));
+            let goal = if active { 1. } else { 0. };
+            let progress = self.hover.entry(id).or_default();
+            let step = (self.delta / lit(el, "transition", 1.).max(1.)).min(1.);
+            *progress += (goal - *progress).clamp(-step, step);
+            self.animate |= *progress != goal;
+            hover = *progress;
+            if lit(el, "transitionEase", 0.) == 2. {
+                hover = hover * hover * (3. - 2. * hover);
+            }
+            scale += (lit(el, "hoverScale", 1.) - scale) * hover;
+        }
+        let pop = keyword(el, "animateIn") == "popin";
+        let fade = if pop {
+            lit(el, "transition", 250.)
+        } else {
+            lit(el, "fadeIn", 0.)
+        };
+        let visible = r.intersection(clip);
+        let age = if pop {
+            if visible.w <= 0. || visible.h <= 0. {
+                fade
+            } else {
+                self.elapsed
+                    - *self
+                        .appeared
+                        .entry(el as *const Element as usize)
+                        .or_insert(self.elapsed)
+            }
+        } else {
+            self.elapsed
+        };
+        if fade > age {
+            self.animate = true;
+            let t = age / fade;
+            opacity *= t;
+            if pop {
+                scale *= 1. - (1. - t).powi(3);
+            }
+        }
+        if scale != 1. {
+            let dx = r.w * (scale - 1.);
+            let dy = r.h * (scale - 1.);
+            r = Rect::new(r.x - dx * 0.5, r.y - dy * 0.5, r.w + dx, r.h + dy);
+        }
+        if let Some(s) = style::string_prop(el, "shadow").and_then(|s| style::parse_css_shadow(&s))
+        {
+            let mut ink = Ink::flat(packed(s.color), lit(el, "radius", 0.));
+            ink.blur = s.blur;
+            ink.opacity = opacity;
+            frame.shape(r.offset(s.dx, s.dy).inset(-s.spread), clip, &ink);
+        }
+        let mut ink = Ink::from(el, opacity);
+        if el.name == "Divider" {
+            ink.fill = color(el, "color").unwrap_or(0xff777777);
+        }
+        if el.name != "Text" || ink.fill != 0 {
+            frame.shape(r, clip, &ink);
+        }
+        if flag(el, "reflect") {
+            ink.reflection = lit(el, "reflectHeight", 0.35).clamp(0., 1.);
+            ink.opacity *= lit(el, "reflectOpacity", 0.28);
+            frame.shape(
+                Rect::new(r.x, r.y + r.h + 2., r.w, r.h * ink.reflection),
+                clip,
+                &ink,
+            );
+        }
+        if let Some(c) = color(el, "hoverBackground") {
+            ink.opacity = hover;
+            ink.end = None;
+            ink.fill = c;
+            ink.width = 0.;
+            frame.shape(r, clip, &ink);
+        }
+        if self.material_control(item, frame, ev, r, clip, opacity)? {
+            return Ok(());
+        }
+        match el.name.as_str() {
+            "Text" => {
+                let (l, t, right, _) = item.pad;
+                let step = (item.size * 1.25).ceil() + lit(el, "lineSpacing", 0.).max(0.);
+                for (i, line) in item.lines.iter().enumerate() {
+                    let w = line_width(line, item.size, item.bold);
+                    let x = r.x
+                        + match keyword(el, "align").as_str() {
+                            "right" => r.w - w - right,
+                            "center" => (r.w - w) * 0.5,
+                            _ => l,
+                        };
+                    let y = r.y + t + step * i as f32;
+                    if i > 0 && y + item.size > r.y + r.h {
+                        break;
+                    }
+                    if y < clip.y + clip.h && y + step > clip.y && x < clip.x + clip.w {
+                        let mut label = |x, y, c| {
+                            frame.labels.push(Label {
+                                text: line.clone(),
+                                layout: Some((
+                                    Rect::new(x, y, (clip.x + clip.w - x).max(1.), step),
+                                    clip,
+                                    0,
+                                )),
+                                x,
+                                y,
+                                size: item.size,
+                                bold: item.bold,
+                                color: paint::alpha(c, opacity),
+                            })
+                        };
+                        if let Some(s) = style::string_prop(el, "textShadow")
+                            .and_then(|s| style::parse_css_shadow(&s))
+                        {
+                            label(x + s.dx, y + s.dy, packed(s.color));
+                        }
+                        label(
+                            x,
+                            y,
+                            color(el, "color").unwrap_or(if self.dark {
+                                0xffffffff
+                            } else {
+                                0xff15171b
+                            }),
+                        );
+                    }
+                }
+            }
+            "Button" | "TextField" | "Input" => {
+                let id = self.target(item, r, if el.name == "Button" { -2 } else { -5 });
+                if self.focus == id && item.focus != 0 {
+                    let width = lit(el, "focusRingWidth", 2.);
+                    frame.shape(r.inset(-width), clip, &Ink::flat(item.focus, 5. + width));
+                }
+            }
+            "Toggle" => {
+                self.target(item, r, 3);
+                let on = ev.number(el, "isOn", 0.) != 0.;
+                let bg = if on {
+                    color(el, "onColor").unwrap_or(0xff447aff)
+                } else {
+                    color(el, "offColor").unwrap_or(0xff727985)
+                };
+                frame.shape(r, clip, &Ink::flat(bg, r.h * 0.5));
+                let x = r.x + if on { r.w - r.h } else { 0. };
+                frame.shape(
+                    Rect::new(x, r.y, r.h, r.h).inset(3.),
+                    clip,
+                    &Ink::flat(color(el, "knobColor").unwrap_or(0xffffffff), r.h * 0.5),
+                );
+            }
+            "Slider" => {
+                self.target(item, r, 2);
+                let min = lit(el, "min", 0.);
+                let t = ((ev.number(el, "bind", min) - min) / (lit(el, "max", 100.) - min).max(1.))
+                    .clamp(0., 1.);
+                let y = r.y + r.h * 0.5;
+                let mut bar = Rect::new(r.x + 9., y - 3., (r.w - 18.).max(1.), 6.);
+                frame.shape(
+                    bar,
+                    clip,
+                    &Ink::flat(color(el, "trackColor").unwrap_or(0xff667788), 3.),
+                );
+                bar.w *= t;
+                frame.shape(
+                    bar,
+                    clip,
+                    &Ink::flat(color(el, "fillColor").unwrap_or(0xff448aff), 3.),
+                );
+                frame.shape(
+                    Rect::new(bar.x + bar.w - 9., y - 9., 18., 18.),
+                    clip,
+                    &Ink::flat(color(el, "knobColor").unwrap_or(0xffffffff), 9.),
+                );
+            }
+            "Canvas" if !self.browser => frame.canvas(el, ev, r, clip, opacity)?,
+            "Scene3D" | "Scene25D" | "Canvas" => {
+                #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+                {
+                    self.animate |=
+                        viewports::Layer::draw(&mut self.layers, el, r, frame, clip, opacity)?;
+                }
+                #[cfg(not(any(feature = "native-scene3d", feature = "webgpu")))]
+                {
+                    return Err("composed scene requires a graphics backend".into());
+                }
+            }
+            "MouseArea" => {
+                self.target(item, r, 5);
+            }
+            "Glass" => {
+                if matches!(
+                    motion::material(ev, el).as_str(),
+                    "" | "liquid" | "liquid-glass" | "liquid-metal" | "metal"
+                ) {
+                    let shape = self.contour(item, ev, r)?;
+                    if shape.r.w > 0. && shape.r.h > 0. {
+                        self.surface(frame, &[shape], clip, el, ev, opacity)?;
+                    }
+                } else {
+                    if flag(el, "pointerLight") {
+                        self.target(item, r, 6);
+                    }
+                    frame.glass(r, clip, el, ev, self.pointer, self.dark)?;
+                }
+            }
+            _ => {}
+        }
+        let scroll = el.name == "Scroll";
+        let clipping = scroll || keyword(el, "overflow") == "clip";
+        let mut sub = if clipping { clip.intersection(r) } else { clip };
+        let radius = lit(el, "clipRadius", lit(el, "radius", 0.)).max(0.);
+        if matches!(el.name.as_str(), "Slider" | "Toggle") && self.focus == self.hits.len() {
+            let mut ring = Ink::flat(0, r.h * 0.5 + 3.);
+            ring.stroke = 0xff8cbeff;
+            ring.width = 2.;
+            frame.shape(r.inset(-4.), clip, &ring);
+        }
+        if clipping {
+            frame.masks.push((r, radius));
+        }
+        let offset = if scroll {
+            self.scroll_offset(r, item.content)
+        } else {
+            0.
+        };
+        let top = if scroll { r.y } else { sticky_y };
+        let start = (r.x, r.y - offset);
+        for child in item.children.iter().filter(|c| c.sticky) {
+            self.draw(child, frame, ev, start, sub, top, opacity)?;
+            let limit = (start.1 + child.rect.y).max(top + lit(child.el, "top", 0.)) + child.rect.h;
+            sub = sub.intersection(Rect::new(sub.x, limit, sub.w, sub.h));
+        }
+        let mut children = item.children.iter().filter(|c| !c.sticky).peekable();
+        while let Some(child) = children.next() {
+            let group = keyword(child.el, "glassGroup");
+            if child.el.name != "Glass" || group.is_empty() {
+                self.draw(child, frame, ev, start, sub, top, opacity)?;
+                continue;
+            }
+            // A contiguous group shares the optical settings of its first member.
+            let mut shapes = Vec::new();
+            let mut member = child;
+            loop {
+                if !member.children.is_empty()
+                    || !matches!(
+                        motion::material(ev, member.el).as_str(),
+                        "" | "liquid" | "liquid-glass" | "metal" | "liquid-metal"
+                    )
+                {
+                    return Err("glassGroup needs adjacent glass shapes without children".into());
+                }
+                let shape = self.contour(member, ev, member.rect.offset(start.0, start.1))?;
+                if shape.r.w > 0. && shape.r.h > 0. {
+                    shapes.push(shape);
+                }
+                if shapes.len() > 32 {
+                    return Err("glassGroup exceeds 32 shapes".into());
+                }
+                if !children
+                    .peek()
+                    .is_some_and(|c| c.el.name == "Glass" && keyword(c.el, "glassGroup") == group)
+                {
+                    break;
+                }
+                member = children.next().unwrap();
+            }
+            self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
+        }
+        if clipping {
+            frame.masks.pop();
+        }
+        if scroll && item.content > r.h {
+            let h = (r.h * r.h / item.content).max(16.);
+            let y = (r.h - h) * offset / (item.content - r.h);
+            frame.shape(
+                Rect::new(r.x + r.w - 6., r.y + y, 4., h),
+                clip,
+                &Ink::flat(0x778e96ae, 2.),
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Composition<'a> {
+    root: &'a Element,
+    frame: Rc<RefCell<Frame>>,
+    state: Interaction<'a>,
+    background: u32,
+    material: i32,
+    wallpaper: Vec<u32>,
+    clock: Instant,
+}
+impl<'a> Composition<'a> {
+    fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
+        let (w, h) = (width as f32, height as f32);
+        let mut ev = Eval {
+            env,
+            values: style::ReactiveEnv {
+                signals: env.vars.clone(),
+            },
+            dims: style::DimEnv {
+                window_w: Some(w),
+                window_h: Some(h),
+                ..Default::default()
+            },
+            remaining: 4096,
+        };
+        let mut root = Item::new(self.root, &ev)?;
+        ev.expand(&self.root.children, &mut root.children, 0)?;
+        root.measure(&ev, w, h, false);
+        let mut frame = self.frame.borrow_mut();
+        if (frame.width, frame.height) != (width as usize, height as usize) {
+            self.wallpaper.clear();
+        }
+        frame.clear(width as usize, height as usize, self.background)?;
+        frame.wallpaper(self.material, self.state.dark, &mut self.wallpaper);
+        let s = &mut self.state;
+        let now = self.clock.elapsed().as_secs_f32() * 1000.;
+        s.delta = (now - s.elapsed).clamp(1., 64.);
+        s.elapsed = now;
+        s.animate = false;
+        s.hits.clear();
+        s.scroll_count = 0;
+        let viewport = Rect::new(0., 0., w, h);
+        // Reserve one capture surface below other controls, including when a
+        // resize removes the overflow. DOM/HWND identity must stay stable.
+        let implicit = self.root.name == "Stack" && !flag(self.root, "freeLayout");
+        if implicit || self.root.name == "Scroll" {
+            s.target(&root, viewport, 1);
+        }
+        let dy = if implicit {
+            s.scroll_offset(viewport, root.content)
+        } else {
+            0.
+        };
+        if implicit {
+            root.rect.h = root.rect.h.max(root.content);
+        }
+        s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        if implicit && root.content > h {
+            let size = h * h / root.content;
+            frame.shape(
+                Rect::new(w - 6., dy * h / root.content, 4., size),
+                viewport,
+                &Ink::flat(0x998e96ae, 2.),
+            );
+        }
+        s.scroll.truncate(s.scroll_count);
+        Ok(())
+    }
+}
+
+impl<'a> Form<'a> {
+    pub(super) fn mount_composed(
+        &mut self,
+        root: &'a Element,
+        cfg: &WindowConfig,
+    ) -> Result<(), String> {
+        let root = if root.name == "App" {
+            only(
+                root,
+                &["title", "width", "height", "background", "backdrop"],
+            )?;
+            let [Node::Element(child)] = root.children.as_slice() else {
+                return Err("expected one App root".into());
+            };
+            child
+        } else {
+            root
+        };
+        let (r, g, b, a) = cfg.background;
+        let mut layer = Composition {
+            root,
+            frame: Rc::default(),
+            state: Interaction {
+                browser: self.assets.browser,
+                dark: self.dark,
+                ..Default::default()
+            },
+            background: u32::from_be_bytes([a, r, g, b]),
+            material: self.material,
+            wallpaper: Vec::new(),
+            clock: Instant::now(),
+        };
+        #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+        viewports::Layer::collect(root, self, &mut layer.state.layers)?;
+        layer.render(&self.env, cfg.width, cfg.height)?;
+        let base = ffi::UINativeControl {
+            kind: ffi::UI_NATIVE_CANVAS.0 as i32,
+            minimum: 1,
+            ..Default::default()
+        };
+        let index = self.container(base, containers::root_item(), Binding::None)?;
+        self.canvases
+            .push(canvases::Entry::composite(index, layer.frame.clone()));
+        for hit in &layer.state.hits {
+            let mut c = ffi::UINativeControl::default();
+            let mut binding = Binding::None;
+            if hit.kind < 0 {
+                c.kind = -hit.kind;
+                c.fontSize = 15;
+                if hit.kind == -2 {
+                    binding = self.button_actions(hit.el)?;
+                } else {
+                    c.assetPath = self.assets.placeholder(hit.el)?;
+                    if find_prop(hit.el, "value").is_some() {
+                        let name = ident(hit.el, "value")?;
+                        if self.integers.contains(name) || self.env.get(name).is_none() {
+                            return Err("TextField expects a string signal".into());
+                        }
+                        if find_prop(hit.el, "onChange").is_some() {
+                            let h = handler(hit.el, "onChange")?;
+                            if !matches!(parse_str_actions(h).as_slice(),[StrAction::TwoWay{name:dest}] if dest==name)
+                            {
+                                return Err("expected two way text binding".into());
+                            }
+                        }
+                        binding = self.input_binding(hit.el, &mut c, name, "onSubmit")?;
+                        c.value = i32::from(flag(hit.el, "password"));
+                    }
+                }
+            } else {
+                c.kind = ffi::UI_NATIVE_MOUSE_AREA.0 as i32;
+                c.minimum = hit.kind;
+                c.maximum = match hit.kind {
+                    1 => 0x1c4,
+                    2 => 0x1fe,
+                    3 | 7 | 8 => 0x3e,
+                    4 => 24,
+                    5 => 0x1fe,
+                    6 if find_prop(hit.el, "interactive").is_some() => 0x1fe,
+                    _ => 56,
+                };
+                c.value = 1;
+                if hit.kind == 7 {
+                    binding = self.button_actions(hit.el)?;
+                }
+                if hit.kind == 3 && hit.el.name != "Toggle" {
+                    binding = self.check_state(hit.el, &mut ffi::UINativeControl::default())?;
+                }
+                let keys: &[&str] = match hit.kind {
+                    2 => {
+                        if materials::slider_key(hit.el) == "value" {
+                            &["value"]
+                        } else {
+                            &["bind"]
+                        }
+                    }
+                    3 if hit.el.name == "Toggle" => &["isOn"],
+                    8 => &["selected"],
+                    5 => &["dragXSignal", "dragYSignal"],
+                    _ => &[],
+                };
+                for k in keys {
+                    let name = signal(hit.el, k);
+                    if !self.integers.contains(&name) {
+                        return Err(format!("{k} needs an integer signal ({name})"));
+                    }
+                }
+            }
+            let index = self.container(c, containers::root_item(), binding)?;
+            if hit.kind < 0 {
+                self.slots[index].text =
+                    CString::new(hit.label.as_str()).map_err(|_| "invalid label")?;
+                self.controls[index].text = self.slots[index].text.as_ptr();
+            }
+        }
+        self.composed = Some(layer);
+        self.place_composed().map_err(String::from)
+    }
+    fn place_composed(&mut self) -> Result<(), &'static str> {
+        let layer = self.composed.as_ref().unwrap();
+        let hits = &layer.state.hits;
+        if hits.len() + 1 != self.controls.len() {
+            return Err("dynamic control count changed");
+        }
+        let base = &mut self.controls[0];
+        base.width = self.client_width;
+        base.height = self.client_height;
+        base.value = i32::from(layer.state.animate);
+        for (i, (c, hit)) in self.controls[1..].iter_mut().zip(hits).enumerate() {
+            if (if c.kind == 71 { c.minimum } else { -c.kind }) != hit.kind {
+                return Err("control kind changed");
+            }
+            if hit.kind == -5 && find_prop(hit.el, "value").is_some() {
+                let name = signal(hit.el, "value");
+                let updated = self.env.get(&name).unwrap_or("");
+                let slot = &mut self.slots[i + 1];
+                if slot.text.as_bytes() != updated.as_bytes() {
+                    slot.text = CString::new(updated).map_err(|_| "invalid input value")?;
+                    c.text = slot.text.as_ptr();
+                }
+            }
+            // Hit testing follows the visible surface. Retain the full area
+            // for mapping a pointer to a segment or slider value.
+            let mut r = hit.visible;
+            if r.w <= 0. || r.h <= 0. {
+                r = Rect::new(0., self.client_height as f32, 1., 1.);
+            }
+            c.x = r.x.round().clamp(0., 32767.) as i32;
+            c.y = r.y.round().clamp(0., 32767.) as i32;
+            c.width = r.w.round().clamp(1., 32767.) as i32;
+            c.height = r.h.round().clamp(1., 32767.) as i32;
+        }
+        Ok(())
+    }
+    pub(super) fn refresh_composed(&mut self) -> Result<(), &'static str> {
+        let Some(layer) = self.composed.as_mut() else {
+            return Ok(());
+        };
+        #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+        for camera in &self.cameras {
+            for name in self.env.vars.keys() {
+                camera.update(name, &self.env);
+            }
+        }
+        layer
+            .render(&self.env, self.client_width, self.client_height)
+            .map_err(|_| "composition failed")?;
+        self.place_composed()
+    }
+    #[cfg(feature = "webgpu")]
+    pub(super) fn composed_accessibility(&self, index: usize) -> Option<serde_json::Value> {
+        let hit = self
+            .composed
+            .as_ref()?
+            .state
+            .hits
+            .get(index.checked_sub(1)?)?;
+        let el = hit.el;
+        if hit.kind == -5 {
+            return Some(
+                serde_json::json!({"role":"textbox","name":signal(el,"value"),"disabled":!materials::enabled(el,&self.env)}),
+            );
+        }
+        let role = match hit.kind {
+            2 | 8 => "slider",
+            3 if el.name == "Checkbox" => "checkbox",
+            3 => "switch",
+            7 if el.name == "Button" => "button",
+            7 => "radio",
+            _ => return None,
+        };
+        let key = match hit.kind {
+            2 => materials::slider_key(el),
+            8 => "selected",
+            _ => materials::switch_key(el),
+        };
+        let name = signal(el, key);
+        let value = if hit.kind == 3 || hit.kind == 7 {
+            i32::from(materials::state(el, &self.env)).to_string()
+        } else {
+            self.env.get(&name)?.to_string()
+        };
+        let max = if hit.kind == 8 {
+            el.children.len().saturating_sub(1) as f32
+        } else {
+            lit(el, "max", 100.)
+        };
+        Some(
+            serde_json::json!({"name":if hit.label.is_empty(){&name}else{&hit.label},"value":value,"role":role,"disabled":!materials::enabled(el,&self.env),"min":lit(el,"min",0.),"max":max}),
+        )
+    }
+    pub(super) fn composed_event(
+        &mut self,
+        index: usize,
+        code: i32,
+        text: &str,
+    ) -> Result<bool, &'static str> {
+        let Some(layer) = self.composed.as_mut() else {
+            return Ok(false);
+        };
+        let s = &mut layer.state;
+        if index == 0 {
+            if code != 10 {
+                return Err("invalid animation event");
+            }
+        } else {
+            let hit = s.hits.get(index - 1).ok_or("invalid composed target")?;
+            let el = hit.el;
+            if code == 11 {
+                s.focus = if text == "1" { index } else { 0 };
+            } else if hit.kind == -5 && code == 0 {
+                self.slots[index].text = CString::new(text).map_err(|_| "invalid input")?;
+                self.controls[index].text = self.slots[index].text.as_ptr();
+                return Ok(find_prop(el, "value").is_none());
+            } else if hit.kind < 0 {
+                return Ok(false);
+            } else {
+                let mut coords = text
+                    .split(',')
+                    .map(|v| v.parse::<i32>().unwrap_or(0) as f32);
+                let (x, y) = (coords.next().unwrap_or(0.), coords.next().unwrap_or(0.));
+                let r = hit.area;
+                let kind = hit.kind;
+                if !materials::enabled(el, &self.env) {
+                    return Ok(true);
+                }
+                if matches!(kind, 2 | 3 | 7 | 8) {
+                    if code == 2 {
+                        s.active = index;
+                        s.pressed = true;
+                    }
+                    if matches!(code, 1 | 4 | 8) && s.active == index {
+                        s.active = 0;
+                        s.pressed = false;
+                    }
+                }
+                match (kind, code) {
+                    (7, 1) => {
+                        if !text.is_empty() {
+                            s.pointer = Some((x, y));
+                        }
+                        if matches!(self.slots[index].binding, Binding::None) {
+                            self.refresh_composed()?;
+                        }
+                        return Ok(false);
+                    }
+                    (8, 1 | 12) => {
+                        let name = signal(el, "selected");
+                        let count = el.children.len().max(1) as i32;
+                        let old = self
+                            .env
+                            .get(&name)
+                            .and_then(|v| v.parse::<i32>().ok())
+                            .unwrap_or(0);
+                        let selected = if code == 1 {
+                            ((x - r.x) * count as f32 / r.w.max(1.)).floor() as i32
+                        } else {
+                            match text {
+                                "Home" => 0,
+                                "End" => count - 1,
+                                "ArrowLeft" | "ArrowDown" => old.saturating_sub(1),
+                                _ => old.saturating_add(1),
+                            }
+                        };
+                        self.env
+                            .vars
+                            .insert(name, selected.clamp(0, count - 1).to_string());
+                    }
+                    (2, 1 | 8) | (3 | 7 | 8, 2) => {}
+                    (2 | 3 | 7 | 8, 3..=5) => {}
+                    (1, 9) => s.wheel(x, y, coords.next().unwrap_or(0.)),
+                    (2, 12) => {
+                        let min = lit(el, "min", 0.) as i32;
+                        let max = (lit(el, "max", 100.) as i32).max(min);
+                        let key = signal(el, materials::slider_key(el));
+                        let old = self
+                            .env
+                            .get(&key)
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .unwrap_or(min);
+                        let next = match text {
+                            "Home" => min,
+                            "End" => max,
+                            "ArrowRight" | "ArrowUp" => old.saturating_add(1),
+                            "ArrowLeft" | "ArrowDown" => old.saturating_sub(1),
+                            _ => return Err("invalid slider key"),
+                        };
+                        self.env.vars.insert(key, next.clamp(min, max).to_string());
+                    }
+                    (2, 2 | 7) => {
+                        let min = lit(el, "min", 0.);
+                        let pad = (r.h * 0.39).min(13.);
+                        let t = ((x - r.x - pad) / (r.w - 2. * pad).max(1.)).clamp(0., 1.);
+                        let next = (min + t * (lit(el, "max", 100.) - min)).round() as i32;
+                        self.env
+                            .vars
+                            .insert(signal(el, materials::slider_key(el)), next.to_string());
+                    }
+                    (3, 1) => {
+                        if el.name != "Toggle"
+                            && (find_prop(el, "onChange").is_some()
+                                || find_prop(el, "onClick").is_some())
+                        {
+                            self.refresh_composed()?;
+                            return Ok(false);
+                        }
+                        let key = signal(el, materials::switch_key(el));
+                        if key.is_empty() {
+                            return Ok(true);
+                        }
+                        let on = self.env.get(&key) == Some("0");
+                        self.env.vars.insert(key, i32::from(on).to_string());
+                    }
+                    (6, 2) => s.pressed = true,
+                    (5 | 6, 1 | 8) => {
+                        s.pressed = false;
+                        s.previous = None;
+                    }
+                    (6, 7) => {}
+                    (1 | 5, 2) => {
+                        s.pressed = hit.kind == 5;
+                        s.previous = Some((x, y));
+                    }
+                    (1 | 5, 7) => {
+                        if let Some((px, py)) = s.previous.replace((x, y)) {
+                            if hit.kind == 1 {
+                                s.wheel(px, py, py - y);
+                            } else {
+                                let nx = (r.x + x - px)
+                                    .clamp(0., (self.client_width as f32 - r.w).max(0.));
+                                let ny = (r.y + y - py)
+                                    .clamp(0., (self.client_height as f32 - r.h).max(0.));
+                                self.env
+                                    .vars
+                                    .insert(signal(el, "dragXSignal"), nx.round().to_string());
+                                self.env
+                                    .vars
+                                    .insert(signal(el, "dragYSignal"), ny.round().to_string());
+                            }
+                        }
+                    }
+                    (1, 8) => {
+                        s.previous = None;
+                        return Ok(true);
+                    }
+                    (5, 5) if s.previous.is_some() => return Ok(true),
+                    (4..=6, 3..=5) => {}
+                    _ => return Ok(true),
+                }
+                if code == 4 && matches!(kind, 5 | 6) {
+                    s.pressed = false;
+                }
+                if code == 4 {
+                    s.pointer = None;
+                } else if text.contains(',') {
+                    s.pointer = Some((x, y));
+                }
+            }
+        }
+        self.refresh_composed()?;
+        Ok(true)
+    }
+}

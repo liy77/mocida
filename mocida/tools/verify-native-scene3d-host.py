@@ -62,7 +62,9 @@ def verify_texture(runner, required):
                 raise SystemExit(f"expected {reason}: {out}")
 
         image.write_bytes(rgba_png(2, 2, 96))
-        reject("cannot contain animation or transparency")
+        rgba = run(runner, probe)
+        if rgba.returncode or "native-probe ok" not in rgba.stdout + rgba.stderr:
+            raise SystemExit("RGBA albedo was rejected")
         image.write_bytes(rgba_png(513, 1, 255))
         reject("within 1..=512 pixels")
         image.write_bytes(rgba_png(2, 2, 255))
@@ -83,6 +85,7 @@ def verify():
     parser.add_argument('--surface', choices=('xlib', 'wayland'), help='require a specific Vulkan WSI')
     parser.add_argument('--texture', action='store_true', help='verify opaque OBJ albedo and bounds')
     parser.add_argument('--lighting', action='store_true', help='verify static directional light and shadow form')
+    parser.add_argument('--advanced', action='store_true', help='verify D3D12 shaders, GLB clips and composed viewports')
     args = parser.parse_args()
     runner = args.launcher.resolve(strict=True)
     result = run(runner, SOURCE)
@@ -133,6 +136,12 @@ def verify():
                 raise SystemExit(f"expected an out-of-project mesh path to fail preflight: {out}")
     if args.texture:
         verify_texture(runner, required)
+        multi = run(runner, SOURCE.with_name("native_multi_scene.mui"))
+        out = multi.stdout + multi.stderr
+        print(out, end="")
+        if (multi.returncode or "surface=canvas" not in out or
+                not all(re.search(pattern, out) for pattern in required)):
+            raise SystemExit("missing GLB viewport or secondary offscreen camera")
     if args.lighting:
         scene = SOURCE.with_name("native_scene3d_lighting.mui")
         lit = run(runner, scene)
@@ -144,8 +153,8 @@ def verify():
             source = scene.read_text(encoding="utf-8")
             cases = (
                 ('shape: "plane"', 'shape: "plane", roll: 5', "unrotated horizontal plane"),
-                ("DirectionalLight(", "PointLight(", "does not implement PointLight"),
-                ("#f15e45", "#f15e4580", "must be an opaque hex color"),
+                ("DirectionalLight(", "UnsupportedLight(", "does not implement UnsupportedLight"),
+                ("#f15e45", "#f15e45, opacity: -1", "invalid opacity"),
             )
             for i, (before, after, diagnostic) in enumerate(cases):
                 assert before in source, before
@@ -156,12 +165,26 @@ def verify():
                 if result.returncode != 1 or diagnostic not in out or "ui-backend=" in out:
                     raise SystemExit(f"expected lighting strict preflight: {out}")
     # Unsupported effects must reject the whole scene before the host starts.
+    if args.advanced:
+        if args.host != 'win32':
+            parser.error('--advanced requires the D3D12 backend')
+        for name in ('native_rig', 'native_shader', 'native_nacre', 'native_prism', 'native_composition'):
+            probe = run(runner, SOURCE.with_name(name + '.mui'))
+            out = probe.stdout + probe.stderr
+            # A composed viewport presents on its parent Canvas.
+            checks = [r"ui-backend=win32", r"native-probe ok events=1" if name == 'native_rig'
+                      else r"native-probe ok events=0"]
+            if name != 'native_composition':
+                checks.extend([r"api=d3d12 samples=[124] ", r"submitted=[1-9][0-9]*"])
+            if probe.returncode or not all(re.search(pattern, out) for pattern in checks):
+                raise SystemExit(f"failed advanced scene {name}: {out}")
+            print(f"passed {name}")
     source = SOURCE.read_text(encoding="utf-8")
     cases = (
-        ('mode: "3d"', 'mode: "unknown"', "needs mode"),
-        ('shader: "unlit"', 'shader: "custom-sepia"', "needs mode"),
+        ('mode: "3d"', 'mode: "unknown"', "needs 3d or 25d mode"),
+        ('shader: "unlit"', 'shader: "custom-sepia"', "unknown Scene3D shader custom-sepia"),
         ('z: -250', 'z: -250, normal: "normal.png"', "unsupported or duplicate property normal"),
-        ('#3062f4', '#3062f47f', "must be an opaque hex color"),
+        ('#101828', '#1018287f', "must be an opaque hex color"),
     )
     with tempfile.TemporaryDirectory(prefix="mocida-native-scene-") as tmp:
         for i, (before, after, diagnostic) in enumerate(cases):

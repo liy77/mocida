@@ -28,7 +28,7 @@ fn value(e: &Expr) -> Option<(bool, String)> {
     }
 }
 
-fn equality(el: &Element) -> Option<(&str, bool, String)> {
+pub(super) fn equality(el: &Element) -> Option<(&str, bool, String)> {
     let PropValue::Expr(e) = &find_prop(el, "selected")?.value else {
         return None;
     };

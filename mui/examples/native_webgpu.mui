@@ -1,0 +1,34 @@
+// Shared by the native desktop host and the WebGPU browser shell.
+App() {
+  title: "Mocida · Estúdio de cores"
+  width: 480
+  height: 544
+  minWidth: 368
+  minHeight: 544
+  entry: Studio
+}
+
+view Studio() {
+  mut name = signal("")
+  mut intensity = signal(72)
+  mut editable = signal(1)
+  mut saved = signal(0)
+  mut submitted = signal(0)
+
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 12) {
+    Text("Estúdio de cores", size: 24, weight: bold, height: 34)
+    ZStack(height: 108, alignment: center) {
+      Gradient(gradientFrom: #074268, gradientTo: #148879, gradientDir: diagonal, radius: 16, height: 108)
+      Text("Maré · ${intensity}%", size: 22, weight: bold, color: #ffffff, align: center, height: 36)
+    }
+    Text("Nome da paleta", height: 22, size: 14, weight: bold)
+    Input(value: name, placeholder: "Digite um nome e pressione Enter", height: 40,
+          onChange: { |v| name = v }, onSubmit: { submitted += 1 })
+    Text("Intensidade", height: 22, size: 14, weight: bold)
+    Slider(min: 0, max: 100, bind: intensity, height: 36)
+    ProgressBar(value: intensity, max: 100, height: 6)
+    Toggle("Permitir gravação", isOn: editable, height: 32)
+    Button("Salvar variação", enabled: editable, height: 40, onClick: { saved += 1 })
+    Text("${name} · Confirmações: ${submitted} · Variações: ${saved}", size: 13, height: 36, wrap: word, align: center)
+  }
+}

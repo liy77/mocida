@@ -1,0 +1,27 @@
+App() {
+  title: "MocidaUI | Duas projeções"
+  width: 540
+  height: 570
+  minWidth: 356
+  minHeight: 570
+  background: #0f1723
+  entry: Views
+}
+
+view Views() {
+  mut zoom = signal(1)
+  VStack(padding: 16, spacing: 8, alignment: stretch, width: Window.width, height: Window.height) {
+    Text("Perspectiva", size: 18, height: 26)
+    Scene3D(mode: "3d", shader: "unlit", height: 175, zoom: zoom, background: #1b293b) {
+      Mesh3D(shape: "box", z: -240, scale: 85, yaw: 35, pitch: 18, color: #47e4bd)
+      Mesh3D(source: "assets/native_facet.glb", x: -95, z: -300, scale: 40)
+    }
+    Text("Paralaxe", size: 18, height: 26)
+    Scene25D(shader: "unlit", height: 175, zoom: zoom, background: #1b293b) {
+      Mesh3D(shape: "box", z: 0, scale: 56, yaw: 35, pitch: 18, color: #47e4bd)
+      Mesh3D(shape: "pyramid", x: -95, z: -30, scale: 56, color: #ff704b)
+    }
+    Slider(bind: zoom, min: 1, max: 3, height: 36)
+    Button("Ampliar", onClick: { zoom = 2 })
+  }
+}

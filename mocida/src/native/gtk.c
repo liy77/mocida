@@ -607,6 +607,7 @@ static int dialog_open(const NativeGtk *host) {
 }
 
 static int accepts_input(const NativeGtk *host, int index) {
+    if (host->view->controls[index].kind == UI_NATIVE_BUTTON && host->view->controls[index].value) return 0;
     if (mocida_native_hidden_popup(host->view, host->tree, index)) return 0;
     return host->dialogIndex < 0 ||
            (host->tree[index].parent == host->dialogIndex) == dialog_open(host);
@@ -640,6 +641,7 @@ static void sync_controls(NativeGtk *host) {
         GtkSlot *slot = &host->slots[i];
         GtkWidget *w = slot->widget;
         if (c->kind == UI_NATIVE_DIALOG) continue;
+        if (c->kind == UI_NATIVE_BUTTON) gtk_widget_set_sensitive(w, !c->value);
 
         if (slot->x != c->x || slot->y != c->y) {
             gtk_fixed_move(GTK_FIXED(slot_parent(host, i)), w, c->x, c->y);
@@ -1119,6 +1121,19 @@ static gboolean activate_link(GtkLinkButton *button, gpointer data) {
     return TRUE; /* never let GTK launch the placeholder URI or open the link twice */
 }
 
+static void submit_input(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    GtkSlot *slot = data;
+    dispatch(slot->host, slot->index, 1, NULL);
+}
+
+static gboolean save_text_area(GtkWidget *widget, GdkEventKey *event, gpointer data) {
+    if ((event->state & gtk_accelerator_get_default_mod_mask()) != GDK_CONTROL_MASK ||
+        gdk_keyval_to_lower(event->keyval) != GDK_KEY_s) return FALSE;
+    submit_input(widget, data);
+    return TRUE;
+}
+
 static void text_area_edited(GtkTextBuffer *buffer, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -1276,6 +1291,22 @@ static gboolean draw_rectangle(GtkWidget *widget, cairo_t *cr, gpointer data) {
     const UINativeControl *c = &slot->host->view->controls[slot->index];
     const double w = gtk_widget_get_allocated_width(widget);
     const double h = gtk_widget_get_allocated_height(widget);
+    if (c->imageFit) {
+        int tw, th;
+        uint32_t *data32 = mocida_native_shape_pixels(c, gtk_widget_get_scale_factor(widget), &tw, &th);
+        if (!data32) return FALSE;
+        cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)data32,
+            CAIRO_FORMAT_ARGB32, tw, th, 4 * tw);
+        cairo_save(cr);
+        cairo_scale(cr, w / tw, h / th);
+        cairo_set_source_surface(cr, image, 0, 0);
+        cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+        cairo_paint(cr);
+        cairo_restore(cr);
+        cairo_surface_destroy(image);
+        free(data32);
+        return TRUE;
+    }
     const double r = MIN(c->minimum, MIN(w, h) * 0.5);
     if (r == 0) cairo_rectangle(cr, 0, 0, w, h);
     else {
@@ -1384,7 +1415,11 @@ static gboolean add_control(NativeGtk *host, int index) {
     switch (c->kind) {
     case UI_NATIVE_TEXT:
         slot->widget = gtk_label_new(NULL);
-        gtk_label_set_xalign(GTK_LABEL(slot->widget), 0.0f);
+        gtk_label_set_xalign(GTK_LABEL(slot->widget), c->value & UI_NATIVE_TEXT_CENTER ? .5f :
+                             c->value & UI_NATIVE_TEXT_RIGHT ? 1.f : 0.f);
+        gtk_label_set_justify(GTK_LABEL(slot->widget), c->value & UI_NATIVE_TEXT_CENTER ? GTK_JUSTIFY_CENTER :
+                              c->value & UI_NATIVE_TEXT_RIGHT ? GTK_JUSTIFY_RIGHT : GTK_JUSTIFY_LEFT);
+        gtk_label_set_line_wrap(GTK_LABEL(slot->widget), !!(c->value & UI_NATIVE_TEXT_WORD_WRAP));
         gtk_label_set_ellipsize(GTK_LABEL(slot->widget), PANGO_ELLIPSIZE_END);
         break;
     case UI_NATIVE_LINK:
@@ -1420,6 +1455,9 @@ static gboolean add_control(NativeGtk *host, int index) {
         break;
     case UI_NATIVE_INPUT:
         slot->widget = gtk_entry_new();
+        if (c->value) gtk_entry_set_visibility(GTK_ENTRY(slot->widget), FALSE);
+        if (c->assetPath) gtk_entry_set_placeholder_text(GTK_ENTRY(slot->widget), c->assetPath);
+        if (c->maximum) g_signal_connect(slot->widget, "activate", G_CALLBACK(submit_input), slot);
         gtk_entry_set_width_chars(GTK_ENTRY(slot->widget), 1);
         signal = "changed";
         break;
@@ -1475,6 +1513,7 @@ static gboolean add_control(NativeGtk *host, int index) {
             wrap ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(slot->widget), GTK_SHADOW_IN);
         slot->textArea = GTK_TEXT_VIEW(gtk_text_view_new());
+        if (c->maximum) g_signal_connect(slot->textArea, "key-press-event", G_CALLBACK(save_text_area), slot);
         gtk_text_view_set_wrap_mode(slot->textArea, wrap ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
         gtk_text_view_set_accepts_tab(slot->textArea, FALSE);
         gtk_text_view_set_left_margin(slot->textArea, 6);

@@ -35,7 +35,7 @@ retains the system high-contrast window surface.
 ## Move an authored lens
 
 [Moving Glass](../../mui/examples/native_moving_glass.mui) places a
-Glass inside a top-level MouseArea after the solid shapes in a bounded
+Glass inside a top-level MouseArea after the shapes in a bounded
 ZStack. Bind MouseArea x/y and dragXSignal/dragYSignal to the same two
 integer signals, and give the Glass and its MouseArea matching fixed
 dimensions. The native stage moves the existing child and hit target
@@ -74,7 +74,7 @@ Releasing the pointer stops the updates.
 ## Scope and verification
 
 This is the top-level native form subset. Put a Glass or vibrancy region
-after solid Rectangles inside a bounded ZStack to sample their real
+after solid or gradient Rectangles inside a bounded ZStack to sample their real
 authored colors, as in the [layered sample](../../mui/examples/native_material_backdrop.mui).
 Samples are clipped to a region-local backdrop of at most 32 intersecting
 rectangles. Live canvases, system child widgets and 3D surfaces are not

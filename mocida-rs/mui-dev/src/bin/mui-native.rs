@@ -51,6 +51,47 @@ fn run() -> Result<(), String> {
     let doc = mui_syntax::parse(&source);
     let entry = mui_runtime::entry_view(&doc).ok_or("missing entry view")?;
     let cfg = mui_runtime::window_config(&doc, &entry.name);
+    native::set_canvas_painter("lagoonGrid", |p| {
+        let (w, h) = (p.width(), p.height());
+        for j in 0..9 {
+            let y = h * 0.5 + (j as f32 - 4.) * 34.;
+            let len = if j % 4 == 0 { 16. } else { 7. };
+            if !p.fill_rect(28., y, len, 1., 0x8ec4d899)
+                || !p.fill_rect(w - 28. - len, y, len, 1., 0x8ec4d899)
+            {
+                return false;
+            }
+        }
+        let blur = p.signal("blur").unwrap_or_default().clamp(0, 24);
+        for i in 0..=24 {
+            let x = w - 174. + i as f32 * 6.;
+            let size = if i % 6 == 0 { 12. } else { 6. };
+            let color = if i <= blur { 0x81f3d6ff } else { 0x63859dff };
+            if !p.fill_rect(x, h - 32. - size, 2., size, color) {
+                return false;
+            }
+        }
+        p.fill_circle(w - 174. + blur as f32 * 6., h - 24., 3., 0x81f3d6ff)
+    });
+    native::set_canvas_painter("studioMeter", |p| {
+        let w = p.width();
+        let yaw = p.signal("heading").unwrap_or_default() as f32;
+        let x = w * 0.5 + yaw * (w - 48.) / 60.;
+        if !p.fill_rect(0., 0., w, 76., 0x182638ff)
+            || !p.line((24., 44.), (w - 24., 44.), 2., 0x68819cff)
+        {
+            return false;
+        }
+        for i in 0..=30 {
+            let h = if i % 5 == 0 { 12. } else { 5. };
+            if !p.fill_rect(23. + i as f32 * (w - 48.) / 30., 44. - h, 2., h, 0x99b1caff) {
+                return false;
+            }
+        }
+        p.fill_circle(x, 44., 6., 0x4be2bdff)
+            && p.fill_polygon(&[(x - 5., 58.), (x + 5., 58.), (x, 52.)], 0x4be2bdff)
+            && p.draw_text("AZIMUTE", "Segoe UI", 12., 22., 7., 0xc7d6ebff)
+    });
     let mut ready = |name: &str| eprintln!("mui-native: ui-backend={name}");
     let options = Options {
         base_dir: path.parent(),

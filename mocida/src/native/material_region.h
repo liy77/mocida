@@ -14,8 +14,12 @@ typedef uint32_t (*MocidaRegionSource)(void *, float, float);
 enum { MOCIDA_REGION_MAX_SHAPES = 32 };
 typedef struct {
     float x, y, width, height, radius;
-    uint32_t rgb;
+    float border;
+    uint32_t fill, stop, stroke;
+    int mode;
 } MocidaRegionShape;
+/* Premultiplied native-endian ARGB. Caller owns the returned allocation. */
+uint32_t *mocida_native_shape_pixels(const UINativeControl *control, float scale, int *w, int *h);
 typedef struct {
     const UINativeView *view;
     float width, height;
@@ -35,7 +39,7 @@ typedef struct {
 
 int mocida_native_valid_region(const UINativeControl *control);
 /* Reject out-of-order overlap or unbounded backdrop geometry before mounting.
- * Only solid authored native Rectangles are sampled. */
+ * Only authored native Rectangles are sampled. */
 int mocida_native_valid_region_underlay(const UINativeView *view, int regionIndex);
 uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
     const UINativeView *view, int regionIndex, float width, float height);
@@ -45,6 +49,11 @@ int mocida_native_region_light(UIMaterialPointer *pointer, float u, float v, flo
 /* Rounded hit region in local points. */
 int mocida_native_region_hit(const UINativeControl *control, float x, float y);
 /* Bounded to 98,304 pixels/region. The source remains caller-owned. */
+/* Reference samples before display filtering. */
+int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeControl *c,
+    const UINativeView *view, float x, float y, float width, float height, float scale,
+    int reduced, UIMaterialPointer light, MocidaRegionSource source, void *sourceData,
+    uint64_t sourceGeneration);
 int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *control,
     const UINativeView *view, float x, float y, float width, float height, float scale,
     int reduced, UIMaterialPointer pointer, MocidaRegionSource source, void *sourceData,

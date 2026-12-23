@@ -1,25 +1,58 @@
-<p align="center">
-  <img src="mocida/assets/banner.svg" alt="Mocida" width="100%">
-</p>
+# Mocida
 
-<h1 align="center">Mocida</h1>
+**Build native desktop controls, liquid surfaces and interactive 3D scenes with one C toolkit.** Write a view in MocidaUI (`.mui`), bind controls to signals, then run it in a supported desktop host or in a browser with WebAssembly and WebGPU.
 
-<p align="center"><strong>Native desktop controls and an SDL3 renderer, from one C toolkit.</strong><br>
-Build a form with platform widgets, or use the full renderer for custom UI, Canvas and 2.5D scenes.</p>
+[**Launch the playground**](https://liy77.github.io/mocida/play/?example=native_liquid_controls) · [Watch the 20-second film](https://liy77.github.io/mocida/#film) · [Explore 63 examples](https://liy77.github.io/mocida/play/examples.html) · [Quick start](#quick-start) · [API reference](https://liy77.github.io/mocida/en/api.html)
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#choose-a-host">Choose a host</a> ·
-  <a href="#capabilities">Capabilities</a> ·
-  <a href="#packages">Packages</a>
-</p>
+[![Mocida — a live chrome monogram built with the MocidaUI renderer](site/showcase/media/cover.png)](https://liy77.github.io/mocida/)
 
-| Win32 controls | SDL3 compatibility renderer |
+The [interactive cover](https://liy77.github.io/mocida/) is a real [MocidaUI view](site/showcase/mark.mui). Press the **M** to send a wave across the surface. Switch to **Glass** to see the same contours refract the artwork behind them.
+
+## Try the materials
+
+| [LiquidMetal ↗](https://liy77.github.io/mocida/play/?example=native_liquid_controls) | [LiquidGlass ↗](https://liy77.github.io/mocida/play/?example=native_surface_lab) |
 | --- | --- |
-| ![Orbit Studio using real Windows desktop controls](mocida/docs/images/native-studio/win32.png) | ![The same Orbit Studio MUI file on SDL with Direct3D 12](mocida/docs/images/native-studio/sdl.png) |
+| [![Metal changing from chrome to gold as ripples travel across the surface](site/showcase/media/metal.gif)](https://liy77.github.io/mocida/play/?example=native_liquid_controls) | [![A glass lens bending the chart as it moves](site/showcase/media/glass.gif)](https://liy77.github.io/mocida/play/?example=native_surface_lab) |
+| **Órbita** · Choose chrome, gold, gunmetal or rose. Adjust reflection, flow and iridescence. Set motion to zero to isolate the waves made by the pointer. [Read the view](mui/examples/native_liquid_controls.mui). | **Surface Lab** · Drag the lens towards the circle to merge their edges. Tune the tint, blur and refraction while the chart stays live. [Read the view](mui/examples/native_surface_lab.mui). |
 
-The images show the same [Orbit Studio](mui/examples/native_studio.mui) file,
-project font and local image on Windows. See the [capture method and measured comparisons](mocida/docs/NATIVE_UI.md#orbit-studio-on-both-hosts).
+Start with [this complete file](site/showcase/drop.mui). The surface moves on its own and reacts to the pointer.
+
+```mui
+App() {
+  title: "Drop"
+  width: 440
+  height: 300
+  background: #10141e
+  entry: Drop
+}
+
+view Drop() {
+  Stack(freeLayout: true, width: 440, height: 300) {
+    Glass(x: 40, y: 40, width: 360, height: 220,
+          radius: 56, effect: "liquid-metal",
+          interactive: true, metalPreset: "chrome",
+          flow: 0.85, flowSpeed: 0.5) {}
+  }
+}
+```
+
+In a composed layout, the same material system paints buttons, slider thumbs, switches, checkboxes, radio buttons, segmented controls, progress bars and field frames. Glass is the default for these controls. Set `material: "liquid-metal"` on a button to give it a moving finish.
+
+## Go from a slider to a scene
+
+[![Moving the point light in the Prisma 3D example](site/showcase/media/prism.gif)](https://liy77.github.io/mocida/play/?example=native_prism)
+
+| Open a live example | What to try | Source |
+| --- | --- | --- |
+| [Prisma](https://liy77.github.io/mocida/play/?example=native_prism) | Move a light past intersecting objects. Adjust opacity, bloom and depth of field. | [View](mui/examples/native_prism.mui) |
+| [Nácar](https://liy77.github.io/mocida/play/?example=native_nacre) | Blend morph targets and tune a custom post-processing pass. | [View](mui/examples/native_nacre.mui) |
+| [Glide](https://liy77.github.io/mocida/play/?example=native_rig) | Scrub the animation of a skinned GLB mesh. | [View](mui/examples/native_rig.mui) |
+| [Lagoa](https://liy77.github.io/mocida/play/?example=native_composition) | Combine Canvas, glass and a live 3D viewport. | [View](mui/examples/native_composition.mui) |
+| [ShaderPass](https://liy77.github.io/mocida/play/?example=native_shader) | Compare custom WGSL and HLSL shaders. | [View](mui/examples/native_shader.mui) |
+
+[Watch all five studies](https://liy77.github.io/mocida/media/mocida.mp4) · [WebGPU setup](mocida/docs/MUI_WEBGPU.md) · [Platform coverage and limits](mocida/docs/PARITY.md)
+
+The 3D examples need an active WebGPU adapter. If the browser cannot provide one, check graphics acceleration and restart the browser. The Windows native 3D runner uses Direct3D 12.
 
 ## Quick start
 
@@ -41,6 +74,23 @@ To open a `.mui` file without SDL, build the [standalone `mui-native` runner](mo
 Its supported forms use Win32, AppKit or GTK 3. It reports unsupported views
 instead of silently loading another host.
 
+### Run MocidaUI in a browser
+
+With the adjacent Mikasa checkout, Rust, libclang, Emscripten, CMake and Ninja,
+run from the repository root after activating emsdk.
+
+```sh
+rustup target add wasm32-unknown-emscripten
+python build.py mui-web
+python -m http.server 8765 --directory build/mui-web/dist
+```
+
+Open [localhost](http://localhost:8765). The [WebGPU host](mocida/docs/MUI_WEBGPU.md)
+uses the native form model and ships separately from the SDL renderer.
+The [3D studio](http://localhost:8765/?studio) connects a WebGPU scene and
+a custom Canvas to the same slider. The Windows launcher can open
+[the same document](mui/examples/native_gpu_studio.mui) with Direct3D 12.
+
 ### Build the full toolkit and live preview
 
 Install Rust, libclang and the C dependencies for your OS. Check out
@@ -57,6 +107,13 @@ tests. See [mocida.rs](mocida-rs/README.md) for linking from Rust and running
 examples. The Windows runner is `mui-dev.exe`.
 
 ## Choose a host
+
+| Win32 controls | SDL3 compatibility renderer |
+| --- | --- |
+| ![Orbit Studio with Windows desktop controls](mocida/docs/images/native-studio/win32.png) | ![Orbit Studio on SDL with Direct3D 12](mocida/docs/images/native-studio/sdl.png) |
+
+Both images use the same [Orbit Studio](mui/examples/native_studio.mui) file,
+project font and local image. See the [capture method and measurements](mocida/docs/NATIVE_UI.md#orbit-studio-on-both-hosts).
 
 After the full build, try the same MUI file first with automatic selection,
 then with SDL. Close each window before opening the next:

@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include <cmath>
+#include <vector>
 #include <cstdio>
 
 using namespace mocida3d;
@@ -7,6 +8,7 @@ struct UINative3D {
     std::unique_ptr<Backend> driver;
     float scale25D = 0;
     bool uploaded = false;
+    uint32_t vertexCount = 0, indexCount = 0;
     bool window = false;
 };
 
@@ -95,7 +97,62 @@ static bool validArea(uint32_t w, uint32_t h, size_t bytes) {
     return validExtent(w, h) && size_t(w) * h * 4 <= bytes;
 }
 
-int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
+int UINative3D_SetShaderPass(UINative3D* scene, const char* vertex, const char* fragment) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || scene->uploaded || (!vertex && !fragment))
+        return fail("ShaderPass must precede the first mesh upload");
+    for (const char *src : {vertex, fragment})
+        if (src && (!*src || std::strlen(src) > 65536)) return fail("Invalid shader length");
+    try {
+        scene->driver->shaderPass(vertex, fragment);
+        return 1;
+    } catch (const std::exception& e) { return fail(e.what()); }
+}
+
+int UINative3D_SetPostChain(UINative3D* scene, uint32_t count, const float* params, const char* const* sources) {
+    if (!scene || !scene->driver || !count || count>64 || !params || !sources) return fail("Invalid post chain");
+    for(uint32_t i=0;i<count;i++) {
+        if(sources[i] && (!*sources[i] || std::strlen(sources[i])>65536)) return fail("Invalid post fragment");
+        for(uint32_t k=0;k<12;k++) if(!std::isfinite(params[i*12+k])) return fail("Non-finite post parameter");
+    }
+    try { scene->driver->postChain(count,params,sources);return 1; }
+    catch(const std::exception& e){return fail(e.what());}
+}
+
+int UINative3D_SetEffects(UINative3D* scene, const float *data, const float *material,
+                          uint32_t count, uint32_t opaque, const float *tree, uint32_t rows) {
+    if (!material || !count || count>UI_NATIVE_3D_MAX_VERTICES) return fail("Invalid material stream");
+    try {
+        std::vector<float> mapped(count*12,0.f);
+        for(uint32_t i=0;i<count;i++) std::memcpy(mapped.data()+12*i,material+4*i,4*sizeof(float));
+        return UINative3D_SetMappedEffects(scene,data,mapped.data(),count,opaque,tree,rows);
+    } catch(const std::exception& e){return fail(e.what());}
+}
+
+int UINative3D_SetMappedEffects(UINative3D* scene, const float *data, const float *material,
+                          uint32_t count, uint32_t opaque, const float *tree, uint32_t rows) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || !scene->uploaded || !data || !material ||
+        count != scene->vertexCount || opaque > scene->indexCount || opaque % 3 ||
+        !tree || !rows || rows>196605 || data[3]<0 || data[3]>8) return fail("Invalid effects packet");
+    for (unsigned i=0;i<120;++i)
+        if (!std::isfinite(data[i])) return fail("Invalid effects parameter");
+    for (unsigned i=0;i<12*count;++i)
+        if (!(material[i]>=0 && material[i]<=1)) return fail("Invalid material coefficient");
+    if ((rows==1 && data[116]!=0) || (rows!=1 && (rows%3 || data[116]!=float(rows))) ||
+        data[117]<0 || data[117]>255) return fail("Invalid shadow buffer");
+    for (uint32_t i=0; i+2<rows; i+=3) {
+        float escape=tree[4*i+3];
+        if (!(escape>=-1 && escape<0) && !(escape>=float(i+3) && escape<=float(rows) &&
+            float(uint32_t(escape))==escape && uint32_t(escape)%3==0)) return fail("Invalid shadow tree");
+    }
+    try {
+        scene->driver->effects(data,material,count,opaque,tree,rows);
+        return 1;
+    } catch (const std::exception& e) {return fail(e.what());}
+}
+
+static int uploadMesh(UINative3D* scene, const UINative3DMesh* mesh, bool update) {
     lastError[0] = 0;
     if (!scene || !scene->driver || !mesh || !mesh->vertices || !mesh->indices ||
         !mesh->vertexCount || mesh->vertexCount > UI_NATIVE_3D_MAX_VERTICES ||
@@ -120,13 +177,26 @@ int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
     if (!validArea(input.texWidth, input.texHeight, input.texBytes))
         return fail("Invalid albedo dimensions or truncated data");
     try {
-        scene->driver->upload(input);
+        if (update) {
+            if (!scene->uploaded) return fail("Geometry update requires an uploaded mesh");
+            scene->driver->updateGeometry(input);
+        } else scene->driver->upload(input);
+        scene->vertexCount = mesh->vertexCount;
+        scene->indexCount = mesh->indexCount;
         scene->uploaded = true;
         return 1;
     } catch (const std::exception& e) {
         scene->driver.reset();
         return fail(e.what());
     }
+}
+
+int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh) {
+    return uploadMesh(scene, mesh, false);
+}
+
+int UINative3D_UpdateGeometry(UINative3D* scene, const UINative3DMesh* mesh) {
+    return uploadMesh(scene, mesh, true);
 }
 
 int UINative3D_Set25DScale(UINative3D* scene, float scale) {

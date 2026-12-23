@@ -10,6 +10,7 @@ repository.workspace = true
 description = "MUI live-design host: render a .mui / .crm file in a mocida window (M1: static render; hot-reload arrives in M2)."
 
 [features]
+webgpu = ["mui-runtime/webgpu"]
 standalone-native = []
 native-scene3d = ["mui-runtime/native-scene3d"]
 
@@ -17,6 +18,11 @@ native-scene3d = ["mui-runtime/native-scene3d"]
 name = "mui-native"
 path = "src/bin/mui-native.rs"
 required-features = ["standalone-native"]
+
+[[bin]]
+name = "mui-web"
+path = "src/bin/mui-web.rs"
+required-features = ["webgpu"]
 
 [dependencies]
 mocida = { path = "../mocida" }

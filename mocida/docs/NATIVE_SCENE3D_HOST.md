@@ -5,18 +5,23 @@ native button, label or other supported control. The graphics context presents
 directly to a compositor child (Win32 HWND/Direct3D 12, AppKit CAMetalLayer/Metal,
 or GTK 3/Vulkan). The GTK host can bind either an X11 child (including XWayland)
 or a real Wayland subsurface, depending on the active GDK display and build
-options. The scene does not load SDL, read pixels back to the CPU, replace the
+options. The first direct surface avoids SDL and CPU readback. It does not replace the
 event loop, or open another top-level window. This is distinct from the
 standalone mesh-window demo and from single-surface layered UI. GTK retains
 ownership of its toplevel surface, configure cycle and ordinary input.
 
-The first native subset accepts one static `Scene3D(mode: "3d", shader: "unlit",
-background: #RRGGBB)` per form in a column. Inside it, opaque built-in
-`Mesh3D` primitives and local, triangle-only OBJ geometry use depth testing,
-model transforms (scale, roll, pitch, yaw and position), a static origin and
-zoom (`camX`, `camY`, `camZ`, `zoom`),
-and literal or integer-signal `yaw` and `pitch`. Connect these angles to an
-OS-native button or slider (see `native_scene3d_camera.mui`), measured in degrees.
+A form can use up to eight independent viewports. The first standalone
+scene uses the direct GPU surface. Further views and captioned scenes use
+offscreen rendering with readback into a native Canvas. See
+[the two-camera example](../../mui/examples/native_multi_scene.mui).
+The [browser](MUI_WEBGPU.md) uses a WebGPU context per viewport.
+
+Use explicit mode "3d" for perspective. Omitted mode follows the SDL
+parallax default. Mesh transforms are static. Camera position (camX, camY,
+camZ or cameraX, cameraY, cameraZ), yaw, pitch and zoom accept numeric
+literals and integer signals. Interactive zoom is clamped to 1 through 10.
+Angles use degrees. The [studio example](../../mui/examples/native_gpu_studio.mui)
+shares a numeric signal between a custom painter and a camera.
 Width defaults to the available space; height defaults to 240 DIPs. Resizing or
 changing camera signals redraws without uploading the same geometry again.
 Supported hardware MSAA is selected from 4×, 2×, then 1×.
@@ -39,9 +44,9 @@ Wayland subsurface, and Vulkan with 4× MSAA on Mesa llvmpipe. Weston 14's
 private headless desktop provided the screenshot; this is not a physical
 display/driver measurement or an offscreen renderer image.
 
-Textured OBJ geometry may author one shared `albedo: "assets/example.png"`
-per scene (8-bit opaque RGB/RGBA, max 512×512 and 2 MiB; every corner needs a
-valid normalized UV). Color-only meshes still work in the same GPU batch.
+Textured OBJ geometry may author its own `albedo: "assets/example.png"`
+per mesh (8-bit RGB/RGBA, max 512×512 and 2 MiB). Each corner needs a
+valid normalized UV. Color-only meshes still work in the same GPU batch.
 Assets are decoded once before mount, kept local to the document, and uploaded
 with the mesh. The renderer uses the authored OBJ texture coordinates.
 
@@ -50,7 +55,13 @@ with the mesh. The renderer uses the authored OBJ texture coordinates.
 The four colored texels regions are the decoded PNG, not authored mesh
 vertex colors. This is another visible Weston/Vulkan capture at 4× MSAA.
 
-For opaque color-only primitives, `shader: "hd2d"` accepts one static
+Static GLB files up to 8 MiB can supply node transforms, optional named
+parts, base color and embedded PNGs. The reader uses the same
+scene graph as the SDL importer. Meshes use the bind pose and default morph
+weights unless driven by a clip or signal. GLB UVs are clamped. Geometry is limited to
+250,000 vertices per scene, including duplicated vertices for lighting.
+
+The original opaque path for `shader: "hd2d"` accepts one static
 `DirectionalLight`. Face normals receive colored diffuse light. With
 `castsShadow: true`, a downward light projects real occluder triangles onto
 one static, unrotated horizontal plane; each shadow is clipped to that plane,
@@ -72,13 +83,91 @@ cc mocida/tools/verify-native-scene3d-shadow.c $(pkg-config --cflags --libs libp
 build/verify-native-shadow with-shadow.png without-shadow.png
 ```
 
-The backend still does **not** accept general/dynamic lights, multi-surface
-shadows, arbitrary texture formats, multiple albedo images, GLB/glTF, MTL,
-sprites, simulation, blending,
-overlapping UI, camera capture, or
-custom shaders. These remain on SDL; explicit native mode must reject them
-rather than quietly dropping scene content. This experimental subset does
-not establish pixel parity with the SDL renderer.
+## Animated meshes and custom stages
+
+[Motion](../../mui/examples/native_rig.mui) selects the embedded Glide clip.
+Mesh3D accepts `clip` and either `time` or `animTime` in milliseconds.
+Without explicit time, `speed`, `playing` and `repeat` control playback.
+Signals can drive playback and scrubbing. The shared sampler prepares
+translation, rotation and scale tracks, interpolates STEP, LINEAR and
+CUBICSPLINE channels and applies up to four joint influences per vertex.
+The renderer refreshes mesh data as the pose changes.
+
+[ShaderPass](../../mui/examples/native_shader.mui) selects a named pair of
+vertex and fragment stages inside Scene3D. Supply UTF-8 source files up to
+64 KiB per stage. The D3D12 driver resolves the .hlsl sibling and compiles
+vertMain and fragMain. WebGPU resolves the .wgsl sibling and uses vert and
+frag. Match the vertex layout and projection bindings of the lagoon files
+in mui/examples/assets. Write each dialect explicitly.
+
+[Composition](../../mui/examples/native_composition.mui) draws a scene
+into a backing store below the draggable glass lens. The Windows host uses
+synchronous readback. The WebGPU host reads asynchronously and may present
+the previous complete scene while a new frame is pending.
+
+## Dynamic scene effects
+
+[Prism](../../mui/examples/native_prism.mui) uses the built-in D3D12 and
+WebGPU pipelines. The camera and material parameters are shared between
+the two implementations. These extensions have no Metal or Vulkan pipeline.
+
+* Mesh3D combines the alpha channel of #RRGGBBAA with GLB material alpha,
+  RGBA albedo and `opacity` (0 to 1). An integer `opacitySignal` represents
+  percent. Use `alphaCutout: true` for a depth-writing alpha test. Its
+  `alphaCutoff` defaults to 0.5. The ordinary blended pass tests against
+  opaque depth and disables depth writes. A binary space partition splits
+  intersecting triangles and interpolates attributes before traversal from
+  back to front. The partition follows camera, opacity and pose changes.
+  Coplanar faces retain submission order. Excessive fragmentation or work
+  can exceed the scene budget and cause a render error.
+  A custom ShaderPass supplies its own fragment color and alpha.
+* DirectionalLight, PointLight and SpotLight support up to eight lights in
+  total. Positions, directions, radius, angle in degrees and intensity can
+  subscribe to numeric signals. Use `intensitySignal` for percentages.
+  The built-in stages calculate face normals from position derivatives,
+  distance attenuation, spotlight cones and specular response using
+  `roughness` and `metallic` between zero and one.
+* Set `castsShadow: true` on a dynamic light to trace shadow rays through a
+  bounding volume hierarchy of at most 32,768 caster triangles. The tree
+  follows animated vertices. Set `castsShadow: false` on a mesh to exclude
+  it. Planes receive shadows. Shadow rays use the mesh opacity, without
+  resolving per-texel alpha masks. The single static directional light
+  path with a horizontal floor retains its planar shadow implementation.
+* Add up to 64 PostProcess or PostFX children to Scene3D or Scene25D.
+  Each child reads the previous color in declaration order, starting from
+  the MSAA resolve. Depth remains that of the original opaque pass. Bloom samples a 16-tap
+  neighborhood above `threshold`. `ssao` estimates local occlusion from depth,
+  `ssr` traces screen-space reflections and `dof` controls blur in pixels
+  around the world-space `focus` distance. Color controls include
+  `exposure`, `toneMap` (0 to 1), `contrast`, `saturation`, `vignette` and
+  `aberration`. Use `bloomSignal`, `exposureSignal` or `dofSignal` for
+  percentage input. The source is a normalized 8-bit target. Offscreen
+  geometry and translucent depths are unavailable to depth effects.
+
+### Material maps, morph targets and custom passes
+
+[Nacre](../../mui/examples/native_nacre.mui) combines a deforming GLB,
+two intersecting translucent boxes and three post-processing passes.
+
+* Use `albedo`, `normalMap`, `metallicRoughnessMap`, `occlusionMap` and
+  `emissiveMap` for document-relative PNGs on UV-mapped OBJ or GLB meshes.
+  Embedded GLB maps use their own UV sets. The shared atlas allows 256 charts
+  and 8,388,608 decoded pixels including padding. Tangent space comes from
+  screen derivatives. Only base color alpha participates in alpha blending.
+* Use `morphIndex: 0, morphSignal: amount` with a percentage signal to override
+  one position target. The other weights follow the GLB clip or defaults.
+  Position deltas are applied before skinning. Normal and tangent deltas
+  are not applied.
+* A `PostProcess(fragment: "assets/nacre.wgsl", exposureSignal: grade)` uses
+  [WGSL](../../mui/examples/assets/nacre.wgsl) on WebGPU and its sibling
+  [HLSL](../../mui/examples/assets/nacre.hlsl) on D3D12. Both export
+  `finish`. WebGPU group 0 uses bindings 0 through 3 for parameters, input
+  color, sampler and multisampled depth. D3D12 uses b1, t0, s0 and t1.
+  The parameter block holds 30 float4 vectors. The example reads the
+  exposure parameter at `fx[1].z` as its custom blend amount.
+
+External glTF buffers, MTL, sprites, general simulation, branched post
+graphs and arbitrary overlapping UI remain outside this subset.
 
 ## Build and probe
 
@@ -164,3 +253,17 @@ from the same declarative form; it does not claim visible scanout. Use the
 ordinary visible launch for a screen inspection. `dumpbin /DEPENDENTS` checks
 the actual launcher's import table. Omitting the Cargo feature preserves
 the previous host behavior and avoids the experimental renderer archive.
+
+## A caption over the GPU viewport
+
+[Scene overlay](../../mui/examples/native_scene_overlay.mui) shows a
+topLeading ZStack with exactly one Scene3D or Scene25D, then one Text
+caption. Use matching explicit heights, a stretch width, a single line
+of text with optional signal interpolation, opaque color and size.
+The desktop host renders into an offscreen GPU target, caches the
+readback by camera and size and composites text on the same native
+Canvas. This path is synchronous and bounded to 4096 points per axis.
+A standalone scene still presents directly to its child surface.
+
+Rebuild the C archive and Rust host together for the new optional
+drawPixels painter operation. Test the example with native-scene3d enabled.

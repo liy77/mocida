@@ -1,0 +1,21 @@
+App() {
+  title: "Mocida | Movimento"
+  width: 720
+  height: 590
+  minWidth: 560
+  minHeight: 590
+  background: #0c1927
+  entry: Rig
+}
+view Rig() {
+  mut frame = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 22, spacing: 12) {
+    Text("Arraia   /   Estudo de movimento", size: 23, weight: bold, height: 36)
+    Scene3D(height: 354, mode: "3d", shader: "unlit", background: #102837) {
+      Mesh3D(shape: "assets/manta.glb", clip: "Glide", time: frame, z: -260, scale: 92)
+    }
+    Text("Glide    ·    ${frame} ms", height: 24, size: 16, color: #88dfcf)
+    Slider(bind: frame, min: 0, max: 3600, height: 36)
+    Button("Reiniciar", height: 40, onClick: { frame = 0 })
+  }
+}

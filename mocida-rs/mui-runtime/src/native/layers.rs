@@ -30,35 +30,56 @@ pub(super) fn is_column(el: &Element) -> bool {
 }
 
 pub(super) fn rectangle(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), String> {
-    only(
-        el,
-        &[
-            "width",
-            "height",
-            "radius",
-            "fill",
-            "color",
-            "background",
-            "bg",
-        ],
-    )?;
+    only(el, &[
+        "x","y","width", "height", "radius", "fill", "color", "background", "bg",
+        "gradientFrom", "gradientTo", "gradientDir", "borderColor", "borderWidth",
+    ])?;
     if el.positional.is_some() {
-        return Err("native Rectangle expects named properties".into());
+        return Err("native shapes expect named properties".into());
     }
-    let mut colors = ["fill", "color", "background", "bg"]
-        .into_iter()
-        .filter(|p| find_prop(el, p).is_some());
-    let key = colors
-        .next()
-        .ok_or("native Rectangle needs an explicit solid fill")?;
-    if colors.next().is_some() {
-        return Err("native Rectangle expects a single fill property".into());
+    let color = |key| {
+        style::color_prop(el, key)
+            .map(|v| u32::from_be_bytes([v.a, v.r, v.g, v.b]))
+            .ok_or_else(|| format!("{} needs a literal {key}", el.name))
+    };
+    c.minimum = metric(el, "radius", 0, 0, 512)?;
+    let mut fills = ["fill", "color", "background", "bg"]
+        .into_iter().filter(|p| find_prop(el, p).is_some());
+    if let Some(key) = fills.next() {
+        if el.name == "Gradient" || fills.next().is_some()
+            || el.props.iter().any(|p| p.name.starts_with("gradient"))
+        {
+            return Err("native shapes need exactly one fill".into());
+        }
+        c.textColor = color(key)?;
+        if c.textColor >> 24 != 255 || c.minimum > 32 {
+            c.imageFit = ffi::UI_NATIVE_FILL_SOLID.0 as i32;
+        }
+    } else {
+        c.textColor = color("gradientFrom")?;
+        c.value = color("gradientTo")? as i32;
+        c.imageFit = match style::enum_member(el, "gradientDir").as_deref() {
+            None if find_prop(el, "gradientDir").is_none() => ffi::UI_NATIVE_FILL_VERTICAL,
+            Some("vertical") => ffi::UI_NATIVE_FILL_VERTICAL,
+            Some("horizontal") => ffi::UI_NATIVE_FILL_HORIZONTAL,
+            Some("diagonal") => ffi::UI_NATIVE_FILL_DIAGONAL,
+            Some("diagonalalt") => ffi::UI_NATIVE_FILL_DIAGONAL_ALT,
+            Some("radial") => ffi::UI_NATIVE_FILL_RADIAL,
+            Some("conic") => ffi::UI_NATIVE_FILL_CONIC,
+            _ => return Err("unsupported native gradient direction".into()),
+        }.0 as i32;
     }
-    let color = style::color_prop(el, key)
-        .filter(|c| c.a == 255)
-        .ok_or("native Rectangle expects an opaque static color")?;
-    c.textColor = u32::from_be_bytes([255, color.r, color.g, color.b]);
-    c.minimum = metric(el, "radius", 0, 0, 32)?;
+    if find_prop(el, "borderWidth").is_some() || find_prop(el, "borderColor").is_some() {
+        c.bold = color("borderColor")? as i32;
+        let width = if find_prop(el, "borderWidth").is_some() {
+            style::f32_prop(el, "borderWidth").filter(|v| (0.0..=512.0).contains(v))
+                .ok_or("borderWidth must be a literal in 0..=512")?
+        } else { 1.0 };
+        c.maximum = (width * 16.0).round() as i32;
+        if c.imageFit == 0 {
+            c.imageFit = ffi::UI_NATIVE_FILL_SOLID.0 as i32;
+        }
+    }
     Ok(())
 }
 
@@ -227,7 +248,7 @@ impl<'a> Form<'a> {
             let Node::Element(child) = node else {
                 return Err("native MouseArea children must be static".into());
             };
-            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box")
+            if !matches!(child.name.as_str(), "Text" | "Rectangle" | "Rect" | "Box" | "Gradient")
                 || find_prop(child, "width").is_none()
             {
                 return Err(
@@ -334,13 +355,13 @@ impl<'a> Form<'a> {
                 continue;
             }
             let start = self.controls.len();
-            let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box");
+            let rect = matches!(child.name.as_str(), "Rectangle" | "Rect" | "Box" | "Gradient");
             // Native HWND/GTK stock components cannot be painted under a later shape.
             if interactive || saw_region
                 || (!rect
                     && !matches!(
                         child.name.as_str(),
-                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas" | "Gradient" | "Glass"
+                        "MouseArea" | "Text" | "Canvas" | "TabBarCanvas" | "Glass"
                     ))
             {
                 return Err("native ZStack expects shapes/text with one top-level overlay".into());
@@ -348,7 +369,7 @@ impl<'a> Form<'a> {
             if rect && (saw_text || saw_canvas) {
                 return Err("native ZStack shapes must precede overlay text".into());
             }
-            let canvas = matches!(child.name.as_str(), "Canvas" | "TabBarCanvas" | "Gradient");
+            let canvas = matches!(child.name.as_str(), "Canvas" | "TabBarCanvas");
             // A live Direct2D child and a Win32 text HWND do not share one
             // alpha-composited surface. Never claim their stacking is portable.
             if (canvas && (saw_text || saw_canvas))
@@ -367,7 +388,7 @@ impl<'a> Form<'a> {
             let h = if child.name == "MouseArea" {
                 if child.children.iter().any(|n| {
                     matches!(n, Node::Element(e)
-                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box"))
+                    if matches!(e.name.as_str(), "Rectangle" | "Rect" | "Box" | "Gradient"))
                 }) {
                     return Err("put ZStack shapes before its MouseArea".into());
                 }
@@ -463,8 +484,8 @@ mod tests {
     #[test]
     fn complex_layer_styles_do_not_silently_enter_native() {
         for (before, after) in [
-            ("radius: 32", "radius: 80"),
-            ("#2266aa", "#2266aa70"),
+            ("radius: 32", "radius: 513"),
+            ("#2266aa", "hits"),
             ("height: 145", "height: 80"),
             ("onClick: { hits += 1 }", "onDrag: { hits += 1 }"),
             ("alignment: center", "alignment: typo"),

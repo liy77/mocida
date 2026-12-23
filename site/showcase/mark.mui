@@ -1,0 +1,40 @@
+App() {
+  title: "Mocida"
+  width: 640
+  height: 552
+  minWidth: 640
+  minHeight: 552
+  background: #0a0a0e
+  entry: Sculpture
+}
+
+view Sculpture() {
+  mut finish = signal("liquid-metal")
+  mut alloy = signal("Chrome")
+  Stack(freeLayout: true, width: 640, height: 552) {
+    Rectangle(x: 149, y: 51, width: 342, height: 342, radius: 171, gradientFrom: #c0adff, gradientTo: #3935ff, gradientDir: diagonal)
+    Rectangle(x: 241, y: 171, width: 266, height: 226, radius: 113, gradientFrom: #5785fc, gradientTo: #352292, gradientDir: diagonal)
+    Glass(x: 99, y: 99, width: 116, height: 315, radius: 58,
+          glassGroup: "m", glassSpacing: 28, effect: finish, interactive: true, metalPreset: alloy,
+          metalness: 0.93, iridescence: 0.47, flow: 0.85, flowSpeed: 0.42,
+          blur: 14, refraction: 0.95, bevel: 33, specular: 1.15) {}
+    Glass(x: 425, y: 99, width: 116, height: 315, radius: 58, glassGroup: "m") {}
+    Glass(x: 166, y: 129, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 206, y: 163, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 246, y: 197, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 286, y: 231, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 326, y: 197, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 366, y: 163, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 406, y: 129, width: 94, height: 94, radius: 47, glassGroup: "m") {}
+    Glass(x: 507, y: 21, width: 67, height: 67, radius: 34, effect: finish, metalPreset: alloy, flowSpeed: 0.5, iridescence: 0.4) {}
+    Glass(x: 573, y: 97, width: 24, height: 24, radius: 12, effect: finish, metalPreset: alloy) {}
+    Glass(x: 45, y: 335, width: 35, height: 35, radius: 18, effect: finish, metalPreset: alloy) {}
+    Glass(x: 69, y: 421, width: 60, height: 60, radius: 30, effect: finish, metalPreset: alloy) {}
+    Button("Chrome", x: 116, y: 486, width: 130, height: 46, size: 16, material: "liquid-metal", metalPreset: "chrome", radius: 23,
+           onClick: { alloy = "Chrome"; finish = "liquid-metal" })
+    Button("Gold", x: 255, y: 486, width: 130, height: 46, size: 16, material: "liquid-metal", metalPreset: "gold", radius: 23,
+           onClick: { alloy = "Gold"; finish = "liquid-metal" })
+    Button("Glass", x: 394, y: 486, width: 130, height: 46, size: 16, material: "liquid-glass", radius: 23,
+           onClick: { finish = "liquid-glass" })
+  }
+}

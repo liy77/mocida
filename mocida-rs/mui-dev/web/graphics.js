@@ -1,0 +1,566 @@
+import {paintCanvas} from './painter.js';
+
+// Projection rows follow native/scene3d/scene.cpp, including the down-positive
+// Y axis, near clipping and affine parallax in logical units.
+function projection(scene,w,h) {
+  const [x,y,z,yaw,pitch,fov,near,far]=scene.camera;
+  const rad=Math.PI/180;
+  const sy=Math.sin(yaw*rad), cy=Math.cos(yaw*rad);
+  const sp=Math.sin(pitch*rad), cp=Math.cos(pitch*rad);
+  const row=(a,b,c,d=0)=>[a,b,c,d-a*x-b*y-c*z];
+  if (scene.parallax) {
+    const v=2*scene.parallax, u=v*h/w, k=.35*cp-sp, d=.5/far;
+    return new Float32Array([
+      ...row(cy*u,0,sy*u), ...row(-sy*k*v,(cp+.35*sp)*v,cy*k*v),
+      ...row(sy*cp*d,-sp*d,-cy*cp*d,.5), ...row(0,0,0,1)
+    ]);
+  }
+  const fy=1/Math.tan(.5*fov*rad), fx=fy*h/w, q=far/(far-near);
+  return new Float32Array([
+    ...row(cy*fx,0,sy*fx), ...row(sy*sp*fy,cp*fy,-cy*sp*fy),
+    ...row(sy*cp*q,-sp*q,-cy*cp*q,-near*q), ...row(sy*cp,-sp,-cy*cp)
+  ]);
+}
+
+const common=`
+@group(0) @binding(0) var<uniform> rows: array<vec4f,4>;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var linearClamp: sampler;
+struct Out {
+  @builtin(position) pos:vec4f,
+  @location(0) shade:vec4f,
+  @location(1) uv:vec2f
+}
+`;
+const mesh=common+`
+@vertex fn vert(@location(0) xyz:vec3f,@location(1) rgb:vec3f,@location(2) uv:vec2f)->Out {
+  let p=vec4f(xyz,1);
+  return Out(vec4f(dot(rows[0],p),-dot(rows[1],p),dot(rows[2],p),dot(rows[3],p)),vec4f(rgb,1),uv);
+}
+@fragment fn frag(i:Out)->@location(0) vec4f {
+  var t=textureSample(atlas,linearClamp,i.uv).rgb;
+  let weights=vec3f(.299,.587,.114);
+  let photo=dot(t,weights)<.97;
+  if photo {
+    t=(t-.5)*1.22+.5;
+    t=mix(vec3f(dot(t,weights)),t,1.08);
+  }
+  let lift=clamp(dot(i.shade.rgb,vec3f(.333))-.42,0.,.45);
+  var c=(i.shade.rgb+vec3f(-.02,.01,.05)*lift)*t;
+  if photo { c=(c-.5)*1.02+.5; }
+  return vec4f(saturate(c),1);
+}`;
+const vector=common+`
+@vertex fn vert(@location(0) xy:vec2f,@location(1) rgba:vec4f,@location(2) uv:vec2f)->Out {
+  return Out(vec4f(xy*rows[0].xy+vec2f(-1,1),0,1),rgba,uv);
+}
+@fragment fn frag(i:Out)->@location(0) vec4f {
+  let sampleColor=i.shade*textureSample(atlas,linearClamp,i.uv);
+  return vec4f(sampleColor.rgb*sampleColor.a,sampleColor.a);
+}`;
+
+const effectsMesh=`
+@group(0) @binding(0) var<uniform> rows: array<vec4f,4>;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var linearClamp: sampler;
+@group(0) @binding(3) var<uniform> fx: array<vec4f,30>;
+struct Out {
+  @builtin(position) pos:vec4f,
+  @location(0) shade:vec3f,
+  @location(1) uv:vec2f,
+  @location(2) world:vec3f,
+  @location(3) surface:vec4f,
+  @location(4) detail:vec4f,
+  @location(5) extra:vec4f
+}
+@vertex fn vert(@location(0) xyz:vec3f,@location(1) rgb:vec3f,@location(2) uv:vec2f,@location(3) surface:vec4f,@location(4) detail:vec4f,@location(5) extra:vec4f)->Out {
+  let p=vec4f(xyz,1);
+  return Out(vec4f(dot(rows[0],p),-dot(rows[1],p),dot(rows[2],p),dot(rows[3],p)),rgb,uv,xyz,surface,detail,extra);
+}
+@group(0) @binding(4) var<storage,read> tree:array<vec4f>;
+fn visibility(p:vec3f,L:vec3f,distanceLimit:f32)->f32 {
+  let inv=1/select(L,vec3f(1e-7),abs(L)<vec3f(1e-8));
+  var strength=1.;
+  var k=0u;
+  while k<u32(fx[29].x) {
+    let a=tree[k]; let b=tree[k+1];
+    if(a.w>0) {
+      let first=(a.xyz-p)*inv; let last=(b.xyz-p)*inv;
+      let lo=min(first,last); let hi=max(first,last);
+      let entry=max(max(lo.x,lo.y),max(lo.z,0));
+      let exitT=min(min(hi.x,hi.y),min(hi.z,distanceLimit));
+      k=select(k+3,u32(a.w),entry>exitT);
+      continue;
+    }
+    let edge=tree[k+2].xyz;
+    k+=3;
+    let h=cross(L,edge);
+    let det=dot(b.xyz,h);
+    if(abs(det)<1e-7){continue;}
+    let diff=p-a.xyz;
+    let u=dot(diff,h)/det;
+    if(u<0 || u>1){continue;}
+    let q=cross(diff,b.xyz);
+    let v=dot(L,q)/det;
+    let t=dot(edge,q)/det;
+    if(v>=0 && u+v<=1 && t>.002 && t<distanceLimit) {
+      strength*=1+a.w;
+      if(strength<.01){return 0;}
+    }
+  }
+  return strength;
+}
+fn unit(x:vec3f)->vec3f { return x*inverseSqrt(max(dot(x,x),1e-12)); }
+@fragment fn frag(i:Out)->@location(0) vec4f {
+  let t=textureSample(atlas,linearClamp,i.uv);
+  var alpha=t.a*i.surface.x;
+  var n=unit(cross(dpdx(i.world),dpdy(i.world)));
+  let v=unit(fx[0].xyz-i.world);
+  if(dot(n,v)<0){ n=-n; }
+  var mr=vec3f(1); var ao=1.; var emissive=vec3f(0);
+  let px=dpdx(i.world); let py=dpdy(i.world);
+  let u=dpdx(i.detail.xy); let w=dpdy(i.detail.xy);
+  let det=u.x*w.y-u.y*w.x;
+  if(i.detail.x>0 && abs(det)>1e-14) {
+    let normal=textureSampleLevel(atlas,linearClamp,i.detail.xy,0).xyz*2-1;
+    let tangent=unit((px*w.y-py*u.y)*sign(det));
+    let bitangent=unit((py*u.x-px*w.x)*sign(det));
+    n=unit(tangent*normal.x+bitangent*normal.y+n*normal.z);
+  }
+  if(i.detail.z>0){mr=textureSampleLevel(atlas,linearClamp,i.detail.zw,0).rgb;}
+  if(i.extra.x>0){ao=textureSampleLevel(atlas,linearClamp,i.extra.xy,0).r;}
+  if(i.extra.z>0){emissive=textureSampleLevel(atlas,linearClamp,i.extra.zw,0).rgb;}
+  if(i.surface.y>0) {
+    if(alpha<i.surface.y){discard;}
+    alpha=1;
+  }
+  let base=t.rgb*i.shade;
+  var color=base;
+  if(fx[0].w>0) {
+    let r=i.surface.z*mr.g; let m=i.surface.w*mr.b;
+    color=base*.18;
+    for(var j=0;j<i32(fx[0].w);j++) {
+      let pos=fx[4+3*j]; let lamp=fx[5+3*j]; let cone=fx[6+3*j];
+      let ray=unit(cone.xyz);
+      let d=pos.xyz-i.world;
+      let L=select(-ray,unit(d),pos.w>0);
+      var a=select(1.,saturate(1-length(d)/max(.001,pos.w)),pos.w>0);
+      a=a*a;
+      if(cone.w>0) {a*=smoothstep(cos(radians(cone.w)),cos(radians(.77*cone.w)),dot(-L,ray));}
+      if(a>0 && (u32(fx[29].y)&(1u<<u32(j)))!=0u) {
+        a*=visibility(i.world+n*.006,L,select(1e8,length(d),pos.w>0));
+      }
+      let spec=pow(saturate(dot(n,unit(v+L))),mix(120.,4.,r));
+      let fresnel=mix(vec3f(.06),base,m);
+      color+=lamp.rgb*lamp.a*a*saturate(dot(n,L))*(base*(1-.8*m)+spec*fresnel*(3-2*r));
+    }
+  }
+  return vec4f(saturate(color*ao+emissive),alpha);
+}`;
+
+const effectsPost=`
+@group(0) @binding(0) var<uniform> fx: array<vec4f,30>;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var linearClamp: sampler;
+@group(0) @binding(3) var zbuffer: texture_depth_multisampled_2d;
+struct Screen { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+@vertex fn full(@builtin(vertex_index) id:u32)->Screen{
+  let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
+  return Screen(vec4f(uv*vec2f(2,-2)+vec2f(-1,1),0,1),uv);
+}
+fn depthAt(uv:vec2f,size:vec2f)->f32 {
+  let z=textureLoad(zbuffer,vec2i(clamp(uv*size,vec2f(0),size-1)),0);
+  let nearZ=fx[28].x; let farZ=fx[28].y;
+  if (fx[28].z>0) {return nearZ/max(1-z*(1-nearZ/farZ),1e-7);}
+  return max(.001,(z-.5)*2*farZ);
+}
+fn sampleAt(uv:vec2f)->vec3f {return textureSampleLevel(atlas,linearClamp,uv,0).rgb;}
+@fragment fn finish(s:Screen)->@location(0) vec4f{
+  let size=vec2f(textureDimensions(atlas)); let px=1/size;
+  let uv=s.uv; let delta=uv-.5;
+  let a=fx[1]; let b=fx[2]; let c=fx[3];
+  var rgb=sampleAt(uv); let z=depthAt(uv,size);
+  let blur=c.w*saturate(abs(z-c.z)/max(z,1));
+  var bloom=vec3f(0); var sum=rgb;
+  var ao=0.; var weight=1.;
+  for(var j=0;j<16;j++) {
+    let angle=f32(j)*2.399963;
+    let dir=vec2f(cos(angle),sin(angle))*sqrt((f32(j)+.5)/16.)*px;
+    if(a.x>0){bloom+=max(sampleAt(uv+dir*12)-a.y,vec3f(0));}
+    if(c.x>0){
+      let dz=(z-depthAt(uv+dir*9,size))/max(z,1);
+      ao+=smoothstep(.002,.035,dz)*(1-smoothstep(.08,.36,dz));
+    }
+    if(blur>.2){
+      let q=uv+dir*blur;
+      let wt=step(z*.96,depthAt(q,size));
+      sum+=sampleAt(q)*wt;
+      weight+=wt;
+    }
+  }
+  rgb=sum/weight;
+  if(c.y>0 && z<fx[28].y*.95) {
+    let slope=vec2f(depthAt(uv+vec2f(px.x,0),size)-z,depthAt(uv+vec2f(0,px.y),size)-z)/max(z,1);
+    let n=normalize(vec3f(slope*size,-1));
+    let ray=reflect(normalize(vec3f(delta,1)),n);
+    for(var k=1;k<=24;k++){
+      let t=f32(k)*.028;
+      let q=uv+ray.xy*t;
+      if(any(q<vec2f(0))||any(q>vec2f(1))){break;}
+      let gap=z*(1+ray.z*t)-depthAt(q,size);
+      if(gap>0 && gap<.045*z){
+        rgb=mix(rgb,sampleAt(q),c.y*(1-abs(n.z))*(1-t));
+        break;
+      }
+    }
+  }
+  if(b.w>0){
+    let shift=delta*px*b.w;
+    let base=sampleAt(uv);
+    rgb+=vec3f(sampleAt(uv+shift).r-base.r,0,sampleAt(uv-shift).b-base.b);
+  }
+  rgb=max(vec3f(0),(rgb*saturate(1-c.x*ao/16)+a.x*bloom/16)*a.z);
+  rgb=mix(rgb,saturate((rgb*(2.51*rgb+.03))/(rgb*(2.43*rgb+.59)+.14)),a.w);
+  rgb=mix(vec3f(dot(rgb,vec3f(.2126,.7152,.0722))),rgb,b.y);
+  rgb=((rgb-.5)*b.z+.5)*(1-b.x*smoothstep(.04,.5,dot(delta,delta)));
+  return vec4f(saturate(rgb),1);
+}`;
+
+async function pipeline(device, format, scene, custom={}, transparent=false) {
+  const fx=!!custom.effects;
+  const builtIn=fx&&!custom.vertexShader&&!custom.fragmentShader;
+  const stream={arrayStride:48,attributes:[0,1,2].map(i=>({shaderLocation:i+3,offset:i*16,format:'float32x4'}))};
+  const module=device.createShaderModule({code:builtIn?effectsMesh:scene?mesh:vector});
+  const over={srcFactor:'one',dstFactor:'one-minus-src-alpha'};
+  return device.createRenderPipelineAsync({
+    layout:device.createPipelineLayout({bindGroupLayouts:[device.createBindGroupLayout({entries:[
+      {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},
+      {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},
+      {binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
+      ...(fx?[{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},
+        {binding:4,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'read-only-storage'}}]:[])
+    ]})]}),multisample:{count:4},
+    vertex:{module:custom.vertexShader?device.createShaderModule({code:custom.vertexShader}):module,entryPoint:'vert',buffers:[{arrayStride:32,attributes:[
+      {shaderLocation:0,offset:0,format:scene?'float32x3':'float32x2'},
+      {shaderLocation:1,offset:scene?12:8,format:scene?'float32x3':'float32x4'},
+      {shaderLocation:2,offset:24,format:'float32x2'}
+    ]},...(fx?[stream]:[])]},
+    depthStencil:scene?{format:'depth32float',depthWriteEnabled:!transparent,depthCompare:'less-equal'}:undefined,
+    fragment:{module:custom.fragmentShader?device.createShaderModule({code:custom.fragmentShader}):module,entryPoint:'frag',targets:[{format,blend:transparent?{color:{...over,srcFactor:'src-alpha'},alpha:over}:scene?undefined:{color:over,alpha:over}}]}
+  });
+}
+
+// Shared composition tiles are BGRA in the WASM heap. Consume them before
+// calling the runtime again so memory growth cannot detach a pending upload.
+function compositionTile(module,frame,fallback) {
+  const {width:w,height:h,pixels}=frame;
+  const bytes=module.HEAPU8.subarray(pixels,pixels+w*h*4);
+  if (fallback) {
+    fallback.width=w; fallback.height=h;
+    const rgb=new Uint8ClampedArray(bytes);
+    for (let i=0;i<rgb.length;i+=4) {
+      const b=rgb[i]; rgb[i]=rgb[i+2]; rgb[i+2]=b;
+    }
+    fallback.getContext('2d').putImageData(new ImageData(rgb,w,h),0,0);
+    return;
+  }
+  const vertex=(u,v)=>[u*w,v*h,1,1,1,1,u,v];
+  const data=new Float32Array([0,1,2,0,2,3].flatMap(i=>vertex(+(i===1||i===2),+(i>1))));
+  return {data,batches:[{first:0,count:6,clip:[0,0,w,h]}],
+    glyphs:{width:w,height:h,data:bytes,frame:true}};
+}
+
+// Each viewport has its own WebGPU presentation context, all on one device.
+// Animated meshes expose a revision and fresh WASM slices for each pose.
+export async function createGraphics(gpu,module,nodes,elements,painters,invalidate,layers=[],publish) {
+  const surfaces=new Map();
+  const types=[...new Set(nodes.filter(c=>c.scene||c.canvas).map(c=>!!c.scene))];
+  if ((layers.length||types.includes(true))&&!gpu) throw Error('A cena 3D precisa de um dispositivo WebGPU ativo.');
+  const pipes=new Map();
+  if (gpu) for (const scene of types) pipes.set(scene,await pipeline(gpu.device,gpu.format,scene));
+  const custom=async scene=>{
+    if (!scene?.effects) return scene?.vertexShader||scene?.fragmentShader
+      ? pipeline(gpu.device,gpu.format,true,scene) : pipes.get(!!scene);
+    const {device,format}=gpu;
+    const solid=await pipeline(device,format,true,scene);
+    const blend=await pipeline(device,format,true,scene,true);
+    let post;
+    if(scene.effects.post) {
+      const module=device.createShaderModule({code:effectsPost});
+      const layout=device.createPipelineLayout({bindGroupLayouts:[device.createBindGroupLayout({entries:[
+        {binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},
+        {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},
+        {binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
+        {binding:3,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'depth',multisampled:true}}
+      ]})]});
+      const stages=new Map();
+      post=[];
+      for(const stage of scene.effects.passes) {
+        if(!stages.has(stage.fragment)){
+          const fragment=stage.fragment?device.createShaderModule({code:stage.fragment}):module;
+          stages.set(stage.fragment,await device.createRenderPipelineAsync({layout,
+            vertex:{module,entryPoint:'full'},
+            fragment:{module:fragment,entryPoint:'finish',targets:[{format}]}}));
+        }
+        post.push(stages.get(stage.fragment));
+      }
+    }
+    return {solid,blend,post};
+  };
+  const nodePipes=gpu?await Promise.all(nodes.map(c=>custom(c.scene))):[];
+  const embedded=[];
+  let disposed=false,busy=false,latest;
+  for (const layer of layers) {
+    const pipe=await custom(layer.scene)||await pipeline(gpu.device,gpu.format,true);
+    const id=layer.canvas?.id;
+    if (id&&(!Object.hasOwn(painters,id)||typeof painters[id]!=='function'))
+      throw Error('Canvas sem painter registrado: '+id);
+    const paint=(node,signals)=>paintCanvas(node,painters[id],signals,invalidate,null);
+    embedded.push(surface(gpu,module,{},layer.scene,pipe,paint,true));
+  }
+  // Never retain WASM typed arrays across an asynchronous GPU readback.
+  // If input/resize arrived while mapping, render its newer snapshot next.
+  async function compose(model) {
+    latest=model;
+    if (busy||disposed) return;
+    busy=true;
+    try {
+      while (latest&&!disposed) {
+        const current=latest;
+        latest=null;
+        const images=await Promise.all(embedded.map((s,i)=>s.draw(current.layers[i],current.signals)));
+        if (disposed) return;
+        let changed=false;
+        images.forEach((bytes,i)=>{
+          if (!bytes) return;
+          const dst=(latest||current).layers[i], src=current.layers[i];
+          if (dst.w!==src.w||dst.h!==src.h) return;
+          module.HEAPU8.set(bytes,dst.target);
+          changed=true;
+        });
+        if (changed) publish();
+      }
+    } finally {busy=false;}
+  }
+  nodes.forEach((c,i)=>{
+    if (!c.scene&&!c.canvas) return;
+    const id=c.canvas?.id;
+    const painter=id&&Object.hasOwn(painters,id)?painters[id]:null;
+    if (id&&typeof painter!=='function') throw Error('Canvas sem painter registrado: '+id);
+    const el=elements[i];
+    el.dataset.renderer=gpu?'webgpu':'2d';
+    const paint=(node,signals)=>node.canvas?.frame
+      ? compositionTile(module,node.canvas.frame,gpu?null:el)
+      : paintCanvas(node,painter,signals,invalidate,gpu?null:el);
+    surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint):{draw:paint,destroy(){}});
+  });
+  return {
+    draw(model) {
+      if (embedded.length) compose(model).catch(error=>{if (!disposed) console.error(error);});
+      for (const [i,s] of surfaces) s.draw(model.nodes[i],model.signals); },
+    destroy() { disposed=true;for (const s of embedded) s.destroy();for (const s of surfaces.values()) s.destroy(); surfaces.clear(); }
+  };
+}
+
+function surface({device,format},module,el,scene,pipe,paint,offscreen=false) {
+  const {solid,blend,post}=pipe;
+  if (solid) pipe=solid;
+  const ctx=offscreen?null:el.getContext('webgpu');
+  if (!offscreen&&!ctx) throw Error('WebGPU context unavailable');
+  ctx?.configure({device,format,alphaMode:'premultiplied',
+    usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_DST});
+  const buffer=(size,usage)=>device.createBuffer({size,usage:usage|GPUBufferUsage.COPY_DST});
+  const upload=(offset,size,usage)=>{
+    const b=buffer(size,usage);
+    device.queue.writeBuffer(b,0,module.HEAPU8.subarray(offset,offset+size));
+    return b;
+  };
+  const matrix=buffer(64,GPUBufferUsage.UNIFORM);
+  const sampler=device.createSampler({magFilter:'linear',minFilter:'linear'});
+  const params=solid?buffer(120*4,GPUBufferUsage.UNIFORM):null;
+  let vertices,indices,depth,msaa,texture,group,attrs,source,postGroup,shadowTree,ping;
+  const stageBuffers=post?.map(()=>buffer(120*4,GPUBufferUsage.UNIFORM))||[];
+  function writeParams(effects){
+    const uniforms=new Float32Array(effects.data);
+    device.queue.writeBuffer(params,0,uniforms);
+    for(const [i,b] of stageBuffers.entries()){
+      uniforms.set(effects.passes[i].values,4);
+      device.queue.writeBuffer(b,0,uniforms);
+    }
+  }
+  function bind(width,height,data,frame=false) {
+    if (texture&&texture.width===width&&texture.height===(scene||frame?height:1024)) {
+      device.queue.writeTexture({texture},data,{bytesPerRow:4*width},[width,height]);
+      return;
+    }
+    texture?.destroy();
+    texture=device.createTexture({size:[width,scene||frame||width===1?height:1024],format:frame?'bgra8unorm':'rgba8unorm',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+    device.queue.writeTexture({texture},data,{bytesPerRow:4*width},[width,height]);
+    bindResources();
+  }
+  function bindResources() {
+    group=device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[
+      {binding:0,resource:{buffer:matrix}},{binding:1,resource:texture.createView()},
+      {binding:2,resource:sampler},
+      ...(solid?[{binding:3,resource:{buffer:params}},{binding:4,resource:{buffer:shadowTree}}]:[])
+    ]});
+  }
+  if (scene) {
+    if(solid) {
+      shadowTree=upload(scene.effects.tree,scene.effects.rows*16,GPUBufferUsage.STORAGE);
+      attrs=upload(scene.effects.buffer,scene.vertexCount*48,GPUBufferUsage.VERTEX);
+      writeParams(scene.effects);
+    }
+    vertices=upload(scene.vertices,scene.vertexCount*32,GPUBufferUsage.VERTEX);
+    indices=upload(scene.indices,scene.indexCount*4,GPUBufferUsage.INDEX);
+  }
+  const a=scene?.atlas;
+  if (a) bind(a.width,a.height,module.HEAPU8.subarray(a.offset,a.offset+a.width*a.height*4));
+  else bind(1,1,new Uint8Array([255,255,255,255]));
+  const limit=device.limits.maxTextureDimension2D;
+  let lastCamera,output,lastSignals,revision=scene?.version;
+  function updateBuffer(old,offset,bytes,usage) {
+    if (old.size<bytes) {
+      old.destroy();
+      return upload(offset,bytes,usage);
+    }
+    device.queue.writeBuffer(old,0,module.HEAPU8.subarray(offset,offset+bytes));
+    return old;
+  }
+  return {
+    draw(node,signals) {
+      const {w,h}=node;
+      if (offscreen&&!scene) {
+        const key=JSON.stringify([w,h,signals]);
+        if (key===lastSignals) return;
+        lastSignals=key;
+      }
+      const d=offscreen?1:Math.min(devicePixelRatio,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
+      const size=[Math.max(1,Math.floor(w*d)),Math.max(1,Math.floor(h*d))];
+      // The composed backing already has subpixel edge coverage. On a 1:1
+      // BGRA canvas a direct copy avoids another full-size 4x MSAA resolve.
+      // Scaled surfaces and custom geometry still use the filtered pipeline.
+      const frame=node.canvas?.frame;
+      if (ctx && frame && format==='bgra8unorm' &&
+          frame.width===size[0] && frame.height===size[1]) {
+        if (el.width!==size[0]||el.height!==size[1]) [el.width,el.height]=size;
+        if (msaa) {msaa.destroy(); msaa=null;}
+        const bytes=module.HEAPU8.subarray(frame.pixels,frame.pixels+frame.width*frame.height*4);
+        device.queue.writeTexture({texture:ctx.getCurrentTexture()},bytes,{bytesPerRow:frame.width*4},size);
+        return;
+      }
+      if (!msaa||el.width!==size[0]||el.height!==size[1]) {
+        [el.width,el.height]=size;
+        depth?.destroy(); msaa?.destroy(); output?.destroy();
+        if (offscreen) output=device.createTexture({size,format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+        const attachment=fmt=>device.createTexture({size,format:fmt,sampleCount:4,usage:GPUTextureUsage.RENDER_ATTACHMENT});
+        msaa=attachment(format);
+        if (post) {
+          source?.destroy();
+          const usage=GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING;
+          source=device.createTexture({size,format,usage});
+          depth=device.createTexture({size,format:'depth32float',sampleCount:4,usage});
+          ping?.destroy();
+          if(post.length>1) ping=device.createTexture({size,format,usage});
+          postGroup=post.map((stage,i)=>device.createBindGroup({layout:stage.getBindGroupLayout(0),entries:[
+            {binding:0,resource:{buffer:stageBuffers[i]}},{binding:1,resource:(i%2?ping:source).createView()},
+            {binding:2,resource:sampler},{binding:3,resource:depth.createView()}
+          ]}));
+        } else if (scene) depth=attachment('depth32float');
+        lastCamera=null;
+      }
+      let batches=[];
+      if (scene) {
+        if (node.scene.version!==revision) {
+          const s=node.scene;
+          vertices=updateBuffer(vertices,s.vertices,s.vertexCount*32,GPUBufferUsage.VERTEX);
+          indices=updateBuffer(indices,s.indices,s.indexCount*4,GPUBufferUsage.INDEX);
+          if(solid) {
+            const previous=shadowTree;
+            shadowTree=updateBuffer(previous,s.effects.tree,s.effects.rows*16,GPUBufferUsage.STORAGE);
+            if(previous!==shadowTree) bindResources();
+            attrs=updateBuffer(attrs,s.effects.buffer,s.vertexCount*48,GPUBufferUsage.VERTEX);
+            writeParams(s.effects);
+          }
+          revision=s.version;
+          lastCamera=null;
+        }
+        const camera=projection(node.scene,w,h);
+        if (lastCamera&&camera.every((v,i)=>v===lastCamera[i])) return;
+        lastCamera=camera;
+        device.queue.writeBuffer(matrix,0,camera);
+      } else {
+        const frame=paint(node,signals);
+        const {data,glyphs}=frame;
+        batches=frame.batches;
+        if (glyphs) bind(glyphs.width,glyphs.height,glyphs.data,glyphs.frame);
+        if (data.length) {
+          if (!vertices||vertices.size<data.byteLength) {
+            vertices?.destroy();
+            vertices=buffer(Math.max(4096,data.byteLength*2),GPUBufferUsage.VERTEX);
+          }
+          device.queue.writeBuffer(vertices,0,data);
+        }
+        device.queue.writeBuffer(matrix,0,new Float32Array([2/w,-2/h,0,0]));
+      }
+      const encoder=device.createCommandEncoder();
+      const target=output||ctx.getCurrentTexture();
+      const pass=encoder.beginRenderPass({colorAttachments:[{
+        view:msaa.createView(),resolveTarget:(source||target).createView(),
+        clearValue:scene?scene.clear.map(x=>x/255):[0,0,0,0],loadOp:'clear',storeOp:'discard'
+      }],depthStencilAttachment:scene?{view:depth.createView(),depthClearValue:1,
+        depthLoadOp:'clear',depthStoreOp:post?'store':'discard'}:undefined});
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0,group);
+      if (vertices) pass.setVertexBuffer(0,vertices);
+      if (scene) {
+        pass.setIndexBuffer(indices,'uint32');
+        if (attrs) pass.setVertexBuffer(1,attrs);
+        const count=node.scene.indexCount,opaque=node.scene.effects?.opaque??count;
+        if (opaque) pass.drawIndexed(opaque);
+        if (opaque<count) {
+          pass.setPipeline(blend);
+          pass.drawIndexed(count-opaque,1,opaque);
+        }
+      }
+      else for (const {first,count,clip} of batches) {
+        const [x,y,u,v]=clip.map((a,i)=>Math.round(a*size[i%2]/(i%2?h:w)));
+        if (u>x&&v>y) {
+          pass.setScissorRect(x,y,u-x,v-y);
+          pass.draw(count,1,first);
+        }
+      }
+      pass.end();
+      if(post) for(const [i,stage] of post.entries()) {
+        const dest=i+1===post.length?target:(i%2?source:ping);
+        const screen=encoder.beginRenderPass({colorAttachments:[{
+          view:dest.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]
+        }]});
+        screen.setPipeline(stage);
+        screen.setBindGroup(0,postGroup[i]);
+        screen.draw(3);
+        screen.end();
+      }
+      if (offscreen) {
+        const stride=Math.ceil(w/64)*256;
+        const read=device.createBuffer({size:stride*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+        encoder.copyTextureToBuffer({texture:output},{buffer:read,bytesPerRow:stride},size);
+        device.queue.submit([encoder.finish()]);
+        return read.mapAsync(GPUMapMode.READ).then(()=>{
+          const mapped=new Uint8Array(read.getMappedRange()), bytes=new Uint8Array(4*w*h);
+          for (let y=0;y<h;y++) bytes.set(mapped.subarray(y*stride,y*stride+w*4),y*w*4);
+          if (format==='rgba8unorm') for(let n=0;n<bytes.length;n+=4) {
+            const red=bytes[n];bytes[n]=bytes[n+2];bytes[n+2]=red;
+          }
+          return bytes;
+        }).finally(()=>read.destroy());
+      }
+      device.queue.submit([encoder.finish()]);
+    },
+    destroy() {
+      ctx?.unconfigure(); output?.destroy();
+      for (const r of [matrix,vertices,indices,texture,depth,msaa,attrs,params,source,shadowTree,ping,...stageBuffers]) r?.destroy();
+    }
+  };
+}

@@ -10,6 +10,32 @@ static RECT inset(RECT r, int x, int y) {
     return r;
 }
 
+static uint32_t glass_tone(uint32_t base, uint32_t shade, unsigned weight) {
+    unsigned a = 256 - weight;
+    return ((((base & 0xff00ff) * a + (shade & 0xff00ff) * weight) >> 8) & 0xff00ff)
+         | ((((base & 0xff00) * a + (shade & 0xff00) * weight) >> 8) & 0xff00);
+}
+
+/* Reuse the antialiased atlas for the rim and inner reflections. Keep
+ * the native HWND, hit testing and high contrast rendering intact. */
+static void glass_face(NativeHost *h, HDC dc, RECT box, int radius, uint32_t fill) {
+    const int step = max(1, pixels(h, 1));
+    const int depth = min(3, min(box.right - box.left, box.bottom - box.top) / (3 * step));
+    const unsigned light[] = {122, 55, 29, 15, 6};
+    for (int i = 0; i < depth; ++i) {
+        mocida_win_round_fill(h->paint, dc, box, radius, glass_tone(fill, 0xf4fbff, light[i]));
+        box = inset(box, step, step);
+        radius = max(0, radius - step);
+        if (i == 0) {
+            RECT lower = box;
+            lower.top -= step / 2;
+            lower.bottom += step;
+            mocida_win_round_fill(h->paint, dc, lower, radius, glass_tone(fill, 0x204775, 65));
+        }
+    }
+    mocida_win_round_fill(h->paint, dc, box, radius, fill);
+}
+
 static void outline(NativeHost *h, HDC dc, RECT box, int radius, int stroke,
                     uint32_t edge, uint32_t fill) {
     if (stroke > 0) {
@@ -17,7 +43,7 @@ static void outline(NativeHost *h, HDC dc, RECT box, int radius, int stroke,
         box = inset(box, stroke, stroke);
         radius -= stroke;
     }
-    mocida_win_round_fill(h->paint, dc, box, radius, fill);
+    glass_face(h, dc, box, radius, fill);
 }
 
 static void face_label(NativeItem *item, HDC dc, RECT box,
@@ -29,6 +55,40 @@ static void face_label(NativeItem *item, HDC dc, RECT box,
     DrawTextW(dc, item->label, -1, &box,
               alignment | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+}
+
+static void paint_segment(NativeItem *item, HWND child, HDC dc) {
+    NativeHost *h = item->host;
+    UIAppearancePalette p = h->palette;
+    RECT box;
+    if (!GetClientRect(child, &box) || IsRectEmpty(&box)) return;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    IntersectClipRect(dc, box.left, box.top, box.right, box.bottom);
+    paint_backdrop(h, dc, child);
+    const int index = GetDlgCtrlID(child) - FIRST_SEGMENT_ID;
+    const int count = h->info[item->index].itemCount;
+    const int radius = min(box.bottom / 2, pixels(h, 12));
+    RECT track = box;
+    if (index > 0) track.left -= radius;
+    if (index + 1 < count) track.right += radius;
+    mocida_win_round_fill(h->paint, dc, track, radius, p.track);
+    const int active = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const int pressed = SendMessageW(child, BM_GETSTATE, 0, 0) & BST_PUSHED;
+    const int pad = pixels(h, 3);
+    if (GetFocus() == child) mocida_win_round_fill(h->paint, dc, box, radius, p.focus);
+    if (active || pressed || GetFocus() == child)
+        glass_face(h, dc, inset(box, pad, pad), radius,
+                   pressed ? p.accentPressed : active ? p.accent : p.track);
+    wchar_t label[1024];
+    if (GetWindowTextW(child, label, 1024)) {
+        if (item->font) SelectObject(dc, item->font);
+        SetTextColor(dc, mocida_win_color(active || pressed ? p.onAccent : p.ink));
+        SetBkMode(dc, TRANSPARENT);
+        box = inset(box, pad, 0);
+        DrawTextW(dc, label, -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_HIDEPREFIX);
+    }
+    RestoreDC(dc, saved);
 }
 
 static void paint_control(NativeItem *item, HDC dc) {
@@ -64,7 +124,7 @@ static void paint_control(NativeItem *item, HDC dc) {
             mocida_win_round_fill(h->paint, dc, box, radius - focus, p.paper);
             box = inset(box, hairline, hairline);
         }
-        mocida_win_round_fill(h->paint, dc, box, radius, fill);
+        glass_face(h, dc, box, radius, fill);
         face_label(item, dc, inset(box, gap, 0), DT_CENTER, text);
     } else if (c->kind == UI_NATIVE_TOGGLE) {
         const BOOL on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -77,17 +137,17 @@ static void paint_control(NativeItem *item, HDC dc) {
                         (state & BST_PUSHED) ? p.accentPressed : item->hover ? p.accentHover : p.accent;
         if (focused) {
             outline(h, dc, track, sh / 2, focus, p.focus, p.paper);
-            mocida_win_round_fill(h->paint, dc, inset(track, focus + hairline, focus + hairline),
+            glass_face(h, dc, inset(track, focus + hairline, focus + hairline),
                                   sh / 2 - focus - hairline, fill);
         } else {
-            mocida_win_round_fill(h->paint, dc, track, sh / 2, fill);
+            glass_face(h, dc, track, sh / 2, fill);
         }
         int d = sh - 2 * padding;
         if (d > sw - 2 * padding) d = sw - 2 * padding;
         if (d > 0) {
             int x = on ? track.right - padding - d : track.left + padding;
             RECT thumb = {x, track.top + padding, x + d, track.top + padding + d};
-            mocida_win_round_fill(h->paint, dc, thumb, d / 2, enabled ? p.knob : p.disabledText);
+            glass_face(h, dc, thumb, d / 2, enabled ? p.knob : p.disabledText);
         }
         box.right = track.left - gap;
         face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
@@ -97,8 +157,19 @@ static void paint_control(NativeItem *item, HDC dc) {
         mocida_win_round_fill(h->paint, dc, box, height / 2, p.track);
         if (filled > 0) {
             box.right = filled;
-            mocida_win_round_fill(h->paint, dc, box, height / 2, p.accent);
+            glass_face(h, dc, box, height / 2, p.accent);
         }
+    } else if (c->kind == UI_NATIVE_RADIO) {
+        const BOOL on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const int side = min(min(w, height), pixels(h, 24));
+        const int top = (height - side) / 2;
+        RECT dot = {0, top, side, top + side};
+        outline(h, dc, dot, side / 2, focused ? focus : hairline, focused ? p.focus : p.border,
+                !enabled ? p.disabledBackground : on ? p.accent : p.surface);
+        if (on) mocida_win_round_fill(h->paint, dc, inset(dot, side / 4, side / 4),
+                                      side / 4, enabled ? p.onAccent : p.disabledText);
+        box.left = side + gap;
+        face_label(item, dc, box, DT_LEFT, enabled ? p.ink : p.disabledText);
     } else if (c->kind == UI_NATIVE_CHECKBOX) {
         const int side = min(min(w, height), pixels(h, 24));
         const int top = (height - side) / 2;
@@ -147,6 +218,24 @@ static void paint_control(NativeItem *item, HDC dc) {
     RestoreDC(dc, saved);
 }
 
+/* The system trackbar invalidates only its own thumb. The themed knob,
+ * ring and filled range extend beyond that rectangle. Render the complete
+ * control in one blit, including the paper under the previous position. */
+static void paint_slider_frame(NativeItem *item, HDC dc) {
+    RECT r;
+    if (!GetClientRect(item->hwnd, &r) || IsRectEmpty(&r)) return;
+    HDC buffer = CreateCompatibleDC(dc);
+    HBITMAP bitmap = buffer ? CreateCompatibleBitmap(dc, r.right, r.bottom) : NULL;
+    HGDIOBJ previous = bitmap ? SelectObject(buffer, bitmap) : NULL;
+    if (previous && previous != HGDI_ERROR) {
+        paint_control(item, buffer);
+        BitBlt(dc, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+    } else paint_control(item, dc);
+    if (bitmap) DeleteObject(bitmap);
+    if (buffer) DeleteDC(buffer);
+}
+
 static void edit_outer(NativeItem *item, HDC dc, int exclude_client) {
     NativeHost *h = item->host;
     RECT outer, client;
@@ -190,8 +279,12 @@ static LRESULT CALLBACK themed_control(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             if (wp) paint_control(item, (HDC)wp);
             else {
                 PAINTSTRUCT ps;
+                if (h->view->controls[item->index].kind == UI_NATIVE_SLIDER)
+                    InvalidateRect(w, NULL, FALSE);
                 HDC dc = BeginPaint(w, &ps);
-                if (dc) paint_control(item, dc);
+                if (dc && h->view->controls[item->index].kind == UI_NATIVE_SLIDER)
+                    paint_slider_frame(item, dc);
+                else if (dc) paint_control(item, dc);
                 EndPaint(w, &ps);
             }
             return 0;

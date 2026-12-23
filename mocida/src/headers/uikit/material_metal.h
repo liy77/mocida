@@ -50,9 +50,12 @@ static inline uint32_t UIMetalHash(uint32_t v) {
     return (w >> 22u) ^ w;
 }
 static inline float UIMetalDot(UIMetalNoiseCache* cache, int x, int y, uint32_t seed, float fx, float fy) {
-    const uint32_t hash = UIMetalHash((uint32_t)x ^ UIMetalHash((uint32_t)y ^ UIMetalHash(seed)));
-    UIMetalGradient* g = &cache->cells[hash & 255u];
+    /* Neighboring samples use the same lattice cells across all four
+     * noise bands. Compute the procedural hash only on a cache miss. */
+    const uint32_t bucket = ((uint32_t)x + 13u*(uint32_t)y + 37u*seed) & 255u;
+    UIMetalGradient* g = &cache->cells[bucket];
     if (!g->valid || g->x != x || g->y != y || g->seed != seed) {
+        const uint32_t hash = UIMetalHash((uint32_t)x ^ UIMetalHash((uint32_t)y ^ UIMetalHash(seed)));
         const float a = (float)(hash >> 8u) * (6.2831853f / 16777216.f);
         *g = (UIMetalGradient){x,y,seed,cosf(a),sinf(a),1};
     }

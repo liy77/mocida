@@ -8,7 +8,16 @@ use std::time::SystemTime;
 use gltf::{buffer::Source, material::AlphaMode, mesh::Mode};
 use mocida::Color;
 
+#[cfg(any(feature="native-scene3d",feature="webgpu"))]
+#[path="glb_animation.rs"]
+pub(crate) mod animation;
+
 pub(crate) struct Part {
+    morph: Vec<Vec<[f32;3]>>,
+    pub emissive_map: Option<PartTexture>,
+    pub emissive: [f32;3],
+    node: usize,
+    skin: Option<usize>,
     pub positions: Vec<[f32; 3]>,
     pub normals: Option<Vec<[f32; 3]>>,
     pub tangents: Option<Vec<[f32; 4]>>,
@@ -196,6 +205,7 @@ fn read_obj(path: &Path) -> Option<Model> {
     }
     if indices.is_empty() { return None; }
     let part = Part {
+        node: 0, skin: None, morph:vec![], emissive:[0.;3], emissive_map:None,
         positions,
         normals: complete_normals.then_some(normals),
         tangents: None,
@@ -401,12 +411,16 @@ fn sample_animation(
     out
 }
 
-fn read_model(path: &Path) -> Option<Model> {
+pub(crate) fn read_model(path: &Path) -> Option<Model> {
     read_model_posed(path, "", 0.0)
 }
 
 fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
     let gltf = gltf::Gltf::open(path).ok()?;
+    read_document(&gltf,clip,time,false)
+}
+
+fn read_document(gltf:&gltf::Gltf,clip:&str,time:f32,raw:bool)->Option<Model>{
     let blob = gltf.blob.as_deref()?;
     let overrides = if clip.is_empty() {
         HashMap::new()
@@ -426,6 +440,7 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
         .collect();
     let mut visited = HashSet::new();
     let mut images: HashMap<usize, Rc<[u8]>> = HashMap::new();
+    let mut morph_budget=2_000_000usize;
     let mut parts = Vec::new();
     let mut node_globals: HashMap<usize, Matrix> = HashMap::new();
     let mut low = [f32::INFINITY; 3];
@@ -448,7 +463,7 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
         }
         pending.extend(node.children().map(|child| (child, matrix, name.clone())));
         let Some(mesh) = node.mesh() else { continue };
-        let will_skin = node.skin().is_some() && !clip.is_empty();
+        let will_skin = raw || (node.skin().is_some() && !clip.is_empty());
         let (basis, determinant) = normal_basis(matrix);
         for primitive in mesh.primitives() {
             let mode = primitive.mode();
@@ -466,16 +481,28 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
                 continue;
             };
             // Skinned meshes stay in bind pose until `skin_parts` runs.
-            let positions: Vec<_> = if will_skin {
-                vertices.collect()
-            } else {
-                vertices
-                    .map(|[x, y, z]| {
-                        let [x, y, z, _] = transform(matrix, [x, y, z, 1.0]);
-                        [x, y, z]
-                    })
-                    .collect()
-            };
+            let mut positions:Vec<[f32;3]>=vertices.collect();
+            let mut morph=Vec::new();
+            let defaults=node.weights().or_else(||mesh.weights());
+            for (index,(dp,_,_)) in reader.read_morph_targets().enumerate(){
+                if index>=64{return None;}
+                morph_budget=morph_budget.checked_sub(positions.len())?;
+                let delta=dp.map(|v|v.collect::<Vec<_>>()).unwrap_or_else(||vec![[0.;3];positions.len()]);
+                if delta.len()!=positions.len() || delta.iter().flatten().any(|v|!v.is_finite()){return None;}
+                if raw { morph.push(delta); }
+                else if let Some(weight)=defaults.and_then(|w|w.get(index)){
+                    for (p,d) in positions.iter_mut().zip(delta){
+                        for axis in 0..3{p[axis]+=d[axis]*weight;}
+                    }
+                }
+            }
+            if !will_skin {
+                for point in &mut positions {
+                    let [x,y,z]=*point;
+                    let [x,y,z,_]=transform(matrix,[x,y,z,1.]);
+                    *point=[x,y,z];
+                }
+            }
             if positions.iter().flatten().any(|value| !value.is_finite()) {
                 continue;
             }
@@ -586,6 +613,7 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
             let metallic_roughness = pbr.metallic_roughness_texture().and_then(|info| {
                 texture_from_info(info, true, -1.0)
             });
+            let emissive_map=material.emissive_texture().and_then(|info| texture_from_info(info,true,-1.));
             let normal_map = material.normal_texture().and_then(|info| {
                 let image = info.texture().source();
                 let gltf::image::Source::View { view, .. } = image.source() else {
@@ -669,7 +697,9 @@ fn read_model_posed(path: &Path, clip: &str, time: f32) -> Option<Model> {
                 _ => (None, None),
             };
             parts.push(Part {
-                obj_uv: Vec::new(),
+                morph, emissive_map, emissive: material.emissive_factor(),
+                node: node.index(), skin: node.skin().map(|s|s.index()),
+                obj_uv: reader.read_tex_coords(0).map(|v|v.into_f32().flatten().collect()).unwrap_or_default(),
                 positions,
                 normals,
                 tangents,
@@ -835,21 +865,13 @@ fn skin_parts(
             Source::Bin if buffer.length() <= blob.len() => Some(blob),
             _ => None,
         });
-        let Some(ibm) = reader.read_inverse_bind_matrices() else {
-            continue;
-        };
-        let ibms: Vec<Matrix> = ibm
-            .map(|m| {
-                let mut out = [[0.0f32; 4]; 4];
-                for col in 0..4 {
-                    for row in 0..4 {
-                        out[col][row] = m[col][row];
-                    }
-                }
-                out
-            })
-            .collect();
         let joints: Vec<_> = skin.joints().map(|n| n.index()).collect();
+        let ibms: Vec<Matrix> = match reader.read_inverse_bind_matrices() {
+            Some(m) => m.collect(),
+            None if skin.inverse_bind_matrices().is_none() =>
+                vec![trs_matrix([0.;3],[0.,0.,0.,1.],[1.;3]); joints.len()],
+            None => continue,
+        };
         if joints.len() != ibms.len() {
             continue;
         }
@@ -866,11 +888,8 @@ fn skin_parts(
     if palettes.is_empty() {
         return;
     }
-    // Parts don't know which skin — use the first palette (typical single-skin GLBs).
-    let Some((_, palette)) = palettes.iter().next() else {
-        return;
-    };
     for part in parts.iter_mut() {
+        let Some(palette) = part.skin.and_then(|id| palettes.get(&id)) else { continue };
         let (Some(joints), Some(weights)) = (&part.joints, &part.weights) else {
             continue;
         };
@@ -893,7 +912,7 @@ fn skin_parts(
                 wsum += w[k];
             }
             if wsum > 1e-5 {
-                skinned[i] = out;
+                skinned[i] = out.map(|v|v/wsum);
             }
             if let (Some(normals), Some(out_n)) = (&part.normals, skinned_n.as_mut()) {
                 let n0 = normals[i];

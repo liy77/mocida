@@ -1376,6 +1376,23 @@ pub fn window_config(doc: &mui_syntax::ast::Document, entry_view_name: &str) -> 
         }
         cfg.backdrop = app.backdrop.clone();
         cfg.titlebar = app.titlebar.clone();
+    } else if let Some(Node::Element(app)) = entry_view(doc).and_then(|v| v.body.last()) {
+        // Older single-view documents declare their window around the root.
+        if app.name == "App" {
+            if let Some(title) = style::string_prop(app, "title") {
+                cfg.title = title;
+            }
+            if let Some(w) = style::f32_prop(app, "width") {
+                cfg.width = w as i32;
+            }
+            if let Some(h) = style::f32_prop(app, "height") {
+                cfg.height = h as i32;
+            }
+            if let Some(bg) = style::color_prop(app, "background") {
+                cfg.background = (bg.r, bg.g, bg.b, bg.a);
+            }
+            cfg.backdrop = style::string_prop(app, "backdrop");
+        }
     }
     cfg
 }
@@ -12984,20 +13001,26 @@ fn eval_condition(ctx: &Ctx, raw: &str) -> bool {
 /// structural-change subscriptions, which re-eval against fresh raw-ptr reads to
 /// decide whether a branch actually flipped.
 fn eval_condition_env(raw: &str, env: &Env) -> bool {
+    eval_condition_with(raw, env, &host_operand)
+}
+
+// Standalone hosts supply their own window metrics. Keeping platform lookups
+// outside this evaluator lets SDL-free binaries link the shared grammar.
+fn eval_condition_with(raw: &str, env: &Env, host: &impl Fn(&str) -> Option<String>) -> bool {
     let s = strip_parens(raw.trim());
     if s.is_empty() {
         return true;
     }
     if let Some(parts) = split_top(s, "||") {
-        return parts.iter().any(|p| eval_condition_env(p, env));
+        return parts.iter().any(|p| eval_condition_with(p, env, host));
     }
     if let Some(parts) = split_top(s, "&&") {
-        return parts.iter().all(|p| eval_condition_env(p, env));
+        return parts.iter().all(|p| eval_condition_with(p, env, host));
     }
     for (op, want_eq) in [("==", true), ("!=", false)] {
         if let Some(i) = find_top(s, op) {
-            let l = resolve_operand_env(s[..i].trim(), env);
-            let r = resolve_operand_env(s[i + op.len()..].trim(), env);
+            let l = resolve_operand_with(s[..i].trim(), env, host);
+            let r = resolve_operand_with(s[i + op.len()..].trim(), env, host);
             return if want_eq { l == r } else { l != r };
         }
     }
@@ -13006,8 +13029,8 @@ fn eval_condition_env(raw: &str, env: &Env) -> bool {
     // operands fall through (treated as not-matching).
     for op in [">=", "<=", ">", "<"] {
         if let Some(i) = find_top(s, op) {
-            let l = resolve_operand_env(s[..i].trim(), env);
-            let r = resolve_operand_env(s[i + op.len()..].trim(), env);
+            let l = resolve_operand_with(s[..i].trim(), env, host);
+            let r = resolve_operand_with(s[i + op.len()..].trim(), env, host);
             if let (Ok(a), Ok(b)) = (l.parse::<f64>(), r.parse::<f64>()) {
                 return match op {
                     ">=" => a >= b,
@@ -13019,13 +13042,13 @@ fn eval_condition_env(raw: &str, env: &Env) -> bool {
         }
     }
     if let Some(rest) = s.strip_prefix('!') {
-        return !eval_condition_env(rest.trim(), env);
+        return !eval_condition_with(rest.trim(), env, host);
     }
     match s {
         "true" => true,
         "false" => false,
         _ => {
-            let v = resolve_operand_env(s, env);
+            let v = resolve_operand_with(s, env, host);
             !(v.is_empty() || v == "false" || v == "0")
         }
     }
@@ -13034,7 +13057,7 @@ fn eval_condition_env(raw: &str, env: &Env) -> bool {
 /// Resolve one operand to its current value string against `env`: a quoted
 /// string → its contents; a number/bool literal → itself; an identifier → its
 /// env value (the live snapshot already folds in signal values).
-fn resolve_operand_env(s: &str, env: &Env) -> String {
+fn resolve_operand_with(s: &str, env: &Env, host: &impl Fn(&str) -> Option<String>) -> String {
     let s = s.trim();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         return s[1..s.len() - 1].to_string();
@@ -13051,10 +13074,14 @@ fn resolve_operand_env(s: &str, env: &Env) -> String {
     if s.parse::<f64>().is_ok() {
         return s.to_string();
     }
+    host(s).or_else(|| env.get(s).map(str::to_string)).unwrap_or_default()
+}
+
+fn host_operand(s: &str) -> Option<String> {
     // `Platform.isMobile`, `Platform.os` (the system, or the one simulated).
     if let Some(field) = s.strip_prefix("Platform.") {
         if let Some(v) = crate::platform::member(field) {
-            return v;
+            return Some(v);
         }
     }
     // `Window.width` / `Window.height` / `Screen.*` in raw `if` conditions
@@ -13062,11 +13089,11 @@ fn resolve_operand_env(s: &str, env: &Env) -> String {
     if let Some((ns, field)) = s.split_once('.') {
         if matches!(ns, "Window" | "Screen") {
             if let Some(n) = screen_metric(ns, field) {
-                return n.to_string();
+                return Some(n.to_string());
             }
         }
     }
-    env.get(s).map(str::to_string).unwrap_or_default()
+    None
 }
 
 /// Resolve one operand to its current value string: a quoted string → its

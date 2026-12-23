@@ -1,9 +1,14 @@
-name: Deploy Docs to GitHub Pages
+name: Publish Mocida to GitHub Pages
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     paths:
+      - 'site/**'
+      - 'mui/**'
+      - 'build.py'
+      - 'mocida-rs/mui-dev/web/**'
+      - 'mocida/licenses/**'
       - 'mocida/src/**'
       - 'mocida/docs/**'
       - 'mocida/README.md'
@@ -26,23 +31,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build interactive showcase, examples and API guides
+        run: python3 site/pages.py
+
       - name: Install Doxygen
-        env:
-          DOXYGEN_VERSION: "1.17.0"
-        run: |
-          curl -fsSL "https://www.doxygen.nl/files/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" -o doxygen.tar.gz
-          tar -xzf doxygen.tar.gz
-          sudo install -m 0755 "doxygen-${DOXYGEN_VERSION}/bin/doxygen" /usr/local/bin/doxygen
-          doxygen --version
+        run: sudo apt-get update && sudo apt-get install -y doxygen
 
       - name: Generate docs
         working-directory: mocida
         run: doxygen Doxyfile
 
+      - name: Keep the generated C reference and its existing deep links
+        run: |
+          cp -rn mocida/docs/generated/html/. build/pages/
+          cp mocida/docs/generated/html/index.html build/pages/doxygen.html
+          test -s build/pages/play/mui_web.wasm
+          test -s build/pages/media/mocida.mp4
+          test -s build/pages/pt/index.html
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: mocida/docs/generated/html
+          path: build/pages
 
   deploy:
     needs: build

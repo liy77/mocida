@@ -1,0 +1,78 @@
+App() {
+  title: "Mocida | Órbita"
+  width: 860
+  height: 728
+  minWidth: 860
+  minHeight: 728
+  background: #0f141e
+  entry: Orbita
+}
+
+view Orbita() {
+  mut polish = signal(86)
+  mut flow = signal(82)
+  mut spectrum = signal(38)
+  mut speed = signal(54)
+  mut alloy = signal("Chrome")
+  mut shape = signal(0)
+  mut react = signal(1)
+  mut buddy = signal(1)
+  mut note = signal("Estudo 01")
+  mut kind = signal("liquid-metal")
+  Stack(freeLayout: true, width: 860, height: 728) {
+    Text("Órbita", x: 32, y: 20, size: 32, weight: bold, color: #f6f9ff)
+    Text("Materiais interativos", x: 139, y: 34, size: 15, color: #b1c6df)
+    SegmentedControl(material: "liquid-glass", selected: shape, x: 450, y: 22, width: 378, height: 42,
+                     size: 14, fillColor: #0868c8, transition: 320, blur: 4, radius: 13) {
+      Segment("Retângulo")
+      Segment("Cápsula")
+      Segment("Círculo")
+    }
+    Rectangle(x: 28, y: 84, width: 804, height: 278, radius: 27, gradientFrom: #153562, gradientTo: #102638, gradientDir: diagonal)
+    Rectangle(x: 80, y: 98, width: 245, height: 245, radius: 123, gradientFrom: #58dcf5, gradientTo: #0450ad, gradientDir: diagonal)
+    Rectangle(x: 302, y: 118, width: 204, height: 204, radius: 102, gradientFrom: #ffdd96, gradientTo: #da6137, gradientDir: diagonal)
+    Rectangle(x: 468, y: 100, width: 196, height: 196, radius: 98, gradientFrom: #65eebb, gradientTo: #0a698a, gradientDir: diagonal)
+    Text("Mova ou pressione para criar ondas", x: 564, y: 324, size: 13, color: #c0d5ed)
+    if shape == 0 {
+      Glass(x: 126, y: 147, width: 392, height: 154, radius: 38, effect: kind,
+            glassGroup: "pool", glassEffectID: "seed", glassSpacing: 30, transition: 420,
+            metalPreset: alloy, metalness: polish * 0.01, flow: flow * 0.01, iridescence: spectrum * 0.01,
+            flowSpeed: speed * 0.01, interactive: react, blur: 6, refraction: 0.96, bevel: 20) {}
+    } else { if shape == 1 {
+      Glass(x: 194, y: 164, width: 340, height: 122, radius: 61, effect: kind,
+            glassGroup: "pool", glassEffectID: "seed", glassSpacing: 30, transition: 420,
+            metalPreset: alloy, metalness: polish * 0.01, flow: flow * 0.01, iridescence: spectrum * 0.01,
+            flowSpeed: speed * 0.01, interactive: react, blur: 6, refraction: 0.96, bevel: 20) {}
+    } else {
+      Glass(x: 314, y: 121, width: 190, height: 190, radius: 95, effect: kind,
+            glassGroup: "pool", glassEffectID: "seed", glassSpacing: 30, transition: 420,
+            metalPreset: alloy, metalness: polish * 0.01, flow: flow * 0.01, iridescence: spectrum * 0.01,
+            flowSpeed: speed * 0.01, interactive: react, blur: 6, refraction: 0.96, bevel: 20) {}
+    } }
+    Glass(x: 532, y: 165, width: 114, height: 114, radius: 57, glassGroup: "pool", glassVisibility: buddy, transition: 350) {}
+    Button("Chrome", material: "liquid-metal", x: 30, y: 380, width: 189, height: 44, onClick: { alloy = "Chrome" })
+    Button("Gold", material: "liquid-metal", metalPreset: "gold", x: 233, y: 380, width: 189, height: 44, onClick: { alloy = "Gold" })
+    Button("Gunmetal", material: "liquid-metal", metalPreset: "gunmetal", x: 436, y: 380, width: 189, height: 44, onClick: { alloy = "Gunmetal" })
+    Button("Rose", material: "liquid-metal", metalPreset: "rose", x: 639, y: 380, width: 189, height: 44, onClick: { alloy = "Rose" })
+    Text("Reflexo  ·  ${polish}%", x: 34, y: 450, size: 14, color: #c7d6eb)
+    Text("Fluidez  ·  ${flow}%", x: 237, y: 450, size: 14, color: #c7d6eb)
+    Text("Iridescência  ·  ${spectrum}%", x: 440, y: 450, size: 14, color: #c7d6eb)
+    Text("Movimento  ·  ${speed}%", x: 643, y: 450, size: 14, color: #c7d6eb)
+    Slider(bind: polish, min: 0, max: 100, material: "liquid-metal", x: 28, y: 473, width: 192, height: 36, metalPreset: alloy)
+    Slider(bind: flow, min: 0, max: 180, material: "liquid-glass", x: 231, y: 473, width: 192, height: 36)
+    Slider(bind: spectrum, min: 0, max: 100, material: "liquid-glass", x: 434, y: 473, width: 192, height: 36)
+    Slider(bind: speed, min: 0, max: 100, material: "liquid-glass", x: 637, y: 473, width: 192, height: 36)
+    Rectangle(x: 32, y: 530, width: 796, height: 1, background: #35425a)
+    Radio("Metal", selected: kind == "liquid-metal", group: "optics", material: "liquid-glass", onClick: { kind = "liquid-metal" }, x: 34, y: 551, width: 109, height: 36)
+    Radio("Vidro", selected: kind == "liquid-glass", group: "optics", material: "liquid-glass", onClick: { kind = "liquid-glass" }, x: 146, y: 551, width: 108, height: 36)
+    Checkbox("Unir formas", value: buddy, material: "liquid-glass", x: 270, y: 551, width: 166, height: 36)
+    Switch(value: react, material: "liquid-metal", x: 454, y: 553, width: 58, height: 32, metalPreset: alloy)
+    Text("Reagir ao ponteiro", x: 526, y: 560, size: 14, color: #eaf3ff)
+    Button("Restaurar", material: "liquid-glass", tint: #3475cc, tintOpacity: 0.5, x: 704, y: 550, width: 124, height: 40,
+           onClick: { polish = 86; flow = 82; speed = 54; spectrum = 38; react = 1; buddy = 1; shape = 0; alloy = "Chrome"; kind = "liquid-metal" })
+    Text("Nome do estudo", x: 34, y: 613, size: 14, color: #b9cbe3)
+    TextField(value: note, onChange: { |v| note = v }, material: "liquid-glass", x: 32, y: 642, width: 278, height: 46, radius: 13)
+    Text("${note}    /    ${alloy}", x: 340, y: 620, size: 16, weight: bold, color: #f3f7ff)
+    ProgressBar(value: polish, max: 100, material: "liquid-metal", metalPreset: alloy, x: 340, y: 656, width: 488, height: 17)
+  }
+}

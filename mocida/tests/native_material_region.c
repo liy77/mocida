@@ -10,6 +10,31 @@ static uint32_t stripes(void *unused, float x, float y) {
 }
 
 int main(void) {
+    UINativeControl gradient = {0};
+    gradient.kind = UI_NATIVE_RECTANGLE;
+    gradient.width = 100;
+    gradient.height = 40;
+    gradient.textColor = 0x80ff0000u;
+    gradient.value = (int32_t)0xff0000ffu;
+    gradient.imageFit = UI_NATIVE_FILL_HORIZONTAL;
+    gradient.minimum = 8;
+    gradient.maximum = 16;
+    gradient.bold = (int32_t)0xff00ff00u;
+    int w, h;
+    uint32_t *pixels = mocida_native_shape_pixels(&gradient, 1, &w, &h);
+    CHECK(pixels && w == 100 && h == 40);
+    CHECK(!pixels[0] && pixels[50] == 0xff00ff00u);
+    CHECK((pixels[2010] >> 24) < (pixels[2090] >> 24));
+    CHECK((pixels[2010] & 255) < (pixels[2090] & 255));
+    CHECK(((pixels[2010] >> 16) & 255) <= (pixels[2010] >> 24));
+    free(pixels);
+    for (int mode = UI_NATIVE_FILL_VERTICAL; mode <= UI_NATIVE_FILL_CONIC; ++mode) {
+        gradient.imageFit = mode;
+        pixels = mocida_native_shape_pixels(&gradient, 2, &w, &h);
+        CHECK(pixels && w == 200 && h == 80 && !pixels[0]);
+        CHECK(pixels[12 * w + 30] != pixels[40 * w + 120]);
+        free(pixels);
+    }
     UINativeView view = {0};
     UINativeControl box = {0};
     box.width = 160;
@@ -54,7 +79,7 @@ int main(void) {
     for (int i = 0; i < 4; ++i) {
         style.alloy = i;
         CHECK(UINative_InitMaterialRegion(&box, &style));
-        CHECK(mocida_native_region_tile(&tile, &box, &view, 10, 9, 160, 100, 1, 0,
+        CHECK(mocida_native_region_raw_tile(&tile, &box, &view, 10, 9, 160, 100, 1, 0,
             pointer, stripes, NULL, 1));
         alloy[i] = tile.pixels[50 * 160 + 80];
         UIMetalNoiseCache noise = {0};
@@ -65,9 +90,28 @@ int main(void) {
     }
     CHECK(mocida_native_region_light(&pointer, 0.125f, 0.25f, 0.75f));
     CHECK(!mocida_native_region_light(&pointer, 0.126f, 0.25f, 0.75f));
-    CHECK(mocida_native_region_tile(&tile, &box, &view, 10, 9, 160, 100, 1, 0,
+    CHECK(mocida_native_region_raw_tile(&tile, &box, &view, 10, 9, 160, 100, 1, 0,
         pointer, stripes, NULL, 1));
     CHECK(tile.pixels[50 * 160 + 80] != alloy[3]);
+    const float motion=((pointer.u-.5f)*2.8f+(pointer.v-.5f)*1.7f)*pointer.strength;
+    UIMetalState moved=UIMetal_Make(10,9,160,100,22,UIMetal_Preset(UI_METAL_ROSE).tint,
+                                    1.2f+roundf(motion*48.f)/48.f,0,UI_METAL_ROSE);
+    UIMetalNoiseCache reference={0};
+    for (int y=6; y<96; y+=7) for (int x=23;x<137;x+=5) {
+        CHECK(tile.pixels[y*160+x]==(0xff000000u|UIMetal_Sample(&moved,&reference,x+.5f,y+.5f)));
+    }
+    MocidaRegionCache smooth = {0};
+    CHECK(mocida_native_region_tile(&smooth, &box, &view, 10,9,160,100,1,0,pointer,stripes,NULL,1));
+    int changed=0;
+    for (int i=0;i<16000;i++) {
+        CHECK((smooth.pixels[i]>>24)==(tile.pixels[i]>>24));
+        changed+=smooth.pixels[i]!=tile.pixels[i];
+    }
+    CHECK(changed>0 && changed<8000);
+    mocida_native_region_drop(&smooth);
+    uint64_t samePose=tile.revision;
+    CHECK(mocida_native_region_raw_tile(&tile, &box, &view, 10,9,160,100,1,0,pointer,stripes,NULL,1));
+    CHECK(tile.revision==samePose);
     CHECK(mocida_native_region_tile(&tile, &box, &view, 10, 9, 800, 530, 2, 0,
         pointer, stripes, NULL, 1));
     CHECK(tile.width * tile.height <= 98304);

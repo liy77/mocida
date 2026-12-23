@@ -12,10 +12,10 @@ extern "C" {
  * points/DIPs measured from the upper left of the content area. */
 enum {
     UI_NATIVE_TEXT = 1,
-    UI_NATIVE_BUTTON,
+    UI_NATIVE_BUTTON, /* value 0 = enabled, 1 = disabled (mutable) */
     UI_NATIVE_TOGGLE,
     UI_NATIVE_SLIDER,
-    UI_NATIVE_INPUT,
+    UI_NATIVE_INPUT, /* value 1 = password, assetPath = optional literal placeholder */
     UI_NATIVE_IMAGE,
     UI_NATIVE_PROGRESS, /* determinate and read-only; min/max fixed for each run */
     UI_NATIVE_CHECKBOX, /* 0/1, native check action */
@@ -162,6 +162,23 @@ enum {
     UI_NATIVE_RADIO_LINK = 2 /* native push-like face, with radio behavior */
 };
 
+/* UI_NATIVE_RECTANGLE keeps its original solid rendering when imageFit = 0.
+ * For styled fills imageFit is the mode below. Colors are straight ARGB:
+ * textColor = first stop, value = second stop, bold = border. minimum is
+ * corner radius in DIPs, maximum is inside stroke width in sixteenths. */
+enum {
+    UI_NATIVE_FILL_SOLID = 1, UI_NATIVE_FILL_VERTICAL, UI_NATIVE_FILL_HORIZONTAL,
+    UI_NATIVE_FILL_DIAGONAL, UI_NATIVE_FILL_DIAGONAL_ALT, UI_NATIVE_FILL_RADIAL,
+    UI_NATIVE_FILL_CONIC
+};
+
+/* UI_NATIVE_TEXT.value. The default remains a single, left-aligned line. */
+enum {
+    UI_NATIVE_TEXT_CENTER = 1,
+    UI_NATIVE_TEXT_RIGHT = 2,
+    UI_NATIVE_TEXT_WORD_WRAP = 4
+};
+
 /* Radio: minimum is an immutable group id (1..1024); maximum is a bitset
  * of the flags above; value is the selected flag (0/1), with
  * exactly one selected option per group. Activating a new option reports
@@ -177,7 +194,7 @@ typedef struct UINativeControl {
     const char *fontFamily; /* alias declared in fonts, or an installed family */
     int32_t imageFit;
     int32_t italic;
-    uint32_t textColor; /* text: 0 = theme; rectangle: opaque 0xFFRRGGBB */
+    uint32_t textColor; /* text: 0 = theme; rectangle: see UI_NATIVE_FILL_* */
 } UINativeControl;
 
 /* Sets the region's kind and paint slots but leaves geometry and text alone.
@@ -220,7 +237,9 @@ typedef struct UINativeView {
     int32_t count;
     void *userData;
     /* Values: button click = 1, toggle/checkbox = 0/1, slider = position, input =
-     * text (also TextArea, with LF line endings; valid during this call only),
+     * text with value 0 (also TextArea, with LF line endings; valid during this call only).
+     * Set maximum=1 on Input or TextArea for Enter or Ctrl/Cmd+S respectively.
+     * This additional notification has value 1 and NULL text; edits still arrive separately.
      * tabs/segments = zero-based index,
      * MouseArea = UI_NATIVE_MOUSE_* code masked by control.maximum.
      * file drop = 1 with a borrowed absolute UTF-8 path. A drop can deliver one

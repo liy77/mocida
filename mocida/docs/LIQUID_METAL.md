@@ -10,6 +10,14 @@ Run from `mocida-rs`. The Chrome hero intentionally uses the reference's 260×16
 
 The full SDL MUI renderer generates a bounded sRGB material tile on the CPU only when shape, tint or pointer pose changes. SDL samples it on the GPU through the anti-aliased rounded mesh using the existing renderer. There is no desktop capture, scene readback, or separate idle animation loop. Cache misses do incur CPU work; this is not yet a hardware fragment-shader path. Native form-wide appearance still uses its simpler shared backdrop sampler, not this full region material.
 
+## Windows and WebGPU motion
+
+In a composed MocidaUI view the Rune environment supplies the reflection
+sampled by the new dynamic surface. The example `native_liquid_controls.mui`
+starts with ambient motion. Drag across the metal to create a wake and press
+to disturb it in place. Set `flowSpeed: 0` on a Glass element for a fixed
+idle pose. See [MUI_WEBGPU.md](MUI_WEBGPU.md) for the full parameter list.
+
 ## Use the four presets
 
 ```mui

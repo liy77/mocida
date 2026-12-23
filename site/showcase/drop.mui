@@ -1,0 +1,16 @@
+App() {
+  title: "Drop"
+  width: 440
+  height: 300
+  background: #10141e
+  entry: Drop
+}
+
+view Drop() {
+  Stack(freeLayout: true, width: 440, height: 300) {
+    Glass(x: 40, y: 40, width: 360, height: 220,
+          radius: 56, effect: "liquid-metal",
+          interactive: true, metalPreset: "chrome",
+          flow: 0.85, flowSpeed: 0.5) {}
+  }
+}

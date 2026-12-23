@@ -1,0 +1,27 @@
+App() {
+  title: "MocidaUI | Estúdio 3D"
+  width: 620
+  height: 618
+  minWidth: 336
+  minHeight: 618
+  background: #0f1723
+  entry: Studio
+}
+
+view Studio() {
+  mut heading = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 10, padding: 20) {
+    Text("Estúdio 3D", size: 25, height: 36, weight: bold)
+    Scene3D(mode: "3d", shader: "hd2d", height: 284, camY: -92, pitch: -18, yaw: heading, background: #182638) {
+      DirectionalLight(dx: 0.55, dy: 1, dz: 0.35, intensity: 0.87, color: #fff8e8, castsShadow: true)
+      Mesh3D(shape: "plane", y: 45, z: -295, scale: 345, color: #819bb9)
+      Mesh3D(shape: "box", x: 0, y: 6, z: -246, scale: 78, yaw: 24, color: #ff704b)
+      Mesh3D(shape: "pyramid", x: -112, y: 9, z: -286, scale: 80, roll: 180, yaw: -14, color: #47e4bd)
+      Mesh3D(shape: "box", x: 104, y: 15, z: -268, scale: 60, yaw: -25, color: #7090ff)
+    }
+    Canvas(id: "studioMeter", height: 76)
+    Text("Ângulo da câmera   ${heading}°", size: 16, height: 24)
+    Slider(bind: heading, min: -30, max: 30, height: 36)
+    Button("Centralizar câmera", height: 40, onClick: { heading = 0 })
+  }
+}

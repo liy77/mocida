@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MocidaUI</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./mui.css">
+<main id="app" aria-busy="true"></main>
+<pre id="error" role="alert" hidden></pre>
+<script type="module">
+  import {mount} from './host.js';
+  import {studioMeter,lagoonGrid} from './studio.js';
+  const app = document.querySelector('#app');
+  try {
+    const name=new URLSearchParams(location.search).get('example');
+    if (name && !/^[a-z0-9_]+$/.test(name)) throw Error('Exemplo inválido');
+    const file=name?name+'.mui':location.search==='?studio'?'studio.mui':'app.mui';
+    const response = await fetch('./'+file);
+    if (!response.ok) throw Error(file+' HTTP ' + response.status);
+    await mount(app, await response.text(),{painters:{studioMeter,lagoonGrid}});
+  } catch (error) {
+    const alert = document.querySelector('#error');
+    alert.textContent = error.message;
+    alert.hidden = false;
+    console.error(error);
+  } finally {
+    app.setAttribute('aria-busy', 'false');
+  }
+</script>
+</html>

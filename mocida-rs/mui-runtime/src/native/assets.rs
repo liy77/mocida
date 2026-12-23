@@ -62,6 +62,7 @@ fn value(el: &Element, keys: &[&str], mut arg: Option<String>) -> Result<Option<
 #[derive(Default)]
 pub(super) struct Assets {
     root: Option<PathBuf>,
+    pub(super) browser: bool,
     pub(super) fonts: Vec<ffi::UINativeFont>,
     strings: Vec<CString>,
     font_paths: Vec<String>,
@@ -70,8 +71,9 @@ pub(super) struct Assets {
 }
 
 impl Assets {
-    pub(super) fn new(doc: &Document, base: Option<&Path>) -> Result<Self, String> {
+    pub(super) fn new(doc: &Document, base: Option<&Path>, browser: bool) -> Result<Self, String> {
         let mut assets = Assets {
+            browser,
             root: base.map(|p| {
                 if p.as_os_str().is_empty() {
                     PathBuf::from(".")
@@ -105,6 +107,13 @@ impl Assets {
     }
 
     // Moving CString handles within this Vec does not move their buffers.
+    pub(super) fn placeholder(&mut self, el: &Element) -> Result<*const c_char, String> {
+        match value(el, &["placeholder"], None)? {
+            Some(text) => self.store(&text),
+            None => Ok(std::ptr::null()),
+        }
+    }
+
     fn store(&mut self, s: &str) -> Result<*const c_char, String> {
         let s = CString::new(s).map_err(|_| "NUL in asset")?;
         let ptr = s.as_ptr();
@@ -112,7 +121,7 @@ impl Assets {
         Ok(ptr)
     }
 
-    fn supported(src: &str, extensions: &[&str]) -> Result<(), String> {
+    pub(super) fn supported(src: &str, extensions: &[&str]) -> Result<(), String> {
         let rel = Path::new(src);
         if src.contains([':', '\0', '\r', '\n'])
             || src.starts_with(['/', '\\'])
@@ -132,7 +141,7 @@ impl Assets {
         Ok(())
     }
 
-    #[cfg(feature = "native-scene3d")]
+    #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
     pub(super) fn resolve_scene_asset(
         &self,
         src: &str,
@@ -264,6 +273,23 @@ impl Assets {
         c.minimum = number("radius", 0.0, 512.0)?.round() as i32;
         c.maximum = (number("volume", 1.0, 1.0)? * 1000.0).round() as i32;
         self.video_path = Some((index, src));
+        Ok(())
+    }
+
+    // Web assets stay relative to the served document. The browser handles
+    // decoding. Nothing is resolved against the Emscripten virtual filesystem.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn browser_paths(&mut self, controls: &mut [ffi::UINativeControl]) -> Result<(), String> {
+        for (i, path) in std::mem::take(&mut self.font_paths).into_iter().enumerate() {
+            self.fonts[i].path = self.store(&path)?;
+        }
+        let paths = std::mem::take(&mut self.image_paths);
+        for (index, path) in paths.into_iter().chain(self.video_path.take()) {
+            if path.contains(['%', '?', '#', '\\']) {
+                return Err("web media needs a simple relative asset path".into());
+            }
+            controls[index].assetPath = self.store(&path)?;
+        }
         Ok(())
     }
 

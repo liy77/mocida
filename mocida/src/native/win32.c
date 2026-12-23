@@ -24,7 +24,7 @@
 #include <uikit/appearance.h>
 #include <uikit/native_canvas_win32.h>
 
-enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1 };
+enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1, INPUT_ACTION = 0x10000 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 static const DWORD DIALOG_STYLE = WS_POPUP | WS_CAPTION | WS_CLIPCHILDREN;
 static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
@@ -56,7 +56,7 @@ typedef struct NativeItem {
     NativeHost *host;
     RECT placedBounds; /* last logical model frame, not scrolled device pixels */
     WinRegion *region;
-    int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected;
+    int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
     struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
 } NativeItem;
@@ -78,6 +78,8 @@ struct NativeHost {
     int ready, syncing, failed, done, highContrast, solidBackdrop, hasShapes;
     int dialogIndex, dialogActive, hasMouseCoordinates;
     HWND modalFocus;
+    HWND lightTarget;
+    POINT lightPoint;
     BITMAPINFO bitmap;
     uint32_t tile[TILE * TILE];
 };
@@ -202,6 +204,33 @@ static void paint_paper_at(NativeHost *h, HDC dc, POINT origin) {
     if (saved) RestoreDC(dc, saved);
 }
 
+static void paint_shape(HDC dc, RECT r, const UINativeControl *c, float scale) {
+    int w, h;
+    uint32_t *data = mocida_native_shape_pixels(c, scale, &w, &h);
+    if (!data) return;
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bitmap) {
+        memcpy(bits, data, (size_t)w * h * 4);
+        HDC src = CreateCompatibleDC(dc);
+        if (src) {
+            HGDIOBJ old = SelectObject(src, bitmap);
+            const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            AlphaBlend(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, src, 0, 0, w, h, blend);
+            SelectObject(src, old);
+            DeleteDC(src);
+        }
+        DeleteObject(bitmap);
+    }
+    free(data);
+}
+
 /* Decorative shapes are painted in source order onto the host, not onto
  * separately opaque child windows. Labels reuse this background so the
  * shape underneath remains visible through their text. */
@@ -216,7 +245,9 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
         RECT r = {origin.x + pixels(h, c->x), origin.y + pixels(h, c->y),
                   origin.x + pixels(h, c->x + c->width), origin.y + pixels(h, c->y + c->height)};
         RECT intersection;
-        if (IntersectRect(&intersection, &r, &clip))
+        if (!IntersectRect(&intersection, &r, &clip)) continue;
+        if (c->imageFit) paint_shape(dc, r, c, h->dpi / 96.f);
+        else
             mocida_win_round_fill(h->shapePaint, dc, r, pixels(h, c->minimum), c->textColor);
     }
 }
@@ -577,6 +608,22 @@ static int resize_surface(NativeHost *h) {
     return h->surface->onSize(h->surface->userData, (uint32_t)bounds.right, (uint32_t)bounds.bottom);
 }
 
+static int composed_view(const NativeHost *h) {
+    return h->view->count && h->view->controls[0].kind == UI_NATIVE_CANVAS &&
+           h->view->controls[0].minimum == 1;
+}
+
+/* Present composed frames through the paint DC when native children overlap.
+ * Unlike an HWND swap chain, it respects the sibling clipping region. */
+static int has_native_overlays(const NativeHost *h) {
+    if (!composed_view(h)) return 0;
+    for (int i = 1; i < h->view->count; ++i) {
+        int kind = h->view->controls[i].kind;
+        if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_INPUT) return 1;
+    }
+    return 0;
+}
+
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
@@ -777,6 +824,8 @@ static void sync_controls(NativeHost *h) {
         }
         const char *text = c->kind == UI_NATIVE_FILE_DROP && (!c->text || !*c->text)
             ? "Drop files here" : c->text;
+        if (c->kind == UI_NATIVE_BUTTON && !!IsWindowEnabled(w) == !!c->value)
+            EnableWindow(w, !c->value);
         if (!sync_text(item, text, c->kind)) {
             h->failed = 1;
             break;
@@ -806,13 +855,32 @@ static int moving_frame_changed(const NativeHost *h) {
     if (!h->hasMouseCoordinates) return 0;
     for (int i = 0; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
-        if (c->kind != UI_NATIVE_MATERIAL_REGION &&
+        if (!(h->view->controls[0].kind == UI_NATIVE_CANVAS && h->view->controls[0].minimum == 1) &&
+            c->kind != UI_NATIVE_MATERIAL_REGION &&
             (c->kind != UI_NATIVE_MOUSE_AREA || c->value != UI_NATIVE_MOUSE_COORDINATES)) continue;
         const RECT *placed = &h->items[i].placedBounds;
         if (c->x != placed->left || c->y != placed->top ||
             c->width != placed->right || c->height != placed->bottom) return 1;
     }
     return 0;
+}
+
+static void sync_composed_pointer(NativeHost *h) {
+    for (int i = 1; i < h->view->count; ++i) {
+        const UINativeControl *c = &h->view->controls[i];
+        const RECT *placed = &h->items[i].placedBounds;
+        if (c->x == placed->left && c->y == placed->top &&
+            c->width == placed->right && c->height == placed->bottom) continue;
+        place(h, i, 0, 0);
+        // place uses SWP_NOREDRAW. Real children are excluded from the canvas
+        // and must invalidate their own client and non-client areas on scroll.
+        if (c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_BUTTON)
+            RedrawWindow(h->items[i].hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+    }
+    HWND canvas = h->items[0].hwnd;
+    InvalidateRect(canvas, NULL, FALSE);
+    // Present now. A sustained stream of input otherwise starves WM_PAINT.
+    if (IsWindowVisible(canvas)) UpdateWindow(canvas);
 }
 
 static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer) {
@@ -831,12 +899,18 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
         c->value = value;
     } else if (c->kind == UI_NATIVE_SLIDER && code == -1) {
         value = (int)SendMessageW(w, TBM_GETPOS, 0, 0);
+        /* Finish the themed track before a GPU present can block input. */
+        if (styled(h) && IsWindowVisible(w))
+            RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
         if (value == c->value) return;
         c->value = value;
     } else if (mocida_native_is_tabs(c->kind) && code == TCN_SELCHANGE) {
         value = (int)SendMessageW(w, TCM_GETCURSEL, 0, 0);
         if (value < 0 || value >= h->info[index].itemCount || value == c->value) return;
         c->value = value;
+    } else if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && code == INPUT_ACTION) {
+        if (!c->maximum) return;
+        value = 1;
     } else if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && code == EN_CHANGE) {
         text = edit_model_text(w, c->kind);
         if (!text) {
@@ -853,13 +927,17 @@ static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer)
             if (url) ShellExecuteW(h->window, L"open", url, NULL, NULL, SW_SHOWNORMAL);
             free(url);
         }
-    } else if (c->kind != UI_NATIVE_BUTTON || code != BN_CLICKED) {
+    } else if (c->kind != UI_NATIVE_BUTTON || c->value || code != BN_CLICKED) {
         return;
     }
     h->syncing = 1;
     if (h->view->onEvent && h->view->onEvent(h->view->userData, index, value, pointer ? pointer : text)) h->done = 1;
     h->syncing = 0;
     if (!h->done && h->view->onEvent) {
+        if (composed_view(h) && c->kind == UI_NATIVE_MOUSE_AREA) {
+            sync_composed_pointer(h);
+            return;
+        }
         sync_controls(h);
         if (!h->failed && moving_frame_changed(h)) layout(h);
         else if (!h->failed && !resize_surface(h)) h->failed = 1;
@@ -910,6 +988,25 @@ static LRESULT CALLBACK segment_button_proc(HWND w, UINT msg, WPARAM wp, LPARAM 
         }
         select_segment(item, value, 1);
         return 0;
+    }
+    if (styled(item->host)) {
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
+            if (wp) paint_segment(item, w, (HDC)wp);
+            else if (msg == WM_PAINT) {
+                PAINTSTRUCT ps;
+                HDC dc = BeginPaint(w, &ps);
+                if (dc) paint_segment(item, w, dc);
+                EndPaint(w, &ps);
+            }
+            return 0;
+        }
+        if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == BM_SETCHECK ||
+            msg == BM_SETSTATE || msg == WM_LBUTTONUP || msg == WM_LBUTTONDOWN) {
+            LRESULT result = DefSubclassProc(w, msg, wp, lp);
+            InvalidateRect(w, NULL, FALSE);
+            return result;
+        }
     }
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, segment_button_proc, token);
     return DefSubclassProc(w, msg, wp, lp);
@@ -1080,12 +1177,51 @@ static LRESULT CALLBACK scroll_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+static void pointer_payload(void *context, int kind, const char *text);
+
 static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                    UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
     NativeHost *h = item->host;
     const int kind = h->view->controls[item->index].kind;
     if (msg == WM_SETFOCUS) scroll_focus(item);
+    if (composed_view(h) && !(h->view->flags & UI_NATIVE_PROBE) &&
+        (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
+        pointer_payload(item, 11, msg == WM_SETFOCUS ? "1" : "0");
+    const UINativeControl *c = &h->view->controls[item->index];
+    if (kind == UI_NATIVE_INPUT && c->assetPath && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        LRESULT result = DefSubclassProc(w, msg, wp, lp);
+        if (!GetWindowTextLengthW(w) && GetFocus() != w) {
+            HDC dc = wp ? (HDC)wp : GetDC(w);
+            int saved = dc ? SaveDC(dc) : 0;
+            if (saved) {
+                RECT r;
+                SendMessageW(w, EM_GETRECT, 0, (LPARAM)&r);
+                SelectObject(dc, item->font);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, styled(h) ? mocida_win_color(h->palette.disabledText) : GetSysColor(COLOR_GRAYTEXT));
+                wchar_t *hint = utf16(c->assetPath);
+                if (hint) DrawTextW(dc, hint, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                free(hint);
+                RestoreDC(dc, saved);
+            }
+            if (!wp && dc) ReleaseDC(w, dc);
+        }
+        return result;
+    }
+    if (kind == UI_NATIVE_INPUT && c->assetPath && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
+        InvalidateRect(w, NULL, TRUE);
+    if ((kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA) && c->maximum) {
+        int submit = kind == UI_NATIVE_INPUT;
+        int action = submit ? wp == VK_RETURN :
+            wp == 'S' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0;
+        if (msg == WM_GETDLGCODE && action) return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTMESSAGE;
+        if (msg == WM_KEYDOWN && action) {
+            if (!(lp & (1L << 30))) dispatch(h, w, INPUT_ACTION);
+            return 0;
+        }
+        if (msg == WM_CHAR && wp == (submit ? '\r' : 19)) return 0;
+    }
     if (kind == UI_NATIVE_LINK && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
         SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32649))); /* IDC_HAND */
         return TRUE;
@@ -1163,6 +1299,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         dispatch(h, (HWND)lp, -1);
         return 0;
     case WM_TIMER:
+        if (wp == 3 && h->surfaceAttached && !IsIconic(window) && !resize_surface(h)) h->failed = 1;
         if (wp == WATCH_TIMER && h->view->onPoll && h->view->onPoll(h->view->userData)) h->done = 1;
         return 0;
     case WM_MOVE:
@@ -1365,6 +1502,12 @@ static void mouse_notify(NativeItem *item, unsigned events, POINT local) {
     NativeHost *h = item->host;
     const UINativeControl *control = &h->view->controls[item->index];
     events &= mocida_mouse_mask(control);
+    if (composed_view(h)) {
+        /* One position per input sample. Skip redundant hover/move events
+         * for the captured pointer, including the threshold crossing. */
+        if (events & (1u << UI_NATIVE_MOUSE_DRAG)) events = 1u << UI_NATIVE_MOUSE_DRAG;
+        else if (events & (1u << UI_NATIVE_MOUSE_MOVE)) events = 1u << UI_NATIVE_MOUSE_MOVE;
+    }
     if (!events) return;
     const int coordinates = control->value == UI_NATIVE_MOUSE_COORDINATES;
     if (coordinates) MapWindowPoints(item->hwnd, h->window, &local, 1);
@@ -1375,11 +1518,60 @@ static void mouse_notify(NativeItem *item, unsigned events, POINT local) {
         if (events & (1u << event)) dispatch_event(h, item->hwnd, event, payload);
 }
 
+/* A transparent hit area can miss queued mouse moves, especially when the
+ * window underneath is repainted. Reconcile against the actual cursor
+ * without rerendering an unchanged pose or interfering with capture. */
+static int composed_move_target(const UINativeControl *c) {
+    return c->kind == UI_NATIVE_MOUSE_AREA && (c->maximum & (1u << UI_NATIVE_MOUSE_MOVE));
+}
+
+static void reconcile_material_hover(NativeHost *h) {
+    POINT pt;
+    if (!h->ready || h->syncing || h->dialogActive || GetCapture() ||
+        IsIconic(h->window) || !IsWindowVisible(h->window) || !GetCursorPos(&pt)) return;
+    HWND target = WindowFromPoint(pt);
+    const int index = target && GetParent(target) == h->window ? GetDlgCtrlID(target) - FIRST_ID : -1;
+    if (index < 1 || index >= h->view->count || target != h->items[index].hwnd ||
+        !composed_move_target(&h->view->controls[index])) target = NULL;
+    if (h->lightTarget && h->lightTarget != target) {
+        HWND previous = h->lightTarget;
+        h->lightTarget = NULL;
+        if (!target)
+            dispatch_event(h, previous, UI_NATIVE_MOUSE_LEAVE, "0,0");
+    }
+    if (!target || !ScreenToClient(target, &pt)) return;
+    if (target == h->lightTarget && pt.x == h->lightPoint.x && pt.y == h->lightPoint.y) return;
+    h->lightTarget = target;
+    h->lightPoint = pt;
+    mouse_notify(&h->items[index], 1u << UI_NATIVE_MOUSE_MOVE, pt);
+}
+
 static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                         UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
     const float scale = 96.f / (float)item->host->dpi;
     const POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    const int action = composed_view(item->host) ? item->host->view->controls[item->index].minimum : 0;
+    if (action == 2 || action == 3 || action == 7 || action == 8) {
+        if (msg == WM_GETDLGCODE && (wp == VK_SPACE || wp == VK_RETURN || wp == VK_HOME ||
+            wp == VK_END || (wp >= VK_LEFT && wp <= VK_DOWN))) return DLGC_WANTMESSAGE;
+        if (msg == WM_LBUTTONDOWN) SetFocus(w);
+        if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
+            pointer_payload(item, 11, msg == WM_SETFOCUS ? "1" : "0");
+        if (msg == WM_KEYDOWN && (action == 3 || action == 7) && (wp == VK_SPACE || wp == VK_RETURN)) {
+            if (!(lp & (1L << 30))) pointer_payload(item, 1, NULL);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && (action == 2 || action == 8)) {
+            const char *key = wp == VK_HOME ? "Home" : wp == VK_END ? "End" :
+                wp == VK_LEFT || wp == VK_DOWN ? "ArrowLeft" :
+                wp == VK_RIGHT || wp == VK_UP ? "ArrowRight" : NULL;
+            if (key) {
+                pointer_payload(item, 12, key);
+                return 0;
+            }
+        }
+    }
     switch (msg) {
     case WM_NCHITTEST: return HTCLIENT;
     case WM_LBUTTONDOWN:
@@ -1398,22 +1590,40 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, w, 0};
             TrackMouseEvent(&track);
         }
-        mouse_notify(item, mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask), pt);
+        if (action && inside && (mask & (1u << UI_NATIVE_MOUSE_MOVE))) {
+            item->host->lightTarget = w;
+            item->host->lightPoint = pt;
+        }
+        unsigned events = mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask);
+        if ((action == 2 || action == 5) && item->pointer.pressed && GetCapture() == w) {
+            item->pointer.dragging = 1;
+            events = 1u << UI_NATIVE_MOUSE_DRAG;
+        }
+        mouse_notify(item, events, pt);
         return 0;
     }
     case WM_MOUSELEAVE:
+        if (action && composed_move_target(&item->host->view->controls[item->index])) {
+            item->pointer.inside = 0;
+            if (item->host->lightTarget == w) reconcile_material_hover(item->host);
+            return 0;
+        }
         mouse_notify(item, mocida_mouse_hover(&item->pointer, 0), pt);
         return 0;
     case WM_LBUTTONUP:
         if (GetCapture() == w) {
             RECT bounds;
             GetClientRect(w, &bounds);
-            const unsigned events = mocida_mouse_release(&item->pointer, PtInRect(&bounds, pt));
+            if ((action == 5 || action == 2) && item->pointer.dragging)
+                mouse_notify(item, 1u << UI_NATIVE_MOUSE_DRAG, pt);
+            unsigned events = mocida_mouse_release(&item->pointer, PtInRect(&bounds, pt));
+            if (!events && action) events = 1u << UI_NATIVE_MOUSE_LEAVE;
             ReleaseCapture();
             mouse_notify(item, events, pt);
         }
         return 0;
     case WM_CAPTURECHANGED:
+        if (item->pointer.pressed && action) mouse_notify(item, 1u << UI_NATIVE_MOUSE_LEAVE, pt);
         mouse_notify(item, mocida_mouse_release(&item->pointer, 0), pt);
         return 0;
     case WM_CANCELMODE:
@@ -1448,16 +1658,63 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        BeginPaint(w, &ps);
+        HDC dc = BeginPaint(w, &ps);
         item->canvasRejected = 0;
-        if (!IsRectEmpty(&ps.rcPaint) && !UIWin32Canvas_PaintWindow(item->canvas, w, canvas_frame, item)
-            && item->canvasRejected) {
+        int ok = 1;
+        if (!IsRectEmpty(&ps.rcPaint)) {
+            if (has_native_overlays(item->host)) {
+                RECT bounds;
+                GetClientRect(w, &bounds);
+                /* Only clip opaque controls. Transparent MouseAreas are also
+                 * siblings, so clipping every sibling would hide the lens. */
+                NativeHost *host = item->host;
+                for (int i = 1; i < host->view->count; ++i) {
+                    int kind = host->view->controls[i].kind;
+                    if (kind != UI_NATIVE_BUTTON && kind != UI_NATIVE_INPUT) continue;
+                    RECT r;
+                    HWND child = host->items[i].hwnd;
+                    if (!IsWindowVisible(child) || !GetWindowRect(child, &r)) continue;
+                    MapWindowPoints(NULL, w, (POINT *)&r, 2);
+                    ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+                }
+                ok = UIWin32Canvas_PaintScaledDC(item->canvas, dc, bounds.right, bounds.bottom,
+                                                item->host->dpi, canvas_frame, item);
+            } else {
+                ok = UIWin32Canvas_PaintWindow(item->canvas, w, canvas_frame, item);
+            }
+        }
+        if (!ok && item->canvasRejected) {
             item->host->failed = 1;
             PostMessageW(item->host->window, WM_NULL, 0, 0);
         }
         EndPaint(w, &ps);
+        // A periodic clock keeps painting time inside the frame budget. Never
+        // postpone the next tick just because a mouse event caused a repaint.
+        if (composed_view(item->host)) {
+            const int moving = item->host->view->controls[item->index].value != 0;
+            if (moving && !item->frameTimer)
+                item->frameTimer = SetTimer(w, 1, 16, NULL) != 0;
+            if (!moving && item->frameTimer) {
+                KillTimer(w, 1);
+                item->frameTimer = 0;
+            }
+        }
         return 0;
     }
+    case WM_TIMER:
+        if (wp == 3 && composed_view(item->host)) {
+            reconcile_material_hover(item->host);
+            return 0;
+        }
+        if (wp == 2 && item->host->view->controls[item->index].minimum == 2) {
+            if (!IsIconic(item->host->window)) InvalidateRect(w, NULL, FALSE);
+            return 0;
+        }
+        if (wp == 1 && composed_view(item->host)) {
+            if (item->frameTimer && !IsIconic(item->host->window) && IsWindowVisible(w))
+                pointer_payload(item, 10, NULL);
+        }
+        return 0;
     case WM_PRINTCLIENT: {
         RECT r;
         GetClientRect(w, &r);
@@ -1630,6 +1887,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         case UI_NATIVE_MOUSE_AREA:
             name = L"STATIC";
             style = WS_CHILD | WS_VISIBLE | SS_NOTIFY;
+            if (composed_view(h) && (c->minimum == 2 || c->minimum == 3 || c->minimum == 7 || c->minimum == 8)) style |= WS_TABSTOP;
             ex = WS_EX_TRANSPARENT;
             break;
         case UI_NATIVE_MATERIAL_REGION:
@@ -1646,7 +1904,10 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             break;
         case UI_NATIVE_TEXT:
             name = L"STATIC";
-            style = WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS;
+            style = WS_CHILD | WS_VISIBLE | SS_NOPREFIX;
+            if (!(c->value & UI_NATIVE_TEXT_WORD_WRAP)) style |= SS_CENTERIMAGE | SS_ENDELLIPSIS;
+            if (c->value & UI_NATIVE_TEXT_CENTER) style |= SS_CENTER;
+            if (c->value & UI_NATIVE_TEXT_RIGHT) style |= SS_RIGHT;
             break;
         case UI_NATIVE_LINK:
             /* Keep native tab/space and click behavior without requiring a
@@ -1680,6 +1941,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         case UI_NATIVE_INPUT:
             name = L"EDIT";
             style |= ES_AUTOHSCROLL;
+            if (c->value) style |= ES_PASSWORD;
             ex = WS_EX_CLIENTEDGE;
             break;
         case UI_NATIVE_TEXTAREA:
@@ -1791,6 +2053,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
                 !(h->view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)), video_failed, h)) return 0;
         if (c->kind == UI_NATIVE_CANVAS) {
             item->canvas = UIWin32Canvas_Create();
+            if (c->minimum == 2 && !(h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) &&
+                !SetTimer(w, 2, 16, NULL)) return 0;
             if (!item->canvas || !SetWindowSubclass(w, canvas_proc, (UINT_PTR)3, (DWORD_PTR)item))
                 return 0;
         }
@@ -1806,9 +2070,13 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         if (c->kind == UI_NATIVE_SCROLL &&
             !SetWindowSubclass(w, scroll_proc, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
         if (mocida_native_is_segmented(c->kind) && !add_segments(item, instance)) return 0;
-        if ((parent >= 0 || mocida_native_is_tabs(c->kind) || c->kind == UI_NATIVE_RADIO || c->kind == UI_NATIVE_LINK) &&
+        if (((composed_view(h) && (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT)) ||
+             parent >= 0 || mocida_native_is_tabs(c->kind) || c->kind == UI_NATIVE_RADIO || c->kind == UI_NATIVE_LINK ||
+             (c->kind == UI_NATIVE_INPUT && (c->maximum || c->assetPath)) ||
+             (c->kind == UI_NATIVE_TEXTAREA && c->maximum)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && c->kind != UI_NATIVE_RADIO && c->kind != UI_NATIVE_LINK && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
+        if (h->paint && !(c->kind == UI_NATIVE_RADIO && (c->maximum & UI_NATIVE_RADIO_LINK)) &&
+            c->kind != UI_NATIVE_LINK && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
             c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_SPINNER &&
             c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
@@ -1830,6 +2098,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         } else if (mocida_native_is_tabs(c->kind) && !sync_tab_items(w, &h->info[i])) {
             return 0;
         }
+    }
+    if (composed_view(h)) {
+        for (int i = 0; i < h->view->count; ++i)
+            SetWindowPos(h->items[i].hwnd, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     if (!update_fonts(h)) return 0;
     sync_controls(h);
@@ -1897,20 +2170,53 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         h.surfaceAttached = surface->onAttach(surface->userData, UI_NATIVE_SURFACE_HWND,
                                               h.items[surface->index].hwnd);
         if (!h.surfaceAttached || !resize_surface(&h)) goto cleanup;
+        if (view->controls[surface->index].minimum == 2 &&
+            !(view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) &&
+            !SetTimer(h.window, 3, 16, NULL)) goto cleanup;
     }
     h.ready = 1;
     layout(&h);
     sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
         for (int i = 0; i < view->count; ++i) {
-            if (view->controls[i].kind == UI_NATIVE_BUTTON && !mocida_native_hidden_popup(view, info, i) &&
+            if (view->controls[i].kind == UI_NATIVE_BUTTON && !view->controls[i].value &&
+                !mocida_native_hidden_popup(view, info, i) &&
                 (h.dialogIndex < 0 || (info[i].parent == h.dialogIndex) == h.dialogActive)) {
                 SendMessageW(h.items[i].hwnd, BM_CLICK, 0, 0);
                 break;
             }
         }
+        /* A hidden probe receives no WM_PAINT. Exercise the real Canvas
+         * callback after dispatch, including reactive Scene3D captions. */
+        for (int i = 0; i < view->count && !h.failed; ++i) {
+            if (view->controls[i].kind != UI_NATIVE_CANVAS) continue;
+            HWND child = h.items[i].hwnd;
+            RECT r;
+            if (!GetClientRect(child, &r) || r.right < 1 || r.bottom < 1 ||
+                (uint64_t)r.right * r.bottom > 16777216u) {
+                h.failed = 1;
+                break;
+            }
+            HDC dc = CreateCompatibleDC(NULL);
+            HBITMAP bitmap = CreateBitmap(r.right, r.bottom, 1, 32, NULL);
+            HGDIOBJ old = dc && bitmap ? SelectObject(dc, bitmap) : NULL;
+            if (!old || old == HGDI_ERROR || !SendMessageW(child, WM_PRINTCLIENT, (WPARAM)dc, 0))
+                h.failed = 1;
+            if (old && old != HGDI_ERROR) SelectObject(dc, old);
+            if (bitmap) DeleteObject(bitmap);
+            if (dc) DeleteDC(dc);
+        }
     } else {
         if (!(view->flags & UI_NATIVE_HIDDEN)) {
+            if (composed_view(&h)) {
+                for (int i = 1; i < view->count; ++i) {
+                    const UINativeControl *c = &view->controls[i];
+                    if (composed_move_target(c)) {
+                        SetTimer(h.items[0].hwnd, 3, 16, NULL);
+                        break;
+                    }
+                }
+            }
             ShowWindow(h.window, SW_SHOWNORMAL);
             UpdateWindow(h.window);
             if (!resize_surface(&h)) h.failed = 1;
@@ -1928,6 +2234,17 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
             }
             if (info && (msg.message == WM_MOUSEWHEEL || msg.message == WM_MOUSEHWHEEL)) {
                 const POINT screen = {GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
+                if (composed_view(&h) && view->count > 1 && view->controls[1].kind == UI_NATIVE_MOUSE_AREA &&
+                    view->controls[1].minimum == 1 && msg.message == WM_MOUSEWHEEL) {
+                    POINT pt = screen;
+                    ScreenToClient(h.window, &pt);
+                    char payload[64];
+                    snprintf(payload, sizeof(payload), "%d,%d,%d", MulDiv(pt.x, 96, h.dpi),
+                        MulDiv(pt.y, 96, h.dpi), -GET_WHEEL_DELTA_WPARAM(msg.wParam));
+                    pointer_payload(&h.items[1], 9, payload);
+                    sync_composed_pointer(&h);
+                    continue;
+                }
                 NativeItem *item = find_viewport(&h, WindowFromPoint(screen));
                 if (item) {
                     const int delta = GET_WHEEL_DELTA_WPARAM(msg.wParam);

@@ -5,24 +5,25 @@
     "sdl": "Existing full MUI dispatcher; runtime dependencies and rendering features vary by platform.",
     "win32": "MUI native controls subset over Win32.",
     "appkit": "MUI native controls subset over AppKit.",
-    "gtk3": "MUI native controls subset over GTK 3."
+    "gtk3": "MUI native controls subset over GTK 3.",
+    "webgpu": "Shared form layout and state in WASM with DOM controls and WebGPU graphics. See MUI_WEBGPU.md."
   },
   "native_policy": "A native_subset name is only eligible inside supported documents and property limits. An unsupported control/style rejects the entire strict native view; auto may use SDL. No component is marked complete.",
   "routes": [
-    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box", "Gradient" ], "limits": "Opaque solid rounded decoration or a two-stop opaque vertical/horizontal Gradient. No borders, transparency or arbitrary positions." },
-    { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "Stack", "HStack", "VStack", "ZStack" ], "limits": "Bounded stretch columns, fixed leaf rows and static aligned ZStack layers. Arbitrary offsets, nesting and transforms are not equivalent." },
+    { "handler": "build_rectangle", "category": "shape", "components": [ "Rectangle", "Rect", "Box", "Gradient" ], "native_subset": [ "Rectangle", "Rect", "Box", "Gradient" ], "limits": "Solid or two-stop RGBA fills, six gradient directions, rounded corners and an inside border. No animated stops or arbitrary positions." },
+    { "handler": "build_stack", "category": "layout", "components": [ "Stack", "HStack", "VStack", "ZStack" ], "native_subset": [ "Stack", "HStack", "VStack", "ZStack" ], "limits": "Rows, columns, freeLayout and ZStack. Composed roots support wrapping, flex growth, percentage sizes and nested stacks. Arbitrary transforms and dynamic control counts remain unsupported." },
     { "handler": "stack_layout::spacer", "category": "layout", "components": [ "Spacer" ], "native_subset": [ "Spacer" ], "limits": "Fixed spaces and one permitted flexible gap per supported container; not the full SDL layout contract." },
-    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [ "Divider" ], "limits": "An explicit opaque horizontal rule in a vertical layout. Default translucent color and vertical rule in horizontal stacks retain SDL." },
-    { "handler": "build_glass", "category": "material", "components": [ "Glass" ], "native_subset": [ "Glass" ], "limits": "Pointer-reactive Glass, Metal and Vibrancy; glass/vibrancy can sample earlier solid Rectangle layers. No Canvas, OS widget or 3D sampling, or Apple compositor equivalence." },
-    { "handler": "build_grid", "category": "layout", "components": [ "Grid" ], "native_subset": [ "Grid" ], "limits": "Fixed cell size/gaps, static children; no fractional spans, reordering, or adaptive layout." },
-    { "handler": "build_scroll", "category": "layout", "components": [ "Scroll" ], "native_subset": [ "Scroll" ], "limits": "Fixed-dimension nested viewports with vertical, horizontal or both axes; no drag-to-pan, reactive X/Y offsets, custom bar styling or dynamic children." },
+    { "handler": "stack_layout::divider", "category": "layout", "components": [ "Divider" ], "native_subset": [ "Divider" ], "limits": "Horizontal and vertical rules with automatic cross-axis size, default translucent gray or authored RGBA and whole-point thickness. Fractional metrics differ." },
+    { "handler": "build_glass", "category": "material", "components": [ "Glass" ], "native_subset": [ "Glass" ], "limits": "Reactive Glass, Metal and Vibrancy. Composed glass samples preceding shapes, materials and completed Canvas and 3D readbacks. Supports RGB tint, styles, grouped shapes (32), spring transitions and opt-in material controls. Native edit interiors remain platform rendered on Windows. OS controls, labels and Apple system composition remain separate." },
+    { "handler": "build_grid", "category": "layout", "components": [ "Grid" ], "native_subset": [ "Grid" ], "limits": "Fixed grid cells plus fractional column tracks and colSpan in composed roots. No arbitrary reordering or adaptive layout." },
+    { "handler": "build_scroll", "category": "layout", "components": [ "Scroll" ], "native_subset": [ "Scroll" ], "limits": "Fixed nested viewports with both axes. Composed layout supports vertical wheel and drag scrolling, sticky headers and bounded rows. No general reactive offsets or custom bars." },
     { "handler": "build_listview", "category": "layout", "components": [ "ListView" ], "native_subset": [ "ListView" ], "limits": "Fixed cells, static model; no virtualization, arbitrary widgets, or selection/data-source contract." },
     { "handler": "build_gridview", "category": "layout", "components": [ "GridView" ], "native_subset": [ "GridView" ], "limits": "Fixed scrollable grid, static model; no virtualized/reactive cell data or custom scrollbars." },
-    { "handler": "build_text", "category": "text", "components": [ "Text" ], "native_subset": [ "Text" ], "limits": "Plain positional label, simple interpolation, typography and opaque color; rich/styled text, wrapping and selection differ." },
-    { "handler": "build_button", "category": "control", "components": [ "Button" ], "native_subset": [ "Button" ], "limits": "One plain label and an integer signal assignment or increment; custom visual and handler semantics not complete." },
+    { "handler": "build_text", "category": "text", "components": [ "Text" ], "native_subset": [ "Text" ], "limits": "Plain labels, interpolation, typography, opaque colors, horizontal alignment and fixed-height word wrapping. Rich text and selection differ." },
+    { "handler": "build_button", "category": "control", "components": [ "Button" ], "native_subset": [ "Button" ], "limits": "Plain label, literal or signal-based enabled state, ordered integer assignments, live increments and string literals. No arbitrary scripts." },
     { "handler": "build_link", "category": "control", "components": [ "Link", "A", "Hyperlink" ], "native_subset": [ "Link", "A", "Hyperlink" ], "limits": "Literal HTTP(S) or supported internal documentation links and a simple integer action. No custom external schemes or styled labels." },
-    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField", "Input", "TextInput" ], "limits": "Single-line two-way string signal and limited typography, shared by all three spellings; styled fields remain incomplete." },
-    { "handler": "build_textarea", "category": "control", "components": [ "TextArea" ], "native_subset": [ "TextArea" ], "limits": "Plain multiline model binding and word/no wrapping. No editor gutters, syntax highlighting, custom typography or onSave parity." },
+    { "handler": "build_textfield", "category": "control", "components": [ "TextField", "Input", "TextInput" ], "native_subset": [ "TextField", "Input", "TextInput" ], "limits": "Single-line two-way string signal, typography, literal placeholder, password and integer onSubmit. Limited styling." },
+    { "handler": "build_textarea", "category": "control", "components": [ "TextArea" ], "native_subset": [ "TextArea" ], "limits": "Plain multiline model binding, word/no wrapping and integer onSave. No editor gutters, highlighting or custom typography." },
     { "handler": "build_checkbox", "category": "control", "components": [ "Checkbox" ], "native_subset": [ "Checkbox" ], "limits": "Plain label, boolean or integer-signal state and narrow callbacks; stock drawing differs." },
     { "handler": "build_radio", "category": "control", "components": [ "RadioButton", "Radio" ], "native_subset": [ "RadioButton", "Radio" ], "limits": "Stock exclusive groups with integer/string signals, arrow traversal and bounded callbacks; custom appearance and general event code remain SDL." },
     { "handler": "build_switch", "category": "control", "components": [ "Switch", "Toggle" ], "native_subset": [ "Switch", "Toggle" ], "limits": "Toggle uses two-way integer isOn. Switch uses a boolean or one-way integer value and optional simple action. No custom track styling." },
@@ -35,9 +36,9 @@
     { "handler": "build_image", "category": "media", "components": [ "Image" ], "native_subset": [ "Image" ], "limits": "Local complete PNG/JPEG still images; bounded resolution, native fit modes; no responsive srcset or arbitrary sources." },
     { "handler": "build_icon", "category": "media", "components": [ "Icon" ], "native_subset": [ "Icon" ], "limits": "Document-relative PNG/JPEG or a single font glyph with opaque tint. No symbol catalogs, SVG or image tint." },
     { "handler": "build_video", "category": "media", "components": [ "Video" ], "native_subset": [ "Video" ], "limits": "Local self-contained video uses GStreamer, AVPlayerLayer or Media Foundation. No remote streaming, standalone playback controls or codec parity. Physical Mac playback remains unverified." },
-    { "handler": "build_painted_canvas", "category": "graphics2d", "components": [ "Canvas" ], "native_subset": [ "Canvas" ], "limits": "Register a separate backend-neutral Rust painter for clipped shapes and plain text; the SDL renderer callback ABI does not transfer." },
+    { "handler": "build_painted_canvas", "category": "graphics2d", "components": [ "Canvas" ], "native_subset": [ "Canvas" ], "limits": "Rust or JavaScript painter by ID with numeric signals, lines, polygons, circles, rectangles and plain text. SDL renderer callbacks use a separate ABI." },
     { "handler": "build_canvas", "category": "graphics2d", "components": [ "Canvas", "TabBarCanvas" ], "native_subset": [ "Canvas", "TabBarCanvas" ], "limits": "Decorative tab strip and numeric offset only. No tab navigation, interaction chrome, general SDL path/texture drawing or arbitrary scroll nesting." },
-    { "handler": "build_scene3d", "category": "graphics3d", "components": [ "Scene3D", "Scene25D" ], "native_subset": [ "Scene3D", "Scene25D" ], "limits": "Opt-in perspective or 2.5D parallax for opaque meshes, bounded OBJ/PNG and static lighting. No sprites, glTF, general lighting, alpha or custom shaders." },
+    { "handler": "build_scene3d", "category": "graphics3d", "components": [ "Scene3D", "Scene25D" ], "native_subset": [ "Scene3D", "Scene25D" ], "limits": "Up to eight perspective or parallax viewports. OBJ, embedded GLB clips, PNG, reactive cameras and planar shadows. D3D12 and WebGPU add ShaderPass, bounded BSP alpha splitting, cutout, up to eight dynamic lights, shadow rays, material maps, GLB position morphs and up to 64 ordered screen-space passes. No sprites, normal or tangent morphs, or branching post graphs." },
     { "handler": "build_webview", "category": "platform", "components": [ "WebView", "Webview" ], "native_subset": [ "WebView", "Webview" ], "limits": "Optional stock embedded browser on Win32, GTK and AppKit, with literal web URL and native runtime; no file or custom schemes, JS bridge or downloads." },
     { "handler": "build_dialog", "category": "overlay", "components": [ "Dialog" ], "native_subset": [ "Dialog" ], "limits": "One owned modal, authored fixed card with stock controls and a visibility signal. No arbitrary layout, styled backdrop or click-outside dismiss." },
     { "handler": "build_popup", "category": "overlay", "components": [ "Popup" ], "native_subset": [ "Popup" ], "limits": "One non-modal root overlay with fixed bounds, opaque background, visibility and Text/Button children. No arbitrary nesting, dialog or separate surface." },
@@ -46,9 +47,9 @@
     { "handler": "build_filedrop", "category": "input", "components": [ "FileDrop" ], "native_subset": [ "FileDrop" ], "limits": "Local absolute paths only, callback per file, bounded count. No remote paths, auto-open, or automatic content access." }
   ],
   "property_classes": {
-    "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks and fixed collections; no arbitrary overlaps, free layout, style cascade or transforms.",
-    "state": "Native literals, simple interpolation and narrowly typed integer/string signal bindings; imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
-    "style": "Shared appearance/material tokens, bounded typography and separate portable material regions. General filter/blur, masks, animation, shadows, blending and arbitrary material composition remain SDL.",
+    "layout": "Native logical boxes, compatible explicit dimensions/anchors, bounded stacks, fixed collections and absolute leaf coordinates in fixed freeLayout stages. No arbitrary overlaps, style cascade or transforms.",
+    "state": "Native parameters with literal defaults, interpolation, ordered button actions, conditional Text pairs and integer/string signals. Imported/custom components, dynamic structures, interpreter callbacks and arbitrary handlers require SDL.",
+    "style": "Portable materials, bounded typography and composed roots with rounded clipping, gradients, hover scaling, shadows, screen blending, fade, sheen, reflection and backdrop blur. General filters, arbitrary masks and animation graphs remain SDL.",
     "input": "Native controls supply focus/input and accessibility semantics. Primary-pointer targets, gestures and local file drops have bounded routes; application-wide key handlers, general hit regions and automation scripts remain SDL.",
     "resources": "Native local PNG/JPEG and scoped single-face font aliases; animated assets, streaming video, responsive sources and fallback font shaping are not matching contracts.",
     "document": "App, views, signals, imports and structural nodes, TabItem, FontFace and Scene3D child nodes are not top-level widget dispatch aliases. Their host eligibility follows parent adapters."
@@ -60,7 +61,7 @@
       "macos": "native window backdrop",
       "linux": "native window backdrop",
       "integrated_mui": true,
-      "limits": "Portable Glass regions can use the backdrop and earlier authored solid layers; arbitrary widget/scene sampling and Apple's compositor are distinct."
+      "limits": "Composed Glass samples preceding shapes, materials, Canvas and rendered scene pixels. Native widgets and text remain separate."
     },
     {
       "surface": "Canvas painter API",
@@ -92,7 +93,7 @@
       "macos": "CAMetalLayer in AppKit; physical scanout not verified",
       "linux": "Vulkan Xlib / XWayland or direct Wayland subsurface; Mesa CPU proof, not physical GPU",
       "integrated_mui": true,
-      "limits": "One opt-in perspective or parallax viewport beside controls. General scene and overlay composition remain unsupported."
+      "limits": "One direct desktop viewport plus offscreen views for up to eight cameras, with a top-leading caption option. WebGPU uses independent contexts. General overlay composition remains unsupported."
     }
   ]
 }

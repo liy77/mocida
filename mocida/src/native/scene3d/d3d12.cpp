@@ -6,6 +6,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <array>
+#include <vector>
 #include <cstring>
 #include <cstdio>
 #include "backend.hpp"
@@ -26,9 +27,9 @@ void check(HRESULT result, const char* operation) {
     throw std::runtime_error(message);
 }
 
-ComPtr<ID3DBlob> compile(const char* entry, const char* model) {
+ComPtr<ID3DBlob> compile(const char* entry, const char* model, const char* source = kMeshShader) {
     ComPtr<ID3DBlob> code, messages;
-    HRESULT hr = D3DCompile(kMeshShader, sizeof(kMeshShader) - 1, "mesh.hlsl", nullptr, nullptr,
+    HRESULT hr = D3DCompile(source, std::strlen(source), "mesh.hlsl", nullptr, nullptr,
                            entry, model, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &messages);
     if (FAILED(hr) && messages)
         throw std::runtime_error(static_cast<const char*>(messages->GetBufferPointer()));
@@ -48,7 +49,33 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12GraphicsCommandList> commands;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3DBlob> vs, ps;
-    std::array<ComPtr<ID3D12PipelineState>,3> pipelines;
+    std::array<ComPtr<ID3D12PipelineState>,3> pipelines, translucent;
+    struct Stage {
+        std::string fragment;
+        std::array<float,12> params{};
+        ComPtr<ID3D12PipelineState> pipeline;
+    };
+    std::vector<Stage> stages;
+    Resource ping, stageConstants;
+    ComPtr<ID3D12DescriptorHeap> pingRtv;
+    void postChain(uint32_t count,const float* params,const char* const* sources) override {
+        if(window) waitFor(tick);
+        if(stages.size()!=count) {
+            stages.resize(count);
+            stageConstants=buffer(512u*count,D3D12_HEAP_TYPE_UPLOAD);
+        }
+        for(uint32_t i=0;i<count;i++){
+            auto& stage=stages[i];
+            const char* code=sources[i]?sources[i]:"";
+            if(stage.fragment!=code){stage.fragment=code;stage.pipeline.Reset();}
+            std::memcpy(stage.params.data(),params+i*12,12*sizeof(float));
+        }
+        reuse.invalidate();
+    }
+    ComPtr<ID3D12DescriptorHeap> postViews;
+    Resource materials, constants, postSource, shadowTree;
+    bool post = false, custom = false;
+    UINT opaque = 0, postSamples = 0;
     ComPtr<ID3D12Fence> fence;
     Event completed;
     uint64_t tick = 0;
@@ -114,7 +141,7 @@ class Direct3D final : public Backend {
         D3D12_DESCRIPTOR_RANGE image{};
         image.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         image.NumDescriptors = 1;
-        D3D12_ROOT_PARAMETER bindings[2]{};
+        D3D12_ROOT_PARAMETER bindings[5]{};
         bindings[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         bindings[0].Constants.Num32BitValues = 16;
         bindings[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -128,7 +155,17 @@ class Direct3D final : public Backend {
         sampler.MaxAnisotropy = 1;
         sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC desc{};
-        desc.NumParameters = 2;
+        bindings[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        bindings[2].Descriptor.ShaderRegister = 1;
+        bindings[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        auto depthRange = image;
+        depthRange.BaseShaderRegister = 1;
+        bindings[3] = bindings[1];
+        bindings[3].DescriptorTable.pDescriptorRanges = &depthRange;
+        bindings[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        bindings[4].Descriptor.ShaderRegister = 2;
+        bindings[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        desc.NumParameters = 5;
         desc.pParameters = bindings;
         desc.NumStaticSamplers = 1;
         desc.pStaticSamplers = &sampler;
@@ -142,19 +179,22 @@ class Direct3D final : public Backend {
         ps = compile("fragMain", "ps_5_1");
     }
 
-    ID3D12PipelineState* getPipeline() {
-        auto& pipeline = pipelines[sampleSlot(sampleCount)];
+    ID3D12PipelineState* getPipeline(bool transparent = false) {
+        auto& pipeline = (transparent ? translucent : pipelines)[sampleSlot(sampleCount)];
         if (pipeline) return pipeline.Get();
         const D3D12_INPUT_ELEMENT_DESC attrs[] = {
             {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
         };
         D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
         state.pRootSignature = root.Get();
         state.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
         state.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-        state.InputLayout = {attrs, 3};
+        state.InputLayout = {attrs, materials ? 6u : 3u};
         state.SampleMask = UINT_MAX;
         state.SampleDesc.Count = sampleCount;
         state.NumRenderTargets = 1;
@@ -174,6 +214,12 @@ class Direct3D final : public Backend {
         blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (transparent) {
+            state.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            blend.BlendEnable = TRUE;
+            blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+            blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        }
         check(dev->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "graphics pipeline");
         return pipeline.Get();
     }
@@ -308,10 +354,16 @@ class Direct3D final : public Backend {
         D3D12_CLEAR_VALUE depthClear{};
         depthClear.Format = DXGI_FORMAT_D32_FLOAT;
         depthClear.DepthStencil.Depth = 1;
-        const auto depthFlags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
-                                D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-        return image(w, h, depthClear.Format, depthFlags,
+        return image(w, h, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                      D3D12_RESOURCE_STATE_DEPTH_WRITE, sampleCount, &depthClear);
+    }
+
+    void bindDepth(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+        D3D12_DEPTH_STENCIL_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_D32_FLOAT;
+        view.ViewDimension = sampleCount>1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
+        dev->CreateDepthStencilView(depth.Get(), &view, handle);
+        postSource.Reset();
     }
 
     void resize(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
@@ -322,7 +374,7 @@ class Direct3D final : public Backend {
                       D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
         depth = makeDepth(width, height);
         dev->CreateRenderTargetView(color.Get(), nullptr, rtv);
-        dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+        bindDepth(dsv);
         if (sampleCount > 1) resolved = image(width, height, outputFormat, D3D12_RESOURCE_FLAG_NONE,
                                                D3D12_RESOURCE_STATE_RESOLVE_DEST);
         else resolved.Reset();
@@ -378,16 +430,101 @@ class Direct3D final : public Backend {
                 slot.submitted = 0;
             }
         }
-        if (sampleCount > 1) {
+        if (sampleCount > 1 || post) {
             color = image(frame.width, frame.height, outputFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                           D3D12_RESOURCE_STATE_RENDER_TARGET, sampleCount);
             dev->CreateRenderTargetView(color.Get(), nullptr, colors->GetCPUDescriptorHandleForHeapStart());
         } else color.Reset();
         depth = makeDepth(frame.width, frame.height);
-        dev->CreateDepthStencilView(depth.Get(), nullptr, depths->GetCPUDescriptorHandleForHeapStart());
+        bindDepth(depths->GetCPUDescriptorHandleForHeapStart());
         swapWidth = frame.width;
         swapHeight = frame.height;
         swapSamples = sampleCount;
+    }
+
+    Resource postResult;
+    ComPtr<ID3D12DescriptorHeap> postRtv;
+    void finishScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
+        if (postSamples!=sampleCount) for(auto& stage:stages) stage.pipeline.Reset();
+        for (auto& stage:stages) if (!stage.pipeline) {
+            std::string source = sampleCount>1 ? "#define POST 1\n#define MSAA 1\n" : "#define POST 1\n#define MSAA 0\n";
+            source+=kEffectsShader;
+            auto v=compile("full","vs_5_1",source.c_str());
+            std::string fragment=stage.fragment.empty()?source:
+                std::string(sampleCount>1?"#define MSAA 1\n":"#define MSAA 0\n")+stage.fragment;
+            auto p=compile("finish","ps_5_1",fragment.c_str());
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
+            state.pRootSignature=root.Get();
+            state.VS={v->GetBufferPointer(),v->GetBufferSize()};
+            state.PS={p->GetBufferPointer(),p->GetBufferSize()};
+            state.NumRenderTargets=1;
+            state.RTVFormats[0]=outputFormat;
+            state.SampleDesc.Count=1;
+            state.SampleMask=UINT_MAX;
+            state.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
+            state.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+            state.RasterizerState.DepthClipEnable=TRUE;
+            state.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            state.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+            check(dev->CreateGraphicsPipelineState(&state,IID_PPV_ARGS(&stage.pipeline)),"post pipeline");
+            postSamples=sampleCount;
+        }
+        const auto src=sampleCount>1 ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        const auto dst=sampleCount>1 ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST;
+        const auto read=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        const auto step=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (!postSource) {
+            postSource=image(frame.width,frame.height,outputFormat,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,dst);
+            ping=image(frame.width,frame.height,outputFormat,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,read);
+            pingRtv=descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV,2);
+            auto colorView=pingRtv->GetCPUDescriptorHandleForHeapStart();
+            dev->CreateRenderTargetView(postSource.Get(),nullptr,colorView);
+            colorView.ptr+=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            dev->CreateRenderTargetView(ping.Get(),nullptr,colorView);
+            postViews=descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,3);
+            auto h=postViews->GetCPUDescriptorHandleForHeapStart();
+            dev->CreateShaderResourceView(postSource.Get(),nullptr,h);
+            h.ptr+=step;
+            D3D12_SHADER_RESOURCE_VIEW_DESC z{};
+            z.Format=DXGI_FORMAT_R32_FLOAT;
+            z.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            z.ViewDimension=sampleCount>1 ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+            if(sampleCount==1) z.Texture2D.MipLevels=1;
+            dev->CreateShaderResourceView(depth.Get(),&z,h);
+            h.ptr+=step;
+            dev->CreateShaderResourceView(ping.Get(),nullptr,h);
+        }
+        commands->OMSetRenderTargets(1,&dest,FALSE,nullptr);
+        transition(color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,src);
+        if(sampleCount>1) commands->ResolveSubresource(postSource.Get(),0,color.Get(),0,outputFormat);
+        else commands->CopyResource(postSource.Get(),color.Get());
+        transition(color.Get(),src,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        transition(postSource.Get(),dst,read);
+        transition(depth.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,read);
+        ID3D12DescriptorHeap* heaps[]={postViews.Get()};
+        commands->SetDescriptorHeaps(1,heaps);
+        auto depthView=postViews->GetGPUDescriptorHandleForHeapStart();
+        depthView.ptr+=step;
+        commands->SetGraphicsRootDescriptorTable(3,depthView);
+        for(size_t i=0;i<stages.size();++i) {
+            bool last=i+1==stages.size();
+            auto output=dest;
+            auto* temp=(i&1)?postSource.Get():ping.Get();
+            if(!last){
+                transition(temp,read,D3D12_RESOURCE_STATE_RENDER_TARGET);
+                output=pingRtv->GetCPUDescriptorHandleForHeapStart();
+                if(!(i&1)) output.ptr+=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            }
+            commands->OMSetRenderTargets(1,&output,FALSE,nullptr);
+            auto input=postViews->GetGPUDescriptorHandleForHeapStart();
+            if(i&1) input.ptr+=2*step;
+            commands->SetGraphicsRootDescriptorTable(1,input);
+            commands->SetGraphicsRootConstantBufferView(2,stageConstants->GetGPUVirtualAddress()+512*i);
+            commands->SetPipelineState(stages[i].pipeline.Get());
+            commands->DrawInstanced(3,1,0,0);
+            if(!last) transition(temp,D3D12_RESOURCE_STATE_RENDER_TARGET,read);
+        }
+        transition(postSource.Get(),read,dst);
     }
 
     void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
@@ -406,7 +543,21 @@ class Direct3D final : public Backend {
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->IASetVertexBuffers(0, 1, &vertices);
         commands->IASetIndexBuffer(&indices);
-        commands->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+        if (!materials) {
+            commands->DrawIndexedInstanced(indexCount,1,0,0,0);
+            return;
+        }
+        if (opaque>indexCount || materials->GetDesc().Width/48 != vertices.SizeInBytes/vertices.StrideInBytes)
+            throw std::runtime_error("SetEffects required for changed topology");
+        commands->SetGraphicsRootConstantBufferView(2,constants->GetGPUVirtualAddress());
+        commands->SetGraphicsRootShaderResourceView(4,shadowTree->GetGPUVirtualAddress());
+        D3D12_VERTEX_BUFFER_VIEW stream{materials->GetGPUVirtualAddress(),UINT(materials->GetDesc().Width),48};
+        commands->IASetVertexBuffers(1,1,&stream);
+        if (opaque) commands->DrawIndexedInstanced(opaque,1,0,0,0);
+        if (opaque < indexCount) {
+            commands->SetPipelineState(getPipeline(true));
+            commands->DrawIndexedInstanced(indexCount-opaque,1,opaque,0,0);
+        }
     }
 
 public:
@@ -465,7 +616,12 @@ public:
         // A single direct queue orders reuse of the shared depth/MSAA targets.
         auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
         auto* back = slot.target.Get();
-        if (sampleCount > 1) {
+        if (post) {
+            recordScene(frame,colors->GetCPUDescriptorHandleForHeapStart(),dsv);
+            transition(back,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            finishScene(frame, swapRtv(index));
+            transition(back,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
+        } else if (sampleCount > 1) {
             recordScene(frame, colors->GetCPUDescriptorHandleForHeapStart(), dsv);
             transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
             transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RESOLVE_DEST);
@@ -491,6 +647,79 @@ public:
         sampleCount = count;
         width = height = 0;
         reuse.invalidate();
+    }
+
+    void shaderPass(const char* vertex, const char* fragment) override {
+        auto nextVS = vertex ? compile("vertMain", "vs_5_1", vertex) : vs;
+        auto nextPS = fragment ? compile("fragMain", "ps_5_1", fragment) : ps;
+        if (window) waitFor(tick);
+        custom = true;
+        vs = nextVS;
+        ps = nextPS;
+        for (auto& pipeline : pipelines) pipeline.Reset();
+        getPipeline();
+    }
+
+    void effects(const float* data,const float* attributes,uint32_t count,uint32_t solid,const float* tree,uint32_t rows) override {
+        if (window) waitFor(tick);
+        auto uploadStream = [&](Resource& dest, const float* src, UINT size, UINT capacity) {
+            if (!dest || dest->GetDesc().Width != capacity) dest=buffer(capacity,D3D12_HEAP_TYPE_UPLOAD);
+            void* ptr=nullptr;
+            const D3D12_RANGE empty{0,0};
+            check(dest->Map(0,&empty,&ptr),"map effect constants");
+            std::memcpy(ptr,src,size);
+            dest->Unmap(0,nullptr);
+        };
+        bool initial=!materials;
+        uploadStream(materials,attributes,count*48,count*48);
+        uploadStream(constants,data,120*4,512);
+        if(data[115]>0) {
+            if(stages.empty()){const char* code=nullptr;postChain(1,data+4,&code);}
+            void* raw=nullptr;
+            const D3D12_RANGE empty{0,0};
+            check(stageConstants->Map(0,&empty,&raw),"post uniforms");
+            for(size_t i=0;i<stages.size();++i) {
+                auto* dst=static_cast<float*>(raw)+128*i;
+                std::memcpy(dst,data,120*sizeof(float));
+                std::memcpy(dst+4,stages[i].params.data(),12*sizeof(float));
+            }
+            stageConstants->Unmap(0,nullptr);
+        }
+        uploadStream(shadowTree,tree,rows*16,rows*16);
+        opaque=solid;
+        if (post!=(data[115]>0)) {
+            post=data[115]>0;
+            swapWidth=0;
+        }
+        if (initial) {
+            if (!custom) {
+                vs=compile("vertMain","vs_5_1",kEffectsShader);
+                ps=compile("fragMain","ps_5_1",kEffectsShader);
+            }
+            for (auto& pipeline : pipelines) pipeline.Reset();
+            getPipeline();
+        }
+        reuse.invalidate();
+    }
+
+    Resource animated;
+    void updateGeometry(const UINative3DMesh& mesh) override {
+        // This upload buffer stays alive until the last draw has completed.
+        if (window) waitFor(tick);
+        const UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
+        const UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
+        if (!animated || animated->GetDesc().Width < vb + ib)
+            animated = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);
+        const D3D12_RANGE noRead = {0, 0};
+        void* mapped = nullptr;
+        check(animated->Map(0, &noRead, &mapped), "map animated geometry");
+        std::memcpy(mapped, mesh.vertices, vb);
+        std::memcpy(static_cast<unsigned char*>(mapped) + vb, mesh.indices, ib);
+        animated->Unmap(0, nullptr);
+        vertices = {animated->GetGPUVirtualAddress(), vb, sizeof(UINative3DVertex)};
+        indices = {animated->GetGPUVirtualAddress() + vb, ib, DXGI_FORMAT_R32_UINT};
+        indexCount = mesh.indexCount;
+        reuse.uploaded();
     }
 
     void upload(const UINative3DMesh& mesh) override {
@@ -537,9 +766,19 @@ public:
         auto rtv = colors->GetCPUDescriptorHandleForHeapStart();
         auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
         if (width != frame.width || height != frame.height) resize(frame, rtv, dsv);
+        if(post && !postSource) {
+            postResult=image(width,height,outputFormat,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            postRtv=descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            dev->CreateRenderTargetView(postResult.Get(),nullptr,postRtv->GetCPUDescriptorHandleForHeapStart());
+        }
         begin(getPipeline());
         recordScene(frame, rtv, dsv);
-        if (resolved) {
+        if (post) {
+            finishScene(frame,postRtv->GetCPUDescriptorHandleForHeapStart());
+            transition(postResult.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            copy(postResult.Get(),readback.Get(),resultLayout,false);
+            transition(postResult.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        } else if (resolved) {
             transition(color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
             commands->ResolveSubresource(resolved.Get(), 0, color.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
             transition(color.Get(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);

@@ -66,7 +66,7 @@ static inline int UICanvas_PaintSDL(UICanvas *canvas, UICanvasPaint paint,
                                     void *context) {
     static const UICanvasPainterOps ops = {
         UICanvasPainter_SDLRect, UICanvasPainter_SDLCircle,
-        UICanvasPainter_SDLPolygon, UICanvasPainter_SDLText
+        UICanvasPainter_SDLPolygon, UICanvasPainter_SDLText, NULL, NULL
     };
     if (!canvas || !paint || !UICanvas_GetRenderer(canvas)) return 0;
     const UICanvasPainter painter = {UICanvas_GetWidth(canvas),

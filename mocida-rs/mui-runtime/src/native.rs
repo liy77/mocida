@@ -18,22 +18,25 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 mod assets;
 mod canvases;
+mod composed;
+#[cfg(feature = "webgpu")]
+pub mod web;
 pub use canvases::{remove_canvas_painter, set_canvas_painter, CanvasPainter};
+#[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+mod albedo;
 mod containers;
 mod dynamic_tabs;
 mod gestures;
 mod indicators;
 mod layers;
-mod popup;
-mod moving;
-mod radios;
-mod navigation;
-mod regions;
-#[cfg(feature = "native-scene3d")]
-mod albedo;
-#[cfg(feature = "native-scene3d")]
+#[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
 mod lighting;
-#[cfg(feature = "native-scene3d")]
+mod moving;
+mod navigation;
+mod popup;
+mod radios;
+mod regions;
+#[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
 mod scene;
 pub use assets::image_dimensions;
 use assets::Assets;
@@ -54,7 +57,7 @@ impl State {
         let Some(view) = entry_view(doc) else {
             return seed;
         };
-        let env = Env::default();
+        let env = Env::from_view(view);
         for node in &view.body {
             let Node::Let {
                 name,
@@ -100,10 +103,11 @@ pub fn compiled_backend() -> &'static str {
 enum Binding {
     None,
     Number(String),
-    Input(String),
+    Input(String, Option<HandlerAction>),
     FileDrop(String),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
+    Actions(Vec<HandlerAction>),
     Link(navigation::Link),
     Mouse(Vec<(i32, HandlerAction)>),
     Radio(radios::Choice),
@@ -127,6 +131,9 @@ struct Slot<'a> {
 /// No native callback may outlive this object. Its control/slot/sidecar
 /// vectors stay fixed after preflight; each slot owns the corresponding text.
 struct Form<'a> {
+    parameters: HashSet<String>,
+    conditional: HashMap<usize, (&'a str, [&'a Expr; 2], [u32; 2])>,
+    background: Option<usize>,
     controls: Vec<ffi::UINativeControl>,
     slots: Vec<Slot<'a>>,
     info: Vec<ffi::UINativeContainerInfo>,
@@ -134,10 +141,12 @@ struct Form<'a> {
     dynamic_tabs: Vec<dynamic_tabs::DynamicTabs>,
     layers: Vec<layers::LayerFrame>,
     radio_groups: HashMap<String, (i32, String)>,
+    composed: Option<composed::Composition<'a>>,
     canvases: Vec<canvases::Entry>,
     has_tree: bool,
     env: Env,
     integers: HashSet<String>,
+    enabled: HashMap<usize, String>,
     min_width: i32,
     min_height: i32,
     client_width: i32,
@@ -148,8 +157,10 @@ struct Form<'a> {
     assets: Assets,
     #[cfg(feature = "native-scene3d")]
     scene: Option<scene::Scene>,
-    #[cfg(feature = "native-scene3d")]
-    camera: Option<scene::CameraSignals>,
+    #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+    cameras: Vec<scene::CameraSignals>,
+    #[cfg(feature = "webgpu")]
+    web_scenes: Vec<scene::Scene>,
 }
 
 fn only(el: &Element, supported: &[&str]) -> Result<(), String> {
@@ -200,18 +211,44 @@ fn metric(el: &Element, name: &str, default: i32, lower: i32, upper: i32) -> Res
         return Ok(default);
     };
     if let PropValue::Expr(e) = &prop.value {
-        if let ExprKind::Literal(Literal::Int(n)) = &e.kind {
-            if let Ok(n) = i32::try_from(*n) {
-                if (lower..=upper).contains(&n) {
-                    return Ok(n);
+        let value = match &e.kind {
+            ExprKind::Literal(Literal::Int(n)) => i32::try_from(*n).ok(),
+            ExprKind::Unary {
+                op: mikasa_syntax::expr::UnOp::Neg,
+                expr,
+            } => match &expr.kind {
+                ExprKind::Literal(Literal::Int(n)) => {
+                    n.checked_neg().and_then(|i| i32::try_from(i).ok())
                 }
-            }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = value.filter(|n| (lower..=upper).contains(n)) {
+            return Ok(n);
         }
     }
     Err(format!(
         "{}: {name} must be an integer in {lower}..={upper}",
         el.name
     ))
+}
+
+fn spacing(el: &Element) -> Result<i32, String> {
+    if find_prop(el, "gap").is_some() && find_prop(el, "spacing").is_some() {
+        return Err("use gap or spacing".into());
+    }
+    metric(
+        el,
+        if find_prop(el, "gap").is_some() {
+            "gap"
+        } else {
+            "spacing"
+        },
+        8,
+        0,
+        32767,
+    )
 }
 
 fn window_metric(el: &Element, name: &str) -> bool {
@@ -254,6 +291,14 @@ fn render_label(e: &Expr, env: &Env) -> String {
     })
 }
 
+fn condition(raw: &str, env: &Env, width: i32, height: i32) -> bool {
+    crate::eval_condition_with(raw, env, &|key| match key {
+        "Window.width" => Some(width.to_string()),
+        "Window.height" => Some(height.to_string()),
+        _ => None,
+    })
+}
+
 fn plain_label(e: &Expr) -> bool {
     match &text_value(e).kind {
         ExprKind::Ident(_) | ExprKind::Literal(Literal::Int(_) | Literal::Bool(_)) => true,
@@ -290,6 +335,15 @@ impl<'a> Form<'a> {
         cfg: &WindowConfig,
         base: Option<&Path>,
     ) -> Result<Self, String> {
+        Self::structure_for(doc, cfg, base, false)
+    }
+
+    fn structure_for(
+        doc: &'a Document,
+        cfg: &WindowConfig,
+        base: Option<&Path>,
+        browser: bool,
+    ) -> Result<Self, String> {
         if !doc.errors.is_empty() || !doc.imports.is_empty() || doc.views.len() != 1 {
             return Err(
                 "native forms require a valid document with one self-contained view".into(),
@@ -315,10 +369,11 @@ impl<'a> Form<'a> {
         {
             return Err("unsupported window bounds".into());
         }
-        let dark = match doc.app.as_ref().and_then(|a| a.background) {
+        let dark = match Some(cfg.background) {
             None | Some((245, 247, 250, 255)) => false,
             Some((15, 23, 35, 255)) => true,
-            _ => return Err("custom background requires SDL".into()),
+            Some((r, g, b, 255)) => 299 * r as u32 + 587 * g as u32 + 114 * (b as u32) < 128000,
+            _ => return Err("window background must be opaque".into()),
         };
         let material = match cfg
             .backdrop
@@ -335,20 +390,26 @@ impl<'a> Form<'a> {
         }
         .0 as i32;
         let view = entry_view(doc).ok_or("missing entry view")?;
-        if !view.params.is_empty() {
-            return Err("view parameters require SDL".into());
+        let defaults = Env::from_view(view);
+        if defaults.vars.len() != view.params.len() {
+            return Err("entry parameters need literal defaults".into());
         }
         let mut form = Form {
+            parameters: defaults.vars.keys().cloned().collect(),
+            conditional: HashMap::new(),
+            background: None,
             controls: Vec::new(),
+            enabled: HashMap::new(),
             slots: Vec::new(),
             info: Vec::new(),
             tab_labels: Vec::new(),
             dynamic_tabs: Vec::new(),
             layers: Vec::new(),
             radio_groups: HashMap::new(),
+            composed: None,
             canvases: Vec::new(),
             has_tree: false,
-            env: Env::default(),
+            env: defaults,
             integers: HashSet::new(),
             min_width: cfg.min_width,
             min_height: cfg.min_height,
@@ -357,13 +418,32 @@ impl<'a> Form<'a> {
             moving: Vec::new(),
             material,
             dark,
-            assets: Assets::new(doc, base)?,
+            assets: Assets::new(doc, base, browser)?,
             #[cfg(feature = "native-scene3d")]
             scene: None,
-            #[cfg(feature = "native-scene3d")]
-            camera: None,
+            #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+            cameras: Vec::new(),
+            #[cfg(feature = "webgpu")]
+            web_scenes: Vec::new(),
         };
-        // Absolute root sibling, so the card is above the form and reserves no row.
+        // The first decoration also supplies the source under portable materials.
+        if material == 0
+            && !matches!(view.body.last(), Some(Node::Element(el)) if composed::needed(el))
+        {
+            if let Some((r, g, b, 255)) = doc.app.as_ref().and_then(|a| a.background) {
+                if !matches!((r, g, b), (245, 247, 250) | (15, 23, 35)) {
+                    let c = ffi::UINativeControl {
+                        kind: ffi::UI_NATIVE_RECTANGLE.0 as i32,
+                        width: cfg.width,
+                        height: cfg.height,
+                        textColor: u32::from_be_bytes([255, r, g, b]),
+                        ..Default::default()
+                    };
+                    form.background =
+                        Some(form.container(c, containers::root_item(), Binding::None)?);
+                }
+            }
+        }
         let (body, popup) = match view.body.split_last() {
             Some((Node::Element(el), rest)) if el.name == "Popup" => (rest, Some(el)),
             _ => (view.body.as_slice(), None),
@@ -386,7 +466,8 @@ impl<'a> Form<'a> {
                 return Err(format!("duplicate or platform signal: {name}"));
             }
             if !matches!(&e.kind, ExprKind::Call { args, .. } if args.len() == 1 &&
-                matches!(args[0].kind, ExprKind::Literal(_)))
+                (matches!(args[0].kind, ExprKind::Literal(_)) ||
+                    matches!(&args[0].kind, ExprKind::Ident(name) if form.parameters.contains(name))))
             {
                 return Err(format!("{name} needs a literal signal initializer"));
             }
@@ -404,15 +485,23 @@ impl<'a> Form<'a> {
                 initial.replace("\r\n", "\n").replace('\r', "\n"),
             );
         }
-        if !layers::is_column(stack)
-            || stack.positional.is_some()
-            || layers::alignment(stack).as_deref() != Some("stretch")
-            || !window_metric(stack, "width")
-            || !window_metric(stack, "height")
-        {
-            return Err("expected a full-window VStack with alignment: stretch".into());
+        if popup.is_none() && composed::needed(stack) {
+            form.mount_composed(stack, cfg)?;
+            return Ok(form);
         }
-        let needed = form.column(stack, 0, 0, cfg.width, 0)?;
+        let needed = if stack.name == "Stack" && style::bool_prop(stack, "freeLayout") == Some(true)
+        {
+            form.free_stage(stack, cfg)?
+        } else {
+            if !layers::is_column(stack)
+                || stack.positional.is_some()
+                || (find_prop(stack, "width").is_some() && !window_metric(stack, "width"))
+                || (find_prop(stack, "height").is_some() && !window_metric(stack, "height"))
+            {
+                return Err("expected a vertical root or fixed freeLayout Stack".into());
+            }
+            form.column(stack, 0, 0, cfg.width, 0)?
+        };
         if let Some(card) = popup {
             form.push_popup(card)?;
         }
@@ -445,7 +534,7 @@ impl<'a> Form<'a> {
             .iter()
             .zip(&self.controls)
             .filter_map(|(slot, control)| match &slot.binding {
-                Binding::Input(name) if control.kind == ffi::UI_NATIVE_TEXTAREA.0 as i32 => {
+                Binding::Input(name, _) if control.kind == ffi::UI_NATIVE_TEXTAREA.0 as i32 => {
                     Some(name.as_str())
                 }
                 _ => None,
@@ -490,7 +579,11 @@ impl<'a> Form<'a> {
             || !layers::valid_stack_style(stack)
             || stack.children.is_empty()
             || stack.positional.is_some()
-            || layers::alignment(stack).as_deref() != Some("stretch")
+            || ((find_prop(stack, "align").is_some() || find_prop(stack, "alignment").is_some())
+                && !matches!(
+                    layers::alignment(stack).as_deref(),
+                    Some("stretch" | "leading" | "start")
+                ))
         {
             return Err(
                 "native columns require non-empty stretch VStacks, at most eight levels".into(),
@@ -502,6 +595,7 @@ impl<'a> Form<'a> {
                 &[
                     "padding",
                     "spacing",
+                    "gap",
                     "alignment",
                     "align",
                     "width",
@@ -512,11 +606,18 @@ impl<'a> Form<'a> {
         } else {
             only(
                 stack,
-                &["padding", "spacing", "alignment", "align", "orientation"],
+                &[
+                    "padding",
+                    "spacing",
+                    "gap",
+                    "alignment",
+                    "align",
+                    "orientation",
+                ],
             )?;
         }
         let pad = metric(stack, "padding", 0, 0, 16383)?;
-        let gap = metric(stack, "spacing", 8, 0, 32767)?;
+        let gap = spacing(stack)?;
         let x = inset + pad;
         let available = stack_layout::inner_axis(width as f32, x as f32, x as f32) as i32;
         if available == 0 {
@@ -528,8 +629,70 @@ impl<'a> Form<'a> {
             if y > 32767 {
                 return Err("column too tall".into());
             }
+            if let Node::If {
+                cond_raw,
+                then,
+                els: Some(els),
+                ..
+            } = item
+            {
+                let ([Node::Element(a)], [Node::Element(b)]) = (then.as_slice(), els.as_slice())
+                else {
+                    return Err("conditional requires a single Text in each branch".into());
+                };
+                if a.name != "Text" || b.name != "Text" {
+                    return Err("conditional requires Text branches".into());
+                }
+                let i = self.controls.len();
+                let height = self.push(a, x, y, available)?;
+                self.push(b, x, y, available)?;
+                let other = self.controls.pop().unwrap();
+                let mut second = self.slots.pop().unwrap();
+                self.info.pop();
+                let c = &mut self.controls[i];
+                let slot = &mut self.slots[i];
+                if (
+                    c.width,
+                    c.height,
+                    c.fontSize,
+                    c.bold,
+                    c.italic,
+                    c.value,
+                    slot.fixed_width,
+                ) != (
+                    other.width,
+                    other.height,
+                    other.fontSize,
+                    other.bold,
+                    other.italic,
+                    other.value,
+                    second.fixed_width,
+                ) || !c.fontFamily.is_null()
+                    || !other.fontFamily.is_null()
+                {
+                    return Err(
+                        "conditional Text branches require matching layout and typography".into(),
+                    );
+                }
+                self.conditional.insert(
+                    i,
+                    (
+                        cond_raw,
+                        [second.label.unwrap(), slot.label.unwrap()],
+                        [other.textColor, c.textColor],
+                    ),
+                );
+                slot.depends_on.append(&mut second.depends_on);
+                if !condition(cond_raw, &self.env, self.client_width, self.client_height) {
+                    slot.text = second.text;
+                    c.text = slot.text.as_ptr();
+                    c.textColor = other.textColor;
+                }
+                y += height + gap;
+                continue;
+            }
             let Node::Element(el) = item else {
-                return Err("dynamic or conditional layout requires SDL".into());
+                return Err("dynamic layout requires SDL".into());
             };
             let height = match el.name.as_str() {
                 "Dialog" if depth == 0 => {
@@ -543,6 +706,25 @@ impl<'a> Form<'a> {
                 {
                     self.row(el, x, y, width)?
                 }
+                #[cfg(feature = "webgpu")]
+                "ZStack"
+                    if self.assets.browser
+                        && matches!(el.children.first(), Some(Node::Element(first))
+                    if matches!(first.name.as_str(), "Scene3D" | "Scene25D")) =>
+                {
+                    self.web_overlay(el, x, y, available)?
+                }
+                #[cfg(feature = "webgpu")]
+                "Scene3D" | "Scene25D" if self.assets.browser => {
+                    self.web_viewport(el, x, y, available)?
+                }
+                #[cfg(feature = "native-scene3d")]
+                "ZStack"
+                    if matches!(el.children.first(), Some(Node::Element(first))
+                    if matches!(first.name.as_str(), "Scene3D" | "Scene25D")) =>
+                {
+                    self.push_scene_overlay(el, x, y, available)?
+                }
                 "ZStack" => self.push_layers(el, x, y, available)?,
                 "NavBar" | "NavigationBar" => self.push_navigation(el, x, y, available)?,
                 "MouseArea" => self.push_mouse_area(el, x, y, available)?,
@@ -550,37 +732,42 @@ impl<'a> Form<'a> {
                 "Grid" | "GridView" | "ListView" => self.push_collection(el, x, y, available)?,
                 #[cfg(feature = "native-scene3d")]
                 "Scene3D" | "Scene25D" => {
+                    if self.cameras.len() >= 8 {
+                        return Err("at most 8 GPU viewports per form".into());
+                    }
                     if self.scene.is_some() {
-                        return Err("native forms support one Scene3D viewport".into());
+                        self.push_extra_scene(el, x, y, available)?
+                    } else {
+                        let (scene, camera) = scene::Scene::parse(
+                            el,
+                            self.controls.len(),
+                            &self.integers,
+                            &self.env,
+                            &self.assets,
+                        )?;
+                        let viewport_width = metric(el, "width", available, 1, available)?;
+                        let height = metric(el, "height", 240, 1, 4096)?;
+                        let index = self.container(
+                            ffi::UINativeControl {
+                                kind: scene::CONTROL,
+                                minimum: if scene.dynamic() { 2 } else { 0 },
+                                x,
+                                y,
+                                width: viewport_width,
+                                height,
+                                ..ffi::UINativeControl::default()
+                            },
+                            containers::root_item(),
+                            Binding::None,
+                        )?;
+                        if find_prop(el, "width").is_some() {
+                            self.slots[index].fixed_width = Some(viewport_width);
+                            self.min_width = self.min_width.max(x * 2 + viewport_width);
+                        }
+                        self.scene = Some(scene);
+                        self.cameras.push(camera);
+                        height
                     }
-                    let (scene, camera) = scene::Scene::parse(
-                        el,
-                        self.controls.len(),
-                        &self.integers,
-                        &self.env,
-                        &self.assets,
-                    )?;
-                    let viewport_width = metric(el, "width", available, 1, available)?;
-                    let height = metric(el, "height", 240, 1, 4096)?;
-                    let index = self.container(
-                        ffi::UINativeControl {
-                            kind: scene::CONTROL,
-                            x,
-                            y,
-                            width: viewport_width,
-                            height,
-                            ..ffi::UINativeControl::default()
-                        },
-                        containers::root_item(),
-                        Binding::None,
-                    )?;
-                    if find_prop(el, "width").is_some() {
-                        self.slots[index].fixed_width = Some(viewport_width);
-                        self.min_width = self.min_width.max(x * 2 + viewport_width);
-                    }
-                    self.scene = Some(scene);
-                    self.camera = Some(camera);
-                    height
                 }
                 "TabBar" | "SegmentedControl" | "Segmented" => {
                     self.push_index_bar(el, x, y, available)?
@@ -627,7 +814,14 @@ impl<'a> Form<'a> {
     fn row(&mut self, row: &'a Element, inset: i32, top: i32, width: i32) -> Result<i32, String> {
         only(
             row,
-            &["padding", "spacing", "alignment", "align", "orientation"],
+            &[
+                "padding",
+                "spacing",
+                "gap",
+                "alignment",
+                "align",
+                "orientation",
+            ],
         )?;
         if !layers::valid_stack_style(row) {
             return Err("invalid native row style".into());
@@ -644,13 +838,14 @@ impl<'a> Form<'a> {
             StackAlign::Center
         };
         let pad = metric(row, "padding", 0, 0, 16383)?;
-        let gap = metric(row, "spacing", 8, 0, 32767)?;
+        let gap = spacing(row)?;
         let left = inset + pad;
         let right = width - left;
         let mut x = left;
         let mut h = 0;
         let start = self.controls.len();
         let mut trailing = None;
+        let mut dividers = Vec::new();
         for item in &row.children {
             if x > right {
                 return Err("native row too wide".into());
@@ -665,19 +860,40 @@ impl<'a> Form<'a> {
                 }
                 x += length;
             } else {
-                if el.name == "Divider" {
-                    return Err("native Divider in a horizontal stack requires SDL".into());
-                }
-                if find_prop(el, "width").is_none() && !matches!(el.name.as_str(), "Icon" | "Spinner") {
-                    return Err(format!(
-                        "{} in a native HStack needs an explicit width",
-                        el.name
-                    ));
+                let auto = find_prop(el, "width").is_none();
+                let width = if auto && el.name == "Divider" {
+                    Some(metric(el, "thickness", 1, 1, 64)?)
+                } else if auto
+                    && matches!(el.name.as_str(), "Text" | "Button" | "Toggle" | "Checkbox")
+                {
+                    let font = metric(el, "size", 15, 1, 512)?;
+                    let chars = el
+                        .positional
+                        .as_ref()
+                        .filter(|e| plain_label(e))
+                        .map(|e| render_label(e, &self.env).chars().count())
+                        .unwrap_or(0);
+                    let pad = if el.name == "Text" { 4 } else { 40 };
+                    Some((chars.min(32767) as i32 * font * 2 / 3 + pad).max(48))
+                } else if auto && !matches!(el.name.as_str(), "Icon" | "Spinner" | "Switch") {
+                    return Err(format!("{} needs a width in HStack", el.name));
+                } else {
+                    None
+                };
+                if el.name == "Divider" && find_prop(el, "height").is_none() {
+                    dividers.push(self.controls.len());
                 }
                 h = h.max(self.push(el, x, top + pad, right - x)?);
-                x += self.controls.last().expect("pushed control").width;
+                if let Some(width) = width {
+                    self.controls.last_mut().unwrap().width = width;
+                    self.slots.last_mut().unwrap().fixed_width = Some(width);
+                }
+                x += self.controls.last().unwrap().width;
             }
             x += gap;
+        }
+        for index in dividers {
+            self.controls[index].height = h;
         }
         let used = x - gap - left;
         if h == 0 || left + used > right {
@@ -703,7 +919,157 @@ impl<'a> Form<'a> {
         Ok(h + 2 * pad)
     }
 
+    fn button_actions(&self, el: &Element) -> Result<Binding, String> {
+        let Some(prop) = find_prop(el, "onClick") else {
+            return Ok(Binding::None);
+        };
+        let PropValue::Handler(handler) = &prop.value else {
+            return Err("expected a button handler".into());
+        };
+        let actions = handler.actions();
+        // actions() drops unrecognised statements. Reject the whole handler if
+        // any statement cannot run, including mixed native and script actions.
+        let count = handler
+            .raw
+            .split([';', '\n', '\r'])
+            .filter(|s| !s.trim().is_empty())
+            .count();
+        if !handler.params.is_empty() || actions.is_empty() || actions.len() != count || count > 64
+        {
+            return Err("unsupported button handler".into());
+        }
+        for a in &actions {
+            let name = match a {
+                HandlerAction::SetStr { name, .. } => name.as_str(),
+                HandlerAction::SetInt { .. }
+                | HandlerAction::AddAssign { .. }
+                | HandlerAction::AddAssignFrom { .. } => a.name(),
+                _ => return Err("list actions need a list binding".into()),
+            };
+            let valid = match a {
+                HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. } => {
+                    self.integers.contains(name)
+                }
+                HandlerAction::AddAssignFrom { from, .. } => {
+                    self.integers.contains(name)
+                        && (self.integers.contains(from)
+                            || (self.parameters.contains(from)
+                                && self
+                                    .env
+                                    .get(from)
+                                    .and_then(|s| s.parse::<i32>().ok())
+                                    .is_some()))
+                }
+                HandlerAction::SetStr { value, .. } => {
+                    self.env.get(name).is_some()
+                        && !self.parameters.contains(name)
+                        && !self.integers.contains(name)
+                        && !value.contains(['\0', '\r', '\n'])
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(format!("unsupported button assignment to {name}"));
+            }
+        }
+        if actions.len() == 1
+            && matches!(
+                actions[0],
+                HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }
+            )
+        {
+            Ok(Binding::Click(actions.into_iter().next().unwrap()))
+        } else {
+            Ok(Binding::Actions(actions))
+        }
+    }
+
+    fn integer_action(&self, el: &Element, key: &str) -> Result<HandlerAction, String> {
+        let h = handler(el, key)?;
+        match h.action() {
+            Some(a @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }))
+                if h.params.is_empty() && self.integers.contains(a.name()) =>
+            {
+                Ok(a)
+            }
+            _ => Err(format!(
+                "{key} needs an integer signal increment or assignment"
+            )),
+        }
+    }
+
+    fn input_binding(
+        &self,
+        el: &Element,
+        c: &mut ffi::UINativeControl,
+        name: &str,
+        key: &str,
+    ) -> Result<Binding, String> {
+        let action = if find_prop(el, key).is_some() {
+            c.maximum = 1;
+            Some(self.integer_action(el, key)?)
+        } else {
+            None
+        };
+        Ok(Binding::Input(name.to_owned(), action))
+    }
+
+    // Fixed-size absolute stages retain authored coordinates on resize.
+    // Validate all bounds before creating any platform control.
+    fn free_stage(&mut self, stack: &'a Element, cfg: &WindowConfig) -> Result<i32, String> {
+        only(stack, &["width", "height", "freeLayout"])?;
+        if stack.positional.is_some() || stack.children.is_empty() {
+            return Err("expected positioned children".into());
+        }
+        let w = metric(stack, "width", cfg.width, 1, cfg.width)?;
+        let h = metric(stack, "height", cfg.height, 1, cfg.height)?;
+        self.min_width = self.min_width.max(w);
+        for node in &stack.children {
+            let Node::Element(el) = node else {
+                return Err("freeLayout requires static controls".into());
+            };
+            if !matches!(
+                el.name.as_str(),
+                "Text"
+                    | "Rectangle"
+                    | "Gradient"
+                    | "Rect"
+                    | "Box"
+                    | "Glass"
+                    | "Canvas"
+                    | "Button"
+                    | "Image"
+                    | "Divider"
+            ) {
+                return Err(format!("unsupported freeLayout child {}", el.name));
+            }
+            let x = metric(el, "x", 0, 0, w - 1)?;
+            let y = metric(el, "y", 0, 0, h - 1)?;
+            let index = self.controls.len();
+            let height = self.push_leaf(el, x, y, w - x)?;
+            if height > h - y {
+                return Err(format!("{} exceeds its freeLayout stage", el.name));
+            }
+            self.slots[index].fixed_width = Some(self.controls[index].width);
+        }
+        Ok(h)
+    }
+
     fn push(&mut self, el: &'a Element, x: i32, y: i32, max_width: i32) -> Result<i32, String> {
+        if (find_prop(el, "x").is_some() || find_prop(el, "y").is_some()) && el.name != "MouseArea"
+        {
+            return Err("positioned leaf needs a freeLayout stage".into());
+        }
+        self.push_leaf(el, x, y, max_width)
+    }
+
+    fn push_leaf(
+        &mut self,
+        el: &'a Element,
+        x: i32,
+        y: i32,
+        max_width: i32,
+    ) -> Result<i32, String> {
         if !el.children.is_empty() {
             return Err(format!("nested {} needs SDL", el.name));
         }
@@ -719,7 +1085,8 @@ impl<'a> Form<'a> {
         let fixed_width = if el.name == "Spinner" {
             only(el, &["radius", "width", "height"])?;
             let diameter = 2 * metric(el, "radius", 16, 8, 32)?;
-            if el.positional.is_some() || diameter > max_width
+            if el.positional.is_some()
+                || diameter > max_width
                 || metric(el, "width", diameter, 1, max_width)? != diameter
                 || metric(el, "height", diameter, 1, 64)? != diameter
             {
@@ -745,8 +1112,8 @@ impl<'a> Form<'a> {
         let mut label = el.positional.as_ref();
         let (kind, binding, default_height) = match el.name.as_str() {
             "Gradient" => {
-                self.push_canvas(el)?;
-                (ffi::UI_NATIVE_CANVAS, Binding::None, 100)
+                layers::rectangle(el, &mut c)?;
+                (ffi::UI_NATIVE_RECTANGLE, Binding::None, 100)
             }
             "Canvas" | "TabBarCanvas" => {
                 self.push_canvas(el)?;
@@ -768,22 +1135,34 @@ impl<'a> Form<'a> {
                 (ffi::UI_NATIVE_RECTANGLE, Binding::None, 48)
             }
             "Divider" => {
-                only(el, &["width", "height", "thickness", "color", "background"])?;
+                only(
+                    el,
+                    &[
+                        "x",
+                        "y",
+                        "width",
+                        "height",
+                        "thickness",
+                        "color",
+                        "background",
+                    ],
+                )?;
                 if el.positional.is_some() {
                     return Err("native Divider expects named properties".into());
                 }
-                let key = match (
-                    find_prop(el, "color").is_some(),
-                    find_prop(el, "background").is_some(),
-                ) {
-                    (true, false) => "color",
-                    (false, true) => "background",
-                    _ => return Err("native Divider needs one explicit opaque color".into()),
+                c.textColor = match (find_prop(el, "color"), find_prop(el, "background")) {
+                    (None, None) => 0x5980808c,
+                    (Some(_), Some(_)) => return Err("duplicate Divider color".into()),
+                    _ => {
+                        let color = style::color_prop(el, "color")
+                            .or_else(|| style::color_prop(el, "background"))
+                            .ok_or("invalid Divider color")?;
+                        u32::from_be_bytes([color.a, color.r, color.g, color.b])
+                    }
                 };
-                let color = style::color_prop(el, key)
-                    .filter(|color| color.a == 255)
-                    .ok_or("native Divider needs an opaque static color")?;
-                c.textColor = u32::from_be_bytes([255, color.r, color.g, color.b]);
+                if c.textColor >> 24 != 255 {
+                    c.imageFit = ffi::UI_NATIVE_FILL_SOLID.0 as i32;
+                }
                 let thickness = metric(el, "thickness", 1, 1, 64)?;
                 (ffi::UI_NATIVE_RECTANGLE, Binding::None, thickness)
             }
@@ -830,7 +1209,10 @@ impl<'a> Form<'a> {
                 }
             }
             "Image" => {
-                only(el, &["width", "height", "src", "source", "fillMode"])?;
+                only(
+                    el,
+                    &["x", "y", "width", "height", "src", "source", "fillMode"],
+                )?;
                 self.assets.image(el, &mut c, self.controls.len())?;
                 label = None;
                 (ffi::UI_NATIVE_IMAGE, Binding::None, 120)
@@ -839,9 +1221,14 @@ impl<'a> Form<'a> {
                 only(
                     el,
                     &[
+                        "x",
+                        "y",
                         "width",
                         "height",
                         "color",
+                        "align",
+                        "hAlign",
+                        "wrap",
                         "size",
                         "fontSize",
                         "font",
@@ -852,6 +1239,29 @@ impl<'a> Form<'a> {
                         "fontStyle",
                     ],
                 )?;
+                let align = if find_prop(el, "align").is_some() {
+                    if find_prop(el, "hAlign").is_some() {
+                        return Err("use just one horizontal alignment".into());
+                    }
+                    "align"
+                } else {
+                    "hAlign"
+                };
+                c.value = match style::enum_member(el, align).as_deref() {
+                    None if find_prop(el, align).is_none() => 0,
+                    Some("left" | "start") => 0,
+                    Some("center") => ffi::UI_NATIVE_TEXT_CENTER.0 as i32,
+                    Some("right" | "end") => ffi::UI_NATIVE_TEXT_RIGHT.0 as i32,
+                    _ => return Err("unsupported native text alignment".into()),
+                };
+                match style::enum_member(el, "wrap").as_deref() {
+                    None if find_prop(el, "wrap").is_none() => (),
+                    Some("none") => (),
+                    Some("word") if find_prop(el, "height").is_some() => {
+                        c.value |= ffi::UI_NATIVE_TEXT_WORD_WRAP.0 as i32
+                    }
+                    _ => return Err("native Text word wrap needs an explicit height".into()),
+                }
                 if label.is_none() {
                     return Err("missing Text label".into());
                 }
@@ -871,9 +1281,12 @@ impl<'a> Form<'a> {
                 only(
                     el,
                     &[
+                        "x",
+                        "y",
                         "width",
                         "height",
                         "onClick",
+                        "enabled",
                         "size",
                         "fontSize",
                         "font",
@@ -886,27 +1299,26 @@ impl<'a> Form<'a> {
                 )?;
                 self.assets
                     .typography(el, &mut c, ffi::UI_APPEARANCE_BUTTON_SIZE.0 as i32)?;
-                let h = handler(el, "onClick")?;
-                if !h.params.is_empty() || label.is_none() {
-                    return Err("Button requires a label and a simple click action".into());
+                if label.is_none() {
+                    return Err("Button requires a label".into());
                 }
-                let action = h.action().ok_or("unsupported button action")?;
-                match &action {
-                    HandlerAction::SetInt { name, .. } | HandlerAction::AddAssign { name, .. }
-                        if self.integers.contains(name) =>
-                    {
-                        ()
-                    }
-                    _ => {
-                        return Err(
-                            "native clicks require an integer signal increment or assignment"
-                                .into(),
-                        )
-                    }
+                if find_prop(el, "enabled").is_some() {
+                    let enabled = if let Some(b) = style::bool_prop(el, "enabled") {
+                        b
+                    } else {
+                        let name = ident(el, "enabled")?;
+                        if !self.integers.contains(name) {
+                            return Err("enabled needs a boolean or integer signal".into());
+                        }
+                        self.enabled.insert(self.controls.len(), name.to_owned());
+                        self.env.get(name) != Some("0")
+                    };
+                    c.value = i32::from(!enabled);
                 }
+                let binding = self.button_actions(el)?;
                 (
                     ffi::UI_NATIVE_BUTTON,
-                    Binding::Click(action),
+                    binding,
                     stack_layout::default_control_line(
                         c.fontSize as f32,
                         ffi::UI_APPEARANCE_BUTTON_HEIGHT.0 as f32,
@@ -914,9 +1326,14 @@ impl<'a> Form<'a> {
                 )
             }
             "Switch" => {
-                only(el, &["width", "height", "value", "checked", "onChange", "onClick"])?;
+                only(
+                    el,
+                    &["width", "height", "value", "checked", "onChange", "onClick"],
+                )?;
                 if label.is_some() || c.width < ffi::UI_APPEARANCE_SWITCH_WIDTH.0 as i32 {
-                    return Err("native Switch needs a separate label and room for its track".into());
+                    return Err(
+                        "native Switch needs a separate label and room for its track".into(),
+                    );
                 }
                 (
                     ffi::UI_NATIVE_TOGGLE,
@@ -929,12 +1346,24 @@ impl<'a> Form<'a> {
                 if toggle {
                     only(el, &["width", "height", "isOn"])?;
                 } else {
-                    only(el, &["width", "height", "bind", "min", "max"])?;
+                    only(el, &["width", "height", "bind", "value", "min", "max"])?;
+                    if find_prop(el, "bind").is_some() && find_prop(el, "value").is_some() {
+                        return Err("duplicate slider signal".into());
+                    }
                     if label.is_some() {
                         return Err("use a separate label for a native slider".into());
                     }
                 }
-                let name = ident(el, if toggle { "isOn" } else { "bind" })?;
+                let name = ident(
+                    el,
+                    if toggle {
+                        "isOn"
+                    } else if find_prop(el, "value").is_some() {
+                        "value"
+                    } else {
+                        "bind"
+                    },
+                )?;
                 if !self.integers.contains(name) {
                     return Err(format!("{name} must be an integer signal"));
                 }
@@ -1025,8 +1454,18 @@ impl<'a> Form<'a> {
                 gestures::mount(self, el, &mut c)?,
                 56,
             ),
+            "TextArea" if label.is_some() && find_prop(el, "value").is_none() => {
+                only(el, &["width", "height"])?;
+                if !matches!(&label.unwrap().kind, ExprKind::Literal(Literal::Str(_))) {
+                    return Err("TextArea positional content must be literal".into());
+                }
+                (ffi::UI_NATIVE_TEXTAREA, Binding::None, 124)
+            }
             "TextArea" => {
-                only(el, &["width", "height", "value", "onChange", "wrap"])?;
+                only(
+                    el,
+                    &["width", "height", "value", "onChange", "wrap", "onSave"],
+                )?;
                 if label.is_some() {
                     return Err("native TextArea uses value:".into());
                 }
@@ -1053,7 +1492,7 @@ impl<'a> Form<'a> {
                 }
                 (
                     ffi::UI_NATIVE_TEXTAREA,
-                    Binding::Input(name.to_owned()),
+                    self.input_binding(el, &mut c, name, "onSave")?,
                     124,
                 )
             }
@@ -1065,6 +1504,9 @@ impl<'a> Form<'a> {
                         "height",
                         "value",
                         "onChange",
+                        "onSubmit",
+                        "password",
+                        "placeholder",
                         "size",
                         "fontSize",
                         "font",
@@ -1077,6 +1519,13 @@ impl<'a> Form<'a> {
                 )?;
                 self.assets
                     .typography(el, &mut c, ffi::UI_APPEARANCE_LABEL_SIZE.0 as i32)?;
+                c.assetPath = self.assets.placeholder(el)?;
+                if find_prop(el, "password").is_some() {
+                    c.value = i32::from(
+                        style::bool_prop(el, "password")
+                            .ok_or("password needs a literal boolean")?,
+                    );
+                }
                 if label.is_some() {
                     return Err("native TextField uses value:".into());
                 }
@@ -1096,7 +1545,7 @@ impl<'a> Form<'a> {
                 }
                 (
                     ffi::UI_NATIVE_INPUT,
-                    Binding::Input(name.to_owned()),
+                    self.input_binding(el, &mut c, name, "onSubmit")?,
                     stack_layout::default_control_line(
                         c.fontSize as f32,
                         ffi::UI_APPEARANCE_TEXTFIELD_HEIGHT.0 as f32,
@@ -1108,8 +1557,8 @@ impl<'a> Form<'a> {
         c.kind = kind.0 as i32;
         let min_height = match el.name.as_str() {
             _ if c.kind == ffi::UI_NATIVE_GESTURE.0 as i32 => 1,
-            "Icon" | "Gradient" | "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider" | "MouseArea" | "Canvas" | "TabBarCanvas"
-            | "Glass" => 1,
+            "Icon" | "Gradient" | "Image" | "Video" | "Rectangle" | "Rect" | "Box" | "Divider"
+            | "MouseArea" | "Canvas" | "TabBarCanvas" | "Glass" => 1,
             "Spinner" => 16,
             "ProgressBar" => 4,
             "Checkbox" | "RadioButton" | "Radio" => 24,
@@ -1181,7 +1630,14 @@ impl<'a> Form<'a> {
     fn layout(&mut self, width: i32, height: i32) {
         self.client_width = width;
         self.client_height = height;
+        if self.composed.is_some() {
+            let _ = self.refresh_composed();
+            return;
+        }
         for (i, (control, slot)) in self.controls.iter_mut().zip(&self.slots).enumerate() {
+            if self.background == Some(i) {
+                control.height = height;
+            }
             if self.info[i].parent >= 0 {
                 continue;
             }
@@ -1205,9 +1661,22 @@ impl<'a> Form<'a> {
             layer.layout(&mut self.controls, width);
         }
         self.layout_moving();
+        for (&i, (raw, labels, colors)) in &self.conditional {
+            let branch = usize::from(condition(raw, &self.env, width, height));
+            let slot = &mut self.slots[i];
+            slot.label = Some(labels[branch]);
+            if let Ok(text) = CString::new(render_label(labels[branch], &self.env)) {
+                slot.text = text;
+                self.controls[i].text = slot.text.as_ptr();
+                self.controls[i].textColor = colors[branch];
+            }
+        }
     }
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
+        if self.composed_event(index, value, text)? {
+            return Ok(());
+        }
         if let Some(layer) = self.moving.iter().find(|layer| layer.target == index) {
             let outputs = layer.event(value, text, self)?;
             if let Some(outputs) = outputs {
@@ -1252,7 +1721,9 @@ impl<'a> Form<'a> {
             }
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
-            Binding::Input(n) => (n.clone(), text.to_owned()),
+            Binding::Input(n, _) if value == 0 => (n.clone(), text.to_owned()),
+            Binding::Input(_, None) => return Err("unexpected input action"),
+            Binding::Input(_, Some(_)) if value != 1 => return Err("invalid input action"),
             Binding::FileDrop(n) => {
                 if value != 1
                     || text.is_empty()
@@ -1298,7 +1769,40 @@ impl<'a> Form<'a> {
                     .ok_or("invalid state")?;
                 (name.to_owned(), action.apply(old).to_string())
             }
-            Binding::Click(a)
+            Binding::Click(_) | Binding::Actions(_) if self.controls[index].kind == ffi::UI_NATIVE_BUTTON.0 as i32 && self.controls[index].value != 0 => {
+                return Ok(())
+            }
+            Binding::Actions(actions) => {
+                for action in actions.clone() {
+                    let key = match &action {
+                        HandlerAction::SetStr { name, .. } => name.clone(),
+                        _ => action.name().to_owned(),
+                    };
+                    let read = |n: &str| {
+                        self.env
+                            .get(n)
+                            .and_then(|v| v.parse::<i32>().ok())
+                            .ok_or("invalid numeric assignment")
+                    };
+                    let next = match action {
+                        HandlerAction::SetStr { value, .. } => value,
+                        HandlerAction::AddAssignFrom { from, neg, .. } => {
+                            let (a, b) = (read(&key)?, read(&from)?);
+                            (if neg {
+                                a.saturating_sub(b)
+                            } else {
+                                a.saturating_add(b)
+                            })
+                            .to_string()
+                        }
+                        _ => action.apply(read(&key)?).to_string(),
+                    };
+                    self.update(key, next)?;
+                }
+                return Ok(());
+            }
+            Binding::Input(_, Some(a))
+            | Binding::Click(a)
             | Binding::Check {
                 action: Some(a), ..
             } => {
@@ -1320,7 +1824,8 @@ impl<'a> Form<'a> {
 
     fn restore(&mut self, state: &State) -> Result<(), &'static str> {
         for (name, value) in &state.values {
-            if self.env.get(name).is_none()
+            if self.parameters.contains(name)
+                || self.env.get(name).is_none()
                 || state.numbers.contains(name) != self.integers.contains(name)
                 || (value.contains('\n')
                     && !self.multiline_signals().contains(name.as_str())
@@ -1352,12 +1857,17 @@ impl<'a> Form<'a> {
         if !self.radio_value_allowed(&name, &next) {
             return Err("not a registered radio choice");
         }
+        for (&index, signal) in &self.enabled {
+            if signal == &name {
+                self.controls[index].value = i32::from(next == "0");
+            }
+        }
         self.env.vars.insert(name.clone(), next);
         if self.moving.iter().any(|layer| layer.reads(&name)) {
             self.layout_moving();
         }
-        #[cfg(feature = "native-scene3d")]
-        if let Some(camera) = &self.camera {
+        #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+        for camera in &self.cameras {
             camera.update(&name, &self.env);
         }
         for tabs in &mut self.dynamic_tabs {
@@ -1369,7 +1879,7 @@ impl<'a> Form<'a> {
                 );
             }
         }
-        for (slot, c) in self.slots.iter_mut().zip(&mut self.controls) {
+        for (i, (slot, c)) in self.slots.iter_mut().zip(&mut self.controls).enumerate() {
             if matches!(&slot.binding, Binding::Number(n) if n == &name) {
                 let n = self
                     .env
@@ -1405,7 +1915,7 @@ impl<'a> Form<'a> {
                 }
                 Binding::Check {
                     source: Some(n), ..
-                } if n == &name => {
+                } if n == &name && c.kind != ffi::UI_NATIVE_MOUSE_AREA.0 as i32 => {
                     let n = self
                         .env
                         .get(n)
@@ -1415,7 +1925,17 @@ impl<'a> Form<'a> {
                 }
                 _ => (),
             }
-            if slot.depends_on.contains(&name) {
+            if let Some((condition, labels, colors)) = self.conditional.get(&i) {
+                let branch = usize::from(self::condition(
+                    condition,
+                    &self.env,
+                    self.client_width,
+                    self.client_height,
+                ));
+                c.textColor = colors[branch];
+                slot.label = Some(labels[branch]);
+            }
+            if self.conditional.contains_key(&i) || slot.depends_on.contains(&name) {
                 let expr = slot.label.ok_or("missing label")?;
                 let text = render_label(expr, &self.env);
                 if c.kind != ffi::UI_NATIVE_TEXTAREA.0 as i32 && text.contains(['\n', '\r']) {
@@ -1428,7 +1948,7 @@ impl<'a> Form<'a> {
         for entry in &self.canvases {
             entry.update(&name, &self.env)?;
         }
-        Ok(())
+        self.refresh_composed()
     }
 }
 
@@ -1605,6 +2125,12 @@ pub unsafe fn try_run(
     if let Some(seed) = options.seed {
         form.restore(seed)?;
     }
+    #[cfg(feature = "native-scene3d")]
+    for entry in &form.canvases {
+        if let Err(reason) = entry.prepare_overlay(&form.controls, options.probe) {
+            return Ok(Outcome::Unsupported(reason));
+        }
+    }
     let title = CString::new(cfg.title.as_str()).map_err(|_| "NUL in title")?;
     let mut flags = 0;
     if options.hidden {
@@ -1616,6 +2142,11 @@ pub unsafe fn try_run(
     if form.dark {
         flags |= ffi::UI_NATIVE_DARK.0 as i32;
     }
+    let probe_button = options.probe
+        && form
+            .controls
+            .iter()
+            .any(|c| c.kind == ffi::UI_NATIVE_BUTTON.0 as i32 && c.value == 0);
     let mut session = Session {
         form,
         options,
@@ -1688,12 +2219,7 @@ pub unsafe fn try_run(
         return Err(format!("{backend} native window failed ({result})"));
     }
     if session.options.probe {
-        let has_button = session
-            .form
-            .controls
-            .iter()
-            .any(|c| c.kind == ffi::UI_NATIVE_BUTTON.0 as i32);
-        if session.events != usize::from(has_button) {
+        if session.events != usize::from(probe_button) {
             return Err(format!(
                 "native probe: unexpected event count {}",
                 session.events
@@ -1716,6 +2242,69 @@ pub unsafe fn try_run(
 mod tests {
     use super::*;
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
+
+    #[test]
+    fn native_web_form_keeps_edits_and_button_state_across_actions() {
+        let source = include_str!("../../../mui/examples/native_webgpu.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "Studio");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(
+            form.controls[1].imageFit,
+            ffi::UI_NATIVE_FILL_DIAGONAL.0 as i32
+        );
+        assert_eq!(form.controls[2].value, ffi::UI_NATIVE_TEXT_CENTER.0 as i32);
+        assert_eq!(form.controls[10].value, 5);
+        assert!(!form.controls[4].assetPath.is_null());
+        form.event(4, 0, "Azul").unwrap();
+        form.event(4, 1, "").unwrap();
+        assert_eq!(form.env.get("name"), Some("Azul"));
+        assert_eq!(form.env.get("submitted"), Some("1"));
+        form.event(8, 0, "").unwrap();
+        assert_eq!(form.controls[9].value, 1);
+        form.event(9, 1, "").unwrap();
+        assert_eq!(form.env.get("saved"), Some("0"));
+        form.event(8, 1, "").unwrap();
+        form.event(9, 1, "").unwrap();
+        assert_eq!(form.env.get("saved"), Some("1"));
+        form.layout(640, 600);
+        assert_eq!(form.controls[1].width, 592);
+    }
+
+    #[test]
+    fn native_save_preserves_editor_and_password_is_opt_in() {
+        let src = include_str!("../../../mui/examples/native_textarea.mui")
+            .replace("wrap: word", "wrap: word, onSave: { opened += 1 }");
+        let doc = mui_syntax::parse(&src);
+        let mut form = Form::prepare(&doc, &crate::window_config(&doc, "Scratchpad")).unwrap();
+        form.event(1, 0, "first\nsecond").unwrap();
+        form.event(1, 1, "").unwrap();
+        assert_eq!(form.env.get("notes"), Some("first\nsecond"));
+        assert_eq!(form.env.get("opened"), Some("1"));
+        let doc = mui_syntax::parse(&SOURCE.replace("value: name", "password: true, value: name"));
+        let form = Form::prepare(&doc, &crate::window_config(&doc, "Studio")).unwrap();
+        assert_eq!(form.controls[2].value, 1);
+    }
+
+    #[cfg(feature = "native-scene3d")]
+    #[test]
+    fn scene_and_caption_share_one_canvas() {
+        let source = include_str!("../../../mui/examples/native_scene_overlay.mui");
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "OrbitCamera");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        assert_eq!(form.canvases.len(), 1);
+        assert!(form.scene.is_none());
+        form.event(3, 1, "").unwrap();
+        assert_eq!(form.slots[1].text.to_str().unwrap(), "Orbit / 35°");
+        for invalid in [
+            source.replace("topLeading", "center"),
+            source.replace("size: 17", "weight: bold"),
+            source.replace("ZStack(height: 240", "ZStack(height: 180"),
+        ] {
+            assert!(Form::prepare(&mui_syntax::parse(&invalid), &cfg).is_err());
+        }
+    }
 
     #[test]
     fn native_field_aliases_and_explicit_divider_match_the_shared_route() {
@@ -1753,6 +2342,14 @@ mod tests {
     #[test]
     fn regional_materials_mount_as_independent_native_leaves() {
         let source = include_str!("../../../mui/examples/native_material_regions.mui");
+        // The default effect now animates. Verify both the animated path and
+        // the original portable method with independent platform regions.
+        let animated=mui_syntax::parse(source);
+        let live=Form::prepare(&animated,&crate::window_config(&animated,"Live")).unwrap();
+        assert!(live.composed.is_some());
+        assert_eq!(live.controls[0].value,1);
+        let legacy=source.replace("effect: \"liquid-metal\"","method: \"liquid-metal\"");
+        let source=legacy.as_str();
         let doc = mui_syntax::parse(source);
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
         let cfg = crate::window_config(&doc, "MaterialRegions");
@@ -1795,8 +2392,13 @@ mod tests {
         assert_eq!(form.env.get("enabled"), Some("0"));
         form.event(2, 1, "").unwrap();
         assert_eq!(form.controls[1].value, 1);
-        for prop in ["checked: true, value: enabled", "isOn: enabled", "value: missing",
-                     "onColor: #ff0000", "checked: enabled"] {
+        for prop in [
+            "checked: true, value: enabled",
+            "isOn: enabled",
+            "value: missing",
+            "onColor: #ff0000",
+            "checked: enabled",
+        ] {
             let invalid = mui_syntax::parse(&src.replace("value: enabled", prop));
             assert!(Form::prepare(&invalid, &cfg).is_err(), "{prop}");
         }
@@ -1940,6 +2542,72 @@ mod tests {
     }
 
     #[test]
+    fn shared_entry_defaults_and_reactive_counter() {
+        let hello = mui_syntax::parse(include_str!("../../../mui/examples/hello.mui"));
+        let hello_form = Form::prepare(&hello, &crate::window_config(&hello, "Hello")).unwrap();
+        assert_eq!(hello_form.slots[0].text.to_str().unwrap(), "Hello, world!");
+        let counter = mui_syntax::parse(include_str!("../../../mui/examples/counter.mui"));
+        let mut form = Form::prepare(&counter, &crate::window_config(&counter, "Counter")).unwrap();
+        for _ in 0..11 {
+            form.event(3, 1, "").unwrap();
+        }
+        assert_eq!(form.slots[1].text.to_str().unwrap(), "Count: 11");
+        assert_eq!(form.slots[5].text.to_str().unwrap(), "That's a lot!");
+        form.event(2, 1, "").unwrap();
+        assert_eq!(form.slots[5].text.to_str().unwrap(), "Keep going...");
+    }
+
+    #[test]
+    fn free_stage_preserves_coordinates_and_bounds() {
+        let source = include_str!("../../../mui/examples/metal_optics.mui");
+        // The default effect now animates. Verify both the animated path and
+        // the original portable method with independent platform regions.
+        let animated=mui_syntax::parse(source);
+        let live=Form::prepare(&animated,&crate::window_config(&animated,"Live")).unwrap();
+        assert!(live.composed.is_some());
+        assert_eq!(live.controls[0].value,1);
+        let legacy=source.replace("effect: \"liquid-metal\"","method: \"liquid-metal\"");
+        let source=legacy.as_str();
+        let doc = mui_syntax::parse(source);
+        let cfg = crate::window_config(&doc, "ChromeOptics");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        form.layout(800, 480);
+        let sample = form
+            .controls
+            .iter()
+            .find(|c| c.kind == ffi::UI_NATIVE_MATERIAL_REGION.0 as i32)
+            .unwrap();
+        assert_eq!(
+            (sample.x, sample.y, sample.width, sample.height),
+            (32, 58, 260, 160)
+        );
+        let too_wide = mui_syntax::parse(&source.replace("width: 260", "width: 700"));
+        assert!(Form::prepare(&too_wide, &cfg).is_err());
+    }
+
+    #[test]
+    fn ordered_button_writes_and_vertical_divider() {
+        let doc = mui_syntax::parse(
+            r##"view Chain() {
+            mut label = signal("waiting")
+            mut n = signal(0)
+            mut step = signal(2)
+            VStack() {
+              HStack() { Text("${label}") Divider() Button("Add",onClick: { step += 1; n += step; label = "ok"}) }
+              Slider(min: -20, max: 20, bind: n)
+            }
+        }"##,
+        );
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let mut form = Form::prepare(&doc, &crate::window_config(&doc, "Chain")).unwrap();
+        assert_eq!(form.controls[1].width, 1);
+        assert_eq!(form.controls[1].height, form.controls[2].height);
+        form.event(2, 1, "").unwrap();
+        assert_eq!(form.controls[3].value, 3);
+        assert_eq!(form.slots[0].text.to_str().unwrap(), "ok");
+    }
+
+    #[test]
     fn unsupported_document_never_partially_mounts() {
         let nul = SOURCE.replace("Scene settings", "Scene settings\0");
         assert!(crate::validate_source(&nul).unwrap_err().contains("NUL"));
@@ -2045,8 +2713,11 @@ mod tests {
         form.event(2, 0, "Leiria").unwrap();
         form.event(4, 1, "").unwrap();
         assert_eq!(form.slots[5].text.to_str().unwrap(), "Leiria / revision 1");
+        let auto = mui_syntax::parse(&SOURCE.replace("width: 112, ", ""));
+        let auto = Form::prepare(&auto, &cfg).unwrap();
+        assert!(auto.controls[3].x + auto.controls[3].width < auto.controls[4].x);
         for (before, after) in [
-            ("width: 112, ", ""),
+            ("width: 112, ", "width: 0, "),
             ("width: 120", "width: 420"),
             ("Spacer(minLength: 12)", "Spacer() Spacer()"),
             ("alignment: center", "alignment: stretch"),

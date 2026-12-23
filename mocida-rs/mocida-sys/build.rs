@@ -33,6 +33,7 @@ fn main() {
         println!("cargo:rerun-if-changed={dir}/uikit/upscale.h");
         println!("cargo:rerun-if-changed={dir}/uikit/input.h");
         println!("cargo:rerun-if-changed={dir}/uikit/native.h");
+        println!("cargo:rerun-if-changed={dir}/uikit/canvas_painter.h");
         println!("cargo:rerun-if-changed={dir}/uikit/appearance.h");
         println!("cargo:rerun-if-changed={dir}/uikit/theme.h");
         println!("cargo:rerun-if-changed={dir}/uikit/window.h");

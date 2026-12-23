@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import http.server
 import re
 import shutil
@@ -1267,7 +1268,7 @@ def generate() -> None:
         "{\n"
         + f'  "modules": {len(modules)},\n'
         + f'  "symbols": {sum(len(m.entries) for m in modules)},\n'
-        + f'  "langs": {list(LANGS)!r},\n'
+        + f'  "langs": {json.dumps(list(LANGS))},\n'
         + f'  "brand": {{"blue": "{BRAND_BLUE}", "red": "{BRAND_RED}"}}\n'
         + "}\n",
     )

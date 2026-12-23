@@ -1,0 +1,469 @@
+//! Liquid Glass for composed views. A group has one optical surface, one
+//! source patch and one shadow, including while its components merge.
+use super::*;
+#[path = "composed_flow.rs"]
+mod flow;
+use flow::{Current, Facet};
+
+#[derive(Clone, Copy)]
+pub(in crate::native::composed) struct Contour {
+    pub r: Rect,
+    pub radius: f32,
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn field(shapes: &[Contour], x: f32, y: f32, spacing: f32) -> f32 {
+    let mut d = f32::INFINITY;
+    for shape in shapes {
+        let s = distance(shape.r, x, y, shape.radius);
+        let k = (spacing * 2.).min(shape.r.w.min(shape.r.h) * 0.85);
+        if k > 0. && (s - d).abs() < k {
+            let a = k - (s - d).abs();
+            d = d.min(s) - a * a / (4. * k);
+        } else {
+            d = d.min(s);
+        }
+    }
+    d
+}
+
+fn graded(c: u32, saturation: f32, lift: f32) -> u32 {
+    let r = ((c >> 16) & 255) as f32;
+    let g = ((c >> 8) & 255) as f32;
+    let b = (c & 255) as f32;
+    let l = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    let channel = |v: f32| (l + (v - l) * saturation + lift + 0.5).clamp(0., 255.) as u32;
+    (channel(r) << 16) | (channel(g) << 8) | channel(b)
+}
+
+// An idle surface can be reused only on exactly the same backing pixels.
+// Include the blur halo so moving content outside the rim invalidates it.
+pub(super) struct Resolved {
+    inputs: Vec<u32>,
+    source: Vec<u32>,
+    result: Vec<u32>,
+    facets: Vec<Facet>,
+}
+// Keep the original Rune-derived studio environment in a retained tile.
+// Deform reflected coordinates per pixel. Pointer motion does not rebuild
+// the expensive noise field or trigger another upload of static geometry.
+impl Frame {
+    fn studio(&mut self, area: Rect, el: &Element, ev: &Eval) -> Result<(Cache, bool), String> {
+        let alloy = match ev.text(el, "metalPreset").to_ascii_lowercase().as_str() {
+            "gold" => 1,
+            "gunmetal" => 2,
+            "rose" => 3,
+            _ => 0,
+        };
+        // Keep the environment fixed while the silhouette springs into place.
+        // The analytic glass contour below supplies the rounded edge coverage.
+        let (w, h) = if matches!(
+            el.name.as_str(),
+            "Toggle" | "Switch" | "Slider" | "Radio" | "RadioButton" | "Checkbox"
+        ) {
+            (32., 32.)
+        } else {
+            (
+                ev.number(el, "width", area.w).round().clamp(1., 32767.),
+                ev.number(el, "height", area.h).round().clamp(1., 32767.),
+            )
+        };
+        let c = ffi::UINativeControl {
+            kind: ffi::UI_NATIVE_MATERIAL_REGION.0 as i32,
+            value: 2,
+            minimum: 0,
+            fontSize: 255,
+            imageFit: alloy,
+            ..Default::default()
+        };
+        let view = ffi::UINativeView::default();
+        let retain = self.metal_index < 32;
+        let mut cache = if retain {
+            if self.metal_index == self.metals.len() {
+                self.metals.push(Cache::default());
+            }
+            self.metal_index += 1;
+            std::mem::take(&mut self.metals[self.metal_index - 1])
+        } else {
+            Cache::default()
+        };
+        let quality = if w * h <= 100000. { 1.5 } else { 1. };
+        // The metal sampler is independent of backdrop pixels.
+        let ok = unsafe {
+            mocida_native_region_tile(
+                &mut cache,
+                &c,
+                &view,
+                0.,
+                0.,
+                w,
+                h,
+                quality,
+                0,
+                Light::default(),
+                backdrop,
+                (self as *mut Self).cast(),
+                1,
+            )
+        };
+        if ok == 0 || cache.pixels.is_null() {
+            return Err("could not render metal environment".into());
+        }
+        Ok((cache, retain))
+    }
+
+    pub(in crate::native::composed) fn liquid(
+        &mut self,
+        shapes: &[Contour],
+        clip: Rect,
+        el: &Element,
+        ev: &Eval,
+        motion: motion::Response,
+        opacity: f32,
+    ) -> Result<(), String> {
+        let style = ev.text(el, "glassStyle");
+        if !matches!(style.as_str(), "" | "regular" | "clear" | "identity") {
+            return Err(format!("unknown glassStyle {style}"));
+        }
+        // Materialize by increasing optical depth before the silhouette settles.
+        let presence = smooth(motion.visible);
+        let opacity = presence.sqrt() * opacity;
+        let clear = motion.clear;
+        let metal = motion.metal > 0.;
+        if shapes.is_empty() || opacity <= 0. {
+            return Ok(());
+        }
+        let mut area = shapes[0].r;
+        for s in shapes.iter().skip(1) {
+            let x = area.x.min(s.r.x);
+            let y = area.y.min(s.r.y);
+            area = Rect::new(
+                x,
+                y,
+                (area.x + area.w).max(s.r.x + s.r.w) - x,
+                (area.y + area.h).max(s.r.y + s.r.h) - y,
+            );
+        }
+        let spacing = ev.number(el, "glassSpacing", 12.).clamp(0., 96.);
+        let pad = if shapes.len() > 1 {
+            spacing * 0.6 + 14.
+        } else if metal && motion.press == 0. {
+            10.
+        } else {
+            14.
+        };
+        let bounds = area.inset(-pad).intersection(clip);
+        if bounds.w <= 0. || bounds.h <= 0. {
+            return Ok(());
+        }
+        let blur = ev
+            .number(
+                el,
+                "blur",
+                if metal {
+                    3.
+                } else if el.name == "Glass" {
+                    12.
+                } else {
+                    6.
+                },
+            )
+            .clamp(0., 128.)
+            * (1. - 0.82 * clear)
+            * presence;
+        let tint = color(el, "tint").unwrap_or(0xffbfdcff);
+        let channel = |key: &str, shift: u32| {
+            ev.number(el, key, ((tint >> shift) & 255) as f32)
+                .round()
+                .clamp(0., 255.) as u32
+        };
+        let rgb = (channel("tintRed", 16) << 16)
+            | (channel("tintGreen", 8) << 8)
+            | channel("tintBlue", 0);
+        let tinted = ["tint", "tintRed", "tintGreen", "tintBlue"]
+            .iter()
+            .any(|k| find_prop(el, k).is_some());
+        let amount = ev
+            .number(el, "tintOpacity", if tinted { 0.35 } else { 0. })
+            .clamp(0., 1.)
+            * (tint >> 24) as f32
+            / 255.;
+        let refraction = ev.number(el, "refraction", 0.86).clamp(0., 1.5) * presence;
+        let spec = ev.number(el, "specular", 1.).clamp(0., 2.);
+        let rim = ev.number(el, "rimWidth", 1.1).clamp(0., 6.);
+        let sat = ev
+            .number(el, "saturation", 1.32 - 0.28 * clear)
+            .clamp(0., 2.5);
+        let dispersion = ev.number(el, "dispersion", 0.42).clamp(0., 2.);
+        let noise = ev.number(el, "noise", 0.).clamp(0., 1.);
+        let cursor = motion.cursor;
+        let light = ev.number(el, "lightStrength", 1.).clamp(0., 1.) * motion.hover;
+        let press = motion.press;
+        let environment = if metal {
+            Some(self.studio(area, el, ev)?)
+        } else {
+            None
+        };
+        let reflection = environment.as_ref().map(|(c, _)| {
+            let (w, h) = (c.width as usize, c.height as usize);
+            // The owning cache stays alive until rasterization finishes.
+            let map = unsafe { std::slice::from_raw_parts(c.pixels, w * h) };
+            (map, w, h)
+        });
+        let reflect = motion.metal * ev.number(el, "metalness", 0.91).clamp(0., 1.);
+        let ripple = ev.number(el, "flow", 0.85).clamp(0., 2.);
+        let iris = ev.number(el, "iridescence", 0.16).clamp(0., 1.);
+        let current =
+            reflection.map(|tex| Current::new(tex, area, bounds, motion, light, ripple, iris));
+        let mut facets = Vec::new();
+        // Keep light on moving metal in the dynamic pass.
+        let cursor = if metal { None } else { cursor };
+        let size = area.w.min(area.h);
+        let (tx, ty) = cursor.unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
+        let (ux, uy) = ((tx - area.x) / area.w - 0.5, (ty - area.y) / area.h - 0.5);
+        let (tilt_x, tilt_y) = (ux * light * 0.55, uy * light * 0.46);
+        let band = ev
+            .number(el, "bevel", 14.)
+            .clamp(1., 48.)
+            .min(area.w.min(area.h) * 0.42)
+            .max(0.5);
+        let swell = press * (size * 0.058).min(2.5);
+        // Only pixels under the silhouette read the blur kernel. A shadow
+        // outside it needs the original destination but no additional halo.
+        // Including a neighbour's reflection here invalidates every tile.
+        let inner = if metal && shapes.len() == 1 && press == 0. && bounds.w > 18. && bounds.h > 18.
+        {
+            let inset = Patch::halo(blur).min(8.);
+            if bounds == area.inset(-pad) {
+                bounds.inset(inset)
+            } else {
+                bounds
+            }
+        } else {
+            bounds
+        };
+        let mut frost = Patch::capture(self, inner, blur);
+        let id = motion::key(el);
+        let cacheable = cursor.is_none()
+            && self.masks.is_empty()
+            && press == 0.
+            && frost.pixels.len() <= 220_000
+            && self.width <= 65535
+            && self.height <= 65535
+            && (self.resolves.contains_key(&id)
+                || (self.resolves.len() < 80
+                    && self
+                        .resolves
+                        .values()
+                        .map(|v| v.source.len() * 8 + v.facets.len() * std::mem::size_of::<Facet>())
+                        .sum::<usize>()
+                        < 24 * 1024 * 1024));
+        let pending = if cacheable {
+            let mut inputs = vec![
+                rgb,
+                self.width as u32,
+                self.height as u32,
+                frost.x as u32,
+                frost.y as u32,
+                frost.w as u32,
+                frost.h as u32,
+                environment
+                    .as_ref()
+                    .map_or(0, |(c, _)| 1 + c.params[5] as u32),
+            ];
+            inputs.extend(
+                [
+                    opacity, clear, reflect, blur, amount, refraction, spec, rim, sat, dispersion,
+                    noise, ripple, iris, band, spacing, bounds.x, bounds.y, bounds.w, bounds.h,
+                ]
+                .map(f32::to_bits),
+            );
+            for s in shapes {
+                inputs.extend([s.r.x, s.r.y, s.r.w, s.r.h, s.radius].map(f32::to_bits));
+            }
+            if let Some(saved) = self.resolves.get(&id) {
+                if saved.inputs == inputs && saved.source == frost.pixels {
+                    // Borrow the stored copy independently while writing the frame.
+                    for (j, row) in saved.result.chunks_exact(frost.w).enumerate() {
+                        let offset = (j + frost.y) * self.width + frost.x;
+                        self.pixels[offset..offset + frost.w].copy_from_slice(row);
+                    }
+                    if let Some(flow) = &current {
+                        flow.overlay(&saved.facets, self.width, &mut self.pixels);
+                    }
+                    if let Some((cache, true)) = environment {
+                        self.metals[self.metal_index - 1] = cache;
+                    }
+                    return Ok(());
+                }
+            }
+            Some((inputs, frost.pixels.clone()))
+        } else {
+            None
+        };
+        if metal && cacheable {
+            facets.reserve((area.w * area.h).min(220000.) as usize);
+        }
+        frost.blur(blur);
+        let sample = |x: f32, y: f32| {
+            bilinear(
+                &frost.pixels,
+                frost.w,
+                frost.h,
+                x - frost.x as f32,
+                y - frost.y as f32,
+            )
+        };
+        let sd = |x: f32, y: f32| field(shapes, x, y, spacing) - swell;
+        self.raster(bounds, clip, |x, y, dst| {
+            let d = sd(x, y);
+            if d > 13. {
+                return dst;
+            }
+            let shadow = if d > -1. {
+                let drop = sd(x, y - 2.5 - press * 1.5);
+                mix(
+                    dst,
+                    0x020817,
+                    (0.28 * smooth(1. - (drop + 1.) / 11.) + 0.09 * smooth(1. - d / 3.))
+                        * if metal { smooth((10. - d) / 3.) } else { 1. },
+                )
+            } else {
+                dst
+            };
+            if d >= 0.75 {
+                return mix(dst, shadow, opacity);
+            }
+            let depth = (-d).max(0.);
+            let t = (1. - depth / band).clamp(0., 1.);
+            let slope = smooth(t);
+            let mut nx = 0.;
+            let mut ny = 0.;
+            if t > 0. {
+                nx = sd(x + 0.5, y) - sd(x - 0.5, y);
+                ny = sd(x, y + 0.5) - sd(x, y - 0.5);
+                let length = (nx * nx + ny * ny).sqrt().max(0.01);
+                nx /= length;
+                ny /= length;
+            }
+            // Inward refraction along the curved sidewall. The flat interior
+            // retains its original scale. Read only the pre-composition patch.
+            let shift = refraction
+                * band
+                * slope
+                * (1.23 - 0.49 * t * t)
+                * (1. + press * 0.18 + 0.12 * (nx * tilt_x + ny * tilt_y));
+            let (sx, sy) = (x - nx * shift, y - ny * shift);
+            let mut c = sample(sx, sy);
+            if shift > 0.05 && dispersion > 0. {
+                let offset = dispersion * shift.min(12.) * 0.15;
+                c = (sample(sx - nx * offset, sy - ny * offset) & 0xff0000)
+                    | (c & 0xff00)
+                    | (sample(sx + nx * offset, sy + ny * offset) & 255);
+            }
+            let glow = cursor.map_or(0., |(px, py)| {
+                let dist = ((px - x) * (px - x) + (py - y) * (py - y)) / 1900.;
+                light / ((1. + dist) * (1. + dist))
+            });
+            c = graded(c, sat, 5. * (1. - clear));
+            // Local contrast compensation leaves bright backdrops readable
+            // and gives dark ones a soft lift without flattening clear glass.
+            if !metal {
+                let l = (((c >> 16) & 255) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) as f32
+                    / 65280.;
+                let brightness = smooth((l - 0.38) * 2.3);
+                let veil = mix(0xe2edff, 0x132039, brightness);
+                c = mix(c, veil, (0.045 + 0.065 * brightness) * (1. - 0.88 * clear));
+            }
+            c = mix(c, rgb, amount);
+            let v = ((y - area.y) / area.h).clamp(0., 1.);
+            c = mix(
+                c,
+                0xffffff,
+                (0.033 - 0.025 * clear) * (1.65 - v) + glow * (0.09 + 0.1 * press),
+            );
+            let mut coating = 1.;
+            if t > 0. {
+                // Two opposed light sources give bright arcs, a thin inner
+                // falloff and a softer return reflection at grazing angles.
+                let facing = (nx * (0.52 - tilt_x) + ny * (0.85 - tilt_y)).clamp(-1., 1.);
+                let lobe = facing * facing;
+                let edge = smooth((rim - depth + 0.55) / 1.1) * rim.min(1.);
+                let caustic = smooth(1. - ((depth - 0.55 * band) / (0.5 * band)).abs());
+                let shade = smooth(1. - ((depth - rim - 1.65) / 3.8).abs());
+                c = mix(c, 0x071125, shade * (0.06 + 0.14 * (1. - lobe)));
+                let energy = edge * (0.105 + 0.74 * lobe * lobe)
+                    + slope * (0.036 + 0.11 * lobe + 0.38 * glow)
+                    + caustic * (0.022 + 0.04 * (1. - lobe));
+                let glint = glow * (0.34 * edge + 0.15 * caustic);
+                let energy = (spec * (energy + glint)).min(1.);
+                coating = 1. - energy;
+                c = mix(c, 0xf8fcff, energy);
+            }
+            if noise > 0. {
+                let seed = ((x as u32).wrapping_add((y as u32).wrapping_mul(65537)))
+                    .wrapping_mul(0x9e3779b9);
+                let n = ((seed ^ (seed >> 13)) & 255) as f32 / 255. - 0.5;
+                c = mix(c, if n > 0. { 0xffffff } else { 0 }, noise * n.abs() * 0.42);
+            }
+            let coverage = if d.abs() < 0.8 {
+                [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+                    .iter()
+                    .map(|&(a, b)| (0.5 - 2. * sd(x + a, y + b)).clamp(0., 1.))
+                    .sum::<f32>()
+                    * 0.25
+            } else {
+                1.
+            };
+            let base = mix(dst, mix(shadow, c, coverage), opacity);
+            if let Some(current) = &current {
+                let facet = Facet {
+                    x: x as u32,
+                    y: y as u32,
+                    u: (x - area.x - nx * shift * 0.26) / area.w,
+                    v: (y - area.y - ny * shift * 0.26) / area.h,
+                    bend: 1. - slope * 0.86,
+                    strength: coverage
+                        * opacity
+                        * reflect
+                        * coating
+                        * (1. - 0.22 * slope)
+                        * (1. - amount),
+                };
+                if cacheable {
+                    facets.push(facet);
+                } else {
+                    return current.shade(facet, base);
+                }
+            }
+            base
+        });
+        if let Some((inputs, source)) = pending {
+            let mut result = Vec::with_capacity(source.len());
+            for j in frost.y..frost.y + frost.h {
+                let off = j * self.width + frost.x;
+                result.extend_from_slice(&self.pixels[off..off + frost.w]);
+            }
+            if let Some(current) = &current {
+                current.overlay(&facets, self.width, &mut self.pixels);
+            }
+            self.resolves.insert(
+                id,
+                Resolved {
+                    inputs,
+                    source,
+                    result,
+                    facets,
+                },
+            );
+        }
+        if let Some((cache, true)) = environment {
+            self.metals[self.metal_index - 1] = cache;
+        }
+        Ok(())
+    }
+}

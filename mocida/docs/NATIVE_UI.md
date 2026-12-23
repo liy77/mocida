@@ -4,6 +4,11 @@ The native desktop host is **experimental**. Automatic mode prefers it for suppo
 
 A settings panel can use platform widgets without running an SDL render loop. A game viewport, a simulated phone, or a custom glass card still needs a renderer. Mocida selects a host **for the entire view**, rather than dropping unsupported controls.
 
+On Windows the [composed layout](PARITY.md#composed-layouts-on-windows-and-the-web)
+also supports the material workbench, nested CSS scroll demo and scene inspector.
+Use the mouse wheel or drag the scroll area. The custom slider responds to
+arrow keys, Home and End. Press Space on the focused switch to toggle it.
+
 ## Choose a host in MUI
 
 Build [the full workspace](../../README.md#quick-start) and run from the repository root. Use the same [Studio controls form](../../mui/examples/native_controls.mui) for both paths.
@@ -26,17 +31,26 @@ The command-line setting overrides the environment. Check the `ui-backend=` diag
 
 ### What qualifies as a native form?
 
-Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Studio](../../mui/examples/native_studio.mui) uses the same image, project font and controls in both hosts. The [adapter](../../mocida-rs/mui-runtime/src/native.rs) accepts one self-contained, parameterless view. Declare literal integer and string signals before a full-window `VStack(width: Window.width, height: Window.height, alignment: stretch)`. Use numeric padding, spacing and sizes. [Publish scene](../../mui/examples/native_rows.mui) shows a nested column and a responsive row.
+Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Studio](../../mui/examples/native_studio.mui) uses the same image, project font and controls in both hosts. The [adapter](../../mocida-rs/mui-runtime/src/native.rs) accepts one self-contained view with optional literal parameter defaults. Declare integer and string signals before a vertical root such as `VStack(width: Window.width, height: Window.height, alignment: stretch)`. Use numeric padding, spacing and sizes. [Publish scene](../../mui/examples/native_rows.mui) shows a nested column and a responsive row.
 
-- Stretch columns use automatic leaf widths and can nest up to eight levels. An `HStack` takes explicitly sized leaf controls, not nested containers. Use top, center or bottom alignment, or stretch with equal heights. Each row and the outer column can have one flexible `Spacer(minLength: 12)` on their respective axes; spacers in nested columns stay fixed.
+- Stretch columns use automatic leaf widths and can nest up to eight levels. An `HStack` takes leaf controls with explicit or inferred widths. Use top, center or bottom alignment, or stretch with equal heights. Each row and the outer column can have one flexible `Spacer(minLength: 12)` on their respective axes; spacers in nested columns stay fixed.
 - `Text` supports simple labels, interpolation, size, opaque text colors, bold and italic. Declare an alias with `fonts: [FontFace("Studio", "assets/example.ttf")]` in `App` and use `Text("Title", font: "Studio")`. Bind `TextField` with `value: name, onChange: { |v| name = v }`.
 - Plain `Image` nodes can load a local PNG/JPEG still image with `fillMode: fit` (contain), `cover`, `stretch`/`scale`, `none` (intrinsic size, top left), or `center`. Keep assets inside the view directory and use relative paths. The file must be a complete PNG or JPEG ending at its standard IEND or EOI marker. Per-image limits are 8192 pixels per side, 16,777,216 total pixels, and 64 MiB of encoded data; unique decoded images share a 33,554,432-pixel budget per form. Project font files are capped at 16 MiB and there can be at most 16 per form. Unsupported assets or styles are rejected during native preflight, rather than dropped from the view.
 - Use `Toggle(isOn: snap)` and `Slider(min: 0, max: 100, bind: exposure)` with integer signals; use a separate label for the slider. A button can increment or assign an integer signal.
 - [Switch](../../mui/examples/native_switch.mui) reads a literal boolean from `checked` or `value`, or observes an integer signal via `value`. A parameterless `onClick` or `onChange` can update an integer signal. Supply a separate label. For two-way binding use `Toggle`.
+- Text accepts align or hAlign (left, center, right) and wrap: word with
+  explicit height. Button enabled accepts a Boolean literal or an integer
+  signal. An Input can have a literal placeholder, password: true and an
+  onSubmit action on Enter. TextArea supports onSave on Ctrl+S (Cmd+S in
+  AppKit). Both keyboard actions accept a single integer assignment or increment. See [the shared form](../../mui/examples/native_webgpu.mui)
+  and [the browser host](MUI_WEBGPU.md).
 - See [artwork](NATIVE_COMPOSITION.md) for gradients and icons, [navigation](NATIVE_NAVIGATION.md) for links and [export status](../../mui/examples/native_popup.mui) for a non-modal popup and activity spinner.
 - [Export queue](../../mui/examples/native_progress.mui) adds a checkbox with a plain caption and determinate progress. Set `ProgressBar(value: progress, max: 100)` with a numeric literal or direct integer signal and a positive literal maximum. A `Checkbox` can start from a Boolean or track an integer signal via `value:`; an optional parameterless `onChange` or `onClick` can update an integer signal. Custom-painted checkboxes, indeterminate progress and animated progress styles remain on SDL.
 - Keep controls inside the window. Allow at least 36 logical units of height for buttons, text fields and sliders, 28 for toggles, and the font size plus two for text. Omit the background or use `#f5f7fa` (light) or `#0f1723` (dark).
-- Other styling, unsupported nesting, conditional content, imports, external bundles, device simulation, custom window placement and SDL automation (`MOCIDA_SCRIPT`, `MOCIDA_CONTROL`) require the full renderer. In auto mode, the diagnostic explains why native controls were skipped.
+- A button can run up to 64 ordered assignments. Use integer literals, increments, live numeric operands and string literals. A conditional in a column can select between two Text nodes with matching metrics. See [counter](../../mui/examples/counter.mui).
+- A fixed Stack with freeLayout enabled accepts absolute x/y on Text, rectangles, Gradient, Glass, registered Canvas, Button, Image and Divider. [Metal optics](../../mui/examples/metal_optics.mui) and [portable glass](../../mui/examples/portable_glass_optics.mui) exercise pointer light and refraction over authored shapes.
+- Rows support implicit widths for short plain labels and buttons. Use explicit widths for longer translations. Divider follows the parent orientation and accepts RGBA colors.
+- Other styling, unsupported nesting, general dynamic content, imports, external bundles, device simulation, custom window placement and SDL automation (`MOCIDA_SCRIPT`, `MOCIDA_CONTROL`) require the full renderer. In auto mode, the diagnostic explains why native controls were skipped.
 
 Native `mui-dev` watches the MUI source file, not every image or font. It checks proposed assets before reopening a supported form. A malformed source or unreadable proposed resource keeps the last good form. Compatible named signals survive a native-to-native reload. In `auto`, a structurally unsupported edit may switch to SDL; strict `native` will not switch. Existing C `UIApp` applications, game hosts and the web renderer have not been switched to OS controls.
 
@@ -44,7 +58,7 @@ Native `mui-dev` watches the MUI source file, not every image or font. It checks
 
 The built-in Mocida appearance uses shared light and dark colors, control metrics, corner radii and focus colors on SDL and native forms. [Appearance](../../mui/examples/appearance.mui) exercises unstyled labels, image, slider, text field, toggle and action. [Orbit Studio](../../mui/examples/native_studio.mui) shows the same appearance with a project font. Explicit MUI styling is still possible where supported. Use `MOCIDA_UI_APPEARANCE=system` to use the native desktop look instead on supported hosts. System accessibility preferences can also select system drawing. Shared native styling repaints on demand rather than running a constant render loop. It still does additional work per styled paint; the system theme is an option if you want the OS treatment.
 
-The content area, not system title bars or text pixels, is the layout contract. Eligible stacks position controls in logical units; platform scaling maps their edges into physical pixels. [Anchors](../../mui/examples/native_anchors.mui) tests horizontal and vertical spacers, trailing and bottom anchoring, and a bottom-aligned row. The layout comparison below covers text, buttons, toggles, sliders, single-line inputs and images. Checkbox and determinate progress support have separate behavioral probes, not a pixel-equivalence promise. Styled containers, custom canvases, shaders and other unsupported widgets still need SDL. Effects and glyph rasterization are not identical across presentation backends.
+The content area, not system title bars or text pixels, is the layout contract. Eligible stacks position controls in logical units; platform scaling maps their edges into physical pixels. [Anchors](../../mui/examples/native_anchors.mui) tests horizontal and vertical spacers, trailing and bottom anchoring, and a bottom-aligned row. The layout comparison below covers text, buttons, toggles, sliders, single-line inputs and images. Checkbox and determinate progress support have separate behavioral probes, not a pixel-equivalence promise. Styled containers, arbitrary SDL drawing callbacks, shaders and other unsupported widgets still need SDL. Effects and glyph rasterization are not identical across presentation backends.
 
 To compare actual mounted Win32 controls against SDL widget geometry at each fixture's initial, narrow and wide dimensions:
 
@@ -123,7 +137,7 @@ See
 | Scroll and selection strips | Native vertical viewport with fixed leaf children, static tab strip, and a segmented single-selection group | Two-axis scroll, custom styles, drag/programmatic offsets, dynamic/tab-page and Canvas composition |
 | Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
 | Custom painting, overlapping layers, rich layout and animation | No general-purpose native scene renderer | [Material studio](../../mui/examples/materials.mui), [stack inspector](../../mui/examples/swift_stacks.mui) |
-| Canvas, shaders, sprites, 2.5D and editor viewports | Not provided by the native control ABI | Existing graphics and game APIs |
+| Canvas and 3D | Registered Rust painters, TabBarCanvas and optional GPU mesh viewports | Existing graphics and game APIs including custom shaders and sprites |
 | Automation | Hidden control probe, callback and layout checks | `MOCIDA_SCRIPT` input, assertions and resize |
 | Distribution | Standalone C library and [native MUI runner](#standalone-mui-runner) do not need the SDL runtime | Full toolkit and hybrid `mui-dev` still require SDL |
 

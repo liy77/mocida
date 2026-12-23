@@ -113,8 +113,9 @@ static int fillPolygon(void *context, const UICanvasPoint *points, size_t count,
     return 1;
 }
 
-static int drawText(void *context, const char *text, const char *family,
-                    float size, float x, float y, uint32_t rgba) {
+static int drawTextBox(void *context, const char *text, const char *family,
+                       float size, float x, float y, float w, float h,
+                       float cx, float cy, float cw, float ch, int alignment, uint32_t rgba) {
     auto &s = *static_cast<CanvasFrame *>(context);
     if (!text || !std::isfinite(x) || !std::isfinite(y) || !(size > 0 && size <= 4096))
         return 0;
@@ -147,13 +148,52 @@ static int drawText(void *context, const char *text, const char *family,
     const auto extent = s.target->GetSize();
     if (x >= extent.width || y >= extent.height) return 1;
     s.brush->SetColor(color(rgba));
+    if (alignment >= 0) {
+        if (!(w > 0 && h > 0 && cw > 0 && ch > 0)) return 1;
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(s.write->CreateTextLayout(s.text->data(), UINT32(textChars - 1),
+                s.format->Get(), w, h, layout.GetAddressOf()))) return 0;
+        float dx = 0, dy = 0;
+        if (alignment != 0) {
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (alignment == 2) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            // Balance the visible glyphs, including accents, inside the actual control.
+            DWRITE_OVERHANG_METRICS ink;
+            if (SUCCEEDED(layout->GetOverhangMetrics(&ink))) {
+                if (alignment == 2) dx = (ink.left - ink.right) * 0.5f;
+                dy = (ink.top - ink.bottom) * 0.5f;
+            }
+        }
+        s.target->PushAxisAlignedClip(D2D1::RectF(cx, cy, cx + cw, cy + ch),
+                                      D2D1_ANTIALIAS_MODE_ALIASED);
+        s.target->DrawTextLayout(D2D1::Point2F(x + dx, y + dy), layout.Get(), s.brush);
+        s.target->PopAxisAlignedClip();
+        return 1;
+    }
     s.target->DrawText(s.text->data(), UINT32(textChars - 1), s.format->Get(),
                         D2D1::RectF(x, y, extent.width, extent.height), s.brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
     return 1;
 }
 
-static const UICanvasPainterOps operations = {fillRect, fillCircle, fillPolygon, drawText};
+static int drawText(void *context, const char *text, const char *family,
+                    float size, float x, float y, uint32_t rgba) {
+    return drawTextBox(context, text, family, size, x, y, 0, 0, 0, 0, 0, 0, -1, rgba);
+}
+
+static int drawPixels(void *context, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
+    auto &s = *static_cast<CanvasFrame *>(context);
+    ComPtr<ID2D1Bitmap> bitmap;
+    const auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props,
+                                      bitmap.GetAddressOf()))) return 0;
+    s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(0, 0, float(w), float(h)));
+    return 1;
+}
+
+static const UICanvasPainterOps operations = {fillRect, fillCircle, fillPolygon, drawText, drawPixels, drawTextBox};
 
 static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
                     ComPtr<ID2D1SolidColorBrush> &brush,

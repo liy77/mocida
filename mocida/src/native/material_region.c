@@ -1,4 +1,9 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "material_region.h"
+#include <string.h>
 #include <uikit/material_glass.h>
 #include <uikit/material_metal.h>
 
@@ -77,6 +82,13 @@ static uint64_t region_hash(uint64_t key, uint32_t word) {
     return (key ^ word) * UINT64_C(1099511628211);
 }
 
+static MocidaRegionShape shape_style(const UINativeControl *c) {
+    return (MocidaRegionShape){
+        (float)c->x, (float)c->y, (float)c->width, (float)c->height,
+        fminf((float)c->minimum, fminf(c->width, c->height) * 0.5f),
+        c->maximum / 16.f, c->textColor, (uint32_t)c->value, (uint32_t)c->bold, c->imageFit};
+}
+
 uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
         const UINativeView *view, int index, float width, float height) {
     source->view = view;
@@ -94,9 +106,11 @@ uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
     for (int i = 0; i < index && source->shapeCount < MOCIDA_REGION_MAX_SHAPES; ++i) {
         const UINativeControl *c = &view->controls[i];
         if (c->kind != UI_NATIVE_RECTANGLE || !intersects(region, c, pad)) continue;
-        source->shapes[source->shapeCount++] = (MocidaRegionShape){
-            (float)c->x, (float)c->y, (float)c->width, (float)c->height,
-            fminf((float)c->minimum, fminf(c->width, c->height) * 0.5f), c->textColor & 0xffffffu};
+        source->shapes[source->shapeCount++] = shape_style(c);
+        key = region_hash(key, (uint32_t)c->value);
+        key = region_hash(key, (uint32_t)c->bold);
+        key = region_hash(key, (uint32_t)c->imageFit);
+        key = region_hash(key, (uint32_t)c->maximum);
         key = region_hash(key, (uint32_t)c->x);
         key = region_hash(key, (uint32_t)c->y);
         key = region_hash(key, (uint32_t)c->width);
@@ -146,6 +160,33 @@ static float rounded_depth(float x, float y, float width, float height, float ra
     return rad - qy;
 }
 
+/* Use the very same sample for desktop drawing and Glass refraction.
+ * Return straight ARGB, applying edge coverage once at the output. */
+static uint32_t sample_shape(const MocidaRegionShape *s, float x, float y, float density) {
+    float nx, ny;
+    const float d = rounded_depth(x, y, s->width, s->height, s->radius, &nx, &ny);
+    const float coverage = UIMaterial_Unit(d * density + .5f);
+    if (coverage == 0) return 0;
+    float u = x / s->width, v = y / s->height, t = 0.f;
+    switch (s->mode) {
+    case UI_NATIVE_FILL_VERTICAL: t = v; break;
+    case UI_NATIVE_FILL_HORIZONTAL: t = u; break;
+    case UI_NATIVE_FILL_DIAGONAL: t = (u + v) * .5f; break;
+    case UI_NATIVE_FILL_DIAGONAL_ALT: t = (1.f - u + v) * .5f; break;
+    case UI_NATIVE_FILL_RADIAL: t = fminf(1.f, 2.f * hypotf(u - .5f, v - .5f)); break;
+    case UI_NATIVE_FILL_CONIC: t = .5f + atan2f(v - .5f, u - .5f) / 6.28318530718f; break;
+    }
+    t = UIMaterial_Unit(t);
+    float a = ((1.f - t) * (s->fill >> 24) + t * (s->stop >> 24)) / 255.f;
+    uint32_t rgb = UIMaterial_MixRGB(s->fill, s->stop, t) & 0xffffffu;
+    if (s->border > 0.f) {
+        float b = UIMaterial_Unit((s->border - d) * density + .5f) * (s->stroke >> 24) / 255.f;
+        a = b + a * (1.f - b);
+        if (a > 0.f) rgb = UIMaterial_MixRGB(rgb, s->stroke & 0xffffffu, b / a);
+    }
+    return (uint32_t)unit_byte(coverage * a) << 24 | rgb;
+}
+
 uint32_t mocida_native_region_window(void *source, float x, float y) {
     const MocidaRegionWindowSource *w = (const MocidaRegionWindowSource *)source;
     uint32_t rgb = mocida_native_sample(w->view, UIMaterial_Unit(x / w->width),
@@ -155,10 +196,8 @@ uint32_t mocida_native_region_window(void *source, float x, float y) {
         const float px = x - shape->x, py = y - shape->y;
         if (px < -0.5f || px > shape->width + 0.5f || py < -0.5f || py > shape->height + 0.5f)
             continue;
-        float nx, ny;
-        const float coverage = rounded_depth(px, py, shape->width, shape->height, shape->radius, &nx, &ny) + 0.5f;
-        if (coverage >= 1.f) rgb = shape->rgb;
-        else if (coverage > 0.f) rgb = UIMaterial_MixRGB(rgb, shape->rgb, coverage);
+        const uint32_t sample = sample_shape(shape, px, py, 1.f);
+        rgb = UIMaterial_MixRGB(rgb, sample & 0xffffffu, (sample >> 24) / 255.f);
     }
     return rgb;
 }
@@ -175,6 +214,26 @@ static uint32_t premultiply(uint32_t rgb, int alpha) {
     const uint32_t g = (((rgb >> 8) & 255u) * a + 127u) / 255u;
     const uint32_t b = ((rgb & 255u) * a + 127u) / 255u;
     return a << 24 | r << 16 | g << 8 | b;
+}
+
+uint32_t *mocida_native_shape_pixels(const UINativeControl *c, float scale, int *w, int *h) {
+    if (!c || !w || !h || c->width < 1 || c->height < 1 || !(scale > 0)) return NULL;
+    const MocidaRegionShape s = shape_style(c);
+    /* Bound temporary memory to 16 MiB, even for extreme window sizes. */
+    scale = fminf(scale, fminf(8192.f / s.width, 8192.f / s.height));
+    scale = fminf(scale, sqrtf(4194304.f / (s.width * s.height)));
+    *w = (int)fmaxf(1.f, floorf(s.width * scale));
+    *h = (int)fmaxf(1.f, floorf(s.height * scale));
+    uint32_t *pixels = malloc((size_t)*w * *h * sizeof(*pixels));
+    if (!pixels) return NULL;
+    for (int y = 0; y < *h; ++y) {
+        for (int x = 0; x < *w; ++x) {
+            uint32_t argb = sample_shape(&s, (x + .5f) * s.width / *w,
+                                         (y + .5f) * s.height / *h, scale);
+            pixels[y * *w + x] = premultiply(argb, argb >> 24);
+        }
+    }
+    return pixels;
 }
 
 static uint32_t soften(MocidaRegionSource source, void *data, float x, float y, float blur) {
@@ -194,7 +253,52 @@ static uint32_t soften(MocidaRegionSource source, void *data, float x, float y, 
     return ((r + 8u) / 16u) << 16 | ((g + 8u) / 16u) << 8 | ((b + 8u) / 16u);
 }
 
-int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c,
+/* Keep SDL's full-resolution normal field. Independent scanline batches
+ * share only the immutable pose and disjoint rows of the destination. */
+typedef struct {
+    const UIMetalState *state;
+    uint32_t *pixels;
+    int width, height;
+    float scale, opacity;
+#ifdef _WIN32
+    volatile LONG next;
+#endif
+} MetalRows;
+
+static void metal_rows(MetalRows *job) {
+    const UIMetalState *s = job->state;
+    UIMetalNoiseCache noise = {0};
+    for (;;) {
+#ifdef _WIN32
+        const int begin = InterlockedExchangeAdd(&job->next, 6);
+        if (begin >= job->height) break;
+        const int end = begin+6 < job->height ? begin+6 : job->height;
+#else
+        const int begin = 0, end = job->height;
+#endif
+        for (int j = begin; j < end; ++j) {
+            float y = (j+.5f)*(s->height/job->height);
+            for (int i = 0; i < job->width; ++i) {
+                float x = (i+.5f)*(s->width/job->width);
+                float depth = -UIMetalSD(x-s->width*.5f,y-s->height*.5f,s->width*.5f,s->height*.5f,s->radius);
+                float a = UIMaterial_Unit(depth * job->scale + .5f) * job->opacity;
+                job->pixels[j*job->width+i] = a > 0.f ?
+                    premultiply(UIMetal_Sample(s, &noise, x, y), unit_byte(a)) : 0;
+            }
+        }
+#ifndef _WIN32
+        break;
+#endif
+    }
+}
+#ifdef _WIN32
+static void CALLBACK metal_worker(PTP_CALLBACK_INSTANCE instance, void *arg, PTP_WORK work) {
+    (void)instance; (void)work;
+    metal_rows((MetalRows*)arg);
+}
+#endif
+
+int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeControl *c,
     const UINativeView *view, float x, float y, float width, float height, float scale,
     int reduced, UIMaterialPointer light, MocidaRegionSource source, void *sourceData,
     uint64_t sourceGeneration) {
@@ -207,7 +311,11 @@ int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c
     const uint32_t tint = reduced ? palette.paper : c->textColor ? c->textColor & 0xffffffu :
         c->value == UI_NATIVE_MATERIAL_METAL ? UIMetal_Preset(alloy).tint : palette.materialTint;
     if (reduced || !c->bold) light = (UIMaterialPointer){0};
-    const int lu = unit_byte(light.u), lv = unit_byte(light.v), ls = unit_byte(light.strength);
+    const float interaction = ((light.u - .5f)*2.8f + (light.v - .5f)*1.7f)*light.strength;
+    const int step = (int)roundf(interaction*48.f);
+    const int isMetal = c->value == UI_NATIVE_MATERIAL_METAL;
+    const int lu = isMetal ? step : unit_byte(light.u);
+    const int lv = isMetal ? 0 : unit_byte(light.v), ls = isMetal ? 0 : unit_byte(light.strength);
     scale = fminf(fmaxf(scale, .25f), 2.f);
     scale = fminf(scale, fminf(MAX_REGION_SIDE / width, MAX_REGION_SIDE / height));
     scale = fminf(scale, sqrtf(MAX_REGION_PIXELS / (width * height)));
@@ -231,11 +339,31 @@ int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c
     const float opacity = c->fontSize / 255.f;
     const float refraction = c->italic / 255.f;
     const float band = UIMaterial_GlassEdgeBand(width, height);
-    const float interaction = ((light.u - 0.5f) * 2.8f + (light.v - 0.5f) * 1.7f) * light.strength;
-    const float pose = 1.2f + roundf(interaction * 48.f) / 48.f;
-    const UIMetalState metal = UIMetal_Make(roundf(x * 4.f) * .25f, roundf(y * 4.f) * .25f,
-        width, height, radius, tint, pose, 0.f, alloy);
-    UIMetalNoiseCache noise = {0};
+    if (!reduced && isMetal) {
+        UIMetalState metal = UIMetal_Make(roundf(x * 4.f) * .25f, roundf(y * 4.f) * .25f,
+            width, height, radius, tint, 1.2f + step / 48.f, 0.f, alloy);
+        MetalRows job = {0};
+        job.state = &metal;
+        job.pixels = pixels;
+        job.width = tw;
+        job.height = th;
+        job.scale = scale;
+        job.opacity = opacity;
+#ifdef _WIN32
+        PTP_WORK work = tw*th >= 8192 ? CreateThreadpoolWork(metal_worker, &job, NULL) : NULL;
+        if (work) {
+            DWORD workers = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+            for (DWORD i=1; i<workers && i<12; ++i) SubmitThreadpoolWork(work);
+        }
+#endif
+        metal_rows(&job);
+#ifdef _WIN32
+        if (work) {
+            WaitForThreadpoolWorkCallbacks(work, TRUE);
+            CloseThreadpoolWork(work);
+        }
+#endif
+    } else
     for (int j = 0; j < th; ++j) {
         const float v = (j + 0.5f) / th, py = v * height;
         for (int i = 0; i < tw; ++i) {
@@ -248,21 +376,32 @@ int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c
             if (cover == 0.f) continue;
             uint32_t rgb = tint;
             float alpha = cover;
-            if (!reduced && c->value == UI_NATIVE_MATERIAL_METAL) {
-                rgb = UIMetal_Sample(&metal, &noise, px, py);
-                alpha *= opacity;
-            } else if (!reduced && c->value == UI_NATIVE_MATERIAL_GLASS) {
-                const float shift = UIMaterial_GlassEdgeShift(depth, band, refraction);
-                const float bx = fminf(fmaxf(px - nx * shift, 0.f), width);
-                const float by = fminf(fmaxf(py - ny * shift, 0.f), height);
-                const uint32_t behind = soften(source, sourceData, x + bx, y + by, blur);
-                const uint32_t glaze = UIMaterial_SurfacePointerRGB(UIMATERIAL_LIQUID_GLASS, u, v, tint, &light);
-                rgb = UIMaterial_MixRGB(behind, glaze, opacity);
-                if (light.strength > 0.f) {
-                    const float glint = UIMaterial_Glint((u - light.u) * 3.f) *
-                        UIMaterial_Glint((v - light.v) * 3.f) *
-                        UIMaterial_Unit(1.f - depth / fmaxf(band, 1.f));
-                    rgb = UIMaterial_MixRGB(rgb, 0xe9f7ffu, 0.16f * glint * light.strength);
+            if (!reduced && c->value == UI_NATIVE_MATERIAL_GLASS) {
+                /* A rounded meniscus bends the background most just inside
+                 * the rim. The central plateau remains optically flat. */
+                const float edge = UIMaterial_Unit(1.f-depth/fmaxf(.01f,band));
+                const float slope = edge*edge*(3.f-2.f*edge);
+                const float shift = band*refraction*slope*(1.22f-.65f*edge*edge);
+                const float bx = x+px-nx*shift, by = y+py-ny*shift;
+                uint32_t behind = soften(source,sourceData,bx,by,blur);
+                if (shift>.1f) {
+                    const float fringe = fminf(.95f,shift*.083f);
+                    const uint32_t red=source(sourceData,bx-nx*fringe,by-ny*fringe);
+                    const uint32_t blue=source(sourceData,bx+nx*fringe,by+ny*fringe);
+                    uint32_t prism=(red&0xff0000u)|(behind&0xff00u)|(blue&0xffu);
+                    behind=UIMaterial_MixRGB(behind,prism,.46f*slope);
+                }
+                const uint32_t glaze=UIMaterial_SurfacePointerRGB(UIMATERIAL_LIQUID_GLASS,u,v,tint,&light);
+                rgb=UIMaterial_MixRGB(behind,glaze,opacity*(.55f+.45f*slope));
+                if (edge>0.f) {
+                    float side=nx*.57f+ny*.82f;
+                    float grazing=side*side;
+                    float rim=UIMaterial_Unit(1.65f-depth*scale);
+                    float inner=UIMaterial_Unit(1.f-fabsf(depth-2.4f)*.42f);
+                    float focus=UIMaterial_Glint((u-light.u)*2.2f)*UIMaterial_Glint((v-light.v)*2.2f)*light.strength;
+                    float glint=rim*(.18f+.65f*grazing)+slope*(.045f+.12f*grazing+.32f*focus);
+                    rgb=UIMaterial_MixRGB(rgb,0x071329u,inner*(.055f+.13f*(1.f-grazing)));
+                    rgb=UIMaterial_MixRGB(rgb,0xf8fcffu,UIMaterial_Unit(glint));
                 }
             } else if (!reduced && c->value == UI_NATIVE_MATERIAL_VIBRANCY) {
                 const uint32_t behind = soften(source, sourceData, x + px, y + py, 4.f);
@@ -282,8 +421,90 @@ int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c
     return 1;
 }
 
+/* Contrast-selective edge resolve. Sample the unmodified neighborhood
+ * and never blur across the coverage boundary of a premultiplied tile. */
+static int luminance(uint32_t c) {
+    return (int)(54*((c>>16)&255)+183*((c>>8)&255)+19*(c&255))>>8;
+}
+static void resolve_metal(MocidaRegionCache *cache) {
+    int w=cache->width,h=cache->height;
+    if(w<3 || h<3) return;
+    uint32_t *src=malloc((size_t)w*h*sizeof(*src));
+    if(!src) return;
+    memcpy(src,cache->pixels,(size_t)w*h*sizeof(*src));
+    for(int y=1;y<h-1;y++) for(int x=1;x<w-1;x++) {
+        const int i=y*w+x;
+        uint32_t a=src[i-w],b=src[i+w],c=src[i-1],d=src[i+1],m=src[i];
+        if((m>>24)==0 || (a>>24)!=(m>>24) || (b>>24)!=(m>>24) ||
+           (c>>24)!=(m>>24) || (d>>24)!=(m>>24)) continue;
+        int gx=abs(luminance(c)-luminance(d)), gy=abs(luminance(a)-luminance(b));
+        int laplace=abs(4*luminance(m)-luminance(a)-luminance(b)-luminance(c)-luminance(d));
+        if(laplace<55 || gx+gy+laplace<136) continue;
+        float diagonal=(float)(gx<gy?gx:gy)/(1.f+(gx>gy?gx:gy));
+        float k=UIMaterial_Unit((laplace-55)*.006f)*(.28f+.42f*diagonal);
+        uint32_t along=UIMaterial_MixRGB(a,b,.5f);
+        uint32_t across=UIMaterial_MixRGB(c,d,.5f);
+        uint32_t avg=UIMaterial_MixRGB(along,across,.5f);
+        cache->pixels[i]=(m&0xff000000u)|UIMaterial_MixRGB(m,avg,k);
+    }
+    free(src);
+}
+
+int mocida_native_region_tile(MocidaRegionCache *cache, const UINativeControl *c,
+    const UINativeView *view, float x, float y, float width, float height, float scale,
+    int reduced, UIMaterialPointer light, MocidaRegionSource source, void *sourceData,
+    uint64_t sourceGeneration) {
+    if (!cache) return 0;
+    uint64_t before=cache->revision;
+    if (!mocida_native_region_raw_tile(cache,c,view,x,y,width,height,scale,reduced,light,
+                                      source,sourceData,sourceGeneration)) return 0;
+    if (before!=cache->revision && c->value==UI_NATIVE_MATERIAL_METAL && !reduced)
+        resolve_metal(cache);
+    return 1;
+}
+
 void mocida_native_region_drop(MocidaRegionCache *cache) {
     if (!cache) return;
     free(cache->pixels);
     *cache = (MocidaRegionCache){0};
 }
+
+#ifdef __EMSCRIPTEN__
+/* One isolated module per form. Return a short-lived RGBA tile descriptor
+ * (width, height, pointer) that the browser copies before its next call. */
+const uint32_t *mocida_web_material(const UINativeView *view, int index,
+                                    float u, float v, float scale, int reduced) {
+    static uint32_t descriptor[3];
+    static uint32_t rgba[MAX_REGION_PIXELS];
+    static MocidaRegionCache cache;
+    int w, h;
+    if (index == -1) {
+        w = h = 128;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            uint32_t rgb = mocida_native_sample(view, (x+.5f)/w, (y+.5f)/h, reduced);
+            rgba[y*w+x] = 0xff000000u | (rgb & 0xff00u) | ((rgb >> 16) & 255u) | ((rgb & 255u) << 16);
+        }
+    } else {
+        if (index < 0 || index >= view->count) return NULL;
+        const UINativeControl *c = &view->controls[index];
+        if (c->kind != UI_NATIVE_MATERIAL_REGION) return NULL;
+        MocidaRegionWindowSource source;
+        uint64_t generation = mocida_native_region_window_source(&source, view, index, view->width, view->height);
+        UIMaterialPointer light = {0};
+        if (u >= 0 && v >= 0) mocida_native_region_light(&light, u, v, 1.f);
+        if (!mocida_native_region_tile(&cache, c, view, c->x, c->y, c->width, c->height,
+            scale, reduced, light, mocida_native_region_window, &source, generation)) return NULL;
+        w = cache.width;
+        h = cache.height;
+        for (int i = 0; i < w*h; ++i) {
+            uint32_t argb = cache.pixels[i], a = argb >> 24;
+            rgba[i] = a ? a << 24 | (((argb & 255u) * 255u / a) << 16) |
+                ((((argb >> 8) & 255u) * 255u / a) << 8) | (((argb >> 16) & 255u) * 255u / a) : 0;
+        }
+    }
+    descriptor[0] = w;
+    descriptor[1] = h;
+    descriptor[2] = (uint32_t)(uintptr_t)rgba;
+    return descriptor;
+}
+#endif

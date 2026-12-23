@@ -19,6 +19,8 @@ if(MOCIDA_NATIVE_D3D12)
     # Avoid run-time file lookup. D3DCompile only compiles this library-owned shader.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader}")
     file(READ "${shader}" HLSL_SOURCE)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/effects.hlsl")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/effects.hlsl" EFFECTS_SOURCE)
     configure_file(mesh_source.h.in mesh_source.h @ONLY)
     target_sources(mocida_native_scene3d PRIVATE d3d12.cpp)
     target_compile_definitions(mocida_native_scene3d PRIVATE MOCIDA_HAS_D3D12=1)

@@ -1,1 +1,3 @@
 static constexpr char kMeshShader[] = R"shader(@HLSL_SOURCE@)shader";
+
+static constexpr char kEffectsShader[] = R"shader(@EFFECTS_SOURCE@)shader";

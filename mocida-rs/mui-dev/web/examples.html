@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exemplos · MocidaUI</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin:0; color:#dce6f4; background:#0f1723; font:16px system-ui,sans-serif }
+  main { max-width:920px; margin:auto; padding:36px 24px 60px }
+  h1 { font-size:30px; letter-spacing:-.8px; margin:0 0 24px }
+  nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(245px,1fr)); gap:8px }
+  a { text-decoration:none; padding:14px 16px; background:#1b293b; color:inherit; border-radius:8px }
+  a:hover,a:focus-visible { background:#204771; outline:1px solid #82aeed }
+  a:first-child { color:#0f1723; background:#4be2bd; font-weight:600 }
+</style>
+<main>
+  <h1>Exemplos do MocidaUI</h1>
+  <nav aria-label="Exemplos"></nav>
+</main>
+<script type="module">
+  const titles={
+    native_nacre:'N\u00e1car \u00b7 morph e materiais',
+    native_prism:'Prisma \u00b7 efeitos 3D',
+    native_surface_lab:'Liquid Metal + Liquid Glass \u00b7 ajustes ao vivo',
+    native_composition:'Lagoa · cena, Canvas e vidro',
+    native_rig:'Animação esquelética',
+    native_shader:'ShaderPass · luz na água',
+    native_gpu_studio:'Estúdio 3D e Canvas',
+    material_workbench:'Laboratório de materiais',
+    material_interaction:'Óptica interativa',
+    materials:'Vidro e metal',
+    glass:'Vidro e vibrância',
+    swift_stacks:'Inspetor de cena',
+    css_polish:'Bordas, foco e transições',
+    css_rest:'Grade e rolagem',
+    visual_fx:'Reflexos e gradientes',
+    native_multi_scene:'Duas câmeras e GLB',
+    native_scene3d_albedo:'Modelo OBJ com textura',
+    native_scene_overlay:'Cena com legenda',
+    native_webgpu:'Estúdio de cores'
+  };
+  const names=await (await fetch('./examples.json')).json();
+  for (const name of new Set([...Object.keys(titles),...names])) {
+    const a=document.createElement('a');
+    a.href='./index.html?example='+encodeURIComponent(name);
+    a.textContent=titles[name]||name.replace(/^native_/,'').replaceAll('_',' ').replace(/^./,s=>s.toUpperCase());
+    document.querySelector('nav').append(a);
+  }
+</script>
+</html>

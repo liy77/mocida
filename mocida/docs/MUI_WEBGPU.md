@@ -1,0 +1,245 @@
+# MocidaUI for browsers
+
+The mui-web target uses the desktop native MUI parser, layout and signal
+bindings in WebAssembly. It has no SDL dependency. Activate emsdk and install
+CMake, Ninja, Rust, libclang and Python. Keep the Mikasa checkout next to
+Mocida, as for the desktop runner.
+
+```sh
+rustup target add wasm32-unknown-emscripten
+python build.py mui-web
+python -m http.server 8765 --directory build/mui-web/dist
+```
+
+Open http://localhost:8765 or serve the directory over HTTPS. Serve .wasm
+as application/wasm. Replace app.mui in the distribution with a self-contained
+native form and place any relative media files beside it. Each build restores
+[the sample](../../mui/examples/native_webgpu.mui). Its save action only
+increments an in-memory counter. The other [settings sample](../../mui/examples/native_field_settings.mui)
+exercises scrolling and tab selection.
+
+## How it renders
+
+The WGSL pipeline submits instanced quads for the root background, rectangles,
+dividers, gradients, progress tracks, edit wells and button backgrounds.
+It uses premultiplied blending, signed-distance rounded corners and inside
+borders. Draws follow model changes and resizing. Browser elements provide
+text, input, focus, keyboard, selection, media and scrolling. Nested controls
+use browser styling. A CSS fallback handles a missing adapter, initialization
+failure or device loss. Inspect the data-renderer attribute on .mui for
+webgpu or css. Reload to retry WebGPU after a device loss.
+
+To embed the host, include mui.css, import mount from host.js and call
+`const view = await mount(container, source)`. Use `view.resize(width, height)`
+to lay out a particular size and `view.destroy()` before replacing the mount.
+Each instance owns one document and one WebAssembly module. The sample shell
+adapts to narrow windows down to the form's minimum width.
+
+## Scenes and Canvas
+
+Open [the studio](http://localhost:8765/?studio) after starting the server.
+Open [the gallery](http://localhost:8765/examples.html) to browse the packaged examples.
+The studio [source](../../mui/examples/native_gpu_studio.mui) works with the
+standalone Windows launcher too. Move the slider to rotate the camera
+and move the indicator drawn by the custom painter.
+
+```js
+import {mount} from './host.js';
+
+const painters = {
+  studioMeter(p, {heading = 0}) {
+    const x = p.width/2 + heading*(p.width-48)/60;
+    p.fillRect(0, 0, p.width, p.height, 0x182638ff);
+    p.line(24, 44, p.width-24, 44, 2, 0x68819cff);
+    p.fillCircle(x, 44, 6, 0x4be2bdff);
+    p.drawText('Azimuth', 'system-ui', 12, 20, 6, 0xffffffff);
+  }
+};
+const source = await (await fetch('./studio.mui')).text();
+const view = await mount(document.querySelector('#app'), source, {painters});
+```
+
+Register each Canvas ID explicitly. The callback runs synchronously on
+mount, input and resize. Call `p.invalidate()` to schedule a new frame.
+The second argument exposes numeric signals. Coordinates are logical
+points from the upper left. Colors are 0xRRGGBBAA. Polygons accept an
+array of [x,y] pairs. A simple path uses beginPath, moveTo, lineTo, arc,
+quadraticCurveTo, bezierCurveTo, closePath, fill(color) and stroke(width,color).
+Use save/restore, translate, rotate (radians), scale and resetTransform
+for local transforms. clipRect accepts axis-aligned clips. drawPixels
+accepts a Uint32Array of opaque 0xFFRRGGBB pixels, width, height and an
+optional x,y destination. These pixels share the glyph atlas.
+Paths support one contour with up to 2048 points. Self-intersections and
+holes are unsupported. The GPU rasterizes triangles with premultiplied
+blending and 4x MSAA. A 1024-square scratch atlas holds glyph masks.
+TabBarCanvas replays geometry from the native tab painter.
+
+Up to eight Scene3D or Scene25D surfaces share one WebGPU device. The
+native loader in WASM prepares geometry, PNG texels, directional light
+and planar shadows. WebGPU uploads immutable mesh buffers once. Camera
+changes update projection uniforms. Each viewport owns a depth buffer
+and a multisample target. See [native scene limits](NATIVE_SCENE3D_HOST.md)
+and the [two-camera sample](../../mui/examples/native_multi_scene.mui).
+Use explicit mode "3d" for perspective. For model files, use document-relative
+same-origin paths. The host loads up to 64 paths totaling 32 MiB, with
+2 MiB per OBJ or PNG and 8 MiB per GLB. The PNG limit is 512 pixels per side.
+
+## Interactive materials and animation
+
+Open `?example=native_surface_lab` to test the four alloys and glass.
+The metal uses the SDL material sampler, including on WebAssembly.
+A contrast-sensitive filter softens high-contrast reflections. The Windows
+host splits rows across workers and checks the actual pointer above a
+lighting target when input events are missed. Stationary tiles are cached.
+
+### Material controls and motion
+
+Open `?example=native_liquid_controls` to try the Órbita studio. Select a
+shape with the segment bar. Pick an alloy or select the glass radio button.
+The movement slider starts at 54%. Set it to zero to stop the main
+surface while keeping pointer feedback. Metal buttons have their own speed.
+Enter or Space activates focused buttons. Use arrow keys, Home and End
+to change the slider or segment.
+
+```mui
+Button("Gold", material: "liquid-metal", metalPreset: "gold",
+       width: 150, height: 42, onClick: { alloy = "Gold" })
+Slider(material: "liquid-glass", bind: polish, min: 0, max: 100, height: 36)
+```
+
+Controls in composed layouts use liquid glass by default. Use
+`material: "liquid-metal"` to opt into metal. The Windows host uses
+DirectWrite glyph metrics to align captions. The browser uses a centered
+line in the same logical rectangle. Visible hit regions follow the clip
+when scrolling. In ordinary forms the host styles the native controls. The renderer draws the button surface, moving slider and
+switch thumbs, checkbox or radio indicators, progress, segmented selection
+and input surrounds. Supported names include Button, Slider, Toggle, Switch,
+Checkbox, Radio, RadioButton, ProgressBar, SegmentedControl, TextField,
+TextInput and Input. Editing remains native. The Windows edit field has
+a solid interior. Existing unstyled forms retain their usual platform path.
+Native system popups, menus, WebView content, video and platform dialogs
+do not become glass surfaces. Composed views require stable input order
+and count across state changes.
+
+Use the same literal `glassEffectID` for alternative contours in conditional
+branches and set `transition` in milliseconds. Use `glassVisibility` from zero
+to one for a contour that shrinks in place. Springs carry their velocity
+through reversals. Set `reduceMotion: true` to snap to the target state.
+On Glass, use `effect: "liquid-metal"` and a `metalPreset` of chrome, gold,
+gunmetal or rose. The [Rune-derived reflection](LIQUID_METAL.md) shares
+the refractive contour with glass. `metalness` (0–1) blends in the reflection,
+`flow` (0–2) controls deformation, `flowSpeed` (−3 to 3) drives
+the idle wave and `iridescence` (0–1) controls color separation. The
+cache compares backing pixels in the blur halo, geometry and material values.
+An animated backdrop therefore invalidates an otherwise still surface.
+
+Metal flows without pointer input. Glass defaults to a speed of 0.48 and
+material controls to 0.24. Use `flowSpeed: 0` for interaction alone or
+`reduceMotion: true` to disable ambient waves and spring motion on a surface.
+The compositor caches the refracted background and silhouette separately
+from the moving reflection. It evolves crossed waves on a grid, adds up to
+four expanding impulses from presses and movement, then interpolates the
+displacement and lighting per pixel. The original platform region path
+(`method`) and a whole-window backdrop use the portable sampler.
+
+Composed Text supports explicit line breaks, `lineSpacing`, and the SDL
+wrap names word, char, fit and ellipsis. Layout estimates glyph advances.
+The Windows and browser font shapers can differ at wrap boundaries.
+
+### Composed Liquid Glass
+
+The compositor reads the backing pixels before painting each surface.
+Three separable box kernels approximate Gaussian blur over the local patch.
+A signed distance field drives refraction, dispersion, specular highlights,
+shadow and subpixel contour coverage. Text and native controls are separate.
+
+```mui
+Glass(x: 24, y: 20, width: 164, height: 108, radius: 34,
+      effect: "liquid-glass", glassStyle: "regular", interactive: true,
+      glassGroup: "lens", glassSpacing: 22, transition: 165,
+      blur: 7, refraction: 0.95, tint: #61bdf6, tintOpacity: 0.22,
+      rimWidth: 1.2, specular: 1, bevel: 15) {}
+Glass(x: 194, y: 31, width: 86, height: 86, effect: "liquid-glass",
+      glassShape: "circle", glassGroup: "lens") {}
+```
+
+* `glassStyle` accepts `regular`, `clear` or `identity` (skip the effect).
+  Clear uses 18% of the requested blur. `glassShape` accepts `rounded`,
+  `capsule`, `circle` or `rectangle`. A signal can select either setting.
+* `interactive` activates a light under the pointer and expands the surface
+  while pressed. The example uses a separate MouseArea for dragging.
+  `transition` smooths geometry changes in milliseconds outside a drag.
+* `tintRed`, `tintGreen`, `tintBlue` take 0 to 255 and override the corresponding
+  channels of `tint`. Set `tintOpacity` between zero and one. Numeric signals
+  can also control `blur`, `refraction`, `radius`, `bevel`, `rimWidth`,
+  `specular`, `lightStrength`, `dispersion`, `saturation` and `noise`.
+* Up to 32 consecutive leaf Glass siblings sharing a literal `glassGroup`
+  render as one optical surface. Set optics and `glassSpacing` on the first
+  sibling. Set geometry per member. Spacing controls how close the shapes
+  must be to merge. This is a portable approximation of the
+  [SwiftUI material](https://developer.apple.com/documentation/swiftui/glass).
+  It does not use an Apple compositor or implement SwiftUI namespace matching.
+
+On an interactive Windows desktop, hold the pointer still near the center
+of the display and run
+`python mocida/tools/verify-win32-metal-hover.py build/rust/native/mui-native.exe`.
+The test moves only its own window and compares the displayed metal.
+
+Open `?example=native_prism` for the WebGPU and D3D12 effects demo.
+The five controls adjust mesh opacity, point light position and intensity,
+bloom and focus. The shaders use a separate material stream for opacity,
+alpha test, roughness and metallic factors. The opaque pass writes depth.
+The translucent pass splits crossing triangles and blends back to front
+with read-only depth. Open `?example=native_nacre` to inspect overlapping
+cubes, a two-target GLB with material maps and a three-pass color chain.
+PostProcess samples the resolved color and multisampled depth textures.
+See [scene effects](NATIVE_SCENE3D_HOST.md#dynamic-scene-effects) for the
+property ranges, shadow limits and ordering rules.
+
+Open `?example=native_composition` to pause the animated GLB, adjust blur
+and move the glass above the scene. Register the lagoonGrid Canvas painter
+from studio.js when embedding it in a custom host. A composed scene uses
+an offscreen multisampled GPU texture. Completed readbacks supply the
+material layer. Embedded custom Canvas painters use the same readback path.
+Regular browser controls remain interactive during readback.
+
+Use `?example=native_rig` to scrub a clip or `?example=native_shader` to
+inspect a [custom stage pair](NATIVE_SCENE3D_HOST.md#animated-meshes-and-custom-stages).
+The example WGSL uses vertex entry point vert and fragment entry point frag.
+Supply same-origin shaders up to 64 KiB each. Mesh buffers update on pose changes.
+
+## Browser differences
+
+With WebGPU disabled, ordinary forms use CSS and custom painters use a
+2D fallback. A 3D document reports a missing adapter. A lost device
+requires remounting to restore GPU surfaces. The DOM handles text, forms,
+keyboard input, media, gesture targets and sandboxed frames. FileDrop
+exposes filenames only. The host never reads or uploads dropped files.
+Local fonts use FontFace. Browser autoplay, codecs and embedding rules
+apply. The portable backdrop and material tiles run the desktop C recipes
+in WASM. No platform-specific desktop effects are requested.
+
+Use a self-contained view with a vertical root. Literal entry defaults,
+bounded static layouts, conditional Text pairs and simple signal writes
+are supported. See [the inventory](PARITY.md) for differences from SDL.
+The document limit is 512 KiB. Existing SDL builds keep their own renderer.
+
+## Test
+
+With playwright-core available to Node, run
+`node mocida/tools/check-mui-web.cjs` after building the sample.
+The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
+It needs a WebGPU-capable adapter. It checks rendered pixels, signal events,
+responsive layout and a second run with WebGPU disabled. It mounts all 63 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
+
+The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)
+share measurement, clipping and material sampling with the desktop host.
+The runtime rasterizes the backing store in WASM. WebGPU displays it as a
+BGRA texture using the Canvas pipeline. Labels and standard editors stay
+in the DOM. Slider and switch targets expose ARIA values and keyboard input.
+Arrow keys, Home and End adjust a focused slider. Space toggles the switch.
+
+Open `?example=material_workbench` and drag the lens over the chart.
+Use the wheel in `?example=glass` to reveal the grain controls. In
+`?example=css_rest` wheel events first move the innermost list. Once the
+list reaches its edge, remaining movement goes to the outer document.

@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -60,6 +61,7 @@ else:
 
 # --- task-graph dependency edges (who must run before whom) -------------
 DEPENDS = {
+    "mui-web": [],
     "setup": [],
     "c": [],
     "rust": ["c"],
@@ -184,7 +186,7 @@ def _run_c_pass(opts, shared):
     Returns the path to the produced link artefact. Raises TaskError on
     failure or if the expected artefact is missing."""
     mode = "shared" if shared else "static"
-    lf = libfile(shared)
+    lf = "libmocida.a" if opts.web else libfile(shared)
     lib = c_build_dir(opts.config, shared, web=opts.web) / lf
     prev = mtime(lib)
 
@@ -253,7 +255,7 @@ def task_rust(opts):
     # web C build; SDL and the Emscripten sysroot are linked through the target.
     if opts.web:
         libdir = CDIR / "build" / "wasm" / opts.config
-        lib = libdir / libfile(shared=False)
+        lib = libdir / "libmocida.a"
         env["MOCIDA_STATIC"] = "1"
     else:
         libdir = c_build_dir(opts.config, shared=True)
@@ -444,7 +446,68 @@ def task_env(opts):
     add_result("env", "OK", (time.perf_counter() - t0) * 1000)
 
 
+def package_mui_examples(examples: Path, out: Path):
+    """Ship the same fixtures exercised by check-mui-web."""
+    names = sorted(p.stem for p in examples.glob("*.mui"))
+    for name in names:
+        shutil.copy2(examples / f"{name}.mui", out)
+    shutil.copy2(examples / "native_webgpu.mui", out / "app.mui")
+    shutil.copy2(examples / "native_gpu_studio.mui", out / "studio.mui")
+    shutil.copytree(examples / "assets", out / "assets", dirs_exist_ok=True)
+    (out / "examples.json").write_text(json.dumps(names, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def task_mui_web(opts):
+    """Build the SDL-free, single-document MUI browser module and its shell."""
+    start = time.perf_counter()
+    if not shutil.which("emcmake") or not shutil.which("emcc"):
+        raise TaskError("Activate emsdk before building mui-web.")
+    if not shutil.which("ninja"):
+        raise TaskError("mui-web requires Ninja.")
+    build = ROOT / "build" / "mui-web"
+    lib = build / "native"
+    out = build / "dist"
+    out.mkdir(parents=True, exist_ok=True)
+    target = "wasm32-unknown-emscripten"
+    env = os.environ.copy()
+    env.update(MOCIDA_INCLUDE_DIR=str(CDIR / "src" / "headers"),
+               MOCIDA_LIB_DIR=str(lib), MOCIDA_LIB_NAME="mocida_native",
+               MOCIDA_STATIC="1", CARGO_TARGET_DIR=str(build / "cargo"))
+    flags = ["-sALLOW_MEMORY_GROWTH=1", "-sMODULARIZE=1", "-sEXPORT_ES6=1",
+             "-sENVIRONMENT=web", "-sEXPORTED_RUNTIME_METHODS=cwrap,FS,HEAPU8", "-sFORCE_FILESYSTEM=1",
+             "-sEXPORTED_FUNCTIONS=_main,_mui_mount,_mui_event,_mui_resize,_mui_resources,_mui_material",
+             "-sEXIT_RUNTIME=0", "-sSTACK_SIZE=2097152"]
+    # The browser artifact is public. Avoid embedding the builder's home
+    # directory in Rust panic messages when packaging the Pages runtime.
+    rustflags = ["-Clink-arg=" + flag for flag in flags]
+    home = str(Path.home())
+    if not any(c.isspace() for c in home):
+        rustflags.append(f"--remap-path-prefix={home}=/home/build")
+    env["CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS"] = " ".join(rustflags)
+    try:
+        subprocess.run(["emcmake", "cmake", "-G", "Ninja", "-S", str(CDIR / "src" / "native"),
+                        "-B", str(lib), "-DMOCIDA_NATIVE_UI=OFF", "-DCMAKE_BUILD_TYPE=Release"],
+                       check=True, env=env)
+        subprocess.run(["cmake", "--build", str(lib)], check=True, env=env)
+        subprocess.run(["cargo", "build", "-p", "mui-dev", "--bin", "mui-web",
+                        "--features", "webgpu", "--target", target, "--profile", "native"],
+                       cwd=RSDIR, check=True, env=env)
+        artifacts = build / "cargo" / target / "native"
+        shutil.copy2(artifacts / "mui-web.js", out)
+        # Emscripten uses rustc's crate identifier for the companion file.
+        shutil.copy2(artifacts / "mui_web.wasm", out)
+        for file in (RSDIR / "mui-dev" / "web").glob("*"):
+            if file.is_file():
+                shutil.copy2(file, out)
+        package_mui_examples(ROOT / "mui" / "examples", out)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise TaskError(str(error)) from error
+    print(f"Serve with python -m http.server 8765 --directory {out}")
+    add_result("mui-web", "OK", (time.perf_counter() - start) * 1000, str(out))
+
+
 RUNNERS = {
+    "mui-web": task_mui_web,
     "setup": task_setup,
     "c": task_c,
     "rust": task_rust,
@@ -484,7 +547,7 @@ def main():
         prog="build.py",
         description="Mocida monorepo build orchestrator (Turbo-style).")
     ap.add_argument("task", nargs="?", default="all",
-                    choices=["all", "c", "rust", "setup", "clean", "env"],
+                    choices=["all", "mui-web", "c", "rust", "setup", "clean", "env"],
                     help="task to run (default: all)")
     ap.add_argument("--config", default="debug",
                     choices=["debug", "release", "relwithdebinfo"],
@@ -508,7 +571,7 @@ def main():
 
     plan = resolve_plan(opts.task)
     if opts.web and opts.task == "all":
-        plan = ["c", "rust"]
+        plan = ["mui-web", "c", "rust"]
     print(_c(f"Mocida monorepo  *  task={opts.task}  config={opts.config}  "
              f"platform={PLATFORM}  plan=[{' -> '.join(plan)}]", "35"))
 

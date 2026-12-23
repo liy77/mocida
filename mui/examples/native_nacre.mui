@@ -1,0 +1,39 @@
+App() {
+  title: "Mocida | Nácar"
+  width: 824
+  height: 736
+  minWidth: 824
+  minHeight: 736
+  background: #0c1322
+  entry: Nacre
+}
+
+view Nacre() {
+  mut shapeWeight = signal(77)
+  mut frame = signal(860)
+  mut transparency = signal(41)
+  mut grade = signal(60)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 6) {
+    Text("Nácar    /    Forma e luz", size: 24, height: 36, weight: bold, color: #ecf7ff)
+    Scene3D(mode: "3d", height: 366, shader: "hd2d", background: #10253d) {
+      DirectionalLight(dx: 0.25, dy: 0.7, dz: -1, intensity: 0.82, color: #d6ebff, castsShadow: false)
+      PointLight(x: -144, y: -112, z: -132, radius: 400, color: #5ef5ff, intensity: 2.4)
+      PointLight(x: 157, y: 64, z: -172, radius: 312, color: #ffb981, intensity: 2.1)
+      Mesh3D(shape: "assets/nacre.glb", x: -86, z: -320, scale: 106, clip: "Tide", time: frame,
+             pitch: 18, yaw: -24, morphSignal: shapeWeight, morphIndex: 0)
+      Mesh3D(shape: "box", x: 144, y: 18, z: -298, scale: 83, yaw: 27, pitch: 19, color: #81edff, opacitySignal: transparency)
+      Mesh3D(shape: "box", x: 156, y: 8, z: -292, scale: 78, yaw: -34, roll: 26, color: #ff985bbb)
+      PostProcess(bloom: 0.75, threshold: 0.61, toneMap: 0.34)
+      PostProcess(fragment: "assets/nacre.wgsl", exposureSignal: grade)
+      PostProcess(vignette: 0.64, contrast: 1.04, saturation: 1.13)
+    }
+    Text("Deformação    ${shapeWeight}%", height: 19, size: 14, color: #b4d9fa)
+    Slider(bind: shapeWeight, min: 0, max: 125, height: 36)
+    Text("Maré    /    segundo alvo    ${frame} ms", height: 19, size: 14, color: #b4d9fa)
+    Slider(bind: frame, min: 0, max: 4000, height: 36)
+    Text("Opacidade das faces azuis    ${transparency}%", height: 19, size: 14, color: #b4d9fa)
+    Slider(bind: transparency, min: 0, max: 100, height: 36)
+    Text("Cor do passe intermediário    ${grade}%", height: 19, size: 14, color: #b4d9fa)
+    Slider(bind: grade, min: 0, max: 100, height: 36)
+  }
+}

@@ -93,6 +93,22 @@ UINative3D* UINative3D_Create(UINative3DBackend backend);
  * No implicit backend or SDL fallback. */
 UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWindowKind kind,
                                      void* nativeWindow);
+/* Before the first upload, replace either graphics stage. NULL keeps the
+ * built-in stage. D3D12 accepts SM5.1 HLSL vertMain and fragMain. */
+int UINative3D_SetShaderPass(UINative3D* scene, const char* vertex, const char* fragment);
+/* Each stage has 12 floats and an optional fragment source. */
+int UINative3D_SetPostChain(UINative3D*, uint32_t count, const float* params, const char* const* sources);
+/* After upload: 30 float4 camera/post/light rows (see effects.hlsl) and one
+ * float4 per vertex: alpha, cutout threshold, roughness and metallic.
+ * Submit opaque indices first, then sorted translucent triangle indices. */
+/* Extended stream adds four UV pairs for normal, metallic/roughness,
+ * occlusion and emissive charts. Zero UV means absent. */
+int UINative3D_SetMappedEffects(UINative3D*, const float data[120], const float* material,
+    uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
+int UINative3D_SetEffects(UINative3D*, const float data[120], const float* material,
+                          uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
+/* Refresh a triangle list without re-uploading the atlas. */
+int UINative3D_UpdateGeometry(UINative3D* scene, const UINative3DMesh* mesh);
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh);
 /* Select the affine Mode25D mesh projection. Scale is physical pixels per
  * world unit. Zero restores perspective. Uses the same camera pose and a

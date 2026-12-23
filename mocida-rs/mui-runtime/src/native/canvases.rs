@@ -1,10 +1,33 @@
-//! Backend-neutral MUI canvas registration, gradients and tab-strip decoration.
+//! Backend-neutral MUI canvas registration and tab-strip decoration.
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
 type Callback = Rc<RefCell<dyn FnMut(&mut CanvasPainter<'_>) -> bool>>;
 thread_local! {
     static PAINTERS: RefCell<HashMap<String, Callback>> = RefCell::new(HashMap::new());
+}
+
+pub(super) fn run_composed(
+    el: &Element,
+    env: &Env,
+    raw: &ffi::UICanvasPainter,
+) -> Result<(), String> {
+    let id = crate::id_name(el).ok_or("composed Canvas requires an id")?;
+    let callback = PAINTERS
+        .with(|map| map.borrow().get(&id).cloned())
+        .ok_or("unregistered composed Canvas")?;
+    let signals = env
+        .vars
+        .iter()
+        .filter_map(|(key, v)| Some((key.clone(), v.parse::<i32>().ok()?)))
+        .collect();
+    let mut paint = callback
+        .try_borrow_mut()
+        .map_err(|_| "recursive Canvas painter")?;
+    if !paint(&mut CanvasPainter(raw, Some(&signals))) {
+        return Err("composed Canvas failed".into());
+    }
+    Ok(())
 }
 
 /// Register a painter for a native Canvas with this id. It runs on paint or
@@ -34,9 +57,46 @@ pub fn remove_canvas_painter(id: &str) {
 }
 
 /// A borrowed frame using logical top-left coordinates and 0xRRGGBBAA colors.
-pub struct CanvasPainter<'a>(&'a ffi::UICanvasPainter);
+pub struct CanvasPainter<'a>(&'a ffi::UICanvasPainter, Option<&'a HashMap<String, i32>>);
 
 impl CanvasPainter<'_> {
+    /// Opaque 0xFFRRGGBB pixels in top-left order.
+    pub fn pixels(&mut self, pixels: &[u32], w: u32, h: u32) -> bool {
+        if w == 0 || h == 0 || (w as usize).checked_mul(h as usize) != Some(pixels.len()) {
+            return false;
+        }
+        unsafe {
+            (*self.0.ops)
+                .drawPixels
+                .is_some_and(|draw| draw(self.0.context, pixels.as_ptr(), w, h) != 0)
+        }
+    }
+
+    /// Current numeric MUI signal. String fields stay private to the form.
+    pub fn signal(&self, name: &str) -> Option<i32> {
+        self.1?.get(name).copied()
+    }
+    pub fn line(&mut self, start: (f32, f32), end: (f32, f32), width: f32, color: u32) -> bool {
+        let (x, y) = start;
+        let (u, v) = end;
+        let len = (u - x).hypot(v - y);
+        if !len.is_finite() || !width.is_finite() || width <= 0. {
+            return false;
+        }
+        if len == 0. {
+            return self.fill_circle(x, y, width * 0.5, color);
+        }
+        let (a, b) = ((v - y) * width / (2. * len), (x - u) * width / (2. * len));
+        self.fill_polygon(
+            &[
+                (x + a, y + b),
+                (u + a, v + b),
+                (u - a, v - b),
+                (x - a, y - b),
+            ],
+            color,
+        )
+    }
     pub fn width(&self) -> f32 {
         self.0.width
     }
@@ -73,6 +133,24 @@ impl CanvasPainter<'_> {
                 .fillPolygon
                 .is_some_and(|f| f(self.0.context, points.as_ptr(), points.len(), color) != 0)
         }
+    }
+    pub(super) fn draw_text_box(
+        &mut self,
+        line: &str,
+        family: &str,
+        size: f32,
+        bounds: [f32; 8],
+        align: i32,
+        color: u32,
+    ) -> Option<bool> {
+        let draw = unsafe { (*self.0.ops).drawTextBox }?;
+        let line = CString::new(line).ok()?;
+        let family = CString::new(family).ok()?;
+        let [x, y, w, h, cx, cy, cw, ch] = bounds;
+        Some(unsafe {
+            draw(self.0.context, line.as_ptr(), family.as_ptr(), size, x, y, w, h,
+                 cx, cy, cw, ch, align, color) != 0
+        })
     }
     pub fn draw_text(
         &mut self,
@@ -130,55 +208,13 @@ struct Tabs {
 }
 
 enum Program {
-    Custom(Callback),
-    Gradient(Gradient),
+    Composite(Rc<RefCell<composed::Frame>>),
+    Custom(Callback, HashMap<String, i32>),
+    #[cfg(feature = "webgpu")]
+    Browser(String),
     Tabs(Tabs),
-}
-
-struct Gradient {
-    from: [u8; 4],
-    to: [u8; 4],
-    horizontal: bool,
-}
-
-impl Gradient {
-    fn parse(el: &Element) -> Result<Self, String> {
-        only(el, &["width", "height", "gradientFrom", "gradientTo", "gradientDir"])?;
-        let stop = |key| {
-            style::color_prop(el, key)
-                .filter(|c| c.a == 255)
-                .map(|c| rgba(c).to_be_bytes())
-                .ok_or_else(|| format!("native Gradient requires an opaque literal {key}"))
-        };
-        let horizontal = match style::enum_member(el, "gradientDir").as_deref() {
-            None if find_prop(el, "gradientDir").is_none() => false,
-            Some("vertical") => false,
-            Some("horizontal") => true,
-            _ => return Err("native Gradient expects vertical or horizontal".into()),
-        };
-        Ok(Self { from: stop("gradientFrom")?, to: stop("gradientTo")?, horizontal })
-    }
-
-    fn paint(&self, width: f32, height: f32, mut fill: impl FnMut(f32, f32, f32, f32, u32) -> bool) -> bool {
-        // Opaque, 8-bit channels. Bound work independently of the viewport and
-        // overlap adjacent bands by one point to prevent seams at fractional DPI.
-        let extent = if self.horizontal { width } else { height };
-        let count = extent.ceil().clamp(1.0, 256.0) as u32;
-        let last = (count - 1).max(1);
-        (0..count).all(|i| {
-            let color = u32::from_be_bytes(std::array::from_fn(|k| {
-                let sum = self.from[k] as u32 * (last - i) + self.to[k] as u32 * i;
-                ((sum + last / 2) / last) as u8
-            }));
-            let start = extent * i as f32 / count as f32;
-            let end = (extent * (i + 1) as f32 / count as f32 + 1.0).min(extent);
-            if self.horizontal {
-                fill(start, 0.0, end - start, height, color)
-            } else {
-                fill(0.0, start, width, end - start, color)
-            }
-        })
-    }
+    #[cfg(feature = "native-scene3d")]
+    Overlay(Box<scene::overlay::Overlay>),
 }
 
 pub(super) struct Entry {
@@ -371,13 +407,17 @@ unsafe extern "C" fn paint(p: *const ffi::UICanvasPainter, data: *mut c_void) ->
             let Ok(mut program) = state.try_borrow_mut() else {
                 return false;
             };
-            let mut p = CanvasPainter(p);
+            let mut p = CanvasPainter(p, None);
             match &mut *program {
-                Program::Custom(cb) => cb.try_borrow_mut().is_ok_and(|mut cb| cb(&mut p)),
-                Program::Gradient(g) => g.paint(p.width(), p.height(), |x, y, w, h, color| {
-                    p.fill_rect(x, y, w, h, color)
-                }),
+                #[cfg(feature = "webgpu")]
+                Program::Browser(_) => false,
+                Program::Custom(cb, signals) => cb
+                    .try_borrow_mut()
+                    .is_ok_and(|mut cb| cb(&mut CanvasPainter(p.0, Some(signals)))),
+                Program::Composite(frame) => frame.borrow().paint(&mut p),
                 Program::Tabs(tabs) => tabs.paint(&mut p),
+                #[cfg(feature = "native-scene3d")]
+                Program::Overlay(overlay) => overlay.paint(&mut p),
             }
         }))
         .unwrap_or(false),
@@ -385,12 +425,51 @@ unsafe extern "C" fn paint(p: *const ffi::UICanvasPainter, data: *mut c_void) ->
 }
 
 impl Entry {
+    pub(super) fn composite(index: usize, frame: Rc<RefCell<composed::Frame>>) -> Self {
+        Self {
+            index,
+            program: Box::new(RefCell::new(Program::Composite(frame))),
+        }
+    }
+    #[cfg(feature = "native-scene3d")]
+    pub(super) fn overlay(index: usize, overlay: scene::overlay::Overlay) -> Self {
+        Self {
+            index,
+            program: Box::new(RefCell::new(Program::Overlay(Box::new(overlay)))),
+        }
+    }
+
+    #[cfg(feature = "native-scene3d")]
+    pub(super) fn prepare_overlay(
+        &self,
+        controls: &[ffi::UINativeControl],
+        probe: bool,
+    ) -> Result<(), String> {
+        if let Program::Overlay(overlay) = &mut *self.program.borrow_mut() {
+            let c = &controls[self.index];
+            overlay.prepare(c.width as u32, c.height as u32, probe)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reads_rows(&self, name: &str) -> bool {
         matches!(&*self.program.borrow(), Program::Tabs(tabs) if tabs.rows == name)
     }
 
     pub(super) fn update(&self, name: &str, env: &Env) -> Result<(), &'static str> {
         let mut program = self.program.borrow_mut();
+        #[cfg(feature = "native-scene3d")]
+        if let Program::Overlay(overlay) = &mut *program {
+            overlay.update(env)?;
+        }
+        if let Program::Custom(_, signals) = &mut *program {
+            if let Some(v) = signals.get_mut(name) {
+                *v = env
+                    .get(name)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("invalid numeric signal")?;
+            }
+        }
         if let Program::Tabs(tabs) = &mut *program {
             if tabs.rows == name {
                 tabs.tabs = rows(env.get(name).unwrap_or_default(), tabs.accent)?;
@@ -409,10 +488,8 @@ impl Entry {
 
 impl Form<'_> {
     pub(super) fn push_canvas(&mut self, el: &Element) -> Result<(), String> {
-        let program = if el.name == "Gradient" {
-            Program::Gradient(Gradient::parse(el)?)
-        } else if el.name == "Canvas" && find_prop(el, "id").is_some() {
-            only(el, &["id", "width", "height"])?;
+        let program = if el.name == "Canvas" && find_prop(el, "id").is_some() {
+            only(el, &["x", "y", "id", "width", "height"])?;
             let id_prop = find_prop(el, "id").ok_or("native Canvas needs a static id")?;
             if !matches!(&id_prop.value, PropValue::Expr(e)
                 if matches!(&e.kind, ExprKind::Ident(_)) ||
@@ -422,10 +499,28 @@ impl Form<'_> {
                 return Err("native Canvas needs a static id".into());
             }
             let id = crate::id_name(el).ok_or("native Canvas needs a static id")?;
-            let callback = PAINTERS
-                .with(|map| map.borrow().get(&id).cloned())
-                .ok_or("native Canvas id has no backend-neutral painter")?;
-            Program::Custom(callback)
+            if self.assets.browser {
+                #[cfg(feature = "webgpu")]
+                {
+                    Program::Browser(id)
+                }
+                #[cfg(not(feature = "webgpu"))]
+                {
+                    unreachable!()
+                }
+            } else {
+                let callback = PAINTERS
+                    .with(|map| map.borrow().get(&id).cloned())
+                    .ok_or("native Canvas id has no backend-neutral painter")?;
+                let signals = self
+                    .integers
+                    .iter()
+                    .filter_map(|name| {
+                        Some((name.clone(), self.env.get(name)?.parse::<i32>().ok()?))
+                    })
+                    .collect();
+                Program::Custom(callback, signals)
+            }
         } else {
             only(
                 el,
@@ -558,28 +653,25 @@ mod tests {
         form.layout(600, 320);
         assert_eq!(form.controls[0].width, 60);
         assert_eq!(form.controls[3].width, 552);
-        assert_eq!(form.canvases.len(), 2);
-        for (index, from, to) in [(0, 0x194d7eff, 0x6dd6cfff), (1, 0xffca75ff, 0xdf6946ff)] {
-            let program = form.canvases[index].program.borrow();
-            let Program::Gradient(g) = &*program else { panic!("expected gradient") };
-            let mut bands = Vec::new();
-            assert!(g.paint(552.0, 28.0, |x, y, w, h, c| {
-                bands.push((x, y, w, h, c));
-                true
-            }));
-            assert_eq!(bands.len(), if index == 0 { 256 } else { 28 });
-            assert_eq!(bands[0].4, from);
-            let &(x, y, w, h, last) = bands.last().unwrap();
-            assert_eq!((x + w, y + h, last), (552.0, 28.0, to));
-            assert!(!g.paint(1.0, 1.0, |_, _, _, _, _| false));
-        }
+        assert!(form.canvases.is_empty());
+        assert_eq!(form.controls[3].kind, ffi::UI_NATIVE_RECTANGLE.0 as i32);
+        assert_eq!(
+            form.controls[3].imageFit,
+            ffi::UI_NATIVE_FILL_HORIZONTAL.0 as i32
+        );
+        assert_eq!(form.controls[3].textColor, 0xff194d7e);
+        assert_eq!(form.controls[3].value as u32, 0xff6dd6cf);
+        assert_eq!(
+            form.controls[4].imageFit,
+            ffi::UI_NATIVE_FILL_VERTICAL.0 as i32
+        );
     }
 
     #[test]
     fn unsupported_artwork_is_rejected_before_asset_loading() {
         for (original, replacement) in [
-            ("horizontal", "radial"),
-            ("#194d7e", "#194d7e80"),
+            ("horizontal", "other"),
+            ("#194d7e", "proofs"),
             ("gradientTo: #6dd6cf", "radius: 5"),
             ("#ffca75", "proofs"),
             ("assets/native-studio/orbit.png", "../orbit.png"),
@@ -593,5 +685,56 @@ mod tests {
             let cfg = crate::window_config(&doc, "Artwork");
             assert!(Form::structure(&doc, &cfg, None).is_err(), "{replacement}");
         }
+    }
+}
+
+// Record the same tab geometry as the desktop painter. The callbacks borrow
+// the local command list only for the duration of Tabs::paint.
+#[cfg(feature = "webgpu")]
+impl Entry {
+    pub(super) fn web(&self, controls: &[ffi::UINativeControl]) -> (usize, serde_json::Value) {
+        use serde_json::{json, Value};
+        type List = Vec<Value>;
+        unsafe extern "C" fn rect(ctx: *mut c_void, x: f32, y: f32, w: f32, h: f32, c: u32) -> i32 {
+            unsafe { &mut *ctx.cast::<List>() }.push(json!(["fillRect", x, y, w, h, c]));
+            1
+        }
+        unsafe extern "C" fn circle(ctx: *mut c_void, x: f32, y: f32, r: f32, c: u32) -> i32 {
+            unsafe { &mut *ctx.cast::<List>() }.push(json!(["fillCircle", x, y, r, c]));
+            1
+        }
+        unsafe extern "C" fn polygon(ctx: *mut c_void, p: *const Point, n: usize, c: u32) -> i32 {
+            let pts: Vec<_> = unsafe { std::slice::from_raw_parts(p, n) }
+                .iter()
+                .map(|v| [v.x, v.y])
+                .collect();
+            unsafe { &mut *ctx.cast::<List>() }.push(json!(["fillPolygon", pts, c]));
+            1
+        }
+        let program = self.program.borrow();
+        let packet = match &*program {
+            Program::Composite(frame) => frame.borrow().packet(),
+            Program::Browser(id) => json!({"id":id}),
+            Program::Tabs(tabs) => {
+                let mut list = List::new();
+                let ops = ffi::UICanvasPainterOps {
+                    fillRect: Some(rect),
+                    fillCircle: Some(circle),
+                    fillPolygon: Some(polygon),
+                    ..Default::default()
+                };
+                let c = &controls[self.index];
+                let frame = ffi::UICanvasPainter {
+                    width: c.width as f32,
+                    height: c.height as f32,
+                    context: (&mut list as *mut List).cast(),
+                    ops: &ops,
+                };
+                tabs.paint(&mut CanvasPainter(&frame, None));
+                json!({"commands":list})
+            }
+            _ => unreachable!(),
+        };
+        (self.index, packet)
     }
 }

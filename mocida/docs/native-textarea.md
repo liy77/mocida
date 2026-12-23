@@ -17,8 +17,12 @@ does not reset a caret when the text already matches.
 
 The strict native route keeps one-line text out of this binding: a signal edited
 by TextArea cannot also drive a single-line label or field. Code-editor
-extensions (highlighting, line numbers, rich styling and save handlers), and
+extensions (highlighting, line numbers and rich styling) and
 arbitrary reactive TextArea options remain on the SDL route.
+
+An optional `onSave: { saved += 1 }` runs on Ctrl+S (Cmd+S on macOS).
+The action changes a signal only. It does not write to disk or replace the
+edited text.
 
 Run `mui-native --native-probe mui/examples/native_textarea.mui` to test mount
 and callback wiring; use the fixture without `--native-probe` to interact with

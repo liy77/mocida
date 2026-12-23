@@ -40,6 +40,16 @@ constexpr unsigned sampleSlot(uint32_t count) { return count >> 1; }
 struct Backend {
     std::string adapter;
     virtual ~Backend() = default;
+    virtual void postChain(uint32_t,const float*,const char* const*) {
+        throw std::runtime_error("Post-processing requires D3D12");
+    }
+    virtual void effects(const float*,const float*,uint32_t,uint32_t,const float*,uint32_t) {
+        throw std::runtime_error("Scene effects require D3D12");
+    }
+    virtual void shaderPass(const char*, const char*) {
+        throw std::runtime_error("Custom graphics stages unavailable on this driver");
+    }
+    virtual void updateGeometry(const UINative3DMesh& mesh) { upload(mesh); }
     virtual void upload(const UINative3DMesh&) = 0;
     virtual void draw(const Frame&, uint8_t*) = 0;
     virtual void attachWindow(UINative3DWindowKind, void*) {

@@ -1,0 +1,44 @@
+App() {
+  title: "Mocida | Prisma"
+  width: 820
+  height: 762
+  minWidth: 820
+  minHeight: 762
+  background: #101420
+  entry: Prism
+}
+
+view Prism() {
+  mut alpha = signal(36)
+  mut lamp = signal(25)
+  mut energy = signal(215)
+  mut glow = signal(68)
+  mut focus = signal(270)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 20, spacing: 6) {
+    Text("Prisma    /    Laboratório de luz", height: 36, size: 24, weight: bold, color: #eef5ff)
+    Scene3D(mode: "3d", shader: "hd2d", height: 311, camY: -66, pitch: -12, background: #111932) {
+      DirectionalLight(dx: 0.3, dy: 1, dz: -0.65, intensity: 0.44, color: #dee7ff, castsShadow: false)
+      PointLight(x: lamp, y: -50, z: -190, intensitySignal: energy, radius: 315, castsShadow: true, color: #51dbff)
+      SpotLight(x: 196, y: -110, z: -190, dx: -0.32, dy: 0.76, dz: -0.6, radius: 370, castsShadow: true, angle: 38, intensity: 1.62, color: #ff8952)
+      Mesh3D(shape: "plane", y: 62, z: -300, scale: 640, color: #7c89bd, metallic: 0.28, roughness: 0.35)
+      Mesh3D(shape: "box", x: -169, y: 9, z: -310, scale: 100, yaw: 28, color: #88dbff, metallic: 0.38)
+      Mesh3D(shape: "pyramid", x: 170, y: 5, z: -292, scale: 112, yaw: 25, pitch: 180, color: #ffe1a6)
+      Mesh3D(shape: "box", x: 6, y: -5, z: -308, scale: 66, yaw: -24, pitch: 19, roll: 15, color: #ff585e)
+      Mesh3D(shape: "box", x: 6, y: -5, z: -310, scale: 130, yaw: 19, color: #5ae5ea, opacitySignal: alpha, metallic: 0.18, roughness: 0.25)
+      Mesh3D(shape: "box", x: -52, y: 38, z: -198, scale: 46, yaw: -23, color: #9f89ff85)
+      PostProcess(bloomSignal: glow, threshold: 0.55, exposure: 1.05, toneMap: 0.52,
+                  vignette: 0.51, saturation: 1.12, contrast: 1.04, aberration: 1.8,
+                  ssao: 0.72, ssr: 0.09, focus: focus, dof: 2.4)
+    }
+    Text("Opacidade do cubo    ${alpha}%", height: 19, color: #c8dbff, size: 14)
+    Slider(bind: alpha, min: 0, max: 100, height: 36)
+    Text("Posição da luz    ${lamp}", height: 19, color: #c8dbff, size: 14)
+    Slider(bind: lamp, min: -185, max: 185, height: 36)
+    Text("Potência    ${energy}%", height: 19, color: #c8dbff, size: 14)
+    Slider(bind: energy, min: 0, max: 650, height: 36)
+    Text("Bloom    ${glow}%", height: 19, color: #c8dbff, size: 14)
+    Slider(bind: glow, min: 0, max: 350, height: 36)
+    Text("Distância focal    ${focus}", height: 19, color: #c8dbff, size: 14)
+    Slider(bind: focus, min: 65, max: 540, height: 36)
+  }
+}

@@ -1,0 +1,382 @@
+use super::*;
+
+fn form(doc: &Document) -> Form<'_> {
+    let cfg = crate::window_config(doc, "Test");
+    Form::prepare(doc, &cfg).unwrap()
+}
+fn target(f: &Form<'_>, kind: i32) -> usize {
+    f.composed
+        .as_ref()
+        .unwrap()
+        .state
+        .hits
+        .iter()
+        .position(|h| h.kind == kind)
+        .unwrap()
+        + 1
+}
+fn label(f: &Form<'_>, text: &str) -> (f32, f32) {
+    let frame = f.composed.as_ref().unwrap().frame.borrow();
+    let l = frame
+        .labels
+        .iter()
+        .find(|l| l.text.contains(text))
+        .unwrap_or_else(|| panic!("expected {text}"));
+    (l.x, l.y)
+}
+fn pixels(f: &Form<'_>) -> Vec<u32> {
+    f.composed.as_ref().unwrap().frame.borrow().pixels.clone()
+}
+
+#[test]
+fn inline_window_nested_scroll_and_sticky_header() {
+    let doc = mui_syntax::parse(include_str!("../../../../mui/examples/css_rest.mui"));
+    let cfg = crate::window_config(&doc, "Fallback");
+    assert_eq!(
+        (cfg.width, cfg.height, cfg.title.as_str()),
+        (820, 680, "CSS Rest")
+    );
+    let mut f = form(&doc);
+    let pos = label(&f, "Sticky header");
+    let initial = pixels(&f);
+    let scroll = target(&f, 1);
+    f.event(scroll, 9, "100,300,90").unwrap();
+    assert_eq!(pos, label(&f, "Sticky header"));
+    assert!(initial != pixels(&f));
+    assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 0.);
+    f.event(scroll, 9, "100,300,1000").unwrap();
+    assert!(f.composed.as_ref().unwrap().state.scroll[0].1 > 0.);
+    label(&f, "Rounded overflow clip");
+    f.layout(640, 680);
+    assert_eq!(pixels(&f).len(), 640 * 680);
+}
+
+#[test]
+fn toggle_and_slider_refresh_conditional_labels_and_material() {
+    for (source, text, unit) in [
+        (
+            include_str!("../../../../mui/examples/materials.mui"),
+            "Copper alloy",
+            "0 px",
+        ),
+        (
+            include_str!("../../../../mui/examples/swift_stacks.mui"),
+            "Objects move freely",
+            "0 %",
+        ),
+    ] {
+        let doc = mui_syntax::parse(source);
+        let mut f = form(&doc);
+        let before = pixels(&f);
+        f.event(target(&f, 3), 1, "10,10").unwrap();
+        label(&f, text);
+        assert!(before != pixels(&f));
+        f.event(target(&f, 2), 2, "0,0").unwrap();
+        label(&f, unit);
+    }
+}
+
+#[test]
+fn workbench_changes_metal_and_captures_drag() {
+    let doc = mui_syntax::parse(include_str!(
+        "../../../../mui/examples/material_workbench.mui"
+    ));
+    let mut f = form(&doc);
+    let base = pixels(&f);
+    let select = material_button(&f, "Gold");
+    f.event(select, 1, "").unwrap();
+    label(&f, "Active alloy: Gold");
+    assert_ne!(base[210 * 900 + 200], pixels(&f)[210 * 900 + 200]);
+    let drag = target(&f, 5);
+    f.event(drag, 2, "500,180").unwrap();
+    f.event(drag, 7, "540,210").unwrap();
+    assert_eq!((f.controls[drag].x, f.controls[drag].y), (510, 196));
+    assert_eq!(f.env.get("lensX"), Some("510"));
+    f.event(drag, 8, "540,210").unwrap();
+    f.event(drag, 7, "800,490").unwrap();
+    assert_eq!(f.env.get("lensX"), Some("510"));
+}
+
+#[test]
+fn glass_controls_and_optical_lighting_change_pixels() {
+    let doc = mui_syntax::parse(include_str!("../../../../mui/examples/glass.mui"));
+    let mut f = form(&doc);
+    let mut previous = pixels(&f);
+    for button in ["+", "Vibrancy HUD", "Acrylic / Frost"] {
+        let i = material_button(&f, button);
+        f.event(i, 1, "").unwrap();
+        let current = pixels(&f);
+        assert!(previous != current, "{button}");
+        previous = current;
+    }
+    f.event(target(&f, 1), 9, "80,480,300").unwrap();
+    assert!(f.controls.last().unwrap().y + 36 <= 700);
+    let doc = mui_syntax::parse(include_str!(
+        "../../../../mui/examples/material_interaction.mui"
+    ));
+    let mut f = form(&doc);
+    let before = pixels(&f);
+    f.event(target(&f, 5), 5, "130,200").unwrap();
+    assert!(before != pixels(&f));
+}
+
+#[test]
+fn focus_and_fade_preserve_editor_state_and_stop_clock() {
+    let doc = mui_syntax::parse(include_str!("../../../../mui/examples/css_polish.mui"));
+    let mut f = form(&doc);
+    let input = target(&f, -5);
+    let before = pixels(&f);
+    f.event(input, 11, "1").unwrap();
+    assert!(before != pixels(&f));
+    f.event(input, 0, "visão").unwrap();
+    f.event(input, 11, "0").unwrap();
+    assert_eq!(f.slots[input].text.to_str().unwrap(), "visão");
+    let doc = mui_syntax::parse(include_str!("../../../../mui/examples/visual_fx.mui"));
+    let mut f = form(&doc);
+    assert_eq!(f.controls[0].value, 1);
+    f.composed.as_mut().unwrap().clock -= std::time::Duration::from_secs(2);
+    f.event(0, 10, "").unwrap();
+    assert_eq!(f.controls[0].value, 0);
+}
+
+// Freeze just the ambient clock for exact frame comparisons. Interactive
+// and transition springs must still return to their initial pixels.
+fn freeze_current(source: &str) -> Document {
+    mui_syntax::parse(
+        &source
+            .replace("flowSpeed: speed * 0.01", "flowSpeed: 0")
+            .replace(
+                "effect: \"liquid-metal\"",
+                "effect: \"liquid-metal\", flowSpeed: 0",
+            )
+            .replace(
+                "material: \"liquid-metal\"",
+                "material: \"liquid-metal\", flowSpeed: 0",
+            ),
+    )
+}
+
+#[test]
+fn surface_lab_sliders_control_the_material_pixels() {
+    let doc = freeze_current(include_str!(
+        "../../../../mui/examples/native_surface_lab.mui"
+    ));
+    let mut f = form(&doc);
+    let first = target(&f, 2);
+    let light = target(&f, 6);
+    // Compare only the materials. A slider thumb or numeric label also changes.
+    let crop = |f: &Form<'_>, x: usize, width: usize| {
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        (139..306)
+            .flat_map(|y| {
+                frame.pixels[y * 900 + x..y * 900 + x + width]
+                    .iter()
+                    .copied()
+            })
+            .collect::<Vec<u32>>()
+    };
+    let neutral = crop(&f, 36, 350);
+    f.event(light, 5, "125,185").unwrap();
+    assert!(neutral != crop(&f, 36, 350));
+    f.event(first, 12, "Home").unwrap();
+    f.event(light, 5, "125,185").unwrap();
+    assert!(neutral == crop(&f, 36, 350));
+    f.event(light, 4, "").unwrap();
+    for index in 1..4 {
+        let before = crop(&f, 520, 164);
+        f.event(first + index, 12, "Home").unwrap();
+        assert!(
+            before != crop(&f, 520, 164),
+            "unchanged lens for slider {index}"
+        );
+    }
+}
+
+#[test]
+fn glass_material_colors_styles_and_grouping() {
+    let doc = freeze_current(include_str!(
+        "../../../../mui/examples/native_surface_lab.mui"
+    ));
+    let mut f = form(&doc);
+    let slider = target(&f, 2);
+    let lens = |f: &Form<'_>| {
+        let b = f.composed.as_ref().unwrap().frame.borrow();
+        (166..274)
+            .flat_map(|y| b.pixels[y * 900 + 520..y * 900 + 684].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    for i in 4..=6 {
+        let before = lens(&f);
+        f.event(slider + i, 12, "Home").unwrap();
+        assert_ne!(before[54 * 164 + 80], lens(&f)[54 * 164 + 80]);
+    }
+    for i in [8, 9, 10] {
+        let before = lens(&f);
+        f.event(slider + i, 12, "Home").unwrap();
+        assert!(before != lens(&f));
+    }
+    for name in ["Claro", "Sem vidro", "Regular"] {
+        let before = lens(&f);
+        let index = material_button(&f, name);
+        f.event(index, 1, "").unwrap();
+        settle(&mut f);
+        assert!(before != lens(&f));
+    }
+    let drag = target(&f, 5);
+    f.event(drag, 2, "580,220").unwrap();
+    f.event(drag, 7, "662,220").unwrap();
+    f.event(drag, 8, "662,220").unwrap();
+    let toggle = target(&f, 3);
+    let joined = pixels(&f)[221 * 900 + 793];
+    f.event(toggle + 1, 1, "").unwrap();
+    settle(&mut f);
+    assert_ne!(joined, pixels(&f)[221 * 900 + 793]);
+}
+
+fn settle(f: &mut Form<'_>) {
+    for _ in 0..36 {
+        if f.controls[0].value == 0 {
+            return;
+        }
+        f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(60);
+        f.event(0, 10, "").unwrap();
+    }
+    panic!("idle material should stop requesting frames");
+}
+fn material_button(f: &Form<'_>, name: &str) -> usize {
+    f.composed
+        .as_ref()
+        .unwrap()
+        .state
+        .hits
+        .iter()
+        .position(|h| h.label == name)
+        .unwrap()
+        + 1
+}
+
+#[test]
+fn control_bindings_and_interruptible_material_transitions() {
+    let doc = freeze_current(include_str!(
+        "../../../../mui/examples/native_liquid_controls.mui"
+    ));
+    let mut f = form(&doc);
+    let segment = target(&f, 8);
+    let first = pixels(&f);
+    f.event(segment, 12, "End").unwrap();
+    assert_eq!(f.env.get("shape"), Some("2"));
+    assert_eq!(f.controls[0].value, 1);
+    f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(50);
+    f.event(0, 10, "").unwrap();
+    let middle = pixels(&f);
+    assert!(first != middle);
+    f.event(segment, 12, "Home").unwrap();
+    settle(&mut f);
+    assert!(pixels(&f) == first);
+    let choose = material_button(&f, "Gold");
+    f.event(choose, 2, "281,402").unwrap();
+    assert_eq!(f.env.get("alloy"), Some("Chrome"));
+    f.event(choose, 1, "281,402").unwrap();
+    assert_eq!(f.env.get("alloy"), Some("Gold"));
+    f.event(material_button(&f, "Vidro"), 1, "").unwrap();
+    assert_eq!(f.env.get("kind"), Some("liquid-glass"));
+    let input = target(&f, -5);
+    f.event(input, 0, "Studio").unwrap();
+    label(&f, "Studio");
+    let slider = target(&f, 2);
+    f.event(slider, 12, "Home").unwrap();
+    assert_eq!(f.env.get("polish"), Some("0"));
+    let check = target(&f, 3);
+    f.event(check, 1, "").unwrap();
+    f.event(check + 1, 1, "").unwrap();
+    assert_eq!(f.env.get("buddy"), Some("0"));
+    assert_eq!(f.env.get("react"), Some("0"));
+    f.event(material_button(&f, "Restaurar"), 1, "").unwrap();
+    settle(&mut f);
+    assert_eq!(f.env.get("polish"), Some("86"));
+    assert_eq!(f.env.get("react"), Some("1"));
+}
+
+#[test]
+fn spring_reversal_keeps_velocity_and_settles() {
+    let mut s = motion::Spring::default();
+    let mut running = false;
+    assert_eq!(s.advance(0., 240., 16., &mut running), 0.);
+    let x = s.advance(1., 240., 16., &mut running);
+    assert!(running && x > 0. && x < 1.);
+    assert!(s.advance(0., 240., 1., &mut running) > x);
+    for _ in 0..60 {
+        running = false;
+        s.advance(0., 240., 16., &mut running);
+    }
+    assert!(!running);
+}
+
+#[test]
+fn metal_advects_at_rest_and_keeps_a_local_wake() {
+    let src = r#"view Metal(){ Stack(freeLayout: true,width: 340,height: 180){
+        Glass(effect: "liquid-metal", width: 320,height: 164,radius: 30) {}
+    } }"#;
+    let doc = mui_syntax::parse(src);
+    let mut f = form(&doc);
+    let tick = |f: &mut Form<'_>| {
+        f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(52);
+        f.event(0, 10, "").unwrap();
+    };
+    let start = pixels(&f);
+    assert_eq!(f.controls[0].value, 1);
+    for _ in 0..6 {
+        tick(&mut f);
+    }
+    let end = pixels(&f);
+    let w = f.client_width as usize;
+    let mut changed = 0;
+    for y in 30..134 {
+        for x in 32..288 {
+            let i = y * w + x;
+            if (start[i] & 255).abs_diff(end[i] & 255) > 10 {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 1200, "only {changed} samples moved");
+    let stopped = mui_syntax::parse(&src.replace("radius: 30", "radius: 30, flowSpeed: 0"));
+    let mut f = form(&stopped);
+    let first = pixels(&f);
+    assert_eq!(f.controls[0].value, 0);
+    let light = target(&f, 6);
+    f.event(light, 5, "70,80").unwrap();
+    f.event(light, 5, "180,80").unwrap();
+    f.event(light, 4, "").unwrap();
+    for _ in 0..8 {
+        tick(&mut f);
+    }
+    assert!(first != pixels(&f));
+    settle(&mut f);
+    assert!(first == pixels(&f));
+    let reduced = mui_syntax::parse(&src.replace("radius: 30", "radius: 30, reduceMotion: true"));
+    assert_eq!(form(&reduced).controls[0].value, 0);
+}
+
+#[test]
+fn text_wrap_fit_and_spacing() {
+    let mut size = 16.;
+    assert_eq!(
+        text_lines("azul ouro", "word", &mut size, false, 50.),
+        ["azul", "ouro"]
+    );
+    assert_eq!(
+        text_lines("áó語", "char", &mut size, false, 12.),
+        ["á", "ó", "語"]
+    );
+    assert!(text_lines("abcdef", "ellipsis", &mut size, false, 33.)[0].ends_with('…'));
+    text_lines("abcdef", "shrink", &mut size, false, 33.);
+    assert!(size < 16.);
+    let doc = mui_syntax::parse(
+        r#"view Test(){Stack(freeLayout: true,background: #141414){
+        Text("azul ouro",wrap: word,width: 50,size: 16,lineSpacing: 4)
+    }}"#,
+    );
+    let f = form(&doc);
+    assert_eq!(label(&f, "ouro").1 - label(&f, "azul").1, 24.);
+}

@@ -1,0 +1,19 @@
+App() {
+  title: "Mocida | ShaderPass"
+  width: 720
+  height: 546
+  background: #0f1b29
+  entry: ShaderDemo
+}
+view ShaderDemo() {
+  mut angle = signal(0)
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 14, padding: 20) {
+    Text("Luz na água   /   ShaderPass", size: 24, weight: bold, height: 36)
+    Scene3D(mode: "3d", shader: "lagoon", height: 348, yaw: angle, background: #09202f) {
+      ShaderPass("lagoon", vertex: "assets/lagoon.wgsl", fragment: "assets/lagoon.wgsl")
+      Mesh3D(shape: "assets/manta.glb", clip: "Glide", time: 620, z: -260, scale: 94)
+    }
+    Text("Câmera    ${angle}°", size: 16, height: 24, color: #a1dfd6)
+    Slider(bind: angle, min: -16, max: 16, height: 36)
+  }
+}

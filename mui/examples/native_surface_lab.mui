@@ -1,0 +1,167 @@
+App() {
+  title: "Mocida | Laboratório de materiais"
+  width: 900
+  height: 902
+  minWidth: 900
+  minHeight: 902
+  background: #10141e
+  entry: SurfaceLab
+}
+
+view SurfaceLab() {
+  mut alloy = signal("Chrome")
+  mut power = signal(85)
+  mut bend = signal(95)
+  mut frost = signal(7)
+  mut tintLevel = signal(22)
+  mut red = signal(97)
+  mut green = signal(189)
+  mut blue = signal(246)
+  mut curvature = signal(34)
+  mut gleam = signal(100)
+  mut rim = signal(12)
+  mut bevelSize = signal(15)
+  mut spacingGlass = signal(22)
+  mut response = signal(1)
+  mut fuse = signal(1)
+  mut mode = signal("regular")
+  mut outline = signal("rounded")
+  mut lensX = signal(520)
+  mut lensY = signal(166)
+
+  Stack(freeLayout: true, width: 900, height: 902) {
+    Text("MOCIDA   /   LABORATÓRIO DE MATERIAIS", x: 36, y: 23, size: 12, weight: bold, color: #90a8ef)
+    Text("Liquid Metal  +  Liquid Glass", x: 36, y: 47, size: 33, weight: bold, color: #f6f8ff)
+    Text("Arraste a lente pelo gráfico", x: 656, y: 64, size: 15, color: #aab8d5)
+
+    Rectangle(x: 23, y: 99, width: 376, height: 236, radius: 22, background: #1c2637)
+    Text("01   METAL   /   MOVA OU PRESSIONE PARA CRIAR ONDAS", x: 36, y: 114, size: 11, weight: bold, color: #c5d5f6)
+    if alloy == "Gold" {
+      Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+            effect: "liquid-metal", transition: 240, metalPreset: "gold", pointerLight: true, lightStrength: power * 0.01) {}
+    } else {
+      if alloy == "Gunmetal" {
+        Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+              effect: "liquid-metal", transition: 240, metalPreset: "gunmetal", pointerLight: true, lightStrength: power * 0.01) {}
+      } else {
+        if alloy == "Rose" {
+          Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+                effect: "liquid-metal", transition: 240, metalPreset: "rose", pointerLight: true, lightStrength: power * 0.01) {}
+        } else {
+          Glass(id: alloyPreview, x: 36, y: 139, width: 350, height: 167, radius: 39,
+                effect: "liquid-metal", transition: 240, metalPreset: "chrome", pointerLight: true, lightStrength: power * 0.01) {}
+        }
+      }
+    }
+    Text("Liga selecionada: ${alloy}", id: activeAlloy, x: 36, y: 314, size: 13, color: #c5d5f6)
+
+    Rectangle(x: 414, y: 99, width: 462, height: 236, radius: 22, background: #1c2637)
+    Text("02   VIDRO   /   ARRASTE A LENTE", x: 428, y: 114, size: 11, weight: bold, color: #c5d5f6)
+    Rectangle(x: 429, y: 139, width: 431, height: 166, radius: 14,
+              gradientFrom: #244654, gradientTo: #1e2b4d, gradientDir: diagonal)
+    Rectangle(x: 441, y: 258, width: 407, height: 2, background: #87b8ca)
+    Rectangle(x: 441, y: 222, width: 407, height: 2, background: #6d8fac)
+    Rectangle(x: 441, y: 186, width: 407, height: 2, background: #4b738d)
+    Rectangle(x: 457, y: 242, width: 22, height: 39, radius: 3, background: #7ccbc2)
+    Rectangle(x: 501, y: 228, width: 22, height: 53, radius: 3, background: #88dccf)
+    Rectangle(x: 545, y: 201, width: 22, height: 80, radius: 3, background: #a6f0df)
+    Rectangle(x: 589, y: 218, width: 22, height: 63, radius: 3, background: #84a6f3)
+    Rectangle(x: 633, y: 193, width: 22, height: 88, radius: 3, background: #88afff)
+    Rectangle(x: 677, y: 164, width: 22, height: 117, radius: 3, background: #9ab5ff)
+    Rectangle(x: 721, y: 194, width: 22, height: 87, radius: 3, background: #be9ded)
+    Rectangle(x: 765, y: 173, width: 22, height: 108, radius: 3, background: #cdb0fb)
+    Rectangle(x: 809, y: 204, width: 22, height: 77, radius: 3, background: #c5a1ec)
+    Text("A", x: 463, y: 285, size: 10, color: #c6dbe8)
+    Text("B", x: 551, y: 285, size: 10, color: #c6dbe8)
+    Text("C", x: 639, y: 285, size: 10, color: #c6dbe8)
+    Text("D", x: 727, y: 285, size: 10, color: #c6dbe8)
+    Text("E", x: 815, y: 285, size: 10, color: #c6dbe8)
+    Glass(id: glassLens, x: lensX, y: lensY, width: 164, height: 108, radius: curvature,
+          effect: "liquid-glass", glassStyle: mode, glassShape: outline, glassGroup: "lens",
+          glassSpacing: spacingGlass, interactive: response, transition: 165,
+          tintRed: red, tintGreen: green, tintBlue: blue, tintOpacity: tintLevel * 0.01,
+          blur: frost, refraction: bend * 0.01, rimWidth: rim * 0.1, bevel: bevelSize,
+          specular: gleam * 0.01, lightStrength: power * 0.01) {}
+    Glass(glassVisibility: fuse, transition: 280, x: 726, y: 177, width: 86, height: 86, glassGroup: "lens",
+            glassShape: "circle", effect: "liquid-glass") {}
+    MouseArea(x: lensX, y: lensY, width: 164, height: 108, dragXSignal: "lensX",
+              dragYSignal: "lensY", propagatingEvents: true) {}
+    Text("Aproxime a lente do círculo para unir as bordas", x: 428, y: 314, size: 13, color: #c5d5f6)
+
+    Text("LIGAS   /   ESCOLHA O ACABAMENTO", x: 36, y: 349, size: 12, weight: bold, color: #90a8ef)
+    Glass(x: 40, y: 375, width: 196, height: 74, radius: 23,
+          effect: "liquid-metal", transition: 240, metalPreset: "chrome", pointerLight: true, lightStrength: power * 0.01) {}
+    Glass(x: 248, y: 375, width: 196, height: 74, radius: 23,
+          effect: "liquid-metal", transition: 240, metalPreset: "gold", pointerLight: true, lightStrength: power * 0.01) {}
+    Glass(x: 456, y: 375, width: 196, height: 74, radius: 23,
+          effect: "liquid-metal", transition: 240, metalPreset: "gunmetal", pointerLight: true, lightStrength: power * 0.01) {}
+    Glass(x: 664, y: 375, width: 196, height: 74, radius: 23,
+          effect: "liquid-metal", transition: 240, metalPreset: "rose", pointerLight: true, lightStrength: power * 0.01) {}
+    Button("Chrome", material: "liquid-metal", metalPreset: "chrome", metalness: 0.84, radius: 13, id: selectChrome, x: 40, y: 460, width: 196, height: 42, onClick: { alloy = "Chrome" })
+    Button("Gold", material: "liquid-metal", metalPreset: "gold", metalness: 0.84, radius: 13, id: selectGold, x: 248, y: 460, width: 196, height: 42, onClick: { alloy = "Gold" })
+    Button("Gunmetal", material: "liquid-metal", metalPreset: "gunmetal", metalness: 0.84, radius: 13, id: selectGunmetal, x: 456, y: 460, width: 196, height: 42, onClick: { alloy = "Gunmetal" })
+    Button("Rose", material: "liquid-metal", metalPreset: "rose", metalness: 0.84, radius: 13, id: selectRose, x: 664, y: 460, width: 196, height: 42, onClick: { alloy = "Rose" })
+    Rectangle(x: 23, y: 522, width: 853, height: 358, radius: 19, background: #1a2435)
+    Text("AJUSTES EM TEMPO REAL", x: 42, y: 538, size: 12, weight: bold, color: #9db6ff)
+    Text("Potência da luz", x: 42, y: 570, size: 15, weight: bold, color: #eef4ff)
+    Text("${power}%", x: 170, y: 570, size: 14, align: right, width: 54, color: #8be7d8)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 36, y: 599, width: 196, height: 34, bind: power, min: 0, max: 100,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Refração", x: 250, y: 570, size: 15, weight: bold, color: #eef4ff)
+    Text("${bend}%", x: 378, y: 570, size: 14, align: right, width: 54, color: #8be7d8)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 244, y: 599, width: 196, height: 34, bind: bend, min: 0, max: 100,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Desfoque", x: 458, y: 570, size: 15, weight: bold, color: #eef4ff)
+    Text("${frost} px", x: 586, y: 570, size: 14, align: right, width: 54, color: #8be7d8)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 452, y: 599, width: 196, height: 34, bind: frost, min: 0, max: 28,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Intensidade da cor", x: 666, y: 570, size: 15, weight: bold, color: #eef4ff)
+    Text("${tintLevel}%", x: 801, y: 570, size: 14, align: right, width: 54, color: #8be7d8)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 660, y: 599, width: 196, height: 34, bind: tintLevel, min: 0, max: 100,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Vermelho", x: 42, y: 638, size: 15, weight: bold, color: #eef4ff)
+    Text("${red}", x: 170, y: 638, size: 14, width: 54, align: right, color: #ff8c9a)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 36, y: 664, width: 196, height: 32, bind: red, min: 0, max: 255,
+           trackColor: #485875, fillColor: #ff8c9a, knobColor: #f7fbff)
+    Text("Verde", x: 250, y: 638, size: 15, weight: bold, color: #eef4ff)
+    Text("${green}", x: 378, y: 638, size: 14, width: 54, align: right, color: #6fe0ac)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 244, y: 664, width: 196, height: 32, bind: green, min: 0, max: 255,
+           trackColor: #485875, fillColor: #6fe0ac, knobColor: #f7fbff)
+    Text("Azul", x: 458, y: 638, size: 15, weight: bold, color: #eef4ff)
+    Text("${blue}", x: 586, y: 638, size: 14, width: 54, align: right, color: #87b7ff)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 452, y: 664, width: 196, height: 32, bind: blue, min: 0, max: 255,
+           trackColor: #485875, fillColor: #87b7ff, knobColor: #f7fbff)
+    Text("Raio dos cantos", x: 666, y: 638, size: 15, weight: bold, color: #eef4ff)
+    Text("${curvature} px", x: 794, y: 638, size: 14, width: 54, align: right, color: #77dacb)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 660, y: 664, width: 196, height: 32, bind: curvature, min: 0, max: 54,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Brilho", x: 42, y: 704, size: 15, weight: bold, color: #eef4ff)
+    Text("${gleam}%", x: 170, y: 704, size: 14, width: 54, align: right, color: #77dacb)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 36, y: 730, width: 196, height: 32, bind: gleam, min: 0, max: 180,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Borda × 0,1 px", x: 250, y: 704, size: 15, weight: bold, color: #eef4ff)
+    Text("${rim}", x: 378, y: 704, size: 14, width: 54, align: right, color: #77dacb)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 244, y: 730, width: 196, height: 32, bind: rim, min: 0, max: 40,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Largura da curva", x: 458, y: 704, size: 15, weight: bold, color: #eef4ff)
+    Text("${bevelSize} px", x: 586, y: 704, size: 14, width: 54, align: right, color: #77dacb)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 452, y: 730, width: 196, height: 32, bind: bevelSize, min: 3, max: 32,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("Fusão", x: 666, y: 704, size: 15, weight: bold, color: #eef4ff)
+    Text("${spacingGlass} px", x: 794, y: 704, size: 14, width: 54, align: right, color: #77dacb)
+    Slider(material: "liquid-glass", blur: 2, bevel: 6, x: 660, y: 730, width: 196, height: 32, bind: spacingGlass, min: 0, max: 36,
+           trackColor: #485875, fillColor: #77dacb, knobColor: #f7fbff)
+    Text("VIDRO   /   ${mode}", x: 42, y: 772, size: 12, weight: bold, color: #9db6ff)
+    Text("FORMA   /   ${outline}", x: 351, y: 772, size: 12, weight: bold, color: #9db6ff)
+    Button("Regular", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 42, y: 802, width: 88, height: 42, onClick: { mode = "regular" })
+    Button("Claro", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 139, y: 802, width: 84, height: 42, onClick: { mode = "clear" })
+    Button("Sem vidro", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 232, y: 802, width: 98, height: 42, onClick: { mode = "identity" })
+    Button("Arredondada", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 351, y: 802, width: 116, height: 42, onClick: { outline = "rounded" })
+    Button("Cápsula", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 476, y: 802, width: 90, height: 42, onClick: { outline = "capsule" })
+    Button("Círculo", material: "liquid-glass", tint: #357ae0, tintOpacity: 0.45, x: 575, y: 802, width: 85, height: 42, onClick: { outline = "circle" })
+    Toggle(material: "liquid-glass", bevel: 5, blur: 2, x: 691, y: 775, width: 46, height: 26, isOn: response, onColor: #188b80, offColor: #485875)
+    Text("Interativo", x: 750, y: 778, size: 15, color: #eef4ff)
+    Toggle(material: "liquid-glass", bevel: 5, blur: 2, x: 691, y: 818, width: 46, height: 26, isOn: fuse, onColor: #188b80, offColor: #485875)
+    Text("Unir formas", x: 750, y: 821, size: 15, color: #eef4ff)
+  }
+}

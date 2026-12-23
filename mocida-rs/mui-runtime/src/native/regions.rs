@@ -23,6 +23,7 @@ pub(super) fn style(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), St
     only(
         el,
         &[
+            "x","y","noise",
             "effect",
             "method",
             "metalPreset",
@@ -36,12 +37,13 @@ pub(super) fn style(el: &Element, c: &mut ffi::UINativeControl) -> Result<(), St
             "tintOpacity",
         ],
     )?;
+    if number(el,"noise",0.,1.)?!=0. {return Err("portable regions require noise: 0".into());}
     let effect = token(el, "effect")?;
     let method = token(el, "method")?;
     let material = match method.as_deref().or(effect.as_deref()) {
         Some("liquid" | "liquid-glass" | "liquidglass") => ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32,
         Some("liquid-metal" | "liquidmetal" | "metal") => ffi::UI_NATIVE_MATERIAL_METAL.0 as i32,
-        Some("vibrancy-sidebar" | "vibrancy") => ffi::UI_NATIVE_MATERIAL_VIBRANCY.0 as i32,
+        Some("vibrancy-sidebar" | "vibrancy" | "portable-vibrancy") => ffi::UI_NATIVE_MATERIAL_VIBRANCY.0 as i32,
         _ => return Err("Glass: native regions require a portable material".into()),
     };
     let glass = material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32;

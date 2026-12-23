@@ -1,0 +1,46 @@
+App() {
+  title: "Mocida | Lagoa"
+  width: 880
+  height: 622
+  minWidth: 880
+  minHeight: 622
+  background: #091725
+  entry: Lagoon
+}
+view Lagoon() {
+  mut play = signal(1)
+  mut blur = signal(3)
+  mut lensX = signal(490)
+  mut lensY = signal(174)
+  Stack(freeLayout: true, width: Window.width, height: Window.height, background: #091725) {
+    ZStack(x: 20, y: 20, width: 840, height: 474, radius: 22, overflow: clip, alignment: topLeading) {
+      Scene3D(width: 840, height: 474, mode: "3d", shader: "lagoon", background: #10293b) {
+        ShaderPass("lagoon", vertex: "assets/lagoon.wgsl", fragment: "assets/lagoon.wgsl")
+        Mesh3D(shape: "assets/manta.glb", clip: "Glide", playing: play, speed: 0.85,
+               z: -300, scale: 114, y: -12)
+      }
+      Canvas(id: "lagoonGrid", width: 840, height: 474)
+      Stack(freeLayout: true, width: 840, height: 474) {
+        Text("MOCIDA    /    ESTUDO  01", x: 26, y: 22, color: #7eead1, size: 12, weight: bold)
+        Text("Lagoa", x: 24, y: 43, color: #f4f8ff, size: 31, weight: bold)
+        Text("Glide    /    8 articulações", x: 634, y: 30, color: #c0ddeb, size: 14)
+        Text("Arraste a lente sobre as nadadeiras", x: 26, y: 426, size: 15, color: #b7d4e6)
+      }
+    }
+    Glass(x: lensX, y: lensY, width: 180, height: 148, radius: 40, effect: "liquid-glass",
+      tint: #8dcfe0, tintOpacity: 0.30, blur: blur, refraction: 1, pointerLight: true) {}
+    MouseArea(x: lensX, y: lensY, width: 180, height: 148, dragXSignal: "lensX", dragYSignal: "lensY")
+    Text("Desfoque do vidro", x: 42, y: 518, size: 16, weight: bold, color: #e8f4fe)
+    Text("${blur} px", x: 470, y: 518, size: 15, color: #84e5cf)
+    Slider(bind: blur, x: 32, y: 553, width: 506, height: 30, min: 0, max: 24,
+           trackColor: #38576c, fillColor: #65deca, knobColor: #efffff)
+    Divider(x: 578, y: 524, width: 1, height: 56, color: #2e465a)
+    Text("Animação", x: 618, y: 518, size: 16, weight: bold, color: #e8f4fe)
+    if play == 1 {
+      Text("Reproduzindo", x: 618, y: 554, size: 14, color: #8ce4d2)
+    } else {
+      Text("Pausada", x: 618, y: 554, size: 14, color: #a4bacd)
+    }
+    Toggle(isOn: play, x: 786, y: 540, onColor: #0aa999, offColor: #526379)
+  }
+}

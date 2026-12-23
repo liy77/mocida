@@ -12,6 +12,44 @@ apply. See [artwork](../../mui/examples/native_artwork.mui),
 [Popup and Spinner](../../mui/examples/native_popup.mui) and
 [2.5D parallax](../../mui/examples/native_scene25d.mui) for runnable examples.
 
+The [web host](MUI_WEBGPU.md) uses this same form model. Its browser test
+mounts every .mui example in the repository and checks rendered WebGPU surfaces. Run
+the [studio](../../mui/examples/native_gpu_studio.mui) for a signal-driven
+custom Canvas alongside an illuminated scene. The native and browser hosts
+also handle the parameter defaults and conditional labels in the original
+hello and counter examples.
+
+## Composed layouts on Windows and the web
+
+The gallery contains 63 documents. The eight styled examples use a shared
+layout and backing store with platform text, buttons and editors.
+The desktop host presents it through the Canvas painter. WebAssembly sends
+the pixel buffer to a WebGPU texture and exposes the labels in the DOM.
+
+| Documents | Behavior to check |
+| --- | --- |
+| `css_polish`, `css_rest` | Hover a scaled box, tab into the editor, scroll the nested list and the outer document separately, inspect sticky headers, wrapped chips and fractional grid spans |
+| `visual_fx` | Gradients, reflection, sheen and timed fades |
+| `glass`, `materials` | Change material, blur and grain, move the slider and toggle the warm finish |
+| `material_interaction`, `material_workbench` | Tilt highlights with the pointer, change alloy and drag the lens over the chart |
+| `native_nacre` | Scrub two GLB morph weights, change the opacity of the crossing cubes and adjust the custom pass between two built-in effects |
+| `native_prism` | Move the light and change opacity, power, bloom and focus over the 3D scene |
+| `native_liquid_controls` | Check autonomous metal motion, press to stir, morph grouped shapes and test keyboard, pointer and bound text input |
+| `native_surface_lab` | Switch alloys, drag and merge glass, change shape, interaction, RGB tint, rim lighting and blur with the twelve sliders and material controls |
+| `native_composition` | Pause a skinned GLB under a glass lens and a custom Canvas |
+| `native_rig`, `native_shader` | Scrub the Glide clip and inspect the custom shader pipeline |
+| `swift_stacks` | Resize nested stacks, change the light level and switch the conditional grid label |
+
+The composition pass expands bounded integer ranges and conditional subtrees.
+It keeps the number and order of interactive targets fixed. Text can wrap by word or character, shrink or display an ellipsis.
+Text measurement is approximate. Native controls and labels are separate
+from the sampled color layer.
+A glass panel samples earlier shapes, material regions and offscreen scene
+pixels. Desktop Canvas geometry and completed WebGPU Canvas readbacks
+also contribute pixels. Labels and editors are separate.
+Timers, wheel routing and keyboard focus for the composed layer are integrated
+on Win32 and the browser. Other desktop hosts need independent validation.
+
 ## What the inventory measures
 
 [`mui-parity.json`](mui-parity.json) inventories the concrete widget branches
@@ -23,6 +61,18 @@ plan, not an assertion that every listed SDL feature works on every OS.
 ```sh
 python3 mocida/tools/check-mui-parity.py --json
 ```
+
+To test actual startup, pass the path to a standalone executable built
+with the scene and WebView features. This optional gate reports each
+rejected form and returns a failure until all examples pass.
+
+```sh
+python3 mocida/tools/check-mui-parity.py --probe build/rust/native/mui-native --json
+```
+
+This probe covers startup and native button dispatch. The browser suite
+also checks pixels, interaction and resize. Neither test exhausts every
+property combination or checks visual identity with SDL.
 
 The checker fails if an explicit SDL widget route is missing or stale in the
 catalog. A routed name can still have unsupported props, missing OS
@@ -37,7 +87,7 @@ widgets.
 | Scrolling and navigation | [Bounded nested and two-axis Scroll](native-scroll.md), [conditional tabs](native-tabbar.md), segmented controls and [actionable NavBar](NATIVE_NAVIGATION.md) | Drag/scripted offsets, styled bars, dynamic pages/Canvas tabs, navigation icons and advanced routing |
 | Styling, composition, input | Shared appearance, [static ZStack, rounded shapes and captured MouseArea drags](NATIVE_COMPOSITION.md), [portable regions over flat layers](native-material-regions.md), [primary-pointer gestures](native-gestures.md) | Arbitrary hit regions and transforms, touch, nested gesture arbitration, sampling Canvas/3D/native widgets, rich text wrapping |
 | Custom 2D | [SDL-free Canvas and decorative TabBarCanvas](NATIVE_COMPOSITION.md), using Direct2D/DirectWrite, Cairo/Pango or Core Graphics | General draw/clip/input and interactive tab parity, rich painter and complex nested composition |
-| 2.5D/3D | [Opt-in Scene3D](NATIVE_SCENE3D_HOST.md) with perspective or 2.5D parallax, bounded OBJ/PNG, camera signals and an experimental static directional light with planar shadows | Full materials, sprites, glTF, dynamic/general shadows and lighting, post passes, transparency order, shaders, editor picking and overlapping UI composition |
+| 2.5D/3D | [Opt-in Scene3D](NATIVE_SCENE3D_HOST.md) with perspective or 2.5D parallax, bounded OBJ/PNG, skinned GLB clips, up to eight cameras, planar shadows, ShaderPass, composed glass and [D3D12/WebGPU scene effects](NATIVE_SCENE3D_HOST.md#dynamic-scene-effects) including dynamic lights, shadow rays, BSP-split alpha, GLB position morphs, material maps and ordered custom post passes | Full PBR, sprites, normal and tangent morphs, branched post graphs, editor picking and arbitrary overlapping UI |
 | Media/platform | Local still images, scoped fonts, [local file drops](native-file-drop.md), [local video](NATIVE_VIDEO.md) and [opt-in WebView](native-webview.md) | Responsive/network images, video transport controls, richer web features, optional OS services and accessible interaction |
 
 See [native controls](NATIVE_UI.md) for the supported form grammar and tests,

@@ -57,10 +57,33 @@ static int text(void *, const char *line, const char *family, float size,
     return 1;
 }
 
+static int draw_pixels(void *ctx, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
+    auto gc = static_cast<CGContextRef>(ctx);
+    CFDataRef data = CFDataCreate(NULL, reinterpret_cast<const UInt8 *>(pixels), (CFIndex)w * h * 4);
+    if (!data) return 0;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = provider && space ? CGImageCreate(w, h, 8, 32, w * 4, space,
+        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst),
+        provider, NULL, false, kCGRenderingIntentDefault) : NULL;
+    if (space) CGColorSpaceRelease(space);
+    if (provider) CGDataProviderRelease(provider);
+    CFRelease(data);
+    if (!image) return 0;
+    CGContextSaveGState(gc);
+    CGContextTranslateCTM(gc, 0, h);
+    CGContextScaleCTM(gc, 1, -1);
+    CGContextDrawImage(gc, CGRectMake(0, 0, w, h), image);
+    CGContextRestoreGState(gc);
+    CGImageRelease(image);
+    return 1;
+}
+
 int mocida_canvas_appkit(CGContextRef ctx, double width, double height,
                          const UINativeView *view, const UINativeCanvasBinding *binding) {
     if (!ctx || !(width > 0 && height > 0)) return 0;
-    static const UICanvasPainterOps ops = {rect, circle, polygon, text};
+    static const UICanvasPainterOps ops = {rect, circle, polygon, text, draw_pixels, NULL};
     const UICanvasPainter p = {(float)width, (float)height, ctx, &ops};
     CGContextSaveGState(ctx);
     CGContextClipToRect(ctx, CGRectMake(0, 0, width, height));

@@ -384,6 +384,7 @@ static BOOL appkitReducesTransparency(void) {
 /* A CLI host may have no NSMenu. Leave the application's menu and delegate
  * alone, but keep the usual editing shortcuts in its text fields. */
 @interface MocidaShapeView : NSView
+@property(nonatomic) const UINativeControl *control;
 @property(nonatomic, strong) NSColor *fill;
 @property(nonatomic) CGFloat radius;
 @end
@@ -393,6 +394,23 @@ static BOOL appkitReducesTransparency(void) {
 - (BOOL)wantsUpdateLayer { return NO; }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
+    if (_control->imageFit) {
+        int w, h;
+        uint32_t *data = mocida_native_shape_pixels(_control, self.window.backingScaleFactor, &w, &h);
+        if (!data) return;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = space ? CGBitmapContextCreate(data, w, h, 8, 4 * w, space,
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst) : NULL;
+        CGImageRef image = context ? CGBitmapContextCreateImage(context) : NULL;
+        if (image) {
+            CGContextDrawImage(NSGraphicsContext.currentContext.CGContext, self.bounds, image);
+            CGImageRelease(image);
+        }
+        if (context) CGContextRelease(context);
+        if (space) CGColorSpaceRelease(space);
+        free(data);
+        return;
+    }
     const CGFloat r = fmin(self.radius, fmin(NSWidth(self.bounds), NSHeight(self.bounds)) / 2);
     [self.fill setFill];
     if (r > 0) [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:r yRadius:r] fill];
@@ -832,8 +850,21 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 
 @interface MocidaTextArea : NSTextView
 @property(nonatomic) int32_t mocidaIndex;
+@property(nonatomic, copy) void (^saveAction)(void);
 @end
 @implementation MocidaTextArea
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                NSEventModifierFlagOption | NSEventModifierFlagShift;
+    NSEventModifierFlags flags = event.modifierFlags & mask;
+    if (self.saveAction && self.window.firstResponder == self &&
+        (flags == NSEventModifierFlagCommand || flags == NSEventModifierFlagControl) &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"s"]) {
+        self.saveAction();
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
 @end
 
 @interface MocidaRadioOption : NSButton
@@ -968,7 +999,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     }
     case UI_NATIVE_TEXT: {
         NSTextField *label = [NSTextField labelWithString:@""];
-        label.lineBreakMode = NSLineBreakByTruncatingTail;
+        label.alignment = control->value & UI_NATIVE_TEXT_CENTER ? NSTextAlignmentCenter :
+            control->value & UI_NATIVE_TEXT_RIGHT ? NSTextAlignmentRight : NSTextAlignmentLeft;
+        BOOL wrap = (control->value & UI_NATIVE_TEXT_WORD_WRAP) != 0;
+        [(NSCell *)label.cell setUsesSingleLineMode:!wrap];
+        label.maximumNumberOfLines = wrap ? 0 : 1;
+        label.lineBreakMode = wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
         uint32_t rgb = _styled ? _palette.ink :
             ((_spec->flags & UI_NATIVE_DARK) ? 0xf2f5fau : 0x172130u);
         if (control->textColor && !_highContrast) rgb = control->textColor;
@@ -1079,6 +1115,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     }
     case UI_NATIVE_RECTANGLE: {
         MocidaShapeView *shape = [[MocidaShapeView alloc] initWithFrame:NSZeroRect];
+        shape.control = control;
         shape.fill = nativeColor(control->textColor);
         shape.radius = control->minimum;
         return shape;
@@ -1164,6 +1201,10 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         area.autohidesScrollers = YES;
         MocidaTextArea *input = [[MocidaTextArea alloc] initWithFrame:box];
         input.mocidaIndex = index;
+        if (control->maximum) {
+            __weak MocidaControlHost *host = self;
+            input.saveAction = ^{ [host dispatchIndex:index value:1 text:NULL]; };
+        }
         input.richText = NO;
         input.importsGraphics = NO;
         input.allowsUndo = YES;
@@ -1182,7 +1223,9 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         return area;
     }
     case UI_NATIVE_INPUT: {
-        NSTextField *input = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        NSTextField *input = control->value ? [[NSSecureTextField alloc] initWithFrame:NSZeroRect]
+                                            : [[NSTextField alloc] initWithFrame:NSZeroRect];
+        if (control->assetPath) input.placeholderString = nativeString(control->assetPath);
         input.delegate = self;
         [(NSCell *)input.cell setUsesSingleLineMode:YES];
         if (_styled) {
@@ -1217,6 +1260,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 }
 
 - (BOOL)acceptsInput:(int32_t)index {
+    if (_spec->controls[index].kind == UI_NATIVE_BUTTON && _spec->controls[index].value) return NO;
     if (mocida_native_hidden_popup(_spec, _tree, index)) return NO;
     return _dialogIndex < 0 || (_tree[index].parent == _dialogIndex) == [self dialogOpen];
 }
@@ -1374,6 +1418,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         }
         if (c->kind == UI_NATIVE_GESTURE || c->kind == UI_NATIVE_WEBVIEW) continue;
         NSControl *widget = (NSControl *)view;
+        if (c->kind == UI_NATIVE_BUTTON) widget.enabled = !c->value;
         if (mocida_native_is_segmented(c->kind)) {
             NSSegmentedControl *segments = (NSSegmentedControl *)widget;
             if (c->value >= 0 && c->value < segments.segmentCount && segments.selectedSegment != c->value)
@@ -1573,6 +1618,15 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     else value = 1;
 
     [self dispatchIndex:index value:value text:text];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)selector {
+    (void)view;
+    int32_t i = (int32_t)control.tag;
+    if (selector != @selector(insertNewline:) || i < 0 || i >= _spec->count ||
+        _spec->controls[i].kind != UI_NATIVE_INPUT || !_spec->controls[i].maximum) return NO;
+    [self dispatchIndex:i value:1 text:NULL];
+    return YES;
 }
 
 - (void)textDidChange:(NSNotification *)notification {

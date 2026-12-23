@@ -135,10 +135,15 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_RECTANGLE) ||
+            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_POPUP) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
-            (c->kind == UI_NATIVE_RECTANGLE && (!c->textColor || c->minimum < 0 || c->minimum > 32)) ||
+            (c->kind == UI_NATIVE_RECTANGLE &&
+                (c->imageFit < 0 || c->imageFit > UI_NATIVE_FILL_CONIC ||
+                 c->minimum < 0 || c->minimum > (c->imageFit ? 512 : 32) ||
+                 c->maximum < 0 || c->maximum > 8192 ||
+                 (!c->imageFit && (c->maximum || c->textColor >> 24 != 255)))) ||
+            (c->kind == UI_NATIVE_TEXT && ((c->value & ~7) || (c->value & 3) == 3)) ||
             (c->kind == UI_NATIVE_MOUSE_AREA && ((c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK) ||
                 (c->value != 0 && c->value != UI_NATIVE_MOUSE_COORDINATES))) ||
             (video && (++videos > 1 || !c->assetPath ||
@@ -153,6 +158,12 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             (c->width != c->height || c->width < 16 || c->width > 64 ||
              c->value || c->minimum || c->maximum)) return 0;
         if (c->kind == UI_NATIVE_CHECKBOX && c->value != 0 && c->value != 1) return 0;
+        if ((c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT) &&
+            c->value != 0 && c->value != 1) return 0;
+        if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) &&
+            c->maximum != 0 && c->maximum != 1) return 0;
+        if (c->kind == UI_NATIVE_INPUT && c->assetPath &&
+            (!valid_utf8(c->assetPath) || strpbrk(c->assetPath, "\r\n"))) return 0;
         if (c->kind == UI_NATIVE_LINK &&
             (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
              (c->assetPath && (!valid_utf8(c->assetPath) || !mocida_native_web_url(c->assetPath) ||

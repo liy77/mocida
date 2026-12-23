@@ -1,0 +1,68 @@
+body { margin:0; background:#e7ecf2; }
+#app { margin:auto; max-width:100vw; }
+.mui { position:relative; overflow:hidden; isolation:isolate; background:#f5f7fa; color:#172130;
+  font:15px system-ui,sans-serif; accent-color:#096acf; }
+.mui.dark { background:#0f1723; color:#f2f5fa; color-scheme:dark; }
+.mui > canvas:not(.control),.mui .paint { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.mui .paint { overflow:hidden; }
+.mui .control,.mui .paint div { box-sizing:border-box; position:absolute; overflow:hidden; }
+.mui button,.mui input,.mui textarea { font:inherit; margin:0; border-radius:9px; }
+.mui button { background:#096acf; border:none; color:white; cursor:pointer; }
+.mui button:disabled { background:#687487; cursor:default; }
+.mui button:not(:disabled):hover { box-shadow:inset 0 0 0 100px #ffffff20; }
+.mui button:active { box-shadow:inset 0 0 0 100px #0002; }
+.mui :focus-visible { outline:2px solid #0a84ff; outline-offset:2px; }
+.mui input:not([type=range]),.mui textarea { border:1px solid #8393a8; padding:6px 10px; }
+.mui .painted { background:transparent !important; border-color:transparent !important; }
+.mui span.control,.mui label,.mui a,.mui .bar { display:flex; align-items:center; gap:9px; }
+.mui span.control { white-space:nowrap; pointer-events:none; }
+.mui label input { flex:none; width:18px; height:18px; }
+.mui .bar { gap:2px; }
+.mui .bar button { height:100%; flex:1; }
+.mui .bar button[aria-pressed=false] { color:inherit; background:#8794a52b; }
+.mui .spinner { border-radius:50%; border:3px solid #8393a855; border-top-color:#0a84ff;
+  animation:spin .8s linear infinite; }
+@keyframes spin { to { transform:rotate(1turn); } }
+@media (prefers-reduced-motion:reduce) { .mui .spinner { animation:none; } }
+.mui dialog { position:fixed; border:none; padding:0; margin:0; border-radius:10px; }
+.mui dialog::backdrop { background:#0006; }
+.mui .popup { border-radius:10px; box-shadow:0 5px 24px #0003; }
+#error { padding:16px; white-space:pre-wrap; }
+
+.mui canvas.control { pointer-events:none; }
+.mui iframe { border:none; }
+.mui .drop { border:2px dashed #8296ad; border-radius:12px; display:grid; place-items:center; }
+
+/* Composed targets have a contour-aware focus indicator on the Canvas. */
+.mui [data-action="button"]:focus-visible,.mui [data-action="segments"]:focus-visible { outline:none; }
+.mui input.painted[aria-label] {color: inherit; caret-color: currentColor;}
+
+/* Native HTML controls retain their semantics and keyboard handling. */
+.mui button { display:flex;align-items:center;justify-content:center;text-align:center;padding:0 6px; }
+.mui .bar { background:#8395b137;border-radius:12px;padding:3px; }
+.mui .bar button { min-width:0;flex:1 1 0; }
+.mui .bar button[aria-pressed=false] { background:transparent;box-shadow:none; }
+@media (forced-colors:none) {
+  .mui { --rim:inset 0 1px 0 #fff9,inset 0 -1px 0 #d6ecff8c,inset 0 0 0 1px #c5dcff65,
+               inset 0 2px 6px #d9efff40,inset 0 -3px 6px #09285935,0 3px 8px #06162c1a; }
+  .mui button,.mui textarea,.mui input:not([type=range]):not([type=checkbox]):not([type=radio]):not([aria-label]) {
+    box-shadow:var(--rim);
+  }
+  .mui button:not(:disabled):hover { box-shadow:var(--rim),inset 0 0 0 100px #eff8ff1f; }
+  .mui button:not(:disabled):active { box-shadow:var(--rim),inset 0 0 0 100px #00163230; }
+  .mui input[type=range]::-webkit-slider-thumb { box-shadow:var(--rim);border-radius:50%; }
+  .mui label input:is([type=checkbox],[type=radio]) {
+    appearance:none;padding:0;border-radius:5px;background:#8ba9cd45;box-shadow:var(--rim);
+    display:grid;place-content:center;
+  }
+  .mui label input[type=radio] { border-radius:50%; }
+  .mui label input:checked { background:#147ade; }
+  .mui label input[type=radio]:checked::after { content:"";border-radius:50%;width:8px;height:8px;background:white; }
+  .mui label input[type=checkbox]:checked::after { content:"";width:4px;height:9px;
+    border:solid white;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(42deg); }
+  .mui label input[role=switch] { width:38px;height:22px;border-radius:14px;justify-content:start;padding:2px; }
+  .mui label input[type=checkbox][role=switch]::after { content:"";width:16px;height:16px;
+    background:#e0f2ff;border:none;border-radius:50%;transform:none;box-shadow:var(--rim); }
+  .mui label input[role=switch]:checked { justify-content:end; }
+  .mui progress {box-shadow:var(--rim);border-radius:100px;}
+}

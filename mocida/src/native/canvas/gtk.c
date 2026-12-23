@@ -65,10 +65,28 @@ static int text(void *ctx, const char *line, const char *family, float size,
     return cairo_status(cr) == CAIRO_STATUS_SUCCESS;
 }
 
+static int draw_pixels(void *ctx, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
+    cairo_t *cr = ctx;
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(image);
+        return 0;
+    }
+    memcpy(cairo_image_surface_get_data(image), pixels, (size_t)w * h * 4);
+    cairo_surface_mark_dirty(image);
+    cairo_save(cr);
+    cairo_set_source_surface(cr, image, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+    cairo_surface_destroy(image);
+    return cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+}
+
 int mocida_canvas_cairo(cairo_t *cr, double width, double height,
                         const UINativeView *view, const UINativeCanvasBinding *binding) {
     if (!(width > 0 && height > 0) || cairo_status(cr) != CAIRO_STATUS_SUCCESS) return 0;
-    static const UICanvasPainterOps ops = {rect, circle, polygon, text};
+    static const UICanvasPainterOps ops = {rect, circle, polygon, text, draw_pixels, NULL};
     const UICanvasPainter p = {(float)width, (float)height, cr, &ops};
     cairo_save(cr);
     cairo_new_path(cr);

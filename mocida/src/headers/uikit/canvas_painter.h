@@ -25,6 +25,14 @@ typedef struct UICanvasPainterOps {
     /* Single line, origin at the top-left of the line box. */
     int (*drawText)(void *, const char *, const char *family, float size,
                     float x, float y, uint32_t rgba);
+    /* Optional native compositor operation. Opaque top-left 0xFFRRGGBB
+     * words, tightly packed, borrowed until return. One pixel per point. */
+    int (*drawPixels)(void *, const uint32_t *pixels, uint32_t width, uint32_t height);
+    /* Optional clipped single line. Alignment 0 = top left, 1 = middle left,
+     * 2 = middle center. Both rectangles use logical coordinates. */
+    int (*drawTextBox)(void *, const char *, const char *family, float size,
+                       float x, float y, float w, float h, float clipX, float clipY,
+                       float clipW, float clipH, int alignment, uint32_t rgba);
 } UICanvasPainterOps;
 
 typedef struct UICanvasPainter {
