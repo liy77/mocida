@@ -24,7 +24,7 @@ const labels={
   ROOT:new URL('.',location.href).href.slice(0,-1)
 };
 async function enhance(){
-  const [{mount},response]=await Promise.all([import('../play/host.js'),fetch('../docs.mui')]);
+  const [{mount},response]=await Promise.all([import('./play/host.js'),fetch('../docs.mui')]);
   if(!response.ok) throw Error('Missing documentation view');
   let source=await response.text();
   if(!home)source=source.replace(/\/\/ Home[\s\S]*?\/\/ End home/,'');

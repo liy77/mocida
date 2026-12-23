@@ -927,7 +927,7 @@ def page_shell(
 </footer>
 </div>
 <div id="runtime"></div>
-<script type="module" src="../docs.js"></script>
+<script type="module" src="../docs.js?v=2"></script>
 </body>
 </html>
 """
