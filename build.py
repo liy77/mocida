@@ -496,6 +496,8 @@ def task_mui_web(opts):
         shutil.copy2(artifacts / "mui-web.js", out)
         # Emscripten uses rustc's crate identifier for the companion file.
         shutil.copy2(artifacts / "mui_web.wasm", out)
+        shutil.copy2(ROOT / "LICENSE.md", out)
+        shutil.copy2(CDIR / "licenses" / "Rune-MIT.txt", out)
         for file in (RSDIR / "mui-dev" / "web").glob("*"):
             if file.is_file():
                 shutil.copy2(file, out)

@@ -101,8 +101,10 @@ uint64_t mocida_native_region_window_source(MocidaRegionWindowSource *source,
     key = region_hash(key, (uint32_t)view->material);
     key = region_hash(key, (uint32_t)view->flags);
     const UINativeControl *region = &view->controls[index];
-    if (region->value == UI_NATIVE_MATERIAL_METAL) return key; /* no backdrop samples */
-    const float pad = region_padding(region);
+    const int material = region->kind == UI_NATIVE_MATERIAL_REGION;
+    if (material && region->value == UI_NATIVE_MATERIAL_METAL) return key;
+    /* An editor's value is a password flag and a popup's is visibility. */
+    const float pad = material ? region_padding(region) : 13.f;
     for (int i = 0; i < index && source->shapeCount < MOCIDA_REGION_MAX_SHAPES; ++i) {
         const UINativeControl *c = &view->controls[i];
         if (c->kind != UI_NATIVE_RECTANGLE || !intersects(region, c, pad)) continue;
@@ -251,6 +253,72 @@ static uint32_t soften(MocidaRegionSource source, void *data, float x, float y, 
         }
     }
     return ((r + 8u) / 16u) << 16 | ((g + 8u) / 16u) << 8 | ((b + 8u) / 16u);
+}
+
+/* Integrate the outer curve and its inner highlight separately. Straight
+ * edges have exact area coverage. Only curved edge pixels need extra taps. */
+static float pane_coverage(float x, float y, float w, float h, float radius,
+                           float depth, float inset, float scale) {
+    float d = (depth - inset) * scale;
+    if (fabsf(d) >= .72f || fminf(x, w - x) >= radius || fminf(y, h - y) >= radius)
+        return UIMaterial_Unit(d + .5f);
+    int count = 0;
+    for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i) {
+        float nx, ny;
+        count += rounded_depth(x + (i - 1.5f) / (4.f * scale),
+                               y + (j - 1.5f) / (4.f * scale),
+                               w, h, radius, &nx, &ny) >= inset;
+    }
+    return count / 16.f;
+}
+
+int mocida_native_control_glass(MocidaRegionCache *cache, const UINativeControl *c,
+    int width, int height, float scale, int focused, MocidaRegionWindowSource *source,
+    uint64_t generation) {
+    if (!cache || !c || !source || !source->view || !(scale > 0.f) ||
+        width < 2 || height < 2 || (int64_t)width * height > 2097152) return 0;
+    const int field = c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA;
+    const int dark = !!(source->view->flags & UI_NATIVE_DARK);
+    const uint32_t tint = c->kind == UI_NATIVE_POPUP ? c->textColor & 0xffffffu :
+        field ? (dark ? 0x243852u : 0xf6faffu) : (dark ? 0x24354eu : 0xe1edfcu);
+    if (cache->pixels && cache->width == width && cache->height == height &&
+        cache->x == c->x && cache->y == c->y && cache->density == scale &&
+        cache->sourceGeneration == generation && cache->material == c->kind &&
+        cache->tint == tint && cache->lightStrength == focused) return 1;
+    uint32_t *pixels = realloc(cache->pixels, (size_t)width * height * sizeof(*pixels));
+    if (!pixels) return 0;
+    const float w = width / scale, h = height / scale;
+    const float radius = fminf(.5f * fminf(w, h), field ? UI_APPEARANCE_CONTROL_RADIUS :
+                                                       UI_APPEARANCE_PANEL_RADIUS);
+    const float stroke = focused ? UI_APPEARANCE_FOCUS_WIDTH : 1.f;
+    const int flat = !source->shapeCount && !source->view->material;
+    const uint32_t paper = UIAppearance_GetPalette(dark).paper;
+    for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) {
+        const float x = (i + .5f) / scale, y = (j + .5f) / scale;
+        float nx, ny;
+        const float d = rounded_depth(x, y, w, h, radius, &nx, &ny);
+        const float a = pane_coverage(x, y, w, h, radius, d, 0, scale);
+        uint32_t *dst = pixels + j * width + i;
+        if (a == 0.f) { *dst = 0; continue; }
+        const float core = pane_coverage(x, y, w, h, radius, d, stroke, scale);
+        const float edge = UIMaterial_Unit(1.f - d / 8.f);
+        const float bend = edge * edge * 3.f;
+        const uint32_t behind = flat ? paper : soften(mocida_native_region_window, source,
+            c->x + x - nx * bend, c->y + y - ny * bend, field ? 5.f : 10.f);
+        uint32_t body = UIMaterial_MixRGB(behind, tint, field ? .68f : .84f);
+        const float gleam = UIMaterial_Unit(1.f - (x + y) / (.34f * w + .4f * h));
+        const float light = UIMaterial_Unit(.5f - .38f * ny - .22f * nx);
+        body = UIMaterial_MixRGB(body, 0xd3e8ffu, .09f * gleam * gleam + .10f * edge * edge * light);
+        body = UIMaterial_MixRGB(body, 0x102344u, .09f * edge * (1.f - light));
+        uint32_t rim = focused ? 0x519effu : UIMaterial_MixRGB(body,
+            dark ? 0xc1dcffu : 0x6987b3u, .22f + .27f * (dark ? light : 1.f - light));
+        *dst = premultiply(UIMaterial_MixRGB(rim, body, core / a), unit_byte(a));
+    }
+    *cache = (MocidaRegionCache){.pixels = pixels, .width = width, .height = height,
+        .x = (float)c->x, .y = (float)c->y, .logicalWidth = w, .logicalHeight = h,
+        .density = scale, .sourceGeneration = generation, .revision = cache->revision + 1,
+        .tint = tint, .material = c->kind, .lightStrength = focused};
+    return 1;
 }
 
 /* Keep SDL's full-resolution normal field. Independent scanline batches

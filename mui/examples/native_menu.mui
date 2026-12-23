@@ -1,0 +1,30 @@
+App() {
+  title: "Mocida | Glass menu"
+  width: 540
+  height: 396
+  minWidth: 540
+  minHeight: 396
+  background: #0f1723
+  entry: GlassMenu
+}
+
+view GlassMenu() {
+  mut open = signal(0)
+  mut finish = signal("Chrome")
+  mut name = signal("Órbita")
+  mut notes = signal("Adjust the surface and save a note.")
+  VStack(width: Window.width, height: Window.height, alignment: stretch, padding: 24, spacing: 10) {
+    Text("Surface notes", size: 25, height: 38, weight: bold)
+    TextField(value: name, height: 40, onChange: { |v| name = v })
+    Button("Choose finish", height: 40, onClick: { open = 1 })
+    Text("Finish   /   ${finish}", size: 16, height: 32)
+    TextArea(value: notes, height: 114, onChange: { |v| notes = v })
+    Text("${name}   /   ${finish}", color: #adbfe7, height: 26)
+  }
+  Menu(x: 228, y: 174, width: 288, height: 186, visible: open) {
+    MenuItem("Chrome", onSelect: { finish = "Chrome"; open = 0 })
+    MenuItem("Gold", onSelect: { finish = "Gold"; open = 0 })
+    MenuItem("Rose", onSelect: { finish = "Rose"; open = 0 })
+    MenuItem("Cancel", onSelect: { open = 0 })
+  }
+}

@@ -3,6 +3,7 @@ App() {
   title: "Mocida - Publish review"
   width: 462
   height: 292
+  background: #0f1723
   entry: PublishReview
 }
 
@@ -13,9 +14,9 @@ view PublishReview() {
     Button("Review changes", onClick: { confirming = 1 })
     Text("Prepare a local preview before publishing.")
     Dialog(title: "Review changes", visible: confirming, cardWidth: 336, cardHeight: 186) {
-      Text("All changes are ready.", width: 316, height: 36)
-      Button("Confirm", width: 228, height: 36, onClick: { confirming = 0 })
-      Button("Cancel", width: 228, height: 36, onClick: { confirming = 0 })
+      Text("All changes are ready.", width: 248, height: 36, align: center)
+      Button("Confirm", width: 248, height: 36, onClick: { confirming = 0 })
+      Button("Cancel", width: 248, height: 36, onClick: { confirming = 0 })
     }
   }
 }

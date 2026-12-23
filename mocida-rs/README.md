@@ -121,4 +121,4 @@ releases the widgets; do not retain raw pointers after that tree is destroyed.
 A moved button transfers the registered click closure to the widget lifetime.
 Raw pointers passed through `mocida::sys` still require manual care.
 
-Mocida and its Rust bindings use the MIT license.
+Mocida and its Rust bindings use the [Mocida MIT + NO CLAUDE license](../LICENSE.md) (MITNC-1.0). Third-party components retain their original licenses.

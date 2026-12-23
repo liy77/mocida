@@ -500,7 +500,23 @@ static GtkCssProvider *make_skin(const NativeGtk *host) {
         "switch.mocida-native:checked { background-color:@mocida_accent; }"
         "switch.mocida-native slider { min-width:%dpx; min-height:%dpx; margin:%dpx %dpx;"
         "border:none; background-image:none; box-shadow:none;"
-        "border-radius:99px; background-color:@mocida_knob; }",
+        "border-radius:99px; background-color:@mocida_knob; }"
+        "window.mocida-native, textview.mocida-native, notebook.mocida-native header,"
+        "radiobutton.mocida-link {background-color: @mocida_surface; color:@mocida_ink; }"
+        "textview.mocida-native text {background-color:transparent; color:@mocida_ink; }"
+        "textview.mocida-native text selection, radiobutton.mocida-link:checked,"
+        "notebook.mocida-native tab:checked {background-color:@mocida_accent; color:@mocida_on_accent; }"
+        "textview.mocida-native, radiobutton.mocida-link, notebook.mocida-native header,"
+        "notebook.mocida-native tab {border-radius:10px; }"
+        ".mocida-panel {border-radius:16px; }"
+        "button.mocida-native, entry.mocida-native, switch.mocida-native slider,"
+        "scale.mocida-native slider, checkbutton.mocida-native check, radiobutton.mocida-native radio,"
+        "progressbar.mocida-native progress, radiobutton.mocida-segment, radiobutton.mocida-link,"
+        "textview.mocida-native, window.mocida-native, .mocida-panel, notebook.mocida-native header,"
+        "notebook.mocida-native tab:checked {"
+        "background-image:linear-gradient(to bottom,rgba(255,255,255,0.21),transparent 40%%,"
+        "rgba(70,114,177,0.12)); box-shadow:inset 0 1px rgba(255,255,255,0.48),"
+        "inset 0 0 0 1px alpha(@mocida_border,0.52),inset 0 -2px 6px rgba(49,91,170,0.14); }",
         p.surface, p.ink, p.accent, p.onAccent, p.accentHover, p.accentPressed,
         p.border, p.track, p.knob, p.focus, p.switchOff, p.disabledBackground, p.disabledText,
         UI_APPEARANCE_INPUT_INSET, UI_APPEARANCE_CONTROL_RADIUS,
@@ -1490,6 +1506,7 @@ static gboolean add_control(NativeGtk *host, int index) {
         break;
     case UI_NATIVE_DIALOG: {
         slot->widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        apply_skin(host, slot->widget);
         GtkWindow *dialog = GTK_WINDOW(slot->widget);
         host->dialogIndex = index;
         gtk_window_set_title(dialog, label_text(c));
@@ -1513,6 +1530,12 @@ static gboolean add_control(NativeGtk *host, int index) {
             wrap ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(slot->widget), GTK_SHADOW_IN);
         slot->textArea = GTK_TEXT_VIEW(gtk_text_view_new());
+        if (host->skin) {
+            gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(slot->widget), GTK_SHADOW_NONE);
+            apply_skin(host, GTK_WIDGET(slot->textArea));
+            gtk_text_view_set_top_margin(slot->textArea, 6);
+            gtk_text_view_set_bottom_margin(slot->textArea, 6);
+        }
         if (c->maximum) g_signal_connect(slot->textArea, "key-press-event", G_CALLBACK(save_text_area), slot);
         gtk_text_view_set_wrap_mode(slot->textArea, wrap ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
         gtk_text_view_set_accepts_tab(slot->textArea, FALSE);
@@ -1581,6 +1604,8 @@ static gboolean add_control(NativeGtk *host, int index) {
     }
     case UI_NATIVE_POPUP: {
         slot->widget = gtk_event_box_new();
+        apply_skin(host, slot->widget);
+        gtk_style_context_add_class(gtk_widget_get_style_context(slot->widget), "mocida-panel");
         gtk_widget_set_no_show_all(slot->widget, TRUE);
         slot->document = gtk_fixed_new();
         gtk_container_add(GTK_CONTAINER(slot->widget), slot->document);
@@ -1609,6 +1634,8 @@ static gboolean add_control(NativeGtk *host, int index) {
             }
         }
         slot->widget = gtk_radio_button_new_with_label_from_widget(peer, "");
+        if (c->maximum & UI_NATIVE_RADIO_LINK)
+            gtk_style_context_add_class(gtk_widget_get_style_context(slot->widget), "mocida-link");
         gtk_widget_set_sensitive(slot->widget, !(c->maximum & UI_NATIVE_RADIO_DISABLED));
         gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(slot->widget), !(c->maximum & UI_NATIVE_RADIO_LINK));
         signal = "toggled";
@@ -1679,7 +1706,8 @@ static gboolean add_control(NativeGtk *host, int index) {
     }
     gtk_fixed_put(GTK_FIXED(slot_parent(host, index)), slot->widget, c->x, c->y);
     if (c->kind == UI_NATIVE_BUTTON || c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_SLIDER ||
-        c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS)
+        c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS || c->kind == UI_NATIVE_RADIO ||
+        c->kind == UI_NATIVE_TABS || c->kind == UI_NATIVE_TABS_DYNAMIC)
         apply_skin(host, slot->widget);
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
     return TRUE;

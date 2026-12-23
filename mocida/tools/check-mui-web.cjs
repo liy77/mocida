@@ -130,6 +130,34 @@ async function fixtures(browser) {
         await page.mouse.wheel(0,d);
         await page.waitForTimeout(200);
       };
+      if (name==='native_menu.mui') {
+        const fields=page.getByRole('textbox');
+        await fields.first().fill('Meu \u00d3rbita');
+        await fields.last().fill('Glass\nMenu');
+        assert.equal(await fields.last().inputValue(),'Glass\nMenu');
+        const menu=page.locator('.popup');
+        assert(!await menu.isVisible());
+        await page.getByRole('button',{name:'Choose finish'}).click();
+        assert(await menu.isVisible());
+        for(const layer of [fields.first(),fields.last(),menu])
+          assert.notEqual(await layer.evaluate(el=>getComputedStyle(el).backdropFilter),'none');
+        assert.equal(await fields.first().evaluate(el=>getComputedStyle(el).borderRadius),'10px');
+        assert.equal(await menu.evaluate(el=>getComputedStyle(el).borderRadius),'18px');
+        await menu.getByRole('button',{name:'Gold'}).click();
+        await hasText('Meu \u00d3rbita / Gold');
+        assert(!await menu.isVisible());
+      }
+      if (name==='native_dialog.mui') {
+        await page.getByRole('button',{name:'Review changes'}).click();
+        const dialog=page.getByRole('dialog');
+        assert(await dialog.isVisible());
+        assert.notEqual(await dialog.evaluate(el=>getComputedStyle(el).backdropFilter),'none');
+        // Use layout dimensions, independent of the opening animation.
+        assert(await dialog.evaluate(el=>Array.from(el.children).every(child=>
+          child.offsetTop>0 && Math.abs(child.offsetLeft*2+child.offsetWidth-el.clientWidth)<=1)));
+        await dialog.getByRole('button',{name:'Cancel'}).click();
+        assert(!await dialog.isVisible());
+      }
       if (name==='css_rest.mui') {
         const header=page.getByText('Sticky header');
         const top=(await header.boundingBox()).y;

@@ -111,15 +111,24 @@ Controls in composed layouts use liquid glass by default. Use
 `material: "liquid-metal"` to opt into metal. The Windows host uses
 DirectWrite glyph metrics to align captions. The browser uses a centered
 line in the same logical rectangle. Visible hit regions follow the clip
-when scrolling. In ordinary forms the host styles the native controls. The renderer draws the button surface, moving slider and
-switch thumbs, checkbox or radio indicators, progress, segmented selection
-and input surrounds. Supported names include Button, Slider, Toggle, Switch,
-Checkbox, Radio, RadioButton, ProgressBar, SegmentedControl, TextField,
-TextInput and Input. Editing remains native. The Windows edit field has
-a solid interior. Existing unstyled forms retain their usual platform path.
-Native system popups, menus, WebView content, video and platform dialogs
-do not become glass surfaces. Composed views require stable input order
-and count across state changes.
+when scrolling. On Windows and the web, ordinary forms use glass on buttons,
+slider and switch thumbs, checkboxes, radio indicators, progress, tabs,
+segmented selections and editable fields. TextField, TextInput, Input and
+TextArea keep native editing, selection and keyboard shortcuts. The host
+also styles application-owned Popup, Menu and Dialog surfaces. System menus,
+file pickers, window decorations, WebView content and video retain their
+platform rendering. Composed views require stable input order and count
+across state changes.
+
+Use a signal to show a menu and close it from each action. For a complete
+example with editable fields, see [native_menu.mui](../../mui/examples/native_menu.mui).
+
+```mui
+Menu(x: 198, y: 178, width: 318, height: 108, visible: open) {
+  MenuItem("Gold", onSelect: { finish = "Gold"; open = 0 })
+  MenuItem("Cancel", onSelect: { open = 0 })
+}
+```
 
 Use the same literal `glassEffectID` for alternative contours in conditional
 branches and set `transition` in milliseconds. Use `glassVisibility` from zero
@@ -230,7 +239,7 @@ With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
 It needs a WebGPU-capable adapter. It checks rendered pixels, signal events,
-responsive layout and a second run with WebGPU disabled. It mounts all 63 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
+responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)
 share measurement, clipping and material sampling with the desktop host.

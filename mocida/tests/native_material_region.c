@@ -136,6 +136,25 @@ int main(void) {
     authored[1].textColor = 0xffabc0ddu;
     CHECK(key != mocida_native_region_window_source(&backdrop, &view, 2, 200, 130));
     CHECK(mocida_native_region_window(&backdrop, 40, 40) == 0xabc0ddu);
+    /* A wide editor must never stretch a small preview tile at fractional DPI. */
+    UINativeControl editor = {.kind = UI_NATIVE_INPUT, .width = 492, .height = 40};
+    for (int quarter = 4; quarter <= 8; ++quarter) {
+        int w = 123 * quarter, h = 10 * quarter, fractional = 0;
+        CHECK(mocida_native_control_glass(&tile, &editor, w, h, quarter / 4.f, 0, &backdrop, key));
+        CHECK(tile.width == w && tile.height == h);
+        for (int y = 0; y < h / 2; ++y) for (int x = 0; x < h / 2; ++x) {
+            unsigned a = tile.pixels[y*w+x] >> 24;
+            CHECK(a == (tile.pixels[y*w + w-1-x] >> 24));
+            fractional += a > 0 && a < 255;
+        }
+        CHECK(fractional >= 8);
+        const uint64_t rev = tile.revision;
+        CHECK(mocida_native_control_glass(&tile, &editor, w, h, quarter / 4.f, 0, &backdrop, key));
+        CHECK(tile.revision == rev);
+        CHECK(mocida_native_control_glass(&tile, &editor, w, h, quarter / 4.f, 1, &backdrop, key));
+        CHECK(tile.revision == rev + 1 && tile.pixels[w/2] == 0xff519effu);
+    }
+    mocida_native_region_drop(&tile);
     const UINativeControl glass = authored[2];
     authored[2] = authored[1];
     authored[1] = glass;

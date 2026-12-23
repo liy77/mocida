@@ -457,6 +457,14 @@ impl<'a> Form<'a> {
                 "native Dialog needs a Button that sets its visible signal to false".into(),
             );
         }
+        // Center the fixed rows inside the card. The final gap is outside the content.
+        let top = (height - (row - crate::layout::ROW_GAP as i32)) / 2;
+        for (child, info) in self.controls.iter_mut().zip(&self.info).skip(index + 1) {
+            if info.parent == index as i32 {
+                child.x = ((width - child.width) / 2).max(0);
+                child.y += top;
+            }
+        }
         self.min_width = self.min_width.max(width);
         self.min_height = self.min_height.max(height);
         Ok(())
@@ -933,6 +941,13 @@ view GlassOptions() {
         assert_eq!(model.controls[dialog].value, 0);
         assert_eq!(model.slots[dialog].text.to_bytes(), b"Review changes");
         assert_eq!(model.info[dialog + 2].parent, dialog as i32);
+        let title = &model.controls[dialog + 1];
+        let cancel = &model.controls[dialog + 3];
+        assert_eq!(cancel.x * 2 + cancel.width, model.controls[dialog].width);
+        assert_eq!(
+            title.y + cancel.y + cancel.height,
+            model.controls[dialog].height
+        );
         assert_eq!(
             (model.controls[dialog].x, model.controls[dialog].y),
             (63, 53)

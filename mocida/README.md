@@ -6,7 +6,7 @@
   <a href="#building"><img alt="C11" src="https://img.shields.io/badge/C-11-3949ab?style=flat-square"></a>
   <a href="https://github.com/libsdl-org/SDL"><img alt="SDL3" src="https://img.shields.io/badge/SDL-3-2c5f9e?style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078d4?style=flat-square">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-MITNC--1.0-a18fff?style=flat-square">
   <img alt="WIP" src="https://img.shields.io/badge/status-active-f59e0b?style=flat-square">
 </p>
 
@@ -355,4 +355,4 @@ vcpkg/               local toolchain bootstrap for libcurl + webview2
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE) for details. SDL / SDL_image / SDL_ttf are vendored under their respective zlib licenses; mimalloc is MIT.
+See [the Mocida license](../LICENSE.md) (MITNC-1.0). The [Rune-derived reflection code](licenses/Rune-MIT.txt) retains its MIT notice. SDL / SDL_image / SDL_ttf are vendored under their respective zlib licenses; mimalloc is MIT.

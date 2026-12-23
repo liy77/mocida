@@ -538,6 +538,27 @@ static NSColor *nativeColor(uint32_t rgb) {
                                  blue:(rgb & 255) / 255.0 alpha:1.0];
 }
 
+/* Keep the real editors and their field editor / input method. Only panels
+ * get a visual effect subview, behind all of their interactive children. */
+static void styleGlassView(NSView *view, NSColor *tint, CGFloat radius, BOOL panel) {
+    BOOL reduced = appkitReducesTransparency();
+    view.wantsLayer = YES;
+    view.layer.cornerRadius = radius;
+    view.layer.masksToBounds = YES;
+    view.layer.borderWidth = 1;
+    view.layer.borderColor = [NSColor colorWithCalibratedWhite:1 alpha:0.38].CGColor;
+    view.layer.backgroundColor = [tint colorWithAlphaComponent:reduced ? 1 : 0.78].CGColor;
+    if (panel && !reduced) {
+        NSVisualEffectView *glass = [[NSVisualEffectView alloc] initWithFrame:view.bounds];
+        glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+        glass.material = NSVisualEffectMaterialPopover;
+        glass.state = NSVisualEffectStateActive;
+        glass.alpha = 0.42;
+        [view addSubview:glass positioned:NSWindowBelow relativeTo:nil];
+    }
+}
+
 /* Resolve both backing edges from the same logical frame. Never scale the
  * width independently (that loses one pixel when adjacent edges round apart). */
 static NSRect nativeFrame(NSView *parent, NSRect logical) {
@@ -1073,7 +1094,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     case UI_NATIVE_POPUP: {
         MocidaScrollDocument *card = [[MocidaScrollDocument alloc] initWithFrame:NSZeroRect];
         card.wantsLayer = YES;
-        card.layer.backgroundColor = nativeColor(control->textColor).CGColor;
+        if (_styled) styleGlassView(card, nativeColor(control->textColor), UI_APPEARANCE_PANEL_RADIUS, YES);
+        else card.layer.backgroundColor = nativeColor(control->textColor).CGColor;
         return card;
     }
     case UI_NATIVE_SPINNER: {
@@ -1188,6 +1210,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         _dialog.releasedWhenClosed = NO;
         _dialog.worksWhenModal = YES;
         _dialog.contentView = [[MocidaScrollDocument alloc] initWithFrame:rect];
+        if (_styled) styleGlassView(_dialog.contentView, nativeColor(_palette.surface), 0, YES);
         _dialog.autorecalculatesKeyViewLoop = YES;
         return _dialog.contentView;
     }
@@ -1219,6 +1242,16 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         input.textContainer.widthTracksTextView = wrap;
         input.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
         input.delegate = self;
+        if (_styled) {
+            area.borderType = NSNoBorder;
+            area.drawsBackground = NO;
+            area.contentView.drawsBackground = NO;
+            input.drawsBackground = NO;
+            input.textColor = nativeColor(_palette.ink);
+            input.insertionPointColor = input.textColor;
+            input.textContainerInset = NSMakeSize(5, 6);
+            styleGlassView(area, nativeColor(_palette.surface), UI_APPEARANCE_CONTROL_RADIUS, NO);
+        }
         area.documentView = input;
         return area;
     }
@@ -1231,14 +1264,9 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         if (_styled) {
             input.bezeled = NO;
             input.bordered = NO;
-            input.drawsBackground = YES;
-            input.backgroundColor = nativeColor(_palette.surface);
+            input.drawsBackground = NO;
             input.textColor = nativeColor(_palette.ink);
-            input.wantsLayer = YES;
-            input.layer.backgroundColor = input.backgroundColor.CGColor;
-            input.layer.borderColor = nativeColor(_palette.border).CGColor;
-            input.layer.borderWidth = 1;
-            input.layer.cornerRadius = UI_APPEARANCE_CONTROL_RADIUS;
+            styleGlassView(input, nativeColor(_palette.surface), UI_APPEARANCE_CONTROL_RADIUS, NO);
         }
         return input;
     }

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "TypeScript document, native window, and appearance bindings for Mocida",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN build/native/LICENSE.md",
   "type": "module",
   "engines": { "node": ">=22" },
   "exports": {
@@ -33,6 +33,7 @@
     "dist/",
     "build/native/mocida_napi.node",
     "build/native/Rune-MIT.txt",
+    "build/native/LICENSE.md",
     "README.md"
   ],
   "scripts": {

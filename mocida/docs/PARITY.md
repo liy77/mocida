@@ -12,6 +12,10 @@ apply. See [artwork](../../mui/examples/native_artwork.mui),
 [Popup and Spinner](../../mui/examples/native_popup.mui) and
 [2.5D parallax](../../mui/examples/native_scene25d.mui) for runnable examples.
 
+The native and web form hosts additionally accept a controlled
+[Menu with MenuItem actions](../../mui/examples/native_menu.mui) as a popup.
+These names are outside the SDL dispatcher inventory.
+
 The [web host](MUI_WEBGPU.md) uses this same form model. Its browser test
 mounts every .mui example in the repository and checks rendered WebGPU surfaces. Run
 the [studio](../../mui/examples/native_gpu_studio.mui) for a signal-driven
@@ -21,7 +25,7 @@ hello and counter examples.
 
 ## Composed layouts on Windows and the web
 
-The gallery contains 63 documents. The eight styled examples use a shared
+The gallery contains 64 documents. The eight styled examples use a shared
 layout and backing store with platform text, buttons and editors.
 The desktop host presents it through the Canvas painter. WebAssembly sends
 the pixel buffer to a WebGPU texture and exposes the labels in the DOM.

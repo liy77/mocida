@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'LICENSE.md'
       - 'site/**'
       - 'mui/**'
       - 'build.py'

@@ -35,4 +35,5 @@ if (windows) {
 }
 execFileSync("cmake", args, { stdio: "inherit" });
 execFileSync("cmake", ["--build", build, "--config", "Release", "--parallel", "2"], { stdio: "inherit" });
+copyFileSync(join(source, "..", "LICENSE.md"), join(build, "native", "LICENSE.md"));
 copyFileSync(join(source, "..", "mocida", "licenses", "Rune-MIT.txt"), join(build, "native", "Rune-MIT.txt"));

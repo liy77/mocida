@@ -35,8 +35,9 @@ impl<'a> Form<'a> {
         let y = metric(el, "y", 0, 0, 32767)?;
         let width = metric(el, "width", 0, 1, 32767)?;
         let height = metric(el, "height", 0, 1, 32767)?;
-        let pad = metric(el, "padding", 0, 0, 16383)?;
-        let gap = metric(el, "gap", 0, 0, 32767)?;
+        let menu = el.name == "Menu";
+        let pad = metric(el, "padding", if menu { 12 } else { 0 }, 0, 16383)?;
+        let gap = metric(el, "gap", if menu { 6 } else { 0 }, 0, 32767)?;
         if width <= 2 * pad
             || height <= 2 * pad
             || find_prop(el, "x").is_none()
@@ -46,9 +47,16 @@ impl<'a> Form<'a> {
                 "native Popup needs explicit x, y, width and height with space for content".into(),
             );
         }
-        let fill = style::color_prop(el, "background")
-            .filter(|c| c.a == 255)
-            .ok_or("native Popup needs an opaque background")?;
+        let fill = if find_prop(el, "background").is_some() {
+            let c = style::color_prop(el, "background")
+                .filter(|c| c.a == 255)
+                .ok_or("a glass panel tint must be an opaque color")?;
+            u32::from_be_bytes([255, c.r, c.g, c.b])
+        } else if self.dark {
+            0xff24354e
+        } else {
+            0xffe1edfc
+        };
         let (visible, binding) = match find_prop(el, "visible").map(|p| &p.value) {
             None => (true, Binding::None),
             Some(PropValue::Expr(e)) => match &e.kind {
@@ -68,7 +76,7 @@ impl<'a> Form<'a> {
                 y,
                 width,
                 height,
-                textColor: u32::from_be_bytes([255, fill.r, fill.g, fill.b]),
+                textColor: fill,
                 value: i32::from(visible),
                 maximum: 1,
                 ..Default::default()
@@ -82,7 +90,11 @@ impl<'a> Form<'a> {
             let Node::Element(child) = node else {
                 return Err("native Popup needs static child controls".into());
             };
-            if !matches!(child.name.as_str(), "Text" | "Button")
+            if menu {
+                if child.name != "MenuItem" || find_prop(child, "onSelect").is_none() {
+                    return Err("Menu needs MenuItem children with onSelect actions".into());
+                }
+            } else if !matches!(child.name.as_str(), "Text" | "Button")
                 || find_prop(child, "width").is_none()
             {
                 return Err("native Popup expects fixed-width Text or Button children".into());
@@ -94,6 +106,7 @@ impl<'a> Form<'a> {
             }
             row += gap;
             self.info[slot].parent = index as i32;
+            self.slots[slot].fixed_width = Some(self.controls[slot].width);
         }
         self.min_width = self.min_width.max(x + width);
         self.min_height = self.min_height.max(y + height);
@@ -105,6 +118,31 @@ impl<'a> Form<'a> {
 mod tests {
     use super::*;
     const EXAMPLE: &str = include_str!("../../../../mui/examples/native_popup.mui");
+
+    #[test]
+    fn menu_items_update_the_selection_and_dismiss_the_panel() {
+        let doc = mui_syntax::parse(include_str!("../../../../mui/examples/native_menu.mui"));
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let cfg = crate::window_config(&doc, "GlassMenu");
+        let mut form = Form::prepare(&doc, &cfg).unwrap();
+        let panel = form
+            .controls
+            .iter()
+            .position(|c| c.kind == ffi::UI_NATIVE_POPUP.0 as i32)
+            .unwrap();
+        let trigger = form
+            .slots
+            .iter()
+            .position(|s| s.text.as_bytes() == b"Choose finish")
+            .unwrap();
+        form.event(trigger, 1, "").unwrap();
+        assert_eq!(form.controls[panel].value, 1);
+        form.layout(720, 490);
+        assert_eq!(form.controls[panel + 2].width, 264);
+        form.event(panel + 2, 1, "").unwrap();
+        assert_eq!(form.env.get("finish"), Some("Gold"));
+        assert_eq!(form.controls[panel].value, 0);
+    }
 
     #[test]
     fn popup_toggles_and_preserves_fixed_coordinates_while_spinner_stays_square() {

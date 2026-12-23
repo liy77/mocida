@@ -45,6 +45,12 @@ if ($Unregister) {
     $source = (Get-Item -LiteralPath $Runtime).FullName
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     if ($source -ne $hostPath) { Copy-Item -LiteralPath $source -Destination $hostPath -Force }
+    foreach ($notice in @('LICENSE.md','Rune-MIT.txt')) {
+        $file = Join-Path (Split-Path -Parent $source) $notice
+        if ((Test-Path -LiteralPath $file) -and ($file -ne (Join-Path $dir $notice))) {
+            Copy-Item -LiteralPath $file -Destination $dir -Force
+        }
+    }
     if (!(Test-Path -LiteralPath $app)) {
         $launcher = @'
 using System;

@@ -2,7 +2,7 @@
 
 **Build native desktop controls, liquid surfaces and interactive 3D scenes with one C toolkit.** Write a view in MocidaUI (`.mui`), bind controls to signals, then run it in a supported desktop host or in a browser with WebAssembly and WebGPU.
 
-[**Launch the playground**](https://liy77.github.io/mocida/play/?example=native_liquid_controls) · [Watch the 20-second film](https://liy77.github.io/mocida/#film) · [Explore 63 examples](https://liy77.github.io/mocida/play/examples.html) · [Quick start](#quick-start) · [API reference](https://liy77.github.io/mocida/en/api.html)
+[**Launch the playground**](https://liy77.github.io/mocida/play/?example=native_liquid_controls) · [Watch the 20-second film](https://liy77.github.io/mocida/#film) · [Explore 64 examples](https://liy77.github.io/mocida/play/examples.html) · [Quick start](#quick-start) · [API reference](https://liy77.github.io/mocida/en/api.html)
 
 [![Mocida — a live chrome monogram built with the MocidaUI renderer](site/showcase/media/cover.png)](https://liy77.github.io/mocida/)
 
@@ -37,6 +37,11 @@ view Drop() {
 ```
 
 In a composed layout, the same material system paints buttons, slider thumbs, switches, checkboxes, radio buttons, segmented controls, progress bars and field frames. Glass is the default for these controls. Set `material: "liquid-metal"` on a button to give it a moving finish.
+
+[Try the glass menu and editors](https://liy77.github.io/mocida/play/?example=native_menu)
+or [open the modal dialog](https://liy77.github.io/mocida/play/?example=native_dialog).
+The [menu example](mui/examples/native_menu.mui) keeps text editing in the platform
+controls and binds each menu item to a signal.
 
 ## Go from a slider to a scene
 
@@ -181,6 +186,15 @@ properties and which host accepts them.
 | **mocida.rs** | [Rust builders, FFI and MUI launchers](mocida-rs/README.md). The Cargo workspace remains at `mocida-rs/`. |
 | **mocida.js** | [TypeScript authoring, host adapter and shared appearance](mocida.js/README.md). Rust-shaped builders, not the in-process Rust API. |
 | **MUI** | [Language and examples](mui/README.md) · [Styling reference](mui/STYLE.md) |
+
+## License
+
+Mocida is source-available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE.md),
+using [The Shop’s template](https://github.com/the-shop/mitnc/blob/5230ebdd3ca877695d18482a0c079fd1074df595/LICENSE).
+Section 2 defines the excluded parties and the terms for independent users.
+This custom license applies to original Mocida work to the extent the authors hold the rights.
+Third-party code and assets keep their own licenses, including
+[the Rune-derived LiquidMetal reflection code](mocida/licenses/Rune-MIT.txt).
 
 ## Contributing
 

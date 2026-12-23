@@ -123,7 +123,10 @@ static int on_poll(void *p) {
 
         paint(t, edit);
         CHECK(t, GetPixel(t->dc, 0, 0) == color(palette.paper));
-        CHECK(t, GetPixel(t->dc, dip(t, 95), dip(t, 4)) == color(palette.surface));
+        COLORREF rim = GetPixel(t->dc, dip(t, 95), dip(t, 4));
+        COLORREF middle = GetPixel(t->dc, dip(t, 95), dip(t, 17));
+        CHECK(t, rim != CLR_INVALID && middle != CLR_INVALID && middle != color(palette.surface));
+        CHECK(t, rim != middle && middle != color(palette.paper));
     }
     /* Use only this hidden window's HWNDs. No SendInput, system theme
      * changes, desktop captures, or global focus setters. */

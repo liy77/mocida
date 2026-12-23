@@ -33,11 +33,12 @@ function paintBoxes(model) {
       case 70:
         boxes.push({...c, from:c.color, to:c.value, radius:c.min, border:c.max/16, stroke:c.bold});
         break;
-      case 2: solid(c,c.value ? 0xff687487 : 0xff096acf,9); break;
-      case 5: case 32: solid(c,model.dark ? 0xff1b293b : 0xffffffff,9,0xff8393a8,1); break;
+      case 2: solid(c,c.value ? 0xff687487 : 0xff1564be,10); break;
+      // Editable fields own their translucent surface. Painting a second
+      // rounded rectangle beneath it doubles the edge coverage.
       case 7:
         solid(c,0x408393a8,c.h/2);
-        if (c.value) solid({...c,w:c.w*c.value/c.max},0xff096acf,c.h/2);
+        if (c.value) solid({...c,w:c.w*c.value/c.max},0xff1564be,c.h/2);
         break;
     }
   }
@@ -106,7 +107,10 @@ function control(c, send) {
       el=make('label');
       const box=make('input');
       box.type=c.kind===90?'radio':'checkbox';
-      if (c.kind===90) box.disabled=!!(c.max&1);
+      if (c.kind===90) {
+        box.disabled=!!(c.max&1);
+        el.classList.toggle('nav-choice',!!(c.max&2));
+      }
       if (c.kind===3) box.setAttribute('role','switch');
       box.onchange=()=>send(+box.checked);
       el.append(box,document.createTextNode(c.text));
@@ -200,11 +204,14 @@ function control(c, send) {
       el.onclick=()=>send(1);
       break;
     case 92: el=make('div','spinner'); el.setAttribute('role','progressbar'); break;
-    case 93: el=make('div','popup'); el.style.background=color(c.color); break;
+    case 93:
+      el=make('div','popup');
+      el.style.setProperty('--panel',color(c.color));
+      break;
     default: throw Error('Unsupported MUI control '+c.kind);
   }
   el.classList.add('control');
-  if (c.parent<0 && [2,5,32].includes(c.kind)) el.classList.add('painted');
+  if (c.parent<0 && c.kind===2) el.classList.add('painted');
   if (c.size) el.style.fontSize=px(c.size);
   if (c.bold) el.style.fontWeight='bold';
   if (c.italic) el.style.fontStyle='italic';
@@ -263,10 +270,11 @@ function sync(el,c,send) {
       break;
     case 34:
       // A modal dialog is positioned against the viewport when in the top layer.
-      el.style.left=px(el.parentElement.getBoundingClientRect().left+c.x);
-      el.style.top=px(el.parentElement.getBoundingClientRect().top+c.y);
+      const owner=el.parentElement.getBoundingClientRect();
+      el.style.left=px(Math.max(0,Math.min(innerWidth-c.w,owner.left+c.x)));
+      el.style.top=px(Math.max(0,Math.min(innerHeight-c.h,owner.top+c.y)));
       if (!c.value && el.open) el.close();
-      if (c.value && !el.open) el.showModal();
+      if (c.value && !el.open && el.isConnected) el.showModal();
       break;
     case 93: el.hidden=!c.value; break;
   }

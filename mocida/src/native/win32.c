@@ -56,6 +56,9 @@ typedef struct NativeItem {
     NativeHost *host;
     RECT placedBounds; /* last logical model frame, not scrolled device pixels */
     WinRegion *region;
+    MocidaRegionCache pane;
+    HBRUSH brush;
+    uint64_t brushRevision;
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
     struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
@@ -252,7 +255,95 @@ static void paint_backdrop_at(NativeHost *h, HDC dc, POINT origin) {
     }
 }
 
+/* Keep Windows EDIT semantics. A single sampled tile supplies the editor,
+ * its frame, and the parts of an overlay visible behind its children. */
+static HBRUSH pane_brush(NativeItem *item, HDC dc, int width, int height) {
+    NativeHost *h = item->host;
+    const UINativeControl *c = &h->view->controls[item->index];
+    if (!h->paint || h->highContrast || width < 2 || height < 2 ||
+        (int64_t)width * height > 2097152 || mocida_native_reduce()) return NULL;
+    RECT client;
+    GetClientRect(h->window, &client);
+    if (client.right <= 0 || client.bottom <= 0) return NULL;
+    const int field = c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA;
+    const float scale = h->dpi / 96.f;
+    const int active = field && GetFocus() == item->hwnd;
+    MocidaRegionWindowSource source;
+    uint64_t key = mocida_native_region_window_source(&source, h->view, item->index,
+        client.right / scale, client.bottom / scale);
+    MocidaRegionCache *tile = &item->pane;
+    if (!mocida_native_control_glass(tile, c, width, height, scale, active, &source, key))
+        return NULL;
+    if (item->brush && item->brushRevision == tile->revision) return item->brush;
+
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bitmap = mem ? CreateCompatibleBitmap(dc, width, height) : NULL;
+    HGDIOBJ old = bitmap ? SelectObject(mem, bitmap) : NULL;
+    HBRUSH brush = NULL;
+    if (old && old != HGDI_ERROR) {
+        BITMAPINFO info = {0};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = tile->width;
+        info.bmiHeader.biHeight = -tile->height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        /* Flatten only the rounded fringe against the application backdrop. */
+        uint32_t *rgb = malloc((size_t)tile->width * tile->height * sizeof(*rgb));
+        if (rgb) {
+            for (int i = 0; i < tile->width * tile->height; ++i) {
+                const uint32_t px = tile->pixels[i];
+                const unsigned a = px >> 24;
+                uint32_t col = px & 0xffffffu;
+                if (a < 255) {
+                    const float x = c->x + ((i % tile->width) + .5f) * tile->logicalWidth / tile->width;
+                    const float y = c->y + ((i / tile->width) + .5f) * tile->logicalHeight / tile->height;
+                    const uint32_t back = mocida_native_region_window(&source, x, y);
+                    col += UIMaterial_MixRGB(back, 0, a / 255.f);
+                }
+                rgb[i] = col;
+            }
+            SetStretchBltMode(mem, HALFTONE);
+            SetBrushOrgEx(mem, 0, 0, NULL);
+            int rows = StretchDIBits(mem, 0, 0, width, height, 0, 0, tile->width, tile->height,
+                                     rgb, &info, DIB_RGB_COLORS, SRCCOPY);
+            if (rows && rows != GDI_ERROR) brush = CreatePatternBrush(bitmap);
+            free(rgb);
+        }
+        SelectObject(mem, old);
+    }
+    if (mem) DeleteDC(mem);
+    if (bitmap) DeleteObject(bitmap);
+    if (brush) {
+        if (item->brush) DeleteObject(item->brush);
+        item->brush = brush;
+        item->brushRevision = tile->revision;
+    }
+    return brush;
+}
+
+static int panel_background(NativeHost *h, HWND child, HDC dc) {
+    if (!h->info || !h->paint || h->highContrast) return 0;
+    int index = GetDlgCtrlID(child) - FIRST_ID;
+    if (h->dialogIndex >= 0 && h->items[h->dialogIndex].hwnd == child) index = h->dialogIndex;
+    if (index < 0 || index >= h->view->count) return 0;
+    if (h->info[index].parent >= 0) index = h->info[index].parent;
+    const int kind = h->view->controls[index].kind;
+    if (kind != UI_NATIVE_POPUP && kind != UI_NATIVE_DIALOG) return 0;
+    NativeItem *panel = &h->items[index];
+    RECT bounds, box;
+    if (!GetClientRect(panel->hwnd, &bounds) || !GetClientRect(child, &box)) return 0;
+    HBRUSH brush = pane_brush(panel, dc, bounds.right, bounds.bottom);
+    if (!brush) return 0;
+    POINT anchor = {0, 0}, old;
+    MapWindowPoints(panel->hwnd, child, &anchor, 1);
+    SetBrushOrgEx(dc, anchor.x, anchor.y, &old);
+    FillRect(dc, &box, brush);
+    SetBrushOrgEx(dc, old.x, old.y, NULL);
+    return 1;
+}
+
 static void paint_backdrop(NativeHost *h, HDC dc, HWND child) {
+    if (child && panel_background(h, child, dc)) return;
     if (child && h->info && !h->highContrast) {
         int index = GetDlgCtrlID(child) - FIRST_ID;
         if (index >= 0 && index < h->view->count) {
@@ -1362,7 +1453,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             SelectObject(dc, h->items[index].font);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, h->highContrast ? GetSysColor(COLOR_HOTLIGHT) :
-                         mocida_win_color(draw->itemState & ODS_SELECTED ? h->palette.ink : h->palette.accent));
+                         mocida_win_color(draw->itemState & ODS_SELECTED ? h->palette.ink : h->palette.focus));
             RECT bounds = draw->rcItem;
             const wchar_t *title = h->items[index].label;
             if (title) DrawTextW(dc, title, -1, &bounds, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1385,14 +1476,21 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         int index = GetDlgCtrlID(child) - FIRST_ID;
         if (index >= 0 && index < h->view->count && h->items[index].hwnd == child) {
             const UINativeControl *c = &h->view->controls[index];
-            if (c->kind == UI_NATIVE_INPUT && styled(h)) {
+            if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && styled(h)) {
                 BOOL enabled = IsWindowEnabled(child);
-                SetBkMode(dc, OPAQUE);
+                RECT outer;
+                POINT pos = {0,0};
+                HBRUSH glass = NULL;
+                if (enabled && GetWindowRect(child,&outer) && ClientToScreen(child,&pos)) {
+                    glass = pane_brush(&h->items[index],dc,outer.right-outer.left,outer.bottom-outer.top);
+                    if (glass) SetBrushOrgEx(dc, outer.left-pos.x, outer.top-pos.y, NULL);
+                }
+                SetBkMode(dc, glass ? TRANSPARENT : OPAQUE);
                 SetBkColor(dc, mocida_win_color(enabled ? h->palette.surface : h->palette.disabledBackground));
                 SetTextColor(dc, mocida_win_color(enabled ? h->palette.ink : h->palette.disabledText));
-                return (LRESULT)(enabled ? h->editBrush : h->disabledBrush);
+                return (LRESULT)(glass ? glass : enabled ? h->editBrush : h->disabledBrush);
             }
-            if (c->kind == UI_NATIVE_INPUT) break; /* true OS colors in system mode */
+            if (c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) break; /* true OS colors in system mode */
             if (msg == WM_CTLCOLOREDIT) break;
             paint_backdrop(h, dc, child);
             SetBkMode(dc, TRANSPARENT);
@@ -2024,6 +2122,12 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
         }
         if (dialog) {
             h->dialogIndex = i;
+            if (styled(h)) {
+                BOOL dark = !!(h->view->flags & UI_NATIVE_DARK);
+                const DWORD round = 2;
+                DwmSetWindowAttribute(w, 20, &dark, sizeof(dark));
+                DwmSetWindowAttribute(w, 33, &round, sizeof(round));
+            }
             if (!SetWindowSubclass(w, dialog_proc, (UINT_PTR)3, (DWORD_PTR)h)) return 0;
         }
         NativeItem *item = &h->items[i];
@@ -2075,11 +2179,11 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
              (c->kind == UI_NATIVE_INPUT && (c->maximum || c->assetPath)) ||
              (c->kind == UI_NATIVE_TEXTAREA && c->maximum)) &&
             !SetWindowSubclass(w, tree_keys, (UINT_PTR)2, (DWORD_PTR)item)) return 0;
-        if (h->paint && !(c->kind == UI_NATIVE_RADIO && (c->maximum & UI_NATIVE_RADIO_LINK)) &&
+        if (h->paint &&
             c->kind != UI_NATIVE_LINK && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_IMAGE &&
             c->kind != UI_NATIVE_SURFACE && c->kind != UI_NATIVE_VIDEO &&
             c->kind != UI_NATIVE_POPUP && c->kind != UI_NATIVE_SPINNER &&
-            c->kind != UI_NATIVE_SCROLL && !dialog && !mocida_native_is_tabs(c->kind) && c->kind != UI_NATIVE_TEXTAREA &&
+            c->kind != UI_NATIVE_SCROLL && !dialog &&
             c->kind != UI_NATIVE_RECTANGLE && c->kind != UI_NATIVE_MOUSE_AREA &&
             c->kind != UI_NATIVE_CANVAS && c->kind != UI_NATIVE_MATERIAL_REGION &&
             c->kind != UI_NATIVE_GESTURE && c->kind != UI_NATIVE_FILE_DROP && c->kind != UI_NATIVE_WEBVIEW &&
@@ -2275,6 +2379,8 @@ cleanup:
             free(h.items[i].segments);
             UIWin32Canvas_Destroy(h.items[i].canvas);
             drop_region(h.items[i].region);
+            if (h.items[i].brush) DeleteObject(h.items[i].brush);
+            mocida_native_region_drop(&h.items[i].pane);
             free(h.items[i].gesture);
         }
     }

@@ -445,7 +445,9 @@ impl<'a> Form<'a> {
             }
         }
         let (body, popup) = match view.body.split_last() {
-            Some((Node::Element(el), rest)) if el.name == "Popup" => (rest, Some(el)),
+            Some((Node::Element(el), rest)) if matches!(el.name.as_str(), "Popup" | "Menu") => {
+                (rest, Some(el))
+            }
             _ => (view.body.as_slice(), None),
         };
         let Some((Node::Element(stack), declarations)) = body.split_last() else {
@@ -919,8 +921,17 @@ impl<'a> Form<'a> {
         Ok(h + 2 * pad)
     }
 
+    fn action_key(el: &Element) -> &'static str {
+        if el.name == "MenuItem" {
+            "onSelect"
+        } else {
+            "onClick"
+        }
+    }
+
     fn button_actions(&self, el: &Element) -> Result<Binding, String> {
-        let Some(prop) = find_prop(el, "onClick") else {
+        let key = Self::action_key(el);
+        let Some(prop) = find_prop(el, key) else {
             return Ok(Binding::None);
         };
         let PropValue::Handler(handler) = &prop.value else {
@@ -1277,7 +1288,7 @@ impl<'a> Form<'a> {
                 let link = self.link(el, &mut c)?;
                 (ffi::UI_NATIVE_LINK, Binding::Link(link), 40)
             }
-            "Button" => {
+            "Button" | "MenuItem" => {
                 only(
                     el,
                     &[
@@ -1285,7 +1296,7 @@ impl<'a> Form<'a> {
                         "y",
                         "width",
                         "height",
-                        "onClick",
+                        Self::action_key(el),
                         "enabled",
                         "size",
                         "fontSize",

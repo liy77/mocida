@@ -1,13 +1,13 @@
 body { margin:0; background:#e7ecf2; }
 #app { margin:auto; max-width:100vw; }
 .mui { position:relative; overflow:hidden; isolation:isolate; background:#f5f7fa; color:#172130;
-  font:15px system-ui,sans-serif; accent-color:#096acf; }
+  font:15px system-ui,sans-serif; accent-color:#1564be; }
 .mui.dark { background:#0f1723; color:#f2f5fa; color-scheme:dark; }
 .mui > canvas:not(.control),.mui .paint { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .mui .paint { overflow:hidden; }
 .mui .control,.mui .paint div { box-sizing:border-box; position:absolute; overflow:hidden; }
-.mui button,.mui input,.mui textarea { font:inherit; margin:0; border-radius:9px; }
-.mui button { background:#096acf; border:none; color:white; cursor:pointer; }
+.mui button,.mui input,.mui textarea { font:inherit; margin:0; border-radius:10px; }
+.mui button { background:#1564be; border:none; color:white; cursor:pointer; }
 .mui button:disabled { background:#687487; cursor:default; }
 .mui button:not(:disabled):hover { box-shadow:inset 0 0 0 100px #ffffff20; }
 .mui button:active { box-shadow:inset 0 0 0 100px #0002; }
@@ -24,9 +24,9 @@ body { margin:0; background:#e7ecf2; }
   animation:spin .8s linear infinite; }
 @keyframes spin { to { transform:rotate(1turn); } }
 @media (prefers-reduced-motion:reduce) { .mui .spinner { animation:none; } }
-.mui dialog { position:fixed; border:none; padding:0; margin:0; border-radius:10px; }
+.mui dialog.control { position:fixed; border:none; padding:0; margin:0; border-radius:10px; }
 .mui dialog::backdrop { background:#0006; }
-.mui .popup { border-radius:10px; box-shadow:0 5px 24px #0003; }
+.mui .popup { background:var(--panel); border-radius:16px; box-shadow:0 5px 24px #0003; }
 #error { padding:16px; white-space:pre-wrap; }
 
 .mui canvas.control { pointer-events:none; }
@@ -43,8 +43,8 @@ body { margin:0; background:#e7ecf2; }
 .mui .bar button { min-width:0;flex:1 1 0; }
 .mui .bar button[aria-pressed=false] { background:transparent;box-shadow:none; }
 @media (forced-colors:none) {
-  .mui { --rim:inset 0 1px 0 #fff9,inset 0 -1px 0 #d6ecff8c,inset 0 0 0 1px #c5dcff65,
-               inset 0 2px 6px #d9efff40,inset 0 -3px 6px #09285935,0 3px 8px #06162c1a; }
+  .mui { --rim:inset 0 1px 0 #ffffff40,inset 0 -1px 0 #1836614d,inset 0 0 0 1px #c5dcff4a,
+               inset 0 2px 4px #d9efff29,inset 0 -2px 5px #09285920,0 2px 6px #06162c14; }
   .mui button,.mui textarea,.mui input:not([type=range]):not([type=checkbox]):not([type=radio]):not([aria-label]) {
     box-shadow:var(--rim);
   }
@@ -56,7 +56,7 @@ body { margin:0; background:#e7ecf2; }
     display:grid;place-content:center;
   }
   .mui label input[type=radio] { border-radius:50%; }
-  .mui label input:checked { background:#147ade; }
+  .mui label input:checked { background:#1564be; }
   .mui label input[type=radio]:checked::after { content:"";border-radius:50%;width:8px;height:8px;background:white; }
   .mui label input[type=checkbox]:checked::after { content:"";width:4px;height:9px;
     border:solid white;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(42deg); }
@@ -66,3 +66,65 @@ body { margin:0; background:#e7ecf2; }
   .mui label input[role=switch]:checked { justify-content:end; }
   .mui progress {box-shadow:var(--rim);border-radius:100px;}
 }
+
+/* One optical surface underneath real editable text, popups and modal cards. */
+.mui textarea.control { overflow:auto;resize:none;scrollbar-width:thin; }
+.mui dialog.control { max-width:100vw;max-height:100vh;overflow:auto;color:inherit; }
+.mui .popup[hidden],.mui dialog:not([open]) { display:none; }
+@media (forced-colors:none) {
+  .mui {
+    --menu-row:#f0f6ff; --panel:#e1edfc; --well:#f6faff; --edge:#8ca4c2a8; --shine:#ffffffaf;
+    --frost:blur(14px) saturate(145%);
+    --gleam:linear-gradient(135deg,var(--shine),transparent 30%,transparent 68%,#a2bcef0e),
+            linear-gradient(180deg,#e5f2ff14,transparent 10px,#5982b308 85%,#e6efff08);
+    --bevel:inset 0 1px 0 #ffffff45,inset 0 -1px 0 #b3d2fc19,
+            inset 0 0 0 1px var(--edge),inset 0 1px 8px #aac9ef19,
+            inset 0 -3px 8px #20375c1f,0 4px 12px #08193f14;
+  }
+  .mui.dark { --menu-row:#344967;--panel:#24354e;--well:#243852;--edge:#b5d0f44a;--shine:#d6eaff1a; }
+  .mui :is(input[type=text],input[type=password],textarea).control:not(.painted),
+  .mui .drop,.mui .bar,.mui .nav-choice {
+    border:none;color:inherit;caret-color:currentColor;border-radius:10px;
+    background:var(--gleam),color-mix(in srgb,var(--well) 68%,transparent);
+    box-shadow:var(--bevel);backdrop-filter:var(--frost);
+  }
+  .mui :is(input[type=text],input[type=password],textarea).control { padding:7px 12px; }
+  .mui .control:is(input[type=text],input[type=password],textarea):focus-visible {
+    outline:2px solid #519eff;outline-offset:-2px;
+  }
+  .mui .control::placeholder {color:currentColor;opacity:.62}
+  .mui .popup,.mui dialog.control {
+    background:var(--gleam),color-mix(in srgb,var(--panel) 84%,transparent);
+    box-shadow:var(--bevel),0 14px 40px #060d233b;
+    backdrop-filter:var(--frost);border-radius:18px;
+  }
+  .mui dialog::backdrop {background:#040d2152;backdrop-filter:blur(5px)}
+  .mui .popup button,.mui dialog button {
+    background:#1564be;box-shadow:var(--rim);
+  }
+  .mui .popup button:not(:disabled,:hover,:active,:focus-visible) {
+    background:var(--menu-row);color:inherit;
+  }
+  .mui dialog.control {color:inherit;max-width:100vw;max-height:100vh;overflow:auto}
+  .mui button.control:focus-visible {outline:2px solid #90b3ff;outline-offset:-2px}
+  .mui .popup button:disabled,.mui dialog button:disabled { background:#687487; }
+  .mui .nav-choice { justify-content:center;gap:0;cursor:pointer; }
+  .mui .nav-choice input {position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+  .mui .nav-choice:has(:checked) {background:var(--gleam),#1564be;color:white;}
+  .mui .nav-choice:focus-within {outline:2px solid #519eff;outline-offset:-2px}
+  .mui .drop {border:1px dashed var(--edge)}
+  .mui .bar button[aria-pressed=true] {background:#1564be}
+  @media (prefers-reduced-motion:no-preference) {
+    .mui button,.mui .nav-choice {transition:box-shadow .16s ease,background-color .16s ease}
+    .mui .popup:not([hidden]),.mui dialog[open] {animation:mui-panel-in .18s ease-out}
+  }
+  @media (prefers-reduced-transparency:reduce) {
+    .mui { --gleam:linear-gradient(transparent,transparent);--frost:none; }
+    .mui .popup,.mui dialog.control,.mui .bar,.mui .drop,
+    .mui :is(input[type=text],input[type=password],textarea).control:not(.painted) {
+      background:var(--panel);backdrop-filter:none;
+    }
+    .mui dialog::backdrop {backdrop-filter:none}
+  }
+}
+@keyframes mui-panel-in {from{opacity:.3;transform:translateY(4px) scale(.985)}}

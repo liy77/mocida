@@ -21,6 +21,9 @@ for f in ('mui_web.wasm', 'mui-web.js'):
 package_mui_examples(root / 'mui' / 'examples', web)
 shutil.copy2(out / 'drop.mui', web)
 shutil.copy2(root / 'mocida' / 'licenses' / 'Rune-MIT.txt', out)
+shutil.copy2(root / 'LICENSE.md', out)
+shutil.copy2(root / 'LICENSE.md', web)
+shutil.copy2(out / 'Rune-MIT.txt', web)
 index = out / 'index.html'
 total = len(json.loads((web / 'examples.json').read_text(encoding='utf8')))
 index.write_text(index.read_text(encoding='utf8').replace('{{count}}', str(total)), encoding='utf8')

@@ -48,6 +48,10 @@ uint32_t mocida_native_region_window(void *source, float x, float y);
 int mocida_native_region_light(UIMaterialPointer *pointer, float u, float v, float strength);
 /* Rounded hit region in local points. */
 int mocida_native_region_hit(const UINativeControl *control, float x, float y);
+/* Static controls retain device pixel dimensions, independent of animated tiles. */
+int mocida_native_control_glass(MocidaRegionCache *cache, const UINativeControl *control,
+    int width, int height, float scale, int focused, MocidaRegionWindowSource *source,
+    uint64_t generation);
 /* Bounded to 98,304 pixels/region. The source remains caller-owned. */
 /* Reference samples before display filtering. */
 int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeControl *c,
