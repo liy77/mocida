@@ -59,6 +59,30 @@ float visibility(float3 p, float3 L, float distanceLimit) {
     }
     return strength;
 }
+// A directional depth map shares the shadow buffer with the optional BVH.
+// A slope-scaled receiver bias and tent PCF reduce acne and staircase edges.
+float shadowMapPCF(float3 p, float ndl) {
+    float4 q = float4(p,1);
+    float3 uvz = float3(dot(q,tree[0]),dot(q,tree[1]),dot(q,tree[2]));
+    if(any(uvz<0) || any(uvz>1)) return 1;
+    int size=(int)(-fx[29].x);
+    float4 params=tree[3];
+    int radius=clamp((int)params.y,0,3);
+    float bias=params.x*(1+2*(1-abs(ndl)));
+    int2 coord=int2(uvz.xy*size);
+    float lit=0,total=0;
+    [loop] for(int y=-radius;y<=radius;y++) {
+        [loop] for(int x=-radius;x<=radius;x++) {
+            int2 loc=clamp(coord+int2(x,y),0,size-1);
+            int offset=loc.x+loc.y*size;
+            float d=tree[4+(offset>>2)][offset&3];
+            float weight=(radius+1-abs(x))*(radius+1-abs(y));
+            lit+=step(uvz.z-bias,d)*weight;
+            total+=weight;
+        }
+    }
+    return lerp(1,lit/max(total,1),params.z);
+}
 float4 fragMain(Varyings input):SV_Target {
     float4 t=atlas.Sample(linearClamp,input.uv);
     float alpha=t.a*input.surface.x;
@@ -84,10 +108,14 @@ float4 fragMain(Varyings input):SV_Target {
         alpha=1;
     }
     float3 base=t.rgb*input.shade;
+    if (fx[29].w==1) return float4(.5*n+.5,alpha);
+    if (fx[29].w==2) return float4((input.surface.z*mr.g).xxx,alpha);
+    if (fx[29].w==3) return float4((input.surface.w*mr.b).xxx,alpha);
+    if (fx[29].w==4) return float4(base,alpha);
     float3 color=base;
     if (fx[0].w>0) {
         float r=input.surface.z*mr.g, m=input.surface.w*mr.b;
-        color=base*.18;
+        color=base*(fx[29].z>=1 ? fx[29].z-1 : .18);
         [loop] for (int i=0;i<(int)fx[0].w;++i) {
             float4 pos=fx[4+3*i], lamp=fx[5+3*i], cone=fx[6+3*i];
             float3 ray=unit(cone.xyz);
@@ -96,7 +124,9 @@ float4 fragMain(Varyings input):SV_Target {
             float a=pos.w>0 ? saturate(1-length(d)/pos.w) : 1;
             a=a*a;
             if(cone.w>0) a*=smoothstep(cos(radians(cone.w)),cos(radians(.77*cone.w)),dot(-L,ray));
-            if(a>0 && (((uint)fx[29].y & (1u<<i))!=0u))
+            if(a>0 && i==0 && fx[29].x<0)
+                a*=shadowMapPCF(input.world,dot(n,L));
+            else if(a>0 && (((uint)fx[29].y & (1u<<i))!=0u))
                 a*=visibility(input.world+n*.006,L,pos.w>0?length(d):1e8);
             float spec=pow(saturate(dot(n,unit(v+L))),lerp(120,4,r));
             float3 fresnel=lerp(float3(.06,.06,.06),base,m);

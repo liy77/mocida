@@ -298,6 +298,15 @@ static void edit_outer(NativeItem *item, HDC dc, int exclude_client) {
             }
         }
     }
+    if (composed_view(h)) {
+        HBRUSH under = composed_under_brush(h, item, 1);
+        if (under) {
+            SetBrushOrgEx(dc, 0, 0, NULL);
+            FillRect(dc, &outer, under);
+        }
+        RestoreDC(dc, saved);
+        return;
+    }
     paint_backdrop_at(h, dc, offset);
     BOOL enabled = IsWindowEnabled(item->hwnd);
     BOOL focused = enabled && GetFocus() == item->hwnd;

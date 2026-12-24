@@ -125,6 +125,26 @@ impl Frame {
         motion: motion::Response,
         opacity: f32,
     ) -> Result<(), String> {
+        let start = std::time::Instant::now();
+        if motion.metal <= 0. && opacity > 0. {
+            self.glass.extend(shapes.iter().filter(|s| s.r.intersection(clip).w > 0.).copied());
+        }
+        let out = self.liquid_surface(shapes, clip, el, ev, motion, opacity);
+        if crate::native::composed::profiling() {
+            let r = shapes.first().map(|s| s.r).unwrap_or_default();
+            crate::native::composed::profile(&format!("liquid:{}:{}x{}", el.name, r.w as i32, r.h as i32), start);
+        }
+        out
+    }
+    fn liquid_surface(
+        &mut self,
+        shapes: &[Contour],
+        clip: Rect,
+        el: &Element,
+        ev: &Eval,
+        motion: motion::Response,
+        opacity: f32,
+    ) -> Result<(), String> {
         let style = ev.text(el, "glassStyle");
         if !matches!(style.as_str(), "" | "regular" | "clear" | "identity") {
             return Err(format!("unknown glassStyle {style}"));
@@ -246,10 +266,16 @@ impl Frame {
         } else {
             bounds
         };
+        let t0 = std::time::Instant::now();
         let mut frost = Patch::capture(self, inner, blur);
+        if !metal && flag(el, "occlude") && frost.print(&self.labels) {
+            self.occlude(area.intersection(clip));
+        }
+        crate::native::composed::profile("glass-print", t0);
         let id = motion::key(el);
+        let patch = Rect::new(frost.x as f32, frost.y as f32, frost.w as f32, frost.h as f32);
         let cacheable = cursor.is_none()
-            && self.masks.is_empty()
+            && self.mask_clip(patch) == (patch, false)
             && press == 0.
             && frost.pixels.len() <= 220_000
             && self.width <= 65535
@@ -308,7 +334,10 @@ impl Frame {
         if metal && cacheable {
             facets.reserve((area.w * area.h).min(220000.) as usize);
         }
+        let t0 = std::time::Instant::now();
         frost.blur(blur);
+        crate::native::composed::profile("glass-blur", t0);
+        let t0 = std::time::Instant::now();
         let sample = |x: f32, y: f32| {
             bilinear(
                 &frost.pixels,
@@ -319,10 +348,11 @@ impl Frame {
             )
         };
         let sd = |x: f32, y: f32| field(shapes, x, y, spacing) - swell;
-        self.raster(bounds, clip, |x, y, dst| {
+        let has_current = current.is_some();
+        let shade = |x: f32, y: f32, dst: u32| -> (u32, Option<Facet>) {
             let d = sd(x, y);
             if d > 13. {
-                return dst;
+                return (dst, None);
             }
             let shadow = if d > -1. {
                 let drop = sd(x, y - 2.5 - press * 1.5);
@@ -336,7 +366,7 @@ impl Frame {
                 dst
             };
             if d >= 0.75 {
-                return mix(dst, shadow, opacity);
+                return (mix(dst, shadow, opacity), None);
             }
             let depth = (-d).max(0.);
             let t = (1. - depth / band).clamp(0., 1.);
@@ -420,7 +450,7 @@ impl Frame {
                 1.
             };
             let base = mix(dst, mix(shadow, c, coverage), opacity);
-            if let Some(current) = &current {
+            if has_current {
                 let facet = Facet {
                     x: x as u32,
                     y: y as u32,
@@ -434,14 +464,23 @@ impl Frame {
                         * (1. - 0.22 * slope)
                         * (1. - amount),
                 };
-                if cacheable {
-                    facets.push(facet);
-                } else {
-                    return current.shade(facet, base);
-                }
+                return (base, Some(facet));
             }
-            base
-        });
+            (base, None)
+        };
+        if let Some(current) = &current {
+            self.raster(bounds, clip, |x, y, dst| match shade(x, y, dst) {
+                (base, Some(facet)) if cacheable => {
+                    facets.push(facet);
+                    base
+                }
+                (base, Some(facet)) => current.shade(facet, base),
+                (base, None) => base,
+            });
+        } else {
+            self.raster_par(bounds, clip, |x, y, dst| shade(x, y, dst).0);
+        }
+        crate::native::composed::profile("glass-raster", t0);
         if let Some((inputs, source)) = pending {
             let mut result = Vec::with_capacity(source.len());
             for j in frost.y..frost.y + frost.h {

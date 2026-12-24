@@ -46,6 +46,9 @@ struct Backend {
     virtual void effects(const float*,const float*,uint32_t,uint32_t,const float*,uint32_t) {
         throw std::runtime_error("Scene effects require D3D12");
     }
+    virtual void materialPasses(uint32_t,const UINative3DMaterialPass*) {
+        throw std::runtime_error("Per-material shaders require D3D12");
+    }
     virtual void shaderPass(const char*, const char*) {
         throw std::runtime_error("Custom graphics stages unavailable on this driver");
     }

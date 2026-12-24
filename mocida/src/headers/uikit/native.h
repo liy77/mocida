@@ -88,6 +88,13 @@ enum {
 };
 enum { UI_NATIVE_MOUSE_COORDINATES = 1 };
 
+/* Win32 composed Canvas: set maximum to UI_NATIVE_CANVAS_KEYS on the
+ * root Canvas to opt into keyboard and close notifications on slot 0.
+ * KEY reports "virtual-key,ctrl,shift", CHAR one decimal UTF-16 unit.
+ * CLOSE asks the host to return nonzero to accept a close request. */
+enum { UI_NATIVE_CANVAS_KEYS = 1, UI_NATIVE_CANVAS_REDRAW = 2, UI_NATIVE_CANVAS_KEY = 12,
+       UI_NATIVE_CANVAS_CHAR = 13, UI_NATIVE_CANVAS_CLOSE = 14 };
+
 enum {
     UI_NATIVE_FIT_CONTAIN = 0,
     UI_NATIVE_FIT_COVER,
@@ -250,7 +257,9 @@ typedef struct UINativeView {
     int (*onEvent)(void *userData, int32_t index, int32_t value, const char *text);
     /* May update geometry. Called on resize, before repositioning controls. */
     void (*onLayout)(void *userData, int32_t width, int32_t height);
-    /* Optional file watcher: return nonzero to close for a reload. */
+    /* Optional file watcher: return nonzero to close for a reload.
+     * Win32 composed Canvas with UI_NATIVE_CANVAS_KEYS may return
+     * UI_NATIVE_CANVAS_REDRAW to repaint after an external update. */
     int (*onPoll)(void *userData);
     /* Assets are immutable for the duration of a run. No system install. */
     const UINativeFont *fonts;
@@ -261,6 +270,12 @@ typedef struct UINativeView {
  * Callers own the view, controls and all strings for the duration of Run;
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
+#ifdef _WIN32
+/* Applies to the next Win32 view created on this thread. Pass three zeros
+ * to clear after an unsuccessful run. Sizes are logical client pixels.
+ * Kept separate to preserve the UINativeView ABI for existing bindings. */
+void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32_t maxHeight);
+#endif
 /* 1 when the native browser was built and its platform runtime is available. */
 int UINative_WebViewAvailable(void);
 int UINative_Run(const UINativeView *view);

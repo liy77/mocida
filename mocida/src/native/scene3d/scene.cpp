@@ -109,6 +109,25 @@ int UINative3D_SetShaderPass(UINative3D* scene, const char* vertex, const char* 
     } catch (const std::exception& e) { return fail(e.what()); }
 }
 
+int UINative3D_SetMaterialPasses(UINative3D* scene, uint32_t count,
+                                  const UINative3DMaterialPass* passes) {
+    lastError[0] = 0;
+    if (!scene || !scene->driver || !scene->uploaded || count > 4096 || (count && !passes))
+        return fail("Missing material pass data or uploaded scene");
+    uint32_t end = 0;
+    for (uint32_t i=0; i<count; ++i) {
+        const auto& pass = passes[i];
+        if (pass.first < end || pass.first % 3 || !pass.count || pass.count % 3 ||
+            pass.first > scene->indexCount || pass.count > scene->indexCount - pass.first ||
+            (!pass.vertex && !pass.fragment)) return fail("Invalid material pass range");
+        end = pass.first + pass.count;
+        for (const char *src : {pass.vertex, pass.fragment})
+            if (src && (!*src || std::strlen(src)>65536)) return fail("Invalid material shader length");
+    }
+    try { scene->driver->materialPasses(count,passes); return 1; }
+    catch (const std::exception& e) { return fail(e.what()); }
+}
+
 int UINative3D_SetPostChain(UINative3D* scene, uint32_t count, const float* params, const char* const* sources) {
     if (!scene || !scene->driver || !count || count>64 || !params || !sources) return fail("Invalid post chain");
     for(uint32_t i=0;i<count;i++) {
@@ -134,14 +153,25 @@ int UINative3D_SetMappedEffects(UINative3D* scene, const float *data, const floa
     lastError[0] = 0;
     if (!scene || !scene->driver || !scene->uploaded || !data || !material ||
         count != scene->vertexCount || opaque > scene->indexCount || opaque % 3 ||
-        !tree || !rows || rows>196605 || data[3]<0 || data[3]>8) return fail("Invalid effects packet");
+        !tree || !rows || rows>1048580 || data[3]<0 || data[3]>8) return fail("Invalid effects packet");
     for (unsigned i=0;i<120;++i)
         if (!std::isfinite(data[i])) return fail("Invalid effects parameter");
     for (unsigned i=0;i<12*count;++i)
         if (!(material[i]>=0 && material[i]<=1)) return fail("Invalid material coefficient");
-    if ((rows==1 && data[116]!=0) || (rows!=1 && (rows%3 || data[116]!=float(rows))) ||
+    // A negative row count tag selects the orthographic depth map packet.
+    // Four float4 rows describe the light transform + filter, followed by packed depth.
+    const bool map = data[116]<0;
+    if (map) {
+        const float size=-data[116];
+        if (!(size==256 || size==512 || size==1024 || size==2048) ||
+            rows!=4+uint32_t(size*size)/4 || data[117]!=0)
+            return fail("Invalid shadow map dimensions");
+        for (unsigned i=0;i<16;++i) if(!std::isfinite(tree[i])) return fail("Invalid shadow map basis");
+        if (tree[12]<0 || tree[12]>.02f || tree[13]<0 || tree[13]>3 || tree[14]<0 || tree[14]>1)
+            return fail("Invalid shadow map parameters");
+    } else if (rows>196605 || (rows==1 && data[116]!=0) || (rows!=1 && (rows%3 || data[116]!=float(rows))) ||
         data[117]<0 || data[117]>255) return fail("Invalid shadow buffer");
-    for (uint32_t i=0; i+2<rows; i+=3) {
+    for (uint32_t i=0; !map && i+2<rows; i+=3) {
         float escape=tree[4*i+3];
         if (!(escape>=-1 && escape<0) && !(escape>=float(i+3) && escape<=float(rows) &&
             float(uint32_t(escape))==escape && uint32_t(escape)%3==0)) return fail("Invalid shadow tree");

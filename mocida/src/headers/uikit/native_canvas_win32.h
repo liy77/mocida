@@ -17,6 +17,15 @@ extern "C" {
 typedef struct UIWin32Canvas UIWin32Canvas;
 
 UIWin32Canvas *UIWin32Canvas_Create(void);
+/* Draw premultiplied 0xAARRGGBB pixels without covering the background. */
+int UIWin32Canvas_DrawIcon(const UICanvasPainter *p, const uint32_t *pixels,
+                           uint32_t w, uint32_t h, float x, float y, float dw, float dh);
+/* Draw opaque 0xFFRRGGBB pixels into logical bounds during a Win32 paint. */
+int UIWin32Canvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                 uint32_t w, uint32_t h, float x, float y, float dw, float dh);
+/* Render a logical 96-DPI frame to a caller-owned top-down BGRA buffer. */
+int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
+                           unsigned char *out, size_t capacity);
 void UIWin32Canvas_Destroy(UIWin32Canvas *canvas);
 
 /* Render to the client area, e.g. between BeginPaint and EndPaint. The adapter

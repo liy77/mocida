@@ -64,8 +64,24 @@ typedef struct NativeItem {
     UINT scrollDpi;
 } NativeItem;
 
+typedef struct {
+    int customTitlebar, maxWidth, maxHeight;
+} WinWindowOptions;
+#ifdef _MSC_VER
+static __declspec(thread) WinWindowOptions pendingOptions;
+#else
+static _Thread_local WinWindowOptions pendingOptions;
+#endif
+
+void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32_t maxHeight) {
+    pendingOptions.customTitlebar = !!customTitlebar;
+    pendingOptions.maxWidth = maxWidth > 0 && maxWidth <= 32767 ? maxWidth : 0;
+    pendingOptions.maxHeight = maxHeight > 0 && maxHeight <= 32767 ? maxHeight : 0;
+}
+
 struct NativeHost {
     const UINativeView *view;
+    WinWindowOptions options;
     const UINativeContainerInfo *info;
     const UINativeSurface *surface;
     int surfaceAttached;
@@ -152,9 +168,15 @@ static int pixels(const NativeHost *h, int value) {
     return MulDiv(value, (int)h->dpi, 96);
 }
 
+static DWORD window_style(const NativeHost *h) {
+    return h->options.customTitlebar
+        ? WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        : WS_OVERLAPPEDWINDOW;
+}
+
 static RECT frame(const NativeHost *h, int width, int height) {
     RECT r = {0, 0, pixels(h, width), pixels(h, height)};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_CONTROLPARENT, h->dpi);
+    AdjustWindowRectExForDpi(&r, window_style(h), FALSE, WS_EX_CONTROLPARENT, h->dpi);
     return r;
 }
 
@@ -502,6 +524,8 @@ static LRESULT CALLBACK region_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(window, msg, wp, lp);
 }
 
+static int composed_view(const NativeHost *h);
+static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window);
 #include "win32_controls.inc"
 
 static int font_matches(HFONT font, const wchar_t *expected) {
@@ -702,6 +726,59 @@ static int resize_surface(NativeHost *h) {
 static int composed_view(const NativeHost *h) {
     return h->view->count && h->view->controls[0].kind == UI_NATIVE_CANVAS &&
            h->view->controls[0].minimum == 1;
+}
+
+static int canvas_frame(const UICanvasPainter *p, void *data);
+
+/* A borderless editor on a composed view shows the canvas pixels behind it,
+ * so the authored field surface stays the only visible box. */
+static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) {
+    NativeItem *base = &h->items[0];
+    RECT full, box;
+    POINT at = {0, 0};
+    if (!base->canvas || !base->hwnd || !GetClientRect(base->hwnd, &full)) return NULL;
+    if (window) {
+        if (!GetWindowRect(item->hwnd, &box)) return NULL;
+        at.x = box.left;
+        at.y = box.top;
+        ScreenToClient(base->hwnd, &at);
+        OffsetRect(&box, -box.left, -box.top);
+    } else {
+        if (!GetClientRect(item->hwnd, &box)) return NULL;
+        MapWindowPoints(item->hwnd, base->hwnd, &at, 1);
+    }
+    if (full.right < 1 || full.bottom < 1 || box.right < 1 || box.bottom < 1) return NULL;
+    HDC screen = GetDC(item->hwnd);
+    if (!screen) return NULL;
+    HDC whole = CreateCompatibleDC(screen);
+    HDC part = CreateCompatibleDC(screen);
+    HBITMAP canvas = whole ? CreateCompatibleBitmap(screen, full.right, full.bottom) : NULL;
+    HBITMAP crop = part ? CreateCompatibleBitmap(screen, box.right, box.bottom) : NULL;
+    HBRUSH brush = NULL;
+    if (canvas && crop) {
+        HGDIOBJ oldWhole = SelectObject(whole, canvas);
+        HGDIOBJ oldPart = SelectObject(part, crop);
+        if (UIWin32Canvas_PaintScaledDC(base->canvas, whole, full.right, full.bottom, h->dpi,
+                                        canvas_frame, base)) {
+            BitBlt(part, 0, 0, box.right, box.bottom, whole, at.x, at.y, SRCCOPY);
+            SelectObject(part, oldPart);
+            oldPart = NULL;
+            brush = CreatePatternBrush(crop);
+        }
+        if (oldPart) SelectObject(part, oldPart);
+        SelectObject(whole, oldWhole);
+    }
+    if (crop) DeleteObject(crop);
+    if (canvas) DeleteObject(canvas);
+    if (part) DeleteDC(part);
+    if (whole) DeleteDC(whole);
+    ReleaseDC(item->hwnd, screen);
+    if (brush) {
+        if (item->brush) DeleteObject(item->brush);
+        item->brush = brush;
+        item->brushRevision = 0;
+    }
+    return brush;
 }
 
 /* Present composed frames through the paint DC when native children overlap.
@@ -1282,7 +1359,8 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     const UINativeControl *c = &h->view->controls[item->index];
     if (kind == UI_NATIVE_INPUT && c->assetPath && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
         LRESULT result = DefSubclassProc(w, msg, wp, lp);
-        if (!GetWindowTextLengthW(w) && GetFocus() != w) {
+        /* Like a native placeholder on macOS, the hint stays while focused until typing. */
+        if (!GetWindowTextLengthW(w)) {
             HDC dc = wp ? (HDC)wp : GetDC(w);
             int saved = dc ? SaveDC(dc) : 0;
             if (saved) {
@@ -1391,7 +1469,12 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == 3 && h->surfaceAttached && !IsIconic(window) && !resize_surface(h)) h->failed = 1;
-        if (wp == WATCH_TIMER && h->view->onPoll && h->view->onPoll(h->view->userData)) h->done = 1;
+        if (wp == WATCH_TIMER && h->view->onPoll && !h->syncing) {
+            int result = h->view->onPoll(h->view->userData);
+            if (result == UI_NATIVE_CANVAS_REDRAW && composed_view(h) &&
+                h->view->controls[0].maximum == UI_NATIVE_CANVAS_KEYS) sync_controls(h);
+            else if (result) h->done = 1;
+        }
         return 0;
     case WM_MOVE:
         if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
@@ -1409,11 +1492,34 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->ready) layout(h);
         return 0;
     }
+    case WM_NCHITTEST: {
+        if (!h->options.customTitlebar) break;
+        LRESULT hit = DefWindowProcW(window, msg, wp, lp);
+        if (hit != HTCLIENT) return hit;
+        POINT point = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(window, &point);
+        /* Child controls keep their clicks. Empty title-strip space drags
+         * the window and supports the standard double-click gesture. */
+        return point.y < pixels(h, 32) ? HTCAPTION : HTCLIENT;
+    }
     case WM_GETMINMAXINFO: {
         MINMAXINFO *info = (MINMAXINFO *)lp;
         RECT min = frame(h, h->view->minWidth, h->view->minHeight);
         if (h->view->minWidth) info->ptMinTrackSize.x = min.right - min.left;
         if (h->view->minHeight) info->ptMinTrackSize.y = min.bottom - min.top;
+        if (h->options.maxWidth || h->options.maxHeight) {
+            RECT limit = frame(h, h->options.maxWidth, h->options.maxHeight);
+            if (h->options.maxWidth) {
+                LONG w = limit.right - limit.left;
+                info->ptMaxTrackSize.x = w;
+                if (info->ptMaxSize.x > w) info->ptMaxSize.x = w;
+            }
+            if (h->options.maxHeight) {
+                LONG height = limit.bottom - limit.top;
+                info->ptMaxTrackSize.y = height;
+                if (info->ptMaxSize.y > height) info->ptMaxSize.y = height;
+            }
+        }
         return 0;
     }
     case WM_SETTINGCHANGE:
@@ -1476,6 +1582,17 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         int index = GetDlgCtrlID(child) - FIRST_ID;
         if (index >= 0 && index < h->view->count && h->items[index].hwnd == child) {
             const UINativeControl *c = &h->view->controls[index];
+            if (c->kind == UI_NATIVE_INPUT && composed_view(h)) {
+                HBRUSH under = composed_under_brush(h, &h->items[index], 0);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, mocida_win_color(h->palette.ink));
+                if (under) {
+                    SetBrushOrgEx(dc, 0, 0, NULL);
+                    return (LRESULT)under;
+                }
+                SetBkColor(dc, mocida_win_color(h->palette.surface));
+                return (LRESULT)h->editBrush;
+            }
             if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && styled(h)) {
                 BOOL enabled = IsWindowEnabled(child);
                 RECT outer;
@@ -1500,6 +1617,12 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_CLOSE:
+        if (h->ready && composed_view(h) && h->view->controls[0].maximum == UI_NATIVE_CANVAS_KEYS &&
+            h->view->onEvent) {
+            pointer_payload(&h->items[0], UI_NATIVE_CANVAS_CLOSE, NULL);
+            return 0;
+        }
+        /* fall through */
     case WM_DESTROY:
         h->done = 1;
         if (h->ready) PostMessageW(window, WM_NULL, 0, 0);
@@ -1693,7 +1816,7 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             item->host->lightPoint = pt;
         }
         unsigned events = mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask);
-        if ((action == 2 || action == 5) && item->pointer.pressed && GetCapture() == w) {
+        if ((action == 2 || action == 5 || action == 8) && item->pointer.pressed && GetCapture() == w) {
             item->pointer.dragging = 1;
             events = 1u << UI_NATIVE_MOUSE_DRAG;
         }
@@ -1712,7 +1835,7 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         if (GetCapture() == w) {
             RECT bounds;
             GetClientRect(w, &bounds);
-            if ((action == 5 || action == 2) && item->pointer.dragging)
+            if ((action == 5 || action == 2 || action == 8) && item->pointer.dragging)
                 mouse_notify(item, 1u << UI_NATIVE_MOUSE_DRAG, pt);
             unsigned events = mocida_mouse_release(&item->pointer, PtInRect(&bounds, pt));
             if (!events && action) events = 1u << UI_NATIVE_MOUSE_LEAVE;
@@ -2040,7 +2163,8 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             name = L"EDIT";
             style |= ES_AUTOHSCROLL;
             if (c->value) style |= ES_PASSWORD;
-            ex = WS_EX_CLIENTEDGE;
+            /* A composed field paints its own surface; the editor only carries text. */
+            ex = composed_view(h) ? 0 : WS_EX_CLIENTEDGE;
             break;
         case UI_NATIVE_TEXTAREA:
             name = L"EDIT";
@@ -2153,6 +2277,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             item->nextSibling = h->items[parent].firstChild;
             h->items[parent].firstChild = item;
         }
+        if (c->kind == UI_NATIVE_TEXTAREA) SendMessageW(w, EM_SETLIMITTEXT, 0, 0);
         if (c->kind == UI_NATIVE_VIDEO && !mocida_win_video_attach(w, c,
                 !(h->view->flags & (UI_NATIVE_PROBE | UI_NATIVE_HIDDEN)), video_failed, h)) return 0;
         if (c->kind == UI_NATIVE_CANVAS) {
@@ -2217,6 +2342,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                                const UINativeSurface *surface,
                                const UINativeCanvasBinding *canvases) {
     NativeHost h = {0};
+    h.options = pendingOptions;
+    UINative_Win32WindowOptions(0, 0, 0);
     h.dialogIndex = -1;
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -2227,6 +2354,10 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     wc.lpfnWndProc = host_proc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+    /* Hosts can embed a standard application icon without a separate asset file. */
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+    wc.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     wc.lpszClassName = CLASS_NAME;
     if (!RegisterClassExW(&wc)) return result;
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2253,8 +2384,15 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         }
     }
     RECT r = frame(&h, view->width, view->height);
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    if (h.options.customTitlebar) {
+        RECT work = {0};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        x = work.left + max(0, (work.right - work.left - (r.right - r.left)) / 2);
+        y = work.top + max(0, (work.bottom - work.top - (r.bottom - r.top)) / 2);
+    }
     if (!CreateWindowExW(WS_EX_CONTROLPARENT, CLASS_NAME, title,
-                         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+                         window_style(&h) | WS_CLIPCHILDREN, x, y,
                          r.right - r.left, r.bottom - r.top, NULL, NULL, instance, &h))
         goto cleanup;
     UINT dpi = GetDpiForWindow(h.window);
@@ -2357,6 +2495,23 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     scroll_wheel(item, axis, msg.message == WM_MOUSEHWHEEL ? delta : -delta);
                     continue;
                 }
+            }
+            if (composed_view(&h) && view->controls[0].maximum == UI_NATIVE_CANVAS_KEYS &&
+                !h.dialogActive && (msg.hwnd == h.window || msg.hwnd == h.items[0].hwnd ||
+                (view->count > 1 && view->controls[1].kind == UI_NATIVE_MOUSE_AREA &&
+                 msg.hwnd == h.items[1].hwnd)) &&
+                (msg.message == WM_KEYDOWN || msg.message == WM_CHAR)) {
+                char payload[64];
+                if (msg.message == WM_KEYDOWN) {
+                    snprintf(payload, sizeof(payload), "%u,%d,%d", (unsigned)msg.wParam,
+                             GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0);
+                    TranslateMessage(&msg);
+                    pointer_payload(&h.items[0], UI_NATIVE_CANVAS_KEY, payload);
+                } else {
+                    snprintf(payload, sizeof(payload), "%u", (unsigned)msg.wParam);
+                    pointer_payload(&h.items[0], UI_NATIVE_CANVAS_CHAR, payload);
+                }
+                continue;
             }
             HWND keyWindow = h.dialogActive ? h.items[h.dialogIndex].hwnd : h.window;
             if (!IsDialogMessageW(keyWindow, &msg)) {

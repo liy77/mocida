@@ -380,3 +380,20 @@ fn text_wrap_fit_and_spacing() {
     let f = form(&doc);
     assert_eq!(label(&f, "ouro").1 - label(&f, "azul").1, 24.);
 }
+
+#[test]
+fn wheel_reaches_a_scroll_inside_a_free_layout_root() {
+    let doc = mui_syntax::parse(
+        r#"view Test(){Stack(freeLayout: true,width: 300,height: 300,background: #141414){
+        Scroll(x: 0,y: 50,width: 300,height: 100){
+            Stack(freeLayout: true,width: 300,height: 600){ Text("fim",x: 10,y: 560) }
+        }
+    }}"#,
+    );
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,20,300").unwrap();
+    assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 0.);
+    f.event(surface, 9, "100,100,300").unwrap();
+    assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 300.);
+}

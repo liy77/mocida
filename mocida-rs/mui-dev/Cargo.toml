@@ -13,11 +13,18 @@ description = "MUI live-design host: render a .mui / .crm file in a mocida windo
 webgpu = ["mui-runtime/webgpu"]
 standalone-native = []
 native-scene3d = ["mui-runtime/native-scene3d"]
+versailles-asr = ["dep:ort"]
+versailles-agent = ["dep:windows", "dep:windows-core", "dep:serde_json", "mui-runtime/desktop-glass"]
 
 [[bin]]
 name = "mui-native"
 path = "src/bin/mui-native.rs"
 required-features = ["standalone-native"]
+
+[[bin]]
+name = "versailles"
+path = "../../../../Versailles/windows/app/main.rs"
+required-features = ["standalone-native", "versailles-asr", "versailles-agent"]
 
 [[bin]]
 name = "mui-web"
@@ -28,3 +35,37 @@ required-features = ["webgpu"]
 mocida = { path = "../mocida" }
 mui-runtime = { path = "../mui-runtime" }
 mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
+ort = { version = "=2.0.0-rc.15", optional = true }
+serde_json = { version = "1", optional = true }
+windows-core = { version = "0.62", optional = true }
+windows = { version = "0.62", optional = true, features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Media",
+    "Media_Control",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_DxMediaObjects",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

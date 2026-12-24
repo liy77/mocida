@@ -159,6 +159,17 @@ impl Assets {
         Self::resolve(&base, src, limit)
     }
 
+    pub(super) fn resolve_image(&self, src: &str) -> Result<PathBuf, String> {
+        Self::supported(src, &["png"])?;
+        let base = self
+            .root
+            .as_ref()
+            .ok_or("native assets need a document directory")?
+            .canonicalize()
+            .map_err(|_| "cannot open document directory")?;
+        Self::resolve(&base, src, 64 << 20)
+    }
+
     fn resolve(base: &Path, src: &str, limit: u64) -> Result<PathBuf, String> {
         let file = base
             .join(src)

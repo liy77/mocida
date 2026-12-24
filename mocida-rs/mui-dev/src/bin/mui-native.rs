@@ -4,6 +4,16 @@ use mui_runtime::native::{self, Options, Outcome};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(windows)]
+#[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\voice.rs"]
+mod versailles_voice;
+#[cfg(windows)]
+#[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\providers.rs"]
+mod versailles_providers;
+#[cfg(windows)]
+#[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\demo.rs"]
+mod versailles_demo;
+
 const USAGE: &str = "usage: mui-native [--native-probe] <file.mui>";
 
 fn main() -> ExitCode {
@@ -93,6 +103,25 @@ fn run() -> Result<(), String> {
             && p.draw_text("AZIMUTE", "Segoe UI", 12., 22., 7., 0xc7d6ebff)
     });
     let mut ready = |name: &str| eprintln!("mui-native: ui-backend={name}");
+    #[cfg(windows)]
+    let is_versailles = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains("versailles"));
+    #[cfg(windows)]
+    let mut voice_host = versailles_voice::VoiceHost::default();
+    #[cfg(windows)]
+    let mut provider_host = versailles_providers::ProviderHost::default();
+    #[cfg(windows)]
+    let mut demo_host = versailles_demo::DemoHost::default();
+    #[cfg(windows)]
+    let mut tick_fn = |b: &mut native::SignalBridge<'_>| {
+        if is_versailles && !probe {
+            voice_host.tick(b);
+            provider_host.tick(b);
+            demo_host.tick(b);
+        }
+    };
     let options = Options {
         base_dir: path.parent(),
         seed: None,
@@ -100,6 +129,14 @@ fn run() -> Result<(), String> {
         probe,
         on_ready: Some(&mut ready),
         on_poll: None,
+        #[cfg(windows)]
+        on_tick: if is_versailles && !probe {
+            Some(&mut tick_fn)
+        } else {
+            None
+        },
+        #[cfg(not(windows))]
+        on_tick: None,
     };
     // SAFETY: run() is invoked once, synchronously, from main().
     match unsafe { native::try_run(&doc, &cfg, options) }? {

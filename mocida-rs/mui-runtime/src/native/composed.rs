@@ -95,6 +95,13 @@ fn lit(el: &Element, key: &str, default: f32) -> f32 {
         .filter(|x| x.is_finite())
         .unwrap_or(default)
 }
+/// A number that may be bound to a signal (`max: effortMax`), read with the current values.
+fn live(el: &Element, key: &str, default: f32, env: &Env) -> f32 {
+    let values = style::ReactiveEnv { signals: env.vars.clone() };
+    style::f32_prop_reactive(el, key, Some(&values))
+        .filter(|x| x.is_finite())
+        .unwrap_or(default)
+}
 fn horizontal(el: &Element) -> bool {
     el.name == "HStack" || keyword(el, "orientation") == "horizontal"
 }
@@ -195,6 +202,18 @@ pub(super) fn needed(root: &Element) -> bool {
                 Node::Element(e) => !e.children.is_empty() || find_prop(e, "gradientMid").is_some(),
                 _ => false,
             }))
+}
+
+fn has_scroll(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Element(e) => e.name == "Scroll" || has_scroll(&e.children),
+        Node::If { then, els, .. } => {
+            has_scroll(then) || els.as_deref().is_some_and(has_scroll)
+        }
+        Node::For { body, .. } => has_scroll(body),
+        Node::Match { arms, .. } => arms.iter().any(|a| has_scroll(&a.body)),
+        _ => false,
+    })
 }
 
 struct Eval<'a> {
@@ -360,6 +379,7 @@ impl<'a> Item<'a> {
                     | "Box"
                     | "Gradient"
                     | "Glass"
+                    | "Image"
                     | "Text"
                     | "Button"
                     | "Input"
@@ -424,6 +444,7 @@ impl<'a> Item<'a> {
                     "fill",
                     "background",
                     "color",
+                    "textColor",
                     "gradientFrom",
                     "gradientTo",
                     "gradientMid",
@@ -434,6 +455,7 @@ impl<'a> Item<'a> {
                     "shadow",
                     "textShadow",
                     "scale",
+                    "rotation",
                     "hoverScale",
                     "hoverBackground",
                     "transition",
@@ -445,6 +467,8 @@ impl<'a> Item<'a> {
                     "reflectHeight",
                     "reflectOpacity",
                     "animateIn",
+                    "animateOrigin",
+                    "occlude",
                     "fadeIn",
                     "size",
                     "fontSize",
@@ -506,8 +530,14 @@ impl<'a> Item<'a> {
                     "lightStrength",
                     "dragXSignal",
                     "dragYSignal",
+                    "dragDySignal",
+                    "dropSignal",
                     "propagatingEvents",
                     "thickness",
+                    "src",
+                    "source",
+                    "fillMode",
+                    "variant",
                 ],
             )?;
         }
@@ -824,13 +854,238 @@ struct Interaction<'a> {
     matched: HashMap<String, usize>,
     focus: usize,
     hover: HashMap<usize, f32>,
-    appeared: HashMap<usize, f32>,
+    /// When each animated element appeared and the last frame that drew it.
+    appeared: HashMap<usize, (f32, u64)>,
+    frame_no: u64,
+    /// A slider or segmented control being dragged: its hit id and where the pointer holds it
+    /// (0..1 along a slider, a fractional segment index on a segmented control).
+    fluid: Option<(usize, f32)>,
     elapsed: f32,
     delta: f32,
     animate: bool,
     dark: bool,
+    pictures: HashMap<String, Rc<paint::Picture>>,
+    /// Platform controls are created once, so conditional branches reuse a
+    /// pool of mouse areas and per-element native editors. `map` gives the
+    /// hit id (1-based, 0 = parked) for each control index.
+    map: Vec<usize>,
+    pool_start: usize,
+    pool: Vec<(usize, i32)>,
+    natives: Vec<(usize, i32, usize)>,
+}
+// Frame timings only, appended to %TEMP%\mocida-profile.log when MOCIDA_PROFILE is set.
+thread_local! {
+    static SELF_TIME: RefCell<HashMap<String, (f64, u32)>> = RefCell::new(HashMap::new());
+}
+fn has_occluding_glass(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Element(el) => (el.name == "Glass" && flag(el, "occlude")) || has_occluding_glass(&el.children),
+        Node::If { then, els, .. } => {
+            has_occluding_glass(then) || els.as_deref().is_some_and(has_occluding_glass)
+        }
+        Node::For { body, .. } => has_occluding_glass(body),
+        Node::Match { arms, .. } => arms.iter().any(|a| has_occluding_glass(&a.body)),
+        _ => false,
+    })
+}
+fn record_self(name: &str, own: Instant) {
+    if profiling() {
+        let ms = own.elapsed().as_secs_f64() * 1000.;
+        SELF_TIME.with(|m| {
+            let mut m = m.borrow_mut();
+            let e = m.entry(name.to_owned()).or_insert((0., 0));
+            e.0 += ms;
+            e.1 += 1;
+        });
+    }
+}
+pub(in crate::native) fn profiling() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MOCIDA_PROFILE").is_some())
+}
+pub(in crate::native) fn profile(tag: &str, start: Instant) {
+    if !profiling() {
+        return;
+    }
+    use std::io::Write;
+    let path = std::env::temp_dir().join("mocida-profile.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{tag} {:.2}", start.elapsed().as_secs_f64() * 1000.);
+    }
+}
+fn element_key(el: &Element) -> usize {
+    el as *const Element as usize
+}
+const POSITIVE_TARGETS: &[&str] = &[
+    "Button",
+    "Radio",
+    "RadioButton",
+    "Slider",
+    "Switch",
+    "Toggle",
+    "Checkbox",
+    "SegmentedControl",
+    "MouseArea",
+];
+fn target_kind(name: &str) -> i32 {
+    match name {
+        "Slider" => 2,
+        "Switch" | "Toggle" | "Checkbox" => 3,
+        "SegmentedControl" => 8,
+        "MouseArea" => 5,
+        _ => 7,
+    }
+}
+fn native_kind(el: &Element) -> Option<i32> {
+    match el.name.as_str() {
+        "TextField" | "Input" | "TextInput" => Some(-5),
+        "Button"
+            if find_prop(el, "material").is_some()
+                && !matches!(
+                    style::string_prop(el, "material").as_deref(),
+                    Some("liquid-glass" | "liquid" | "liquid-metal" | "metal")
+                ) =>
+        {
+            Some(-2)
+        }
+        _ => None,
+    }
+}
+/// Upper bound of pointer targets any branch of `nodes` can produce, plus the
+/// native editors each element may need. For bodies are assumed to repeat.
+fn reserve_targets<'a>(
+    nodes: &'a [Node],
+    repeat: usize,
+    mouse: &mut usize,
+    natives: &mut Vec<(&'a Element, i32)>,
+    controls: &mut Vec<&'a Element>,
+) {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                let name = el.name.as_str();
+                let mut n = usize::from(POSITIVE_TARGETS.contains(&name));
+                n += usize::from(
+                    find_prop(el, "hoverScale").is_some()
+                        || find_prop(el, "hoverBackground").is_some(),
+                );
+                n += usize::from(
+                    flag(el, "pointerLight")
+                        || find_prop(el, "interactive").is_some()
+                        || matches!(keyword(el, "effect").as_str(), "metal" | "liquid-metal")
+                        || matches!(keyword(el, "material").as_str(), "metal" | "liquid-metal"),
+                );
+                *mouse += n * repeat;
+                if POSITIVE_TARGETS.contains(&name) {
+                    controls.push(el);
+                }
+                if let Some(kind) = native_kind(el) {
+                    natives.push((el, kind));
+                }
+                reserve_targets(&el.children, repeat, mouse, natives, controls);
+            }
+            Node::If { then, els, .. } => {
+                reserve_targets(then, repeat, mouse, natives, controls);
+                if let Some(els) = els {
+                    reserve_targets(els, repeat, mouse, natives, controls);
+                }
+            }
+            Node::For { body, .. } => {
+                reserve_targets(body, repeat.saturating_mul(8), mouse, natives, controls)
+            }
+            _ => {}
+        }
+    }
+}
+fn mouse_events(el: &Element, kind: i32) -> i32 {
+    match kind {
+        1 => 0x1c4,
+        2 | 8 => 0x1fe,
+        3 | 7 => 0x3e,
+        4 => 24,
+        5 => 0x1fe,
+        6 if find_prop(el, "interactive").is_some() => 0x1fe,
+        _ => 56,
+    }
+}
+fn image_source(el: &Element, label: &str) -> String {
+    style::string_prop(el, "src")
+        .or_else(|| style::string_prop(el, "source"))
+        .unwrap_or_else(|| label.to_owned())
+}
+/// Decodes every authored Image once, before the first frame, so a missing file fails the mount.
+fn collect_pictures(
+    nodes: &[Node],
+    assets: &Assets,
+    out: &mut HashMap<String, Rc<paint::Picture>>,
+) -> Result<(), String> {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                if el.name == "Image" {
+                    let label = match &el.positional {
+                        Some(expr) if plain_label(expr) => render_label(expr, &Env::default()),
+                        _ => String::new(),
+                    };
+                    let src = image_source(el, &label);
+                    if !out.contains_key(&src) {
+                        let path = assets.resolve_image(&src)?;
+                        out.insert(src, Rc::new(paint::Picture::decode(&path)?));
+                    }
+                }
+                collect_pictures(&el.children, assets, out)?;
+            }
+            Node::If { then, els, .. } => {
+                collect_pictures(then, assets, out)?;
+                if let Some(els) = els {
+                    collect_pictures(els, assets, out)?;
+                }
+            }
+            Node::For { body, .. } => collect_pictures(body, assets, out)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 impl<'a> Interaction<'a> {
+    /// Native editors are windows above the composition. A glass drawn later parks the
+    /// editors it covers and leaves their text as labels, so the glass shows it through.
+    fn cover_editors(&mut self, frame: &mut Frame, ev: &Eval, cover: Rect) {
+        for hit in self.hits.iter_mut().filter(|h| h.kind == -5) {
+            let seen = hit.visible.intersection(cover);
+            if seen.w <= 0. || seen.h <= 0. {
+                continue;
+            }
+            let field = hit.visible;
+            hit.visible = Rect::new(0., 0., 0., 0.);
+            let el = hit.el;
+            let value = find_prop(el, "value")
+                .and_then(|_| ev.env.get(&signal(el, "value")))
+                .unwrap_or("");
+            let (text, color) = if value.is_empty() {
+                (ev.text(el, "placeholder"), if self.dark { 0x73ffffff } else { 0x73000000 })
+            } else if flag(el, "password") {
+                ("•".repeat(value.chars().count().min(64)), if self.dark { 0xffffffff } else { 0xff15171b })
+            } else {
+                (value.to_owned(), if self.dark { 0xffffffff } else { 0xff15171b })
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let pad = (field.h * 0.35).clamp(8., 14.);
+            let line = Rect::new(field.x + pad, field.y, (field.w - pad * 2.).max(1.), field.h);
+            frame.labels.push(Label {
+                text,
+                x: line.x,
+                y: field.y + (field.h - 17.) * 0.5,
+                size: 13.,
+                color,
+                bold: false,
+                layout: Some((line, field, 1)),
+            });
+        }
+    }
     fn target(&mut self, item: &Item<'a>, area: Rect, kind: i32) -> usize {
         self.hits.push(Hit {
             el: item.el,
@@ -938,6 +1193,7 @@ impl<'a> Interaction<'a> {
         sticky_y: f32,
         mut opacity: f32,
     ) -> Result<(), String> {
+        let own = Instant::now();
         let el = item.el;
         let mut r = item.rect.offset(origin.0, origin.1);
         if item.sticky {
@@ -959,32 +1215,51 @@ impl<'a> Interaction<'a> {
             }
             scale += (lit(el, "hoverScale", 1.) - scale) * hover;
         }
-        let pop = keyword(el, "animateIn") == "popin";
-        let fade = if pop {
-            lit(el, "transition", 250.)
+        let animate_in = keyword(el, "animateIn");
+        let pop = animate_in == "popin";
+        let menu = animate_in == "menu";
+        let fade = if pop || menu {
+            lit(el, "transition", if menu { 240. } else { 250. })
         } else {
             lit(el, "fadeIn", 0.)
         };
         let visible = r.intersection(clip);
-        let age = if pop {
+        let age = if pop || menu {
             if visible.w <= 0. || visible.h <= 0. {
                 fade
             } else {
-                self.elapsed
-                    - *self
-                        .appeared
-                        .entry(el as *const Element as usize)
-                        .or_insert(self.elapsed)
+                // An element that was not drawn in the previous frame appears again.
+                let (frame_no, elapsed) = (self.frame_no, self.elapsed);
+                let seen = self.appeared.entry(el as *const Element as usize).or_insert((elapsed, frame_no));
+                if seen.1 + 1 < frame_no {
+                    seen.0 = elapsed;
+                }
+                seen.1 = frame_no;
+                elapsed - seen.0
             }
         } else {
             self.elapsed
         };
+        let mut clip = clip;
         if fade > age {
             self.animate = true;
             let t = age / fade;
-            opacity *= t;
-            if pop {
-                scale *= 1. - (1. - t).powi(3);
+            if menu {
+                // Grows out of the edge it is anchored to, as an iOS menu leaves its button.
+                let e = 1. - (1. - t).powi(3);
+                opacity *= e;
+                let shown = r.h * (0.35 + 0.65 * e);
+                let from_bottom = keyword(el, "animateOrigin") == "bottom";
+                let shift = (1. - e) * 8.;
+                r.y += if from_bottom { shift } else { -shift };
+                // The extra 40 px below a bottom-anchored menu keep its shadow.
+                let (y, h) = if from_bottom { (r.y + r.h - shown, shown + 40.) } else { (r.y - 40., shown + 40.) };
+                clip = clip.intersection(Rect::new(r.x - 40., y, r.w + 80., h));
+            } else {
+                opacity *= t;
+                if pop {
+                    scale *= 1. - (1. - t).powi(3);
+                }
             }
         }
         if scale != 1. {
@@ -997,6 +1272,7 @@ impl<'a> Interaction<'a> {
             let mut ink = Ink::flat(packed(s.color), lit(el, "radius", 0.));
             ink.blur = s.blur;
             ink.opacity = opacity;
+            ink.rotation = lit(el, "rotation", 0.) % 360.;
             frame.shape(r.offset(s.dx, s.dy).inset(-s.spread), clip, &ink);
         }
         let mut ink = Ink::from(el, opacity);
@@ -1022,7 +1298,12 @@ impl<'a> Interaction<'a> {
             ink.width = 0.;
             frame.shape(r, clip, &ink);
         }
+        // A glass shows the covered text through itself instead of cutting it.
+        if flag(el, "occlude") && el.name != "Glass" {
+            frame.occlude(r.intersection(clip));
+        }
         if self.material_control(item, frame, ev, r, clip, opacity)? {
+            record_self(&el.name, own);
             return Ok(());
         }
         match el.name.as_str() {
@@ -1136,7 +1417,23 @@ impl<'a> Interaction<'a> {
             "MouseArea" => {
                 self.target(item, r, 5);
             }
+            "Image" => {
+                if let Some(picture) = self.pictures.get(&image_source(el, &item.label)).cloned() {
+                    let (pw, ph) = picture.size();
+                    let fit = style::enum_member(el, "fillMode").unwrap_or_default();
+                    let area = if matches!(fit.as_str(), "stretch" | "scale") {
+                        r
+                    } else {
+                        let k = (r.w / pw).min(r.h / ph);
+                        Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
+                    };
+                    frame.picture(area, clip, &picture, opacity);
+                }
+            }
             "Glass" => {
+                if flag(el, "occlude") {
+                    self.cover_editors(frame, ev, r.intersection(clip));
+                }
                 if matches!(
                     motion::material(ev, el).as_str(),
                     "" | "liquid" | "liquid-glass" | "liquid-metal" | "metal"
@@ -1154,6 +1451,7 @@ impl<'a> Interaction<'a> {
             }
             _ => {}
         }
+        record_self(&el.name, own);
         let scroll = el.name == "Scroll";
         let clipping = scroll || keyword(el, "overflow") == "clip";
         let mut sub = if clipping { clip.intersection(r) } else { clip };
@@ -1255,9 +1553,11 @@ impl<'a> Composition<'a> {
             },
             remaining: 4096,
         };
+        let start = Instant::now();
         let mut root = Item::new(self.root, &ev)?;
         ev.expand(&self.root.children, &mut root.children, 0)?;
         root.measure(&ev, w, h, false);
+        profile("layout", start);
         let mut frame = self.frame.borrow_mut();
         if (frame.width, frame.height) != (width as usize, height as usize) {
             self.wallpaper.clear();
@@ -1268,6 +1568,7 @@ impl<'a> Composition<'a> {
         let now = self.clock.elapsed().as_secs_f32() * 1000.;
         s.delta = (now - s.elapsed).clamp(1., 64.);
         s.elapsed = now;
+        s.frame_no += 1;
         s.animate = false;
         s.hits.clear();
         s.scroll_count = 0;
@@ -1275,7 +1576,8 @@ impl<'a> Composition<'a> {
         // Reserve one capture surface below other controls, including when a
         // resize removes the overflow. DOM/HWND identity must stay stable.
         let implicit = self.root.name == "Stack" && !flag(self.root, "freeLayout");
-        if implicit || self.root.name == "Scroll" {
+        // The wheel reaches nested Scroll areas only through this surface.
+        if implicit || self.root.name == "Scroll" || has_scroll(&self.root.children) {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
@@ -1286,7 +1588,28 @@ impl<'a> Composition<'a> {
         if implicit {
             root.rect.h = root.rect.h.max(root.content);
         }
+        let start = Instant::now();
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        profile("draw", start);
+        #[cfg(all(windows, feature = "desktop-glass"))]
+        super::desktop_glass::publish(
+            frame
+                .glass
+                .iter()
+                .map(|c| super::desktop_glass::Region { x: c.r.x, y: c.r.y, width: c.r.w, height: c.r.h, radius: c.radius })
+                .collect(),
+        );
+        if profiling() {
+            use std::io::Write;
+            let path = std::env::temp_dir().join("mocida-profile.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                SELF_TIME.with(|m| {
+                    for (name, (ms, n)) in m.borrow_mut().drain() {
+                        let _ = writeln!(f, "agg:{name}:{n} {ms:.3}");
+                    }
+                });
+            }
+        }
         if implicit && root.content > h {
             let size = h * h / root.content;
             frame.shape(
@@ -1332,9 +1655,13 @@ impl<'a> Form<'a> {
             wallpaper: Vec::new(),
             clock: Instant::now(),
         };
+        collect_pictures(&root.children, &self.assets, &mut layer.state.pictures)?;
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         viewports::Layer::collect(root, self, &mut layer.state.layers)?;
         layer.render(&self.env, cfg.width, cfg.height)?;
+        if has_occluding_glass(&root.children) {
+            paint::warm_print();
+        }
         let base = ffi::UINativeControl {
             kind: ffi::UI_NATIVE_CANVAS.0 as i32,
             minimum: 1,
@@ -1343,110 +1670,219 @@ impl<'a> Form<'a> {
         let index = self.container(base, containers::root_item(), Binding::None)?;
         self.canvases
             .push(canvases::Entry::composite(index, layer.frame.clone()));
+        let mut mouse = 1;
+        let mut natives = Vec::new();
+        let mut controls = Vec::new();
+        reserve_targets(&root.children, 1, &mut mouse, &mut natives, &mut controls);
+        // Every branch is validated now, not only the one shown first.
+        for el in controls {
+            self.mouse_binding(el, target_kind(&el.name))?;
+        }
         for hit in &layer.state.hits {
-            let mut c = ffi::UINativeControl::default();
-            let mut binding = Binding::None;
             if hit.kind < 0 {
-                c.kind = -hit.kind;
-                c.fontSize = 15;
-                if hit.kind == -2 {
-                    binding = self.button_actions(hit.el)?;
-                } else {
-                    c.assetPath = self.assets.placeholder(hit.el)?;
-                    if find_prop(hit.el, "value").is_some() {
-                        let name = ident(hit.el, "value")?;
-                        if self.integers.contains(name) || self.env.get(name).is_none() {
-                            return Err("TextField expects a string signal".into());
-                        }
-                        if find_prop(hit.el, "onChange").is_some() {
-                            let h = handler(hit.el, "onChange")?;
-                            if !matches!(parse_str_actions(h).as_slice(),[StrAction::TwoWay{name:dest}] if dest==name)
-                            {
-                                return Err("expected two way text binding".into());
-                            }
-                        }
-                        binding = self.input_binding(hit.el, &mut c, name, "onSubmit")?;
-                        c.value = i32::from(flag(hit.el, "password"));
-                    }
-                }
-            } else {
-                c.kind = ffi::UI_NATIVE_MOUSE_AREA.0 as i32;
-                c.minimum = hit.kind;
-                c.maximum = match hit.kind {
-                    1 => 0x1c4,
-                    2 => 0x1fe,
-                    3 | 7 | 8 => 0x3e,
-                    4 => 24,
-                    5 => 0x1fe,
-                    6 if find_prop(hit.el, "interactive").is_some() => 0x1fe,
-                    _ => 56,
-                };
-                c.value = 1;
-                if hit.kind == 7 {
-                    binding = self.button_actions(hit.el)?;
-                }
-                if hit.kind == 3 && hit.el.name != "Toggle" {
-                    binding = self.check_state(hit.el, &mut ffi::UINativeControl::default())?;
-                }
-                let keys: &[&str] = match hit.kind {
-                    2 => {
-                        if materials::slider_key(hit.el) == "value" {
-                            &["value"]
-                        } else {
-                            &["bind"]
-                        }
-                    }
-                    3 if hit.el.name == "Toggle" => &["isOn"],
-                    8 => &["selected"],
-                    5 => &["dragXSignal", "dragYSignal"],
-                    _ => &[],
-                };
-                for k in keys {
-                    let name = signal(hit.el, k);
-                    if !self.integers.contains(&name) {
-                        return Err(format!("{k} needs an integer signal ({name})"));
-                    }
+                let have = natives
+                    .iter()
+                    .filter(|(e, k)| std::ptr::eq(*e, hit.el) && *k == hit.kind)
+                    .count();
+                let need = layer
+                    .state
+                    .hits
+                    .iter()
+                    .filter(|h| std::ptr::eq(h.el, hit.el) && h.kind == hit.kind)
+                    .count();
+                if have < need {
+                    natives.push((hit.el, hit.kind));
                 }
             }
+        }
+        let shown = layer.state.hits.iter().filter(|h| h.kind >= 0).count();
+        let budget = 1023usize.saturating_sub(natives.len());
+        if shown > budget {
+            return Err("composition needs more than 1024 controls".into());
+        }
+        let mouse = mouse.max(shown).min(budget);
+        layer.state.pool_start = self.controls.len();
+        for _ in 0..mouse {
+            let c = ffi::UINativeControl {
+                kind: ffi::UI_NATIVE_MOUSE_AREA.0 as i32,
+                value: 1,
+                ..Default::default()
+            };
+            self.container(c, containers::root_item(), Binding::None)?;
+        }
+        layer.state.pool = vec![(0, 0); mouse];
+        for (el, kind) in natives {
+            let (c, binding) = self.native_control(el, kind)?;
             let index = self.container(c, containers::root_item(), binding)?;
-            if hit.kind < 0 {
-                self.slots[index].text =
-                    CString::new(hit.label.as_str()).map_err(|_| "invalid label")?;
-                self.controls[index].text = self.slots[index].text.as_ptr();
-            }
+            layer.state.natives.push((element_key(el), kind, index));
         }
         self.composed = Some(layer);
         self.place_composed().map_err(String::from)
     }
-    fn place_composed(&mut self) -> Result<(), &'static str> {
-        let layer = self.composed.as_ref().unwrap();
-        let hits = &layer.state.hits;
-        if hits.len() + 1 != self.controls.len() {
-            return Err("dynamic control count changed");
+    fn native_control(
+        &mut self,
+        el: &'a Element,
+        kind: i32,
+    ) -> Result<(ffi::UINativeControl, Binding), String> {
+        let mut c = ffi::UINativeControl {
+            kind: -kind,
+            fontSize: 15,
+            ..Default::default()
+        };
+        let mut binding = Binding::None;
+        if kind == -2 {
+            binding = self.button_actions(el)?;
+        } else {
+            c.assetPath = self.assets.placeholder(el)?;
+            if find_prop(el, "value").is_some() {
+                let name = ident(el, "value")?;
+                if self.integers.contains(name) || self.env.get(name).is_none() {
+                    return Err("TextField expects a string signal".into());
+                }
+                if find_prop(el, "onChange").is_some() {
+                    let h = handler(el, "onChange")?;
+                    if !matches!(parse_str_actions(h).as_slice(),[StrAction::TwoWay{name:dest}] if dest==name)
+                    {
+                        return Err("expected two way text binding".into());
+                    }
+                }
+                binding = self.input_binding(el, &mut c, name, "onSubmit")?;
+                c.value = i32::from(flag(el, "password"));
+            }
         }
+        Ok((c, binding))
+    }
+    fn mouse_binding(&self, el: &'a Element, kind: i32) -> Result<Binding, String> {
+        let mut binding = Binding::None;
+        if kind == 7 {
+            binding = self.button_actions(el)?;
+        }
+        if kind == 3 && el.name != "Toggle" {
+            binding = self.check_state(el, &mut ffi::UINativeControl::default())?;
+        }
+        let keys: &[&str] = match kind {
+            2 => {
+                if materials::slider_key(el) == "value" {
+                    &["value"]
+                } else {
+                    &["bind"]
+                }
+            }
+            3 if el.name == "Toggle" => &["isOn"],
+            8 => &["selected"],
+            5 => &["dragXSignal", "dragYSignal", "dragDySignal", "dropSignal"],
+            _ => &[],
+        };
+        for k in keys {
+            if kind == 5 && find_prop(el, k).is_none() {
+                continue;
+            }
+            let name = signal(el, k);
+            if !self.integers.contains(&name) {
+                return Err(format!("{k} needs an integer signal ({name})"));
+            }
+        }
+        Ok(binding)
+    }
+    fn place_composed(&mut self) -> Result<(), &'static str> {
+        let count = self.controls.len();
+        let layer = self.composed.as_mut().unwrap();
+        let s = &mut layer.state;
+        let animate = s.animate;
+        let mut map = vec![0; count];
+        let mut used = vec![false; s.natives.len()];
+        let mut next = 0;
+        for (i, hit) in s.hits.iter().enumerate() {
+            let control = if hit.kind < 0 {
+                let key = element_key(hit.el);
+                let j = (0..s.natives.len())
+                    .find(|&j| !used[j] && s.natives[j].0 == key && s.natives[j].1 == hit.kind)
+                    .ok_or("native control was not reserved")?;
+                used[j] = true;
+                s.natives[j].2
+            } else {
+                if next >= s.pool.len() {
+                    return Err("too many composed targets");
+                }
+                next += 1;
+                s.pool_start + next - 1
+            };
+            map[control] = i + 1;
+        }
+        let placed: Vec<Option<(&'a Element, i32, Rect, String)>> = map
+            .iter()
+            .map(|&h| {
+                h.checked_sub(1).map(|h| {
+                    let hit = &s.hits[h];
+                    (hit.el, hit.kind, hit.visible, hit.label.clone())
+                })
+            })
+            .collect();
+        let pool_start = s.pool_start;
+        let mut rebind = Vec::new();
+        for (slot, assigned) in s.pool.iter_mut().enumerate() {
+            let key = placed[pool_start + slot]
+                .as_ref()
+                .map_or((0, 0), |(el, kind, ..)| (element_key(el), *kind));
+            if *assigned != key {
+                *assigned = key;
+                rebind.push(pool_start + slot);
+            }
+        }
+        s.map = map;
         let base = &mut self.controls[0];
         base.width = self.client_width;
         base.height = self.client_height;
-        base.value = i32::from(layer.state.animate);
-        for (i, (c, hit)) in self.controls[1..].iter_mut().zip(hits).enumerate() {
-            if (if c.kind == 71 { c.minimum } else { -c.kind }) != hit.kind {
-                return Err("control kind changed");
-            }
-            if hit.kind == -5 && find_prop(hit.el, "value").is_some() {
-                let name = signal(hit.el, "value");
+        base.value = i32::from(animate);
+        for index in rebind {
+            let binding = match &placed[index] {
+                Some((el, kind, ..)) => self.mouse_binding(*el, *kind).map_err(|e| {
+                    eprintln!("mui-native: {e}");
+                    "invalid composed control"
+                })?,
+                None => Binding::None,
+            };
+            self.slots[index].binding = binding;
+        }
+        for (index, target) in placed.iter().enumerate().skip(1) {
+            let mouse = self.controls[index].kind == ffi::UI_NATIVE_MOUSE_AREA.0 as i32;
+            let Some((el, kind, visible, label)) = target else {
+                let c = &mut self.controls[index];
+                if mouse {
+                    c.minimum = 0;
+                    c.maximum = 0;
+                }
+                c.x = 0;
+                c.y = self.client_height.clamp(0, 32767);
+                c.width = 1;
+                c.height = 1;
+                continue;
+            };
+            if mouse {
+                let c = &mut self.controls[index];
+                c.minimum = *kind;
+                c.maximum = mouse_events(el, *kind);
+                c.value = 1;
+            } else if *kind == -5 && find_prop(el, "value").is_some() {
+                let name = signal(el, "value");
                 let updated = self.env.get(&name).unwrap_or("");
-                let slot = &mut self.slots[i + 1];
+                let slot = &mut self.slots[index];
                 if slot.text.as_bytes() != updated.as_bytes() {
                     slot.text = CString::new(updated).map_err(|_| "invalid input value")?;
-                    c.text = slot.text.as_ptr();
+                    self.controls[index].text = slot.text.as_ptr();
                 }
+            } else if *kind < 0 && self.slots[index].text.as_bytes() != label.as_bytes() {
+                let slot = &mut self.slots[index];
+                slot.text = CString::new(label.as_str()).map_err(|_| "invalid label")?;
+                self.controls[index].text = slot.text.as_ptr();
             }
             // Hit testing follows the visible surface. Retain the full area
             // for mapping a pointer to a segment or slider value.
-            let mut r = hit.visible;
+            let mut r = *visible;
             if r.w <= 0. || r.h <= 0. {
                 r = Rect::new(0., self.client_height as f32, 1., 1.);
             }
+            let c = &mut self.controls[index];
             c.x = r.x.round().clamp(0., 32767.) as i32;
             c.y = r.y.round().clamp(0., 32767.) as i32;
             c.width = r.w.round().clamp(1., 32767.) as i32;
@@ -1464,9 +1900,11 @@ impl<'a> Form<'a> {
                 camera.update(name, &self.env);
             }
         }
+        let start = Instant::now();
         layer
             .render(&self.env, self.client_width, self.client_height)
             .map_err(|_| "composition failed")?;
+        profile("render", start);
         self.place_composed()
     }
     #[cfg(feature = "webgpu")]
@@ -1476,7 +1914,7 @@ impl<'a> Form<'a> {
             .as_ref()?
             .state
             .hits
-            .get(index.checked_sub(1)?)?;
+            .get(self.composed.as_ref()?.state.map.get(index)?.checked_sub(1)?)?;
         let el = hit.el;
         if hit.kind == -5 {
             return Some(
@@ -1526,10 +1964,15 @@ impl<'a> Form<'a> {
                 return Err("invalid animation event");
             }
         } else {
-            let hit = s.hits.get(index - 1).ok_or("invalid composed target")?;
+            let id = s.map.get(index).copied().unwrap_or(0);
+            if id == 0 {
+                // A parked control can still deliver a queued pointer event.
+                return Ok(true);
+            }
+            let hit = s.hits.get(id - 1).ok_or("invalid composed target")?;
             let el = hit.el;
             if code == 11 {
-                s.focus = if text == "1" { index } else { 0 };
+                s.focus = if text == "1" { id } else { 0 };
             } else if hit.kind == -5 && code == 0 {
                 self.slots[index].text = CString::new(text).map_err(|_| "invalid input")?;
                 self.controls[index].text = self.slots[index].text.as_ptr();
@@ -1548,12 +1991,16 @@ impl<'a> Form<'a> {
                 }
                 if matches!(kind, 2 | 3 | 7 | 8) {
                     if code == 2 {
-                        s.active = index;
+                        s.active = id;
                         s.pressed = true;
                     }
-                    if matches!(code, 1 | 4 | 8) && s.active == index {
+                    if matches!(code, 1 | 4 | 8) && s.active == id {
                         s.active = 0;
                         s.pressed = false;
+                    }
+                    if matches!(code, 1 | 4 | 8) && s.fluid.is_some_and(|(f, _)| f == id) {
+                        s.fluid = None;
+                        s.animate = true;
                     }
                 }
                 match (kind, code) {
@@ -1588,12 +2035,19 @@ impl<'a> Form<'a> {
                             .vars
                             .insert(name, selected.clamp(0, count - 1).to_string());
                     }
-                    (2, 1 | 8) | (3 | 7 | 8, 2) => {}
+                    (8, 7) => {
+                        let count = el.children.len().max(1) as f32;
+                        let at = ((x - r.x) * count / r.w.max(1.) - 0.5).clamp(0., count - 1.);
+                        s.fluid = Some((id, at));
+                        let name = signal(el, "selected");
+                        self.env.vars.insert(name, (at.round() as i32).to_string());
+                    }
+                    (2, 1 | 8) | (8, 2 | 8) | (3 | 7, 2) => {}
                     (2 | 3 | 7 | 8, 3..=5) => {}
                     (1, 9) => s.wheel(x, y, coords.next().unwrap_or(0.)),
                     (2, 12) => {
-                        let min = lit(el, "min", 0.) as i32;
-                        let max = (lit(el, "max", 100.) as i32).max(min);
+                        let min = live(el, "min", 0., &self.env) as i32;
+                        let max = (live(el, "max", 100., &self.env) as i32).max(min);
                         let key = signal(el, materials::slider_key(el));
                         let old = self
                             .env
@@ -1610,10 +2064,11 @@ impl<'a> Form<'a> {
                         self.env.vars.insert(key, next.clamp(min, max).to_string());
                     }
                     (2, 2 | 7) => {
-                        let min = lit(el, "min", 0.);
-                        let pad = (r.h * 0.39).min(13.);
+                        let min = live(el, "min", 0., &self.env);
+                        let pad = materials::slider_geometry(el, r).1;
                         let t = ((x - r.x - pad) / (r.w - 2. * pad).max(1.)).clamp(0., 1.);
-                        let next = (min + t * (lit(el, "max", 100.) - min)).round() as i32;
+                        s.fluid = Some((id, t));
+                        let next = (min + t * (live(el, "max", 100., &self.env) - min)).round() as i32;
                         self.env
                             .vars
                             .insert(signal(el, materials::slider_key(el)), next.to_string());
@@ -1636,12 +2091,20 @@ impl<'a> Form<'a> {
                     (6, 2) => s.pressed = true,
                     (5 | 6, 1 | 8) => {
                         s.pressed = false;
-                        s.previous = None;
+                        let dragged = s.previous.take().is_some();
+                        let drop = signal(el, "dropSignal");
+                        if kind == 5 && dragged && !drop.is_empty() {
+                            self.env.vars.insert(drop, "1".into());
+                        }
                     }
                     (6, 7) => {}
                     (1 | 5, 2) => {
                         s.pressed = hit.kind == 5;
                         s.previous = Some((x, y));
+                        let dy = signal(el, "dragDySignal");
+                        if hit.kind == 5 && !dy.is_empty() {
+                            self.env.vars.insert(dy, "0".into());
+                        }
                     }
                     (1 | 5, 7) => {
                         if let Some((px, py)) = s.previous.replace((x, y)) {
@@ -1652,12 +2115,19 @@ impl<'a> Form<'a> {
                                     .clamp(0., (self.client_width as f32 - r.w).max(0.));
                                 let ny = (r.y + y - py)
                                     .clamp(0., (self.client_height as f32 - r.h).max(0.));
-                                self.env
-                                    .vars
-                                    .insert(signal(el, "dragXSignal"), nx.round().to_string());
-                                self.env
-                                    .vars
-                                    .insert(signal(el, "dragYSignal"), ny.round().to_string());
+                                for (k, v) in [("dragXSignal", nx), ("dragYSignal", ny)] {
+                                    let key = signal(el, k);
+                                    if !key.is_empty() {
+                                        self.env.vars.insert(key, v.round().to_string());
+                                    }
+                                }
+                                // How far the pointer went since the press, for lists that
+                                // reorder by dragging a row.
+                                let key = signal(el, "dragDySignal");
+                                if !key.is_empty() {
+                                    let total = self.env.get(&key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.) + y - py;
+                                    self.env.vars.insert(key, total.round().to_string());
+                                }
                             }
                         }
                     }

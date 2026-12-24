@@ -6,6 +6,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <array>
+#include <map>
 #include <vector>
 #include <cstring>
 #include <cstdio>
@@ -50,6 +51,11 @@ class Direct3D final : public Backend {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3DBlob> vs, ps;
     std::array<ComPtr<ID3D12PipelineState>,3> pipelines, translucent;
+    using Program = std::pair<std::string,std::string>;
+    using Pipeline = ComPtr<ID3D12PipelineState>;
+    struct Range { UINT first, count; Pipeline pipeline; };
+    std::map<Program,std::array<Pipeline,2>> shaderCache;
+    std::vector<Range> ranges;
     struct Stage {
         std::string fragment;
         std::array<float,12> params{};
@@ -182,6 +188,11 @@ class Direct3D final : public Backend {
     ID3D12PipelineState* getPipeline(bool transparent = false) {
         auto& pipeline = (transparent ? translucent : pipelines)[sampleSlot(sampleCount)];
         if (pipeline) return pipeline.Get();
+        return makePipeline(pipeline, vs.Get(), ps.Get(), transparent);
+    }
+
+    ID3D12PipelineState* makePipeline(Pipeline& pipeline, ID3DBlob* vertexCode,
+                                     ID3DBlob* pixelCode, bool transparent) {
         const D3D12_INPUT_ELEMENT_DESC attrs[] = {
             {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -192,8 +203,8 @@ class Direct3D final : public Backend {
         };
         D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
         state.pRootSignature = root.Get();
-        state.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-        state.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+        state.VS = {vertexCode->GetBufferPointer(), vertexCode->GetBufferSize()};
+        state.PS = {pixelCode->GetBufferPointer(), pixelCode->GetBufferSize()};
         state.InputLayout = {attrs, materials ? 6u : 3u};
         state.SampleMask = UINT_MAX;
         state.SampleDesc.Count = sampleCount;
@@ -553,6 +564,30 @@ class Direct3D final : public Backend {
         commands->SetGraphicsRootShaderResourceView(4,shadowTree->GetGPUVirtualAddress());
         D3D12_VERTEX_BUFFER_VIEW stream{materials->GetGPUVirtualAddress(),UINT(materials->GetDesc().Width),48};
         commands->IASetVertexBuffers(1,1,&stream);
+        if (!ranges.empty()) {
+            UINT first=0;
+            auto drawDefault=[&](UINT end) {
+                if (first < end && first < opaque) {
+                    UINT stop=end < opaque ? end : opaque;
+                    commands->SetPipelineState(getPipeline());
+                    commands->DrawIndexedInstanced(stop-first,1,first,0,0);
+                    first=stop;
+                }
+                if (first < end) {
+                    commands->SetPipelineState(getPipeline(true));
+                    commands->DrawIndexedInstanced(end-first,1,first,0,0);
+                    first=end;
+                }
+            };
+            for (const auto& r:ranges) {
+                drawDefault(r.first);
+                commands->SetPipelineState(r.pipeline.Get());
+                commands->DrawIndexedInstanced(r.count,1,r.first,0,0);
+                first=r.first+r.count;
+            }
+            drawDefault(indexCount);
+            return;
+        }
         if (opaque) commands->DrawIndexedInstanced(opaque,1,0,0,0);
         if (opaque < indexCount) {
             commands->SetPipelineState(getPipeline(true));
@@ -644,6 +679,8 @@ public:
     bool supportsSampleCount(uint32_t count) const override { return (sampleMask & count) != 0; }
     void setSampleCount(uint32_t count) override {
         if (sampleCount == count) return;
+        shaderCache.clear();
+        ranges.clear();
         sampleCount = count;
         width = height = 0;
         reuse.invalidate();
@@ -658,6 +695,29 @@ public:
         ps = nextPS;
         for (auto& pipeline : pipelines) pipeline.Reset();
         getPipeline();
+    }
+
+    void materialPasses(uint32_t count,const UINative3DMaterialPass* passes) override {
+        if (window) waitFor(tick);
+        if (!materials) throw std::runtime_error("SetEffects must precede material passes");
+        std::vector<Range> next;
+        for (uint32_t i=0;i<count;++i) {
+            const auto& p=passes[i];
+            if (p.first<opaque && p.first+p.count>opaque)
+                throw std::runtime_error("Material pass crosses opacity boundary");
+            bool blend=p.first>=opaque;
+            Program key{p.vertex?p.vertex:"", p.fragment?p.fragment:""};
+            if (shaderCache.size()>=128 && !shaderCache.count(key)) shaderCache.clear();
+            auto& pipeline=shaderCache[key][blend?1:0];
+            if (!pipeline) {
+                auto v=compile("vertMain","vs_5_1",p.vertex?p.vertex:kMeshShader);
+                auto f=compile("fragMain","ps_5_1",p.fragment?p.fragment:kMeshShader);
+                makePipeline(pipeline,v.Get(),f.Get(),blend);
+            }
+            next.push_back({p.first,p.count,pipeline});
+        }
+        ranges.swap(next);
+        reuse.invalidate();
     }
 
     void effects(const float* data,const float* attributes,uint32_t count,uint32_t solid,const float* tree,uint32_t rows) override {
@@ -686,6 +746,7 @@ public:
             stageConstants->Unmap(0,nullptr);
         }
         uploadStream(shadowTree,tree,rows*16,rows*16);
+        if (opaque!=solid) ranges.clear();
         opaque=solid;
         if (post!=(data[115]>0)) {
             post=data[115]>0;
@@ -706,6 +767,7 @@ public:
     void updateGeometry(const UINative3DMesh& mesh) override {
         // This upload buffer stays alive until the last draw has completed.
         if (window) waitFor(tick);
+        ranges.clear();
         const UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
         const UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
         if (!animated || animated->GetDesc().Width < vb + ib)
@@ -725,6 +787,7 @@ public:
     void upload(const UINative3DMesh& mesh) override {
         if (window) waitFor(tick);
         reuse.uploaded();
+        ranges.clear();
         UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
         UINT ib = mesh.indexCount * UINT(sizeof(uint32_t));
         auto cpu = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);

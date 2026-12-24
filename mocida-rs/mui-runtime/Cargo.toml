@@ -9,14 +9,34 @@ repository.workspace = true
 description = "MUI dev runtime: builds + reconciles a mocida widget tree from the MUI component AST (see mocida/mui/ARCHITECTURE.md)."
 
 [features]
-webgpu = ["dep:serde_json", "dep:png"]
-native-scene3d = ["mocida/native-scene3d", "dep:png"]
+webgpu = ["dep:serde_json"]
+native-scene3d = ["mocida/native-scene3d"]
+# Liquid Glass over the live desktop for see-through windows (Windows.Graphics.Capture).
+desktop-glass = ["dep:windows"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
-png = { version = "0.17.16", optional = true }
+png = "0.17.16"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 mocida = { path = "../mocida" }
 # The MUI parser + component AST live in the sibling mikasa repository.
 mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
 mikasa-syntax = { path = "../../../mikasa/crates/mikasa-syntax" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+] }

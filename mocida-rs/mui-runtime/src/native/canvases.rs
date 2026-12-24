@@ -59,6 +59,12 @@ pub fn remove_canvas_painter(id: &str) {
 /// A borrowed frame using logical top-left coordinates and 0xRRGGBBAA colors.
 pub struct CanvasPainter<'a>(&'a ffi::UICanvasPainter, Option<&'a HashMap<String, i32>>);
 
+impl<'a> CanvasPainter<'a> {
+    pub(super) fn borrowed(raw: &'a ffi::UICanvasPainter) -> Self {
+        Self(raw, None)
+    }
+}
+
 impl CanvasPainter<'_> {
     /// Opaque 0xFFRRGGBB pixels in top-left order.
     pub fn pixels(&mut self, pixels: &[u32], w: u32, h: u32) -> bool {
@@ -414,7 +420,12 @@ unsafe extern "C" fn paint(p: *const ffi::UICanvasPainter, data: *mut c_void) ->
                 Program::Custom(cb, signals) => cb
                     .try_borrow_mut()
                     .is_ok_and(|mut cb| cb(&mut CanvasPainter(p.0, Some(signals)))),
-                Program::Composite(frame) => frame.borrow().paint(&mut p),
+                Program::Composite(frame) => {
+                    let start = std::time::Instant::now();
+                    let ok = frame.borrow().paint(&mut p);
+                    composed::profile("paint", start);
+                    ok
+                }
                 Program::Tabs(tabs) => tabs.paint(&mut p),
                 #[cfg(feature = "native-scene3d")]
                 Program::Overlay(overlay) => overlay.paint(&mut p),

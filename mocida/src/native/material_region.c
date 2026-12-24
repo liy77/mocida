@@ -461,14 +461,19 @@ int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeContro
                 }
                 const uint32_t glaze=UIMaterial_SurfacePointerRGB(UIMATERIAL_LIQUID_GLASS,u,v,tint,&light);
                 rgb=UIMaterial_MixRGB(behind,glaze,opacity*(.55f+.45f*slope));
+                /* Light from the top left: a soft sheen falls across the upper body. */
+                const float sheen=UIMaterial_Unit(1.f-py/fmaxf(1.f,fminf(height*.55f,90.f)));
+                rgb=UIMaterial_MixRGB(rgb,0xffffffu,.07f*sheen*sheen);
                 if (edge>0.f) {
+                    /* The lit (top left) and opposite (bottom right) rims catch the specular;
+                     * every rim keeps a thin bright line, and the inner meniscus glows. */
                     float side=nx*.57f+ny*.82f;
                     float grazing=side*side;
-                    float rim=UIMaterial_Unit(1.65f-depth*scale);
-                    float inner=UIMaterial_Unit(1.f-fabsf(depth-2.4f)*.42f);
+                    float rim=UIMaterial_Unit(1.45f-depth*scale);
+                    float inner=UIMaterial_Unit(1.f-fabsf(depth-2.6f)*.38f);
                     float focus=UIMaterial_Glint((u-light.u)*2.2f)*UIMaterial_Glint((v-light.v)*2.2f)*light.strength;
-                    float glint=rim*(.18f+.65f*grazing)+slope*(.045f+.12f*grazing+.32f*focus);
-                    rgb=UIMaterial_MixRGB(rgb,0x071329u,inner*(.055f+.13f*(1.f-grazing)));
+                    float glint=rim*(.34f+.58f*grazing)+slope*(.06f+.14f*grazing+.32f*focus);
+                    rgb=UIMaterial_MixRGB(rgb,0xffffffu,inner*(.05f+.07f*grazing));
                     rgb=UIMaterial_MixRGB(rgb,0xf8fcffu,UIMaterial_Unit(glint));
                 }
             } else if (!reduced && c->value == UI_NATIVE_MATERIAL_VIBRANCY) {

@@ -19,6 +19,8 @@ use std::path::Path;
 mod assets;
 mod canvases;
 mod composed;
+#[cfg(all(windows, feature = "desktop-glass"))]
+pub mod desktop_glass;
 #[cfg(feature = "webgpu")]
 pub mod web;
 pub use canvases::{remove_canvas_painter, set_canvas_painter, CanvasPainter};
@@ -41,6 +43,109 @@ mod scene;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
+
+/// Native desktop widgets use their platform's painter. Renderer and
+/// antialiasing declarations can be carried over as preferences, but they
+/// must never force a second video backend or imply a specific GPU pipeline.
+fn check_window(doc: &Document, cfg: &WindowConfig, browser: bool) -> Result<(), String> {
+    if let Some(host) = doc
+        .app
+        .as_ref()
+        .and_then(|a| a.host.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(format!(
+            "O documento requer o host ‘{host}’. Abra-o no aplicativo correspondente."
+        ));
+    }
+    for (axis, size, min, max) in [
+        ("largura", cfg.width, cfg.min_width, cfg.max_width),
+        ("altura", cfg.height, cfg.min_height, cfg.max_height),
+    ] {
+        if !(1..=32767).contains(&size)
+            || !(0..=size).contains(&min)
+            || (max != 0 && !(size..=32767).contains(&max))
+        {
+            return Err(format!(
+                "Limites de {axis} inválidos. Tamanho inicial {size}, mínimo {min}, máximo {max}."
+            ));
+        }
+    }
+    if (browser || !cfg!(target_os = "windows"))
+        && (cfg.max_width > 0 || cfg.max_height > 0 || cfg.wants_custom_titlebar())
+    {
+        return Err(
+            "A barra personalizada e os limites máximos exigem o host Win32 do Mocida Native."
+                .into(),
+        );
+    }
+    if let Some(renderer) = cfg.resolved_renderer() {
+        match renderer.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "default" | "native" | "software" | "gpu" | "vulkan" | "opengl"
+            | "opengles" | "opengles2" | "metal" | "direct3d" | "direct3d9" | "direct3d11"
+            | "direct3d12" | "d3d9" | "d3d11" | "d3d12" | "webgpu" => (),
+            _ => {
+                return Err(format!(
+                    "Renderizador desconhecido ‘{renderer}’. Use renderer: native."
+                ))
+            }
+        }
+    }
+    if let Some(samples) = cfg.msaa {
+        if !matches!(samples, 0 | 1 | 2 | 4 | 8) {
+            return Err("MSAA inválido. Use 0, 1, 2, 4 ou 8.".into());
+        }
+    }
+    if let Some(aa) = cfg.aa.as_deref() {
+        if !matches!(
+            aa.trim().to_ascii_lowercase().as_str(),
+            "" | "auto"
+                | "off"
+                | "none"
+                | "coverage"
+                | "msaa"
+                | "ssaa2x"
+                | "ssaa4x"
+                | "fxaa"
+                | "taa"
+        ) {
+            return Err(format!("Modo de suavização desconhecido ‘{aa}’."));
+        }
+    }
+    if let Some(quality) = cfg.render_quality.as_deref() {
+        if !matches!(
+            quality.trim().to_ascii_lowercase().as_str(),
+            "" | "auto" | "low" | "medium" | "high" | "ultra"
+        ) {
+            return Err(format!(
+                "Qualidade de renderização desconhecida ‘{quality}’."
+            ));
+        }
+    }
+    if cfg.taa_blend.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+        return Err("O valor de taaBlend deve estar entre 0 e 1.".into());
+    }
+    Ok(())
+}
+
+fn report_native_painter(cfg: &WindowConfig, backend: &str) {
+    if let Some(renderer) = cfg.resolved_renderer() {
+        if !matches!(
+            renderer.trim().to_ascii_lowercase().as_str(),
+            "" | "auto" | "default" | "native"
+        ) {
+            eprintln!("Mocida Native ({backend}) usa o renderizador da plataforma. A preferência ‘{renderer}’ não seleciona um dispositivo gráfico.");
+        }
+    }
+    if cfg.msaa.is_some()
+        || cfg.aa.is_some()
+        || cfg.render_quality.is_some()
+        || cfg.taa_blend.is_some()
+    {
+        eprintln!("Mocida Native ({backend}) usa suavização e qualidade da plataforma. As preferências de AA, MSAA, TAA e renderQuality não se aplicam aos controles nativos.");
+    }
+}
 
 /// Named signal values carried between native previews. A changed signal
 /// type gets its fresh initializer rather than a coerced stale value.
@@ -344,30 +449,15 @@ impl<'a> Form<'a> {
         base: Option<&Path>,
         browser: bool,
     ) -> Result<Self, String> {
-        if !doc.errors.is_empty() || !doc.imports.is_empty() || doc.views.len() != 1 {
-            return Err(
-                "native forms require a valid document with one self-contained view".into(),
-            );
+        check_window(doc, cfg, browser)?;
+        if !doc.errors.is_empty() {
+            return Err(format!(
+                "O documento MUI contém {} erro(s) de sintaxe.",
+                doc.errors.len()
+            ));
         }
-        if cfg.wants_custom_titlebar()
-            || cfg.max_width > 0
-            || cfg.max_height > 0
-            || cfg.resolved_renderer().is_some()
-            || cfg.id.is_some()
-            || cfg.msaa.is_some()
-            || cfg.aa.is_some()
-            || cfg.render_quality.is_some()
-            || cfg.taa_blend.is_some()
-            || doc.app.as_ref().is_some_and(|a| a.host.is_some())
-        {
-            return Err("custom window, renderer or host settings require SDL".into());
-        }
-        if !(1..=32767).contains(&cfg.width)
-            || !(1..=32767).contains(&cfg.height)
-            || !(0..=cfg.width).contains(&cfg.min_width)
-            || !(0..=cfg.height).contains(&cfg.min_height)
-        {
-            return Err("unsupported window bounds".into());
+        if !doc.imports.is_empty() || doc.views.len() != 1 {
+            return Err("O formulário nativo exige uma única view sem importações.".into());
         }
         let dark = match Some(cfg.background) {
             None | Some((245, 247, 250, 255)) => false,
@@ -1780,7 +1870,10 @@ impl<'a> Form<'a> {
                     .ok_or("invalid state")?;
                 (name.to_owned(), action.apply(old).to_string())
             }
-            Binding::Click(_) | Binding::Actions(_) if self.controls[index].kind == ffi::UI_NATIVE_BUTTON.0 as i32 && self.controls[index].value != 0 => {
+            Binding::Click(_) | Binding::Actions(_)
+                if self.controls[index].kind == ffi::UI_NATIVE_BUTTON.0 as i32
+                    && self.controls[index].value != 0 =>
+            {
                 return Ok(())
             }
             Binding::Actions(actions) => {
@@ -1963,6 +2056,43 @@ impl<'a> Form<'a> {
     }
 }
 
+/// Live signal access for native desktop hosts during `on_tick`.
+pub struct SignalBridge<'a> {
+    env: &'a mut Env,
+    dirty: bool,
+    animate: bool,
+}
+
+impl SignalBridge<'_> {
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.env.get(name)
+    }
+
+    pub fn get_i32(&self, name: &str) -> i32 {
+        self.env
+            .get(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        let next = value.into();
+        if self.env.get(name) != Some(next.as_str()) {
+            self.env.vars.insert(name.to_owned(), next);
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_i32(&mut self, name: &str, value: i32) {
+        self.set(name, value.to_string());
+    }
+
+    /// Keep the 60fps composed animation timer alive for the next frame.
+    pub fn keep_animating(&mut self) {
+        self.animate = true;
+    }
+}
+
 /// Optional callbacks for synchronous desktop hosts. A poll callback is
 /// scheduled only for clients that need to watch for source changes.
 #[derive(Default)]
@@ -1974,6 +2104,7 @@ pub struct Options<'a> {
     pub probe: bool,
     pub on_ready: Option<&'a mut dyn FnMut(&str)>,
     pub on_poll: Option<&'a mut dyn FnMut() -> bool>,
+    pub on_tick: Option<&'a mut dyn FnMut(&mut SignalBridge<'_>)>,
 }
 
 struct Session<'a, 'b> {
@@ -1982,6 +2113,29 @@ struct Session<'a, 'b> {
     events: usize,
     failed: bool,
     reload: bool,
+}
+
+impl Session<'_, '_> {
+    fn run_tick(&mut self) -> Result<(), &'static str> {
+        let Some(tick) = self.options.on_tick.as_mut() else {
+            return Ok(());
+        };
+        let mut bridge = SignalBridge {
+            env: &mut self.form.env,
+            dirty: false,
+            animate: false,
+        };
+        tick(&mut bridge);
+        let dirty = bridge.dirty;
+        let animate = bridge.animate;
+        if dirty {
+            self.form.refresh_composed()?;
+        }
+        if animate && !self.form.controls.is_empty() {
+            self.form.controls[0].value = 1;
+        }
+        Ok(())
+    }
 }
 
 // SAFETY for the three bridges: UINative_Run runs synchronously on the
@@ -1999,9 +2153,15 @@ unsafe extern "C" fn on_event(p: *mut c_void, index: i32, value: i32, text: *con
                 .map_err(|_| "invalid UTF-8 input")?
         };
         session.form.event(index as usize, value, value_text)?;
+        session.run_tick()?;
         session.events += 1;
         Ok::<(), &str>(())
     }));
+    match &result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("mui-native: event {index} failed: {e}"),
+        Err(_) => eprintln!("mui-native: event {index} panicked"),
+    }
     session.failed |= !matches!(result, Ok(Ok(())));
     i32::from(session.failed)
 }
@@ -2010,9 +2170,11 @@ unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
     let session = unsafe { &mut *p.cast::<Session<'_, '_>>() };
     if catch_unwind(AssertUnwindSafe(|| {
         session.form.layout(width, height);
+        // Ready first: a hidden window may get no later tick to see what the host set up.
         if let Some(ready) = session.options.on_ready.take() {
             ready(compiled_backend());
         }
+        let _ = session.run_tick();
     }))
     .is_err()
     {
@@ -2142,6 +2304,7 @@ pub unsafe fn try_run(
             return Ok(Outcome::Unsupported(reason));
         }
     }
+    report_native_painter(cfg, backend);
     let title = CString::new(cfg.title.as_str()).map_err(|_| "NUL in title")?;
     let mut flags = 0;
     if options.hidden {
@@ -2188,6 +2351,16 @@ pub unsafe fn try_run(
             ffi::UINative_Run(&view)
         }
     };
+    // Scope Win32 creation options to this synchronous call. Clear even if
+    // native asset validation prevents the platform from creating a window.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        ffi::UINative_Win32WindowOptions(
+            i32::from(cfg.wants_custom_titlebar()),
+            cfg.max_width,
+            cfg.max_height,
+        );
+    }
     #[cfg(feature = "native-scene3d")]
     let result = if let Some(renderer) = scene.as_mut() {
         renderer.run(
@@ -2201,6 +2374,10 @@ pub unsafe fn try_run(
     };
     #[cfg(not(feature = "native-scene3d"))]
     let result = run_controls(session.form.has_tree, session.form.info.as_ptr());
+    #[cfg(target_os = "windows")]
+    unsafe {
+        ffi::UINative_Win32WindowOptions(0, 0, 0);
+    }
     #[cfg(feature = "native-scene3d")]
     if let Some(renderer) = scene {
         if let Some(reason) = renderer.error {
@@ -2253,6 +2430,28 @@ pub unsafe fn try_run(
 mod tests {
     use super::*;
     const SOURCE: &str = include_str!("../../../mui/examples/native_controls.mui");
+
+    #[test]
+    fn desktop_renderer_hints_keep_native_controls_and_validate_limits() {
+        let doc = mui_syntax::parse(SOURCE);
+        let mut cfg = crate::window_config(&doc, "Studio");
+        cfg.renderer = Some("software".into());
+        cfg.renderer_windows = Some("direct3d12".into());
+        cfg.msaa = Some(2);
+        cfg.aa = Some("coverage".into());
+        cfg.render_quality = Some("high".into());
+        cfg.taa_blend = Some(0.8);
+        preflight(&doc, &cfg).unwrap();
+        cfg.msaa = Some(3);
+        assert!(preflight(&doc, &cfg).unwrap_err().contains("MSAA"));
+        cfg.msaa = None;
+        cfg.max_width = cfg.width - 1;
+        assert!(preflight(&doc, &cfg).unwrap_err().contains("largura"));
+        cfg.max_width = cfg.width + 120;
+        cfg.max_height = cfg.height + 120;
+        cfg.titlebar = Some("custom".into());
+        assert_eq!(preflight(&doc, &cfg).is_ok(), cfg!(target_os = "windows"));
+    }
 
     #[test]
     fn native_web_form_keeps_edits_and_button_state_across_actions() {
@@ -2355,12 +2554,12 @@ mod tests {
         let source = include_str!("../../../mui/examples/native_material_regions.mui");
         // The default effect now animates. Verify both the animated path and
         // the original portable method with independent platform regions.
-        let animated=mui_syntax::parse(source);
-        let live=Form::prepare(&animated,&crate::window_config(&animated,"Live")).unwrap();
+        let animated = mui_syntax::parse(source);
+        let live = Form::prepare(&animated, &crate::window_config(&animated, "Live")).unwrap();
         assert!(live.composed.is_some());
-        assert_eq!(live.controls[0].value,1);
-        let legacy=source.replace("effect: \"liquid-metal\"","method: \"liquid-metal\"");
-        let source=legacy.as_str();
+        assert_eq!(live.controls[0].value, 1);
+        let legacy = source.replace("effect: \"liquid-metal\"", "method: \"liquid-metal\"");
+        let source = legacy.as_str();
         let doc = mui_syntax::parse(source);
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
         let cfg = crate::window_config(&doc, "MaterialRegions");
@@ -2573,12 +2772,12 @@ mod tests {
         let source = include_str!("../../../mui/examples/metal_optics.mui");
         // The default effect now animates. Verify both the animated path and
         // the original portable method with independent platform regions.
-        let animated=mui_syntax::parse(source);
-        let live=Form::prepare(&animated,&crate::window_config(&animated,"Live")).unwrap();
+        let animated = mui_syntax::parse(source);
+        let live = Form::prepare(&animated, &crate::window_config(&animated, "Live")).unwrap();
         assert!(live.composed.is_some());
-        assert_eq!(live.controls[0].value,1);
-        let legacy=source.replace("effect: \"liquid-metal\"","method: \"liquid-metal\"");
-        let source=legacy.as_str();
+        assert_eq!(live.controls[0].value, 1);
+        let legacy = source.replace("effect: \"liquid-metal\"", "method: \"liquid-metal\"");
+        let source = legacy.as_str();
         let doc = mui_syntax::parse(source);
         let cfg = crate::window_config(&doc, "ChromeOptics");
         let mut form = Form::prepare(&doc, &cfg).unwrap();
@@ -2634,7 +2833,10 @@ mod tests {
             ("Glasshouse", "Glasshouse\nStudio"),
             ("height: 36", "height: 1"),
             ("height: 36", "height: 36, width: 120"),
-            ("entry: Studio", "renderer: \"software\"\n entry: Studio"),
+            (
+                "entry: Studio",
+                "renderer: \"unknown-device\"\n entry: Studio",
+            ),
             ("Toggle(", "Canvas("),
             ("alignment: stretch", "alignment: center"),
             ("height: 444", "height: 240"),

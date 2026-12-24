@@ -96,6 +96,16 @@ UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWind
 /* Before the first upload, replace either graphics stage. NULL keeps the
  * built-in stage. D3D12 accepts SM5.1 HLSL vertMain and fragMain. */
 int UINative3D_SetShaderPass(UINative3D* scene, const char* vertex, const char* fragment);
+/* D3D12. After upload and SetEffects, optionally override individual draw
+ * ranges in one shared depth pass. Ranges are sorted, disjoint triangle lists,
+ * cannot span the opaque boundary, and expire on the next geometry upload.
+ * Missing ranges use the scene shader. Sources are borrowed for the call. */
+typedef struct UINative3DMaterialPass {
+    uint32_t first, count;
+    const char *vertex, *fragment;
+} UINative3DMaterialPass;
+int UINative3D_SetMaterialPasses(UINative3D* scene, uint32_t count,
+                                  const UINative3DMaterialPass* passes);
 /* Each stage has 12 floats and an optional fragment source. */
 int UINative3D_SetPostChain(UINative3D*, uint32_t count, const float* params, const char* const* sources);
 /* After upload: 30 float4 camera/post/light rows (see effects.hlsl) and one

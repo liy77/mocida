@@ -46,6 +46,22 @@ pub(super) fn slider_key(el: &Element) -> &'static str {
         "bind"
     }
 }
+/// `variant: "capsule"` draws a thick track with the knob inside it.
+pub(super) fn capsule(el: &Element) -> bool {
+    el.name == "Slider" && keyword(el, "variant") == "capsule"
+}
+/// The knob's diameter and the distance from each end to its center at either extreme. The
+/// pointer math must use the same numbers as the drawing, or the knob runs away from it.
+pub(super) fn slider_geometry(el: &Element, r: Rect) -> (f32, f32) {
+    if capsule(el) {
+        let knob = (r.h - 6.).max(2.);
+        (knob, 3. + knob * 0.5)
+    } else {
+        let knob = (r.h * 0.78).min(26.);
+        let knob_w = (knob * 1.45).min(38.);
+        (knob, knob_w * 0.5)
+    }
+}
 pub(super) fn state(el: &Element, env: &Env) -> bool {
     if matches!(el.name.as_str(), "Radio" | "RadioButton") {
         return radios::equality(el).is_some_and(|(n, _, v)| env.get(n) == Some(v.as_str()));
@@ -228,7 +244,7 @@ impl<'a> Interaction<'a> {
         } else {
             0xfff6f9ff
         };
-        let text = alpha(color(el, "color").unwrap_or(ink), opacity);
+        let text = alpha(color(el, "textColor").or_else(|| color(el, "color")).unwrap_or(ink), opacity);
         let accent = color(el, "fillColor")
             .or_else(|| color(el, "onColor"))
             .unwrap_or(0xff248bfa);
@@ -242,6 +258,43 @@ impl<'a> Interaction<'a> {
             Ok(())
         };
         match name {
+            // `variant: "row"`: a menu row on a glass panel. No surface of its own, a soft
+            // highlight under the pointer, the label leading, and a check when `checked: true`.
+            // Without a label it draws nothing: a layer that closes a menu when tapped outside.
+            "Button" if keyword(el, "variant") == "row" && item.label.is_empty() => {}
+            "Button" if keyword(el, "variant") == "row" => {
+                let lit = (0.12 * fx.hover + 0.10 * fx.press).min(0.22);
+                fill(frame, r.inset(1.), clip, radius, alpha(0xffffffff, opacity * lit));
+                let y = r.y + (r.h - item.size * 1.28) * 0.5;
+                let lead = if flag(el, "checked") {
+                    frame.labels.push(Label {
+                        text: "✓".into(),
+                        x: r.x + 12.,
+                        y,
+                        size: item.size,
+                        color: alpha(color(el, "fillColor").unwrap_or(0xff8fd8ff), opacity),
+                        bold: true,
+                        layout: Some((r, r.intersection(clip), 1)),
+                    });
+                    r.x + 34.
+                } else if item.label.chars().count() <= 2 {
+                    r.x + ((r.w - line_width(&item.label, item.size, false)) * 0.5).max(0.)
+                } else {
+                    r.x + 34.
+                };
+                {
+                    let area = Rect::new(lead, r.y, (r.x + r.w - lead - 10.).max(1.), r.h);
+                    frame.labels.push(Label {
+                        text: item.label.clone(),
+                        x: lead,
+                        y,
+                        size: item.size,
+                        color: text,
+                        bold: item.bold,
+                        layout: Some((area, area.intersection(clip), 1)),
+                    });
+                }
+            }
             "Button" => {
                 let inset = -0.95 * fx.press - 0.65 * fx.hover;
                 let b = r.inset(inset);
@@ -283,38 +336,54 @@ impl<'a> Interaction<'a> {
                     return Err("invalid range".into());
                 }
                 let t = ((ev.number(el, slider_key(el), min) - min) / (max - min)).clamp(0., 1.);
-                let t = self
-                    .spring(el, 0, t, if self.active == id && id != 0 { 0. } else { ms })
-                    .clamp(0., 1.);
-                let knob = if kind == 2 { (r.h * 0.78).min(26.) } else { 0. };
+                // A held knob follows the pointer exactly and settles on the step once released.
+                let t = match self.fluid {
+                    Some((f, held)) if f == id && id != 0 => self.spring(el, 0, held, 0.),
+                    _ => self.spring(el, 0, t, ms),
+                }
+                .clamp(0., 1.);
+                if kind == 2 && capsule(el) {
+                    let (knob, pad) = slider_geometry(el, r);
+                    let x = r.x + pad + t * (r.w - 2. * pad).max(0.);
+                    fill(frame, r, clip, r.h, transparent);
+                    let done = Rect::new(r.x, r.y, x + knob * 0.5 + 3. - r.x, r.h);
+                    fill(frame, done, clip, r.h, accent);
+                    let k = Rect::new(x - knob * 0.5, r.y + 3., knob, knob).inset(-fx.hover * 0.5);
+                    fill(frame, k, clip, knob, color(el, "knobColor").unwrap_or(0xf4f8faff));
+                    show(frame, cap(r, r.h), 0.85)?;
+                    show(frame, cap(k, knob), 1.)?;
+                    return Ok(true);
+                }
+                let knob = if kind == 2 { slider_geometry(el, r).0 } else { 0. };
+                let knob_w = if kind == 2 { (knob * 1.45).min(38.) } else { 0. };
+                let knob_h = if kind == 2 { (knob * 0.82).clamp(16., 22.) } else { 0. };
                 let h = if kind == 2 {
-                    (r.h * 0.25).clamp(4., 10.)
+                    (r.h * 0.20).clamp(5., 7.)
                 } else {
                     r.h
                 };
                 let bar = Rect::new(
-                    r.x + knob * 0.5,
+                    r.x + knob_w * 0.5,
                     r.y + (r.h - h) * 0.5,
-                    (r.w - knob).max(0.),
+                    (r.w - knob_w).max(0.),
                     h,
                 );
                 let x = bar.x + t * bar.w;
                 fill(frame, bar, clip, h, transparent);
-                let done = Rect::new(bar.x, bar.y, t * bar.w, h);
+                let done = Rect::new(bar.x, bar.y, (t * bar.w).max(h * 0.5), h);
                 fill(frame, done, clip, h, accent);
+                show(frame, cap(bar, h), if kind == 2 { 0.65 } else { 0.85 })?;
                 if kind == 2 {
-                    let k = Rect::new(x - knob * 0.5, r.y + (r.h - knob) * 0.5, knob, knob)
+                    let k = Rect::new(x - knob_w * 0.5, r.y + (r.h - knob_h) * 0.5, knob_w, knob_h)
                         .inset(-fx.hover * 0.75);
                     fill(
                         frame,
                         k,
                         clip,
-                        knob,
-                        color(el, "knobColor").unwrap_or(0x9ad6eaff),
+                        knob_h,
+                        color(el, "knobColor").unwrap_or(0xf4f8faff),
                     );
-                    show(frame, cap(k, knob), 1.)?;
-                } else {
-                    show(frame, cap(bar, h), 0.85)?;
+                    show(frame, cap(k, knob_h), 1.)?;
                 }
             }
             "Toggle" | "Switch" => {
@@ -376,15 +445,22 @@ impl<'a> Interaction<'a> {
             }
             "SegmentedControl" => {
                 let count = item.children.len() as f32;
-                let selected = ev.number(el, "selected", 0.).clamp(0., count - 1.);
-                let pos = self.spring(el, 0, selected, ms);
+                let raw = ev.number(el, "selected", 0.);
+                let none = raw < 0. || raw > count - 1.;
+                let selected = raw.clamp(0., count - 1.);
+                let pos = match self.fluid {
+                    Some((f, held)) if f == id && id != 0 => self.spring(el, 0, held, 0.),
+                    _ => self.spring(el, 0, selected, ms),
+                };
                 fill(frame, r, clip, radius, transparent);
                 let w = r.w / count;
-                let active = Rect::new(r.x + w * pos, r.y, w, r.h).inset(3.);
-                fill(frame, active, clip, radius, accent);
-                show(frame, cap(active, radius), 1.)?;
-                if metal {
-                    fill(frame, active, clip, radius, 0x93011122);
+                if !none {
+                    let active = Rect::new(r.x + w * pos, r.y, w, r.h).inset(3.);
+                    fill(frame, active, clip, radius, accent);
+                    show(frame, cap(active, radius), 1.)?;
+                    if metal {
+                        fill(frame, active, clip, radius, 0x93011122);
+                    }
                 }
                 for (i, child) in item.children.iter().enumerate() {
                     caption(
@@ -395,6 +471,7 @@ impl<'a> Interaction<'a> {
                         item.size,
                         if default_glass
                             && !self.dark
+                            && !none
                             && i == selected as usize
                             && color(el, "color").is_none()
                         {

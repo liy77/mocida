@@ -1,6 +1,15 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=MOCIDA_LIB_DIR");
 
+    // Versailles.exe icon and version info, compiled by Versailles/windows/tools/build-app.ps1.
+    println!("cargo:rerun-if-env-changed=VERSAILLES_RES");
+    if let Ok(res) = std::env::var("VERSAILLES_RES") {
+        if std::path::Path::new(&res).is_file() {
+            println!("cargo:rerun-if-changed={res}");
+            println!("cargo:rustc-link-arg-bin=versailles={res}");
+        }
+    }
+
     // Use themed system controls, not the legacy Common Controls v5 skin.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");

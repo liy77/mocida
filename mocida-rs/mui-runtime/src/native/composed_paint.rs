@@ -11,6 +11,8 @@ pub(in crate::native) struct Frame {
     pub(super) pixels: Vec<u32>,
     pub(super) labels: Vec<Label>,
     pub(super) masks: Vec<(Rect, f32)>,
+    /// Liquid-glass contours drawn this frame, for glass over the desktop.
+    pub(super) glass: Vec<Contour>,
     // Unchanged metal poses reuse their resolved pixels.
     // Keep their tiles across frames, with the C cache validating all optics.
     metals: Vec<Cache>,
@@ -27,6 +29,107 @@ pub(super) struct Label {
     pub color: u32,
     pub bold: bool,
     pub layout: Option<(Rect, Rect, i32)>,
+}
+impl Label {
+    fn draw(&self, p: &mut CanvasPainter<'_>, dx: f32, dy: f32) -> bool {
+        let font = if self.bold {
+            "Segoe UI Semibold"
+        } else {
+            "Segoe UI"
+        };
+        let color = self.color.rotate_left(8);
+        if let Some((r, clip, align)) = self.layout {
+            let bounds = [r.x - dx, r.y - dy, r.w, r.h, clip.x - dx, clip.y - dy, clip.w, clip.h];
+            if let Some(ok) = p.draw_text_box(&self.text, font, self.size, bounds, align, color) {
+                return ok;
+            }
+        }
+        p.draw_text(&self.text, font, self.size, self.x - dx, self.y - dy, color)
+    }
+    fn bounds(&self) -> Rect {
+        match self.layout {
+            Some((frame, clip, _)) => clip.intersection(frame),
+            None => {
+                let w = self.text.chars().count() as f32 * self.size * 0.62;
+                Rect::new(self.x, self.y, w, (self.size * 1.3).ceil()).inset(-2.)
+            }
+        }
+    }
+}
+/// A decoded PNG in premultiplied ARGB, with its box-filtered sizes kept per target.
+pub(super) struct Picture {
+    pixels: Vec<u32>,
+    width: usize,
+    height: usize,
+    scaled: RefCell<HashMap<(usize, usize), Rc<Vec<u32>>>>,
+}
+impl Picture {
+    pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
+        let name = path.display();
+        let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().map_err(|_| format!("unsupported PNG: {name}"))?;
+        let (w, h) = (reader.info().width as usize, reader.info().height as usize);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
+            return Err(format!("empty or oversized PNG: {name}"));
+        }
+        let mut data = vec![0; reader.output_buffer_size()];
+        let out = reader.next_frame(&mut data).map_err(|_| format!("unsupported PNG: {name}"))?;
+        let channels = out.color_type.samples();
+        let pixels = data[..out.buffer_size()]
+            .chunks_exact(channels)
+            .take(w * h)
+            .map(|p| {
+                let (r, g, b, a) = match *p {
+                    [v] => (v, v, v, 255),
+                    [v, a] => (v, v, v, a),
+                    [r, g, b] => (r, g, b, 255),
+                    [r, g, b, a, ..] => (r, g, b, a),
+                    _ => (0, 0, 0, 0),
+                };
+                let pre = |c: u8| (u32::from(c) * u32::from(a) + 127) / 255;
+                u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
+            })
+            .collect();
+        Ok(Self { pixels, width: w, height: h, scaled: RefCell::default() })
+    }
+    pub(super) fn size(&self) -> (f32, f32) {
+        (self.width as f32, self.height as f32)
+    }
+    /// Averages every source pixel under each target pixel, so a large logo stays smooth when small.
+    fn at(&self, w: usize, h: usize) -> Rc<Vec<u32>> {
+        if let Some(hit) = self.scaled.borrow().get(&(w, h)) {
+            return hit.clone();
+        }
+        let (sw, sh) = (self.width, self.height);
+        let mut out = Vec::with_capacity(w * h);
+        for j in 0..h {
+            let v0 = j * sh / h;
+            let v1 = ((j + 1) * sh).div_ceil(h).clamp(v0 + 1, sh);
+            for i in 0..w {
+                let u0 = i * sw / w;
+                let u1 = ((i + 1) * sw).div_ceil(w).clamp(u0 + 1, sw);
+                let mut sum = [0u32; 4];
+                for v in v0..v1 {
+                    for &px in &self.pixels[v * sw + u0..v * sw + u1] {
+                        for (k, s) in sum.iter_mut().enumerate() {
+                            *s += (px >> (k * 8)) & 255;
+                        }
+                    }
+                }
+                let n = ((v1 - v0) * (u1 - u0)) as u32;
+                out.push((0..4).fold(0, |acc, k| acc | ((sum[k] + n / 2) / n) << (k * 8)));
+            }
+        }
+        let out = Rc::new(out);
+        let mut cache = self.scaled.borrow_mut();
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        cache.insert((w, h), out.clone());
+        out
+    }
 }
 pub(super) fn alpha(c: u32, k: f32) -> u32 {
     c & 0xffffff | ((((c >> 24) as f32 * k.clamp(0., 1.)).round() as u32) << 24)
@@ -67,6 +170,8 @@ pub(super) struct Ink {
     pub sheen: f32,
     pub reflection: f32,
     pub opacity: f32,
+    /// Clockwise degrees around the shape's centre.
+    pub rotation: f32,
 }
 impl Ink {
     pub fn flat(fill: u32, radius: f32) -> Self {
@@ -96,6 +201,7 @@ impl Ink {
             sheen: lit(el, "sheen", if flag(el, "sheen") { 0.38 } else { 0. }),
             reflection: 0.,
             opacity,
+            rotation: lit(el, "rotation", 0.) % 360.,
         }
     }
 }
@@ -111,31 +217,49 @@ impl Frame {
         self.metal_index = 0;
         self.gradient_index = 0;
         self.masks.clear();
+        self.glass.clear();
         self.labels.clear();
         Ok(())
     }
     pub(in crate::native) fn paint(&self, p: &mut CanvasPainter<'_>) -> bool {
         p.pixels(&self.pixels, self.width as u32, self.height as u32)
-            && self.labels.iter().all(|l| {
-                let font = if l.bold {
-                    "Segoe UI Semibold"
-                } else {
-                    "Segoe UI"
-                };
-                if let Some((r, clip, align)) = l.layout {
-                    if let Some(ok) = p.draw_text_box(
-                        &l.text,
-                        font,
-                        l.size,
-                        [r.x, r.y, r.w, r.h, clip.x, clip.y, clip.w, clip.h],
-                        align,
-                        l.color.rotate_left(8),
-                    ) {
-                        return ok;
-                    }
-                }
-                p.draw_text(&l.text, font, l.size, l.x, l.y, l.color.rotate_left(8))
-            })
+            && self.labels.iter().all(|l| l.draw(p, 0., 0.))
+    }
+    /// Text lives above the bitmap, so an opaque surface must cut the labels queued before it.
+    /// A label keeps the larger part of its box outside the surface; its clip is a single rect.
+    pub(super) fn occlude(&mut self, cover: Rect) {
+        if cover.w <= 0. || cover.h <= 0. {
+            return;
+        }
+        let right = cover.x + cover.w;
+        let bottom = cover.y + cover.h;
+        self.labels.retain_mut(|l| {
+            let (frame, clip, align) = l.layout.unwrap_or_else(|| {
+                let w = l.text.chars().count() as f32 * l.size * 0.62;
+                let r = Rect::new(l.x, l.y, w, (l.size * 1.3).ceil());
+                (r, r.inset(-2.), 0)
+            });
+            let seen = clip.intersection(frame);
+            let hit = seen.intersection(cover);
+            if hit.w <= 0. || hit.h <= 0. {
+                return true;
+            }
+            let pieces = [
+                Rect::new(seen.x, seen.y, seen.w, cover.y - seen.y),
+                Rect::new(seen.x, bottom, seen.w, seen.y + seen.h - bottom),
+                Rect::new(seen.x, seen.y, cover.x - seen.x, seen.h),
+                Rect::new(right, seen.y, seen.x + seen.w - right, seen.h),
+            ];
+            let Some(best) = pieces
+                .into_iter()
+                .filter(|p| p.w >= 1. && p.h >= 1.)
+                .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
+            else {
+                return false;
+            };
+            l.layout = Some((frame, best, align));
+            true
+        });
     }
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn packet(&self) -> serde_json::Value {
@@ -152,14 +276,83 @@ impl Frame {
             .collect();
         json!({"frame":{"width":self.width,"height":self.height,"pixels":self.pixels.as_ptr() as usize,"labels":labels}})
     }
+    /// Clips to the active masks. True when a mask edge or rounded corner
+    /// still crosses the area, so coverage must be evaluated per pixel.
+    pub(super) fn mask_clip(&self, area: Rect) -> (Rect, bool) {
+        let mut a = area;
+        let mut masked = false;
+        for &(b, radius) in &self.masks {
+            if [b.x, b.y, b.w, b.h].iter().any(|v| v.fract() != 0.) {
+                masked = true;
+                continue;
+            }
+            a = a.intersection(b);
+            if radius > 0. {
+                let rad = radius.min(b.w.min(b.h) * 0.5) + 1.;
+                let corner = |x: f32, y: f32| Rect::new(x, y, rad, rad).intersection(a);
+                masked |= [
+                    corner(b.x, b.y),
+                    corner(b.x + b.w - rad, b.y),
+                    corner(b.x, b.y + b.h - rad),
+                    corner(b.x + b.w - rad, b.y + b.h - rad),
+                ]
+                .iter()
+                .any(|c| c.w > 0. && c.h > 0.);
+            }
+        }
+        (a, masked)
+    }
+    /// `raster` for pure samplers, split into row bands across cores.
+    pub(super) fn raster_par(&mut self, r: Rect, clip: Rect, sample: impl Fn(f32, f32, u32) -> u32 + Sync) {
+        let (area, masked) = self.mask_clip(clip.intersection(r));
+        let width = self.width;
+        let (i0, i1) = (area.x.floor().max(0.) as usize, ((area.x + area.w).ceil() as usize).min(width));
+        let (j0, j1) = (area.y.floor().max(0.) as usize, ((area.y + area.h).ceil() as usize).min(self.height));
+        if i1 <= i0 || j1 <= j0 {
+            return;
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        if threads < 2 || (i1 - i0) * (j1 - j0) < 30_000 {
+            return self.raster(r, clip, sample);
+        }
+        let masks = &self.masks;
+        let rows = &mut self.pixels[j0 * width..j1 * width];
+        let chunk = (j1 - j0).div_ceil(threads);
+        let sample = &sample;
+        std::thread::scope(|s| {
+            for (k, part) in rows.chunks_mut(chunk * width).enumerate() {
+                s.spawn(move || {
+                    for (dj, row) in part.chunks_mut(width).enumerate() {
+                        let y = (j0 + k * chunk + dj) as f32 + 0.5;
+                        for (i, dst) in row.iter_mut().enumerate().take(i1).skip(i0) {
+                            let x = i as f32 + 0.5;
+                            let mut coverage = 1f32;
+                            if masked {
+                                for &(bounds, radius) in masks {
+                                    coverage = coverage.min((0.5 - distance(bounds, x, y, radius)).max(0.));
+                                }
+                            }
+                            if coverage == 0. {
+                                continue;
+                            }
+                            let color = sample(x, y, *dst);
+                            *dst = if coverage < 1. { mix(*dst, color, coverage) } else { color } | 0xff000000;
+                        }
+                    }
+                });
+            }
+        });
+    }
     fn raster(&mut self, r: Rect, clip: Rect, mut sample: impl FnMut(f32, f32, u32) -> u32) {
-        let area = clip.intersection(r);
+        let (area, masked) = self.mask_clip(clip.intersection(r));
         for j in area.y.floor() as usize..((area.y + area.h).ceil() as usize).min(self.height) {
             for i in area.x.floor() as usize..((area.x + area.w).ceil() as usize).min(self.width) {
                 let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
                 let mut coverage = 1f32;
-                for &(bounds, radius) in &self.masks {
-                    coverage = coverage.min((0.5 - distance(bounds, x, y, radius)).max(0.));
+                if masked {
+                    for &(bounds, radius) in &self.masks {
+                        coverage = coverage.min((0.5 - distance(bounds, x, y, radius)).max(0.));
+                    }
                 }
                 if coverage == 0. {
                     continue;
@@ -202,7 +395,23 @@ impl Frame {
             }
         });
     }
+    pub(super) fn picture(&mut self, r: Rect, clip: Rect, picture: &Picture, opacity: f32) {
+        let (w, h) = (r.w.round() as usize, r.h.round() as usize);
+        if w == 0 || h == 0 || opacity <= 0. || w.saturating_mul(h) > 16_777_216 {
+            return;
+        }
+        let data = picture.at(w, h);
+        self.blit(Rect::new(r.x.round(), r.y.round(), w as f32, h as f32), clip, &data, w, h, opacity);
+    }
     pub(super) fn shape(&mut self, r: Rect, clip: Rect, ink: &Ink) {
+        let start = std::time::Instant::now();
+        self.shape_fill(r, clip, ink);
+        let a = r.intersection(clip);
+        if a.w * a.h > 20000. && super::profiling() {
+            super::profile(&format!("shape:{}x{}:b{}", a.w as i32, a.h as i32, ink.blur as i32), start);
+        }
+    }
+    fn shape_fill(&mut self, r: Rect, clip: Rect, ink: &Ink) {
         if r.w <= 0.
             || r.h <= 0.
             || ink.opacity <= 0.
@@ -210,6 +419,7 @@ impl Frame {
         {
             return;
         }
+        let (clip, masked) = self.mask_clip(clip);
         // Fill solid interiors by row, evaluating the distance function only
         // along rounded corners. This also covers full-window opaque panels.
         if ink.fill >> 24 == 255
@@ -220,7 +430,8 @@ impl Frame {
             && ink.blur == 0.
             && !ink.screen
             && ink.reflection == 0.
-            && self.masks.is_empty()
+            && ink.rotation == 0.
+            && !masked
             && [r.x, r.y, r.w, r.h].iter().all(|x| x.fract() == 0.)
             && ink.corners.iter().all(|v| *v == ink.corners[0])
         {
@@ -263,17 +474,26 @@ impl Frame {
         // Retain large backgrounds. Compare the original backing pixels too:
         // antialiased edges and translucent stops may cover moving content.
         let visible = r.intersection(clip);
-        let cache = if self.masks.is_empty()
+        let cache = if !masked
+            && ink.rotation == 0.
             && ink.end.is_some()
             && ink.blur == 0.
             && visible.w > 0.
             && visible.h > 0.
-            && (6000.0..=350000.0).contains(&(visible.w * visible.h))
+            && (6000.0..=4_000_000.0).contains(&(visible.w * visible.h))
             && self.gradient_index < 8
         {
             let i = self.gradient_index;
             self.gradient_index += 1;
-            let input = Patch::capture(self, visible, 0.);
+            // An opaque square-cornered fill on whole pixels hides its backing.
+            let opaque = [Some(ink.fill), ink.end, ink.mid].iter().flatten().all(|c| c >> 24 == 255)
+                && ink.opacity == 1.
+                && ink.width == 0.
+                && !ink.screen
+                && ink.reflection == 0.
+                && ink.corners.iter().all(|v| *v == 0.)
+                && [visible.x, visible.y, visible.w, visible.h].iter().all(|v| v.fract() == 0.);
+            let input = Patch::capture(self, if opaque { Rect::default() } else { visible }, 0.);
             if let Some(saved) = self.gradients.get(i) {
                 if saved.rect == r
                     && saved.clip == clip
@@ -283,10 +503,12 @@ impl Frame {
                     && saved.input.x == input.x
                     && saved.input.y == input.y
                     && saved.input.pixels == input.pixels
+                    && saved.output.w > 0
                 {
-                    for (j, row) in saved.output.pixels.chunks_exact(input.w).enumerate() {
-                        let off = (input.y + j) * self.width + input.x;
-                        self.pixels[off..off + input.w].copy_from_slice(row);
+                    let out = &saved.output;
+                    for (j, row) in out.pixels.chunks_exact(out.w).enumerate() {
+                        let off = (out.y + j) * self.width + out.x;
+                        self.pixels[off..off + out.w].copy_from_slice(row);
                     }
                     return;
                 }
@@ -296,7 +518,52 @@ impl Frame {
             None
         };
         let radii = ink.corners.map(|v| v.clamp(0., r.w.min(r.h) * 0.5));
-        self.raster(r.inset(-ink.blur), clip, |x, y, dst| {
+        let (sin, cos) = ink.rotation.to_radians().sin_cos();
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let bounds = if ink.rotation == 0. {
+            r
+        } else {
+            let hw = (r.w * 0.5 * cos).abs() + (r.h * 0.5 * sin).abs();
+            let hh = (r.w * 0.5 * sin).abs() + (r.h * 0.5 * cos).abs();
+            Rect::new(cx - hw, cy - hh, hw * 2., hh * 2.)
+        };
+        let direction = match ink.direction.as_str() {
+            "horizontal" => 1,
+            "diagonal" => 2,
+            "radial" => 3,
+            _ => 0,
+        };
+        let tone = |u: f32, v: f32| {
+            let mut c = ink.fill;
+            if let Some(end) = ink.end {
+                let t = match direction {
+                    1 => u,
+                    2 => (u + v) * 0.5,
+                    3 => ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 2.,
+                    _ => v,
+                };
+                c = if let Some(m) = ink.mid {
+                    if t < 0.5 {
+                        mix(c, m, t * 2.)
+                    } else {
+                        mix(m, end, t * 2. - 1.)
+                    }
+                } else {
+                    mix(c, end, t)
+                };
+            }
+            if ink.sheen > 0. {
+                c = mix(c, 0xffffffff, ink.sheen * (1. - 2. * v).max(0.).powi(2));
+            }
+            c
+        };
+        let sample = |x: f32, y: f32, dst: u32| {
+            let (x, y) = if ink.rotation == 0. {
+                (x, y)
+            } else {
+                let (dx, dy) = (x - cx, y - cy);
+                (cx + dx * cos + dy * sin, cy - dx * sin + dy * cos)
+            };
             let u = (x - r.x) / r.w;
             let mut v = (y - r.y) / r.h;
             let mut opacity = ink.opacity;
@@ -314,27 +581,7 @@ impl Frame {
             if edge == 0. {
                 return dst;
             }
-            let mut c = ink.fill;
-            if let Some(end) = ink.end {
-                let t = match ink.direction.as_str() {
-                    "horizontal" => u,
-                    "diagonal" => (u + v) * 0.5,
-                    "radial" => ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 2.,
-                    _ => v,
-                };
-                c = if let Some(m) = ink.mid {
-                    if t < 0.5 {
-                        mix(c, m, t * 2.)
-                    } else {
-                        mix(m, end, t * 2. - 1.)
-                    }
-                } else {
-                    mix(c, end, t)
-                };
-            }
-            if ink.sheen > 0. {
-                c = mix(c, 0xffffffff, ink.sheen * (1. - 2. * v).max(0.).powi(2));
-            }
+            let mut c = tone(u, v);
             if ink.width > 0.
                 && sd >= -ink.width - 0.5
                 && (!ink.dashed || ((x + y) / 6.).floor() as i32 % 2 == 0)
@@ -355,7 +602,75 @@ impl Frame {
             } else {
                 mix(dst, c, a)
             }
-        });
+        };
+        // Pixels deeper than the corner radius and stroke see neither the
+        // edge nor the stroke: blend them directly and keep the distance
+        // evaluation for the border bands.
+        let area = clip.intersection(bounds.inset(-ink.blur));
+        let (i0, i1) = (area.x.floor().max(0.) as usize, ((area.x + area.w).ceil() as usize).min(self.width));
+        let (j0, j1) = (area.y.floor().max(0.) as usize, ((area.y + area.h).ceil() as usize).min(self.height));
+        let margin = ink.width + 2.;
+        let radius = radii.iter().fold(0f32, |m, v| m.max(*v)).max(ink.width) + 2.;
+        let at = |v: f32| v.max(0.) as usize;
+        let (im0, im1) = (at((r.x + margin).ceil()), at((r.x + r.w - margin).floor()));
+        let (ir0, ir1) = (at((r.x + radius).ceil()), at((r.x + r.w - radius).floor()));
+        let (jm0, jm1) = (at((r.y + margin).ceil()), at((r.y + r.h - margin).floor()));
+        let (jr0, jr1) = (at((r.y + radius).ceil()), at((r.y + r.h - radius).floor()));
+        if !masked
+            && ink.rotation == 0.
+            && ink.blur == 0.
+            && !ink.screen
+            && ink.reflection == 0.
+            && jm0 < jm1
+            && im0 + 8 < im1
+            && i0 < i1
+            && j0 < j1
+        {
+            let rowwise = ink.end.is_none() || direction == 0;
+            for j in j0..j1 {
+                // A cross of two rectangles stays clear of the edge, the
+                // stroke and every rounded corner.
+                let (lo, hi) = if j >= jr0 && j < jr1 {
+                    (im0, im1)
+                } else if j >= jm0 && j < jm1 {
+                    (ir0, ir1)
+                } else {
+                    (0, 0)
+                };
+                let (lo, hi) = (lo.max(i0).min(i1), hi.max(i0).min(i1));
+                let line = |x0: usize, x1: usize| Rect::new(x0 as f32, j as f32, x1 as f32 - x0 as f32, 1.);
+                if lo + 8 > hi {
+                    self.raster(bounds, line(i0, i1).intersection(clip), &sample);
+                    continue;
+                }
+                if lo > i0 {
+                    self.raster(bounds, line(i0, lo).intersection(clip), &sample);
+                }
+                if hi < i1 {
+                    self.raster(bounds, line(hi, i1).intersection(clip), &sample);
+                }
+                let v = (j as f32 + 0.5 - r.y) / r.h;
+                let row = &mut self.pixels[j * self.width + lo..j * self.width + hi];
+                if rowwise {
+                    let c = tone(0.5, v);
+                    let a = ink.opacity * (c >> 24) as f32 / 255.;
+                    if a >= 1. {
+                        row.fill(c | 0xff000000);
+                    } else if a > 0. {
+                        for p in row.iter_mut() {
+                            *p = mix(*p, c, a) | 0xff000000;
+                        }
+                    }
+                } else {
+                    for (k, p) in row.iter_mut().enumerate() {
+                        let c = tone(((lo + k) as f32 + 0.5 - r.x) / r.w, v);
+                        *p = mix(*p, c, ink.opacity * (c >> 24) as f32 / 255.) | 0xff000000;
+                    }
+                }
+            }
+        } else {
+            self.raster_par(bounds.inset(-ink.blur), clip, &sample);
+        }
         if let Some((i, input)) = cache {
             let entry = Gradient {
                 rect: r,
@@ -412,6 +727,17 @@ extern "C" {
     ) -> i32;
     fn mocida_native_region_drop(cache: *mut Cache);
 }
+#[cfg(windows)]
+extern "C" {
+    fn UIWin32Canvas_Readback(
+        w: i32,
+        h: i32,
+        paint: unsafe extern "C" fn(*const ffi::UICanvasPainter, *mut c_void) -> i32,
+        context: *mut c_void,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i32;
+}
 impl Drop for Cache {
     fn drop(&mut self) {
         unsafe { mocida_native_region_drop(self) }
@@ -432,6 +758,11 @@ extern "C" {
 }
 impl Frame {
     pub(super) fn wallpaper(&mut self, material: i32, dark: bool, cache: &mut Vec<u32>) {
+        let start = std::time::Instant::now();
+        self.wallpaper_fill(material, dark, cache);
+        super::profile("wallpaper", start);
+    }
+    fn wallpaper_fill(&mut self, material: i32, dark: bool, cache: &mut Vec<u32>) {
         if material == 0 {
             return;
         }
@@ -465,18 +796,84 @@ impl Frame {
 }
 // Filter only the part of the backing store sampled by this glass region.
 // Sliding sums keep the cost independent of the authored blur radius.
+/// See Patch::warm.
+pub(super) fn warm_print() {
+    Patch::warm();
+}
 struct Patch {
     x: usize,
     y: usize,
     w: usize,
     h: usize,
     pixels: Vec<u32>,
+    printed: bool,
 }
 impl Patch {
-    fn filtered(frame: &Frame, r: Rect, blur: f32) -> Self {
+    fn filtered(frame: &Frame, r: Rect, blur: f32, print: bool) -> Self {
         let mut patch = Self::capture(frame, r, blur);
+        patch.printed = print && patch.print(&frame.labels);
         patch.blur(blur);
         patch
+    }
+    /// Labels sit above the backing, so the ones behind a blurring glass are printed into
+    /// its sample first. Returns whether any label was printed.
+    #[cfg(windows)]
+    fn print(&mut self, labels: &[Label]) -> bool {
+        struct Job<'a> {
+            patch: &'a Patch,
+            labels: Vec<&'a Label>,
+        }
+        unsafe extern "C" fn paint(raw: *const ffi::UICanvasPainter, ctx: *mut c_void) -> i32 {
+            let job = unsafe { &*ctx.cast::<Job>() };
+            let mut p = CanvasPainter::borrowed(unsafe { &*raw });
+            let (x, y) = (job.patch.x as f32, job.patch.y as f32);
+            let (w, h) = (job.patch.w as u32, job.patch.h as u32);
+            i32::from(p.pixels(&job.patch.pixels, w, h) && job.labels.iter().all(|l| l.draw(&mut p, x, y)))
+        }
+        let area = Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32);
+        let behind: Vec<&Label> = labels
+            .iter()
+            .filter(|l| {
+                let hit = l.bounds().intersection(area);
+                hit.w > 0. && hit.h > 0.
+            })
+            .collect();
+        if behind.is_empty() || self.w > 8192 || self.h > 8192 {
+            return false;
+        }
+        let mut out = vec![0u8; self.w * self.h * 4];
+        let job = Job { patch: self, labels: behind };
+        let ok = unsafe {
+            UIWin32Canvas_Readback(
+                self.w as i32,
+                self.h as i32,
+                paint,
+                (&job as *const Job).cast_mut().cast(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        for (px, b) in self.pixels.iter_mut().zip(out.chunks_exact(4)) {
+            *px = 0xff000000 | u32::from_le_bytes([b[0], b[1], b[2], 0]);
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    fn print(&mut self, _: &[Label]) -> bool {
+        false
+    }
+    /// Creates the readback canvas and its common text formats before the first
+    /// occluding glass needs them, so opening it does not stall a frame.
+    fn warm() {
+        let mut patch = Patch { x: 0, y: 0, w: 64, h: 24, pixels: vec![0xff000000; 64 * 24], printed: false };
+        let labels: Vec<Label> = [(12., false), (13., false), (13., true), (14., false), (14., true)]
+            .iter()
+            .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, x: 2., y: 2., size, bold, color: 0xffffffff })
+            .collect();
+        patch.print(&labels);
     }
     fn halo(blur: f32) -> f32 {
         let high = (((1. + 4. * (blur * 0.57).powi(2)).sqrt() - 1.) * 0.5).floor() + 1.;
@@ -499,7 +896,7 @@ impl Patch {
             let start = j * frame.width + x;
             pixels.extend_from_slice(&frame.pixels[start..start + w]);
         }
-        Self { x, y, w, h, pixels }
+        Self { x, y, w, h, pixels, printed: false }
     }
     fn blur(&mut self, blur: f32) {
         let (w, h) = (self.w, self.h);
@@ -615,7 +1012,7 @@ impl Frame {
         let frost = matches!(effect.as_str(), "acrylic" | "frost");
         let blur = ev.number(el, "blur", 8.).clamp(0., 128.);
         let patch = if material == 1 && blur > 2. {
-            Some(Patch::filtered(self, r, blur))
+            Some(Patch::filtered(self, r, blur, flag(el, "occlude")))
         } else {
             None
         };
@@ -731,6 +1128,9 @@ impl Frame {
         });
         if retained {
             self.metals[self.metal_index - 1] = cache;
+        }
+        if patch.as_ref().is_some_and(|p| p.printed) {
+            self.occlude(r.intersection(clip));
         }
         Ok(())
     }

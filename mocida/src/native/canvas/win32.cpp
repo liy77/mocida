@@ -181,19 +181,38 @@ static int drawText(void *context, const char *text, const char *family,
     return drawTextBox(context, text, family, size, x, y, 0, 0, 0, 0, 0, 0, -1, rgba);
 }
 
-static int drawPixels(void *context, const uint32_t *pixels, uint32_t w, uint32_t h) {
+static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
+                float x, float y, float dw, float dh, bool alpha = false) {
+    if (!(dw > 0 && dh > 0) || !std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(x + dw) || !std::isfinite(y + dh)) return 0;
     if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
     auto &s = *static_cast<CanvasFrame *>(context);
     ComPtr<ID2D1Bitmap> bitmap;
     const auto props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
     if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props,
                                       bitmap.GetAddressOf()))) return 0;
-    s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(0, 0, float(w), float(h)));
+    s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(x, y, x + dw, y + dh));
     return 1;
 }
 
+static int drawPixels(void *context, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    return blit(context, pixels, w, h, 0, 0, float(w), float(h));
+}
+
 static const UICanvasPainterOps operations = {fillRect, fillCircle, fillPolygon, drawText, drawPixels, drawTextBox};
+
+int UIWin32Canvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                 uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    return p && p->ops == &operations && p->context &&
+           blit(p->context, pixels, w, h, x, y, dw, dh);
+}
+
+int UIWin32Canvas_DrawIcon(const UICanvasPainter *p, const uint32_t *pixels,
+                           uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    return p && p->ops == &operations && p->context &&
+           blit(p->context, pixels, w, h, x, y, dw, dh, true);
+}
 
 static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
                     ComPtr<ID2D1SolidColorBrush> &brush,
@@ -297,4 +316,59 @@ int UIWin32Canvas_PaintScaledDC(UIWin32Canvas *c, HDC dc, int w, int h,
         c->dcTarget.Reset();
     }
     return SUCCEEDED(result);
+}
+
+struct ReadbackCache {
+    UIWin32Canvas *canvas = nullptr;
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    void *pixels = nullptr;
+    int w = 0, h = 0;
+    ~ReadbackCache() {
+        if (canvas) UIWin32Canvas_Destroy(canvas);
+        if (old && dc) SelectObject(dc, old);
+        if (bmp) DeleteObject(bmp);
+        if (dc) DeleteDC(dc);
+    }
+};
+
+int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
+                           unsigned char *out, size_t capacity) {
+    if (!paint || !out || w <= 0 || h <= 0 || w > 8192 || h > 8192 ||
+        capacity < size_t(w) * h * 4) return 0;
+    thread_local ReadbackCache cache;
+    if (!cache.dc) {
+        cache.dc = CreateCompatibleDC(nullptr);
+        if (!cache.dc) return 0;
+    }
+    if (!cache.canvas) {
+        cache.canvas = UIWin32Canvas_Create();
+        if (!cache.canvas) return 0;
+    }
+    if (!cache.bmp || cache.w != w || cache.h != h) {
+        if (cache.old) SelectObject(cache.dc, cache.old);
+        if (cache.bmp) DeleteObject(cache.bmp);
+        cache.old = nullptr;
+        cache.bmp = nullptr;
+        cache.pixels = nullptr;
+        BITMAPINFO info = {};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        cache.bmp = CreateDIBSection(cache.dc, &info, DIB_RGB_COLORS, &cache.pixels, nullptr, 0);
+        cache.old = cache.bmp ? SelectObject(cache.dc, cache.bmp) : nullptr;
+        if (!cache.old || !cache.pixels) return 0;
+        cache.w = w;
+        cache.h = h;
+    }
+    const int ok = UIWin32Canvas_PaintDC(cache.canvas, cache.dc, w, h, paint, context);
+    if (ok) {
+        GdiFlush();
+        std::memcpy(out, cache.pixels, size_t(w) * h * 4);
+    }
+    return ok;
 }
