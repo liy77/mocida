@@ -423,6 +423,7 @@ impl<'a> Item<'a> {
                     "marginRight",
                     "align",
                     "alignment",
+                    "vAlign",
                     "justify",
                     "wrap",
                     "lineSpacing",
@@ -1308,8 +1309,16 @@ impl<'a> Interaction<'a> {
         }
         match el.name.as_str() {
             "Text" => {
-                let (l, t, right, _) = item.pad;
-                let step = (item.size * 1.25).ceil() + lit(el, "lineSpacing", 0.).max(0.);
+                let (l, t, right, bottom) = item.pad;
+                let spacing = lit(el, "lineSpacing", 0.).max(0.);
+                let step = (item.size * 1.25).ceil() + spacing;
+                let block = step * item.lines.len() as f32 - spacing;
+                let room = (r.h - t - bottom - block).max(0.);
+                let t = t + match keyword(el, "vAlign").as_str() {
+                    "center" | "middle" => room * 0.5,
+                    "bottom" => room,
+                    _ => 0.,
+                };
                 for (i, line) in item.lines.iter().enumerate() {
                     let w = line_width(line, item.size, item.bold);
                     let x = r.x
@@ -1903,7 +1912,10 @@ impl<'a> Form<'a> {
         let start = Instant::now();
         layer
             .render(&self.env, self.client_width, self.client_height)
-            .map_err(|_| "composition failed")?;
+            .map_err(|e| {
+                eprintln!("mui-native: composition failed: {e}");
+                "composition failed"
+            })?;
         profile("render", start);
         self.place_composed()
     }
