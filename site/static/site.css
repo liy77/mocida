@@ -329,7 +329,9 @@ pre code { background: none; border: none; padding: 0; }
 .content td:first-child code,.content th{white-space:nowrap}
 #docs .hero-mark .motion{position:absolute;left:auto!important;top:auto!important}
 #docs .menu.control,#docs .motion.control{font-size:0!important;padding:0;gap:0}
-#docs .nav-links .control[aria-current]{position:relative}
+/* Runtime-bound controls carry absolute-canvas coordinates inline. Keep the
+   active link in header flow; only its underline needs relative positioning. */
+#docs .nav-links a[aria-current]{position:relative;inset:auto!important}
 .nav-links a[aria-current]::after{bottom:-8px;left:0}
 #docs .menu.control{display:none}
 

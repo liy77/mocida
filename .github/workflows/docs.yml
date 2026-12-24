@@ -32,8 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check source fidelity in code samples
-        run: python3 -m unittest discover -s site -p 'test_highlight.py'
+      - name: Check source fidelity and page shell assets
+        run: python3 -m unittest discover -s site -p 'test_*.py'
 
       - name: Build interactive showcase, examples and API guides
         run: python3 site/pages.py

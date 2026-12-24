@@ -9,6 +9,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import http.server
@@ -866,6 +867,7 @@ def page_shell(
     extra_head: str = "",
 ) -> str:
     ui = lambda k: t(lang, k)
+    site_css_version = hashlib.sha256((STATIC / "site.css").read_bytes()).hexdigest()[:12]
 
     def nav_link(slug: str, label: str, href: str) -> str:
         cur = ' aria-current="page"' if active == slug else ""
@@ -883,7 +885,7 @@ def page_shell(
 <link rel="alternate" hreflang="pt" href="../pt/{page}">
 <link rel="alternate" hreflang="ja" href="../ja/{page}">
 <link rel="stylesheet" href="../play/mui.css">
-<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../site.css?v={site_css_version}">
 <link rel="stylesheet" href="../highlight.css">
 {extra_head}
 <script>
