@@ -251,6 +251,10 @@ struct Form<'a> {
     layers: Vec<layers::LayerFrame>,
     radio_groups: HashMap<String, (i32, String)>,
     composed: Option<composed::Composition<'a>>,
+    /// While an input event runs, composition is deferred so a multi-statement
+    /// handler paints once instead of once per assignment.
+    batching: bool,
+    refresh_pending: bool,
     canvases: Vec<canvases::Entry>,
     has_tree: bool,
     env: Env,
@@ -516,6 +520,8 @@ impl<'a> Form<'a> {
             layers: Vec::new(),
             radio_groups: HashMap::new(),
             composed: None,
+            batching: false,
+            refresh_pending: false,
             canvases: Vec::new(),
             has_tree: false,
             env: defaults,
@@ -1797,6 +1803,17 @@ impl<'a> Form<'a> {
     }
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
+        let before = self.frame_key();
+        self.batching = true;
+        let result = self.event_inner(index, value, text);
+        self.batching = false;
+        if std::mem::take(&mut self.refresh_pending) && self.frame_key() != before {
+            self.refresh_composed()?;
+        }
+        result
+    }
+
+    fn event_inner(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
         if self.composed_event(index, value, text)? {
             return Ok(());
         }
@@ -2184,7 +2201,9 @@ unsafe extern "C" fn on_event(p: *mut c_void, index: i32, value: i32, text: *con
                 .to_str()
                 .map_err(|_| "invalid UTF-8 input")?
         };
+        let start = std::time::Instant::now();
         session.form.event(index as usize, value, value_text)?;
+        composed::profile("event", start);
         session.run_tick()?;
         session.events += 1;
         Ok::<(), &str>(())

@@ -87,8 +87,31 @@ fn keyword(el: &Element, key: &str) -> String {
 fn packed(c: style::Rgba) -> u32 {
     u32::from_be_bytes([c.a, c.r, c.g, c.b])
 }
+thread_local! {
+    /// Signal values for the frame being composed, so color props can name a signal.
+    static FRAME_SIGNALS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
 fn color(el: &Element, key: &str) -> Option<u32> {
-    style::color_prop(el, key).map(packed)
+    if let Some(c) = style::color_prop(el, key) {
+        return Some(packed(c));
+    }
+    let PropValue::Expr(e) = &find_prop(el, key)?.value else {
+        return None;
+    };
+    let ExprKind::Ident(name) = &e.kind else {
+        return None;
+    };
+    FRAME_SIGNALS.with(|s| {
+        let s = s.borrow();
+        let h = s.get(name)?.strip_prefix('#')?;
+        let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+        let a = match h.len() {
+            6 => 255,
+            8 => byte(6)?,
+            _ => return None,
+        };
+        Some(packed(style::Rgba { r: byte(0)?, g: byte(2)?, b: byte(4)?, a }))
+    })
 }
 fn lit(el: &Element, key: &str, default: f32) -> f32 {
     style::f32_prop(el, key)
@@ -238,9 +261,32 @@ impl Eval<'_> {
         }
         style::f32_prop_reactive(el, k, Some(&self.values))
             .or_else(|| style::dim_prop(el, k, &self.dims))
+            .or_else(|| match &find_prop(el, k)?.value {
+                PropValue::Expr(e) => self.mixed_dim(e),
+                _ => None,
+            })
             .filter(|n| n.is_finite())
             .unwrap_or(default)
             .clamp(-32767., 32767.)
+    }
+    /// A size that mixes window metrics and signals (`Window.width - side * 282`).
+    fn mixed_dim(&self, e: &Expr) -> Option<f32> {
+        match &e.kind {
+            ExprKind::Ident(name) => self.values.signals.get(name)?.parse().ok(),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let a = self.mixed_dim(lhs)?;
+                let b = self.mixed_dim(rhs)?;
+                use mikasa_syntax::expr::BinOp;
+                match op {
+                    BinOp::Add => Some(a + b),
+                    BinOp::Sub => Some(a - b),
+                    BinOp::Mul => Some(a * b),
+                    BinOp::Div if b != 0.0 => Some(a / b),
+                    _ => None,
+                }
+            }
+            _ => style::eval_dim(e, &self.dims),
+        }
     }
     fn dim(&self, el: &Element, k: &str, available: f32) -> Option<f32> {
         find_prop(el, k)?;
@@ -1323,12 +1369,18 @@ impl<'a> Interaction<'a> {
                 &ink,
             );
         }
+        // A container lays its hover tint over its children, so an opaque child keeps it visible.
+        let mut hover_tint = None;
         if let Some(c) = color(el, "hoverBackground") {
             ink.opacity = hover;
             ink.end = None;
             ink.fill = c;
             ink.width = 0.;
-            frame.shape(r, clip, &ink);
+            if item.children.is_empty() {
+                frame.shape(r, clip, &ink);
+            } else if hover > 0. {
+                hover_tint = Some(ink.clone());
+            }
         }
         // A glass shows the covered text through itself instead of cutting it.
         if flag(el, "occlude") && el.name != "Glass" {
@@ -1588,6 +1640,9 @@ impl<'a> Interaction<'a> {
             }
             self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
         }
+        if let Some(tint) = hover_tint {
+            frame.shape(r, clip, &tint);
+        }
         if let Some((under, labels)) = backdrop {
             // The top edge fades in as content passes it, so a list at rest keeps a crisp
             // first row; the bottom one stays while the list scrolls at all.
@@ -1623,6 +1678,7 @@ pub(super) struct Composition<'a> {
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
+        FRAME_SIGNALS.with(|s| s.borrow_mut().clone_from(&env.vars));
         let (w, h) = (width as f32, height as f32);
         let mut ev = Eval {
             env,
@@ -1982,7 +2038,36 @@ impl<'a> Form<'a> {
         }
         Ok(())
     }
+    /// Everything an input event can change that affects the next frame. Equal
+    /// keys before and after an event mean its repaint can be skipped.
+    pub(super) fn frame_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut signals = 0u64;
+        for entry in &self.env.vars {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            entry.hash(&mut h);
+            signals = signals.wrapping_add(h.finish());
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        signals.hash(&mut h);
+        if let Some(layer) = &self.composed {
+            let s = &layer.state;
+            s.pointer.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(&mut h);
+            s.previous.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(&mut h);
+            s.fluid.map(|(id, t)| (id, t.to_bits())).hash(&mut h);
+            (s.pressed, s.active, s.focus, s.animate, s.travel.to_bits()).hash(&mut h);
+            for (_, x, y) in &s.scroll {
+                (x.to_bits(), y.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     pub(super) fn refresh_composed(&mut self) -> Result<(), &'static str> {
+        if self.batching {
+            self.refresh_pending |= self.composed.is_some();
+            return Ok(());
+        }
         let Some(layer) = self.composed.as_mut() else {
             return Ok(());
         };
@@ -2000,7 +2085,10 @@ impl<'a> Form<'a> {
                 "composition failed"
             })?;
         profile("render", start);
-        self.place_composed()
+        let start = Instant::now();
+        let placed = self.place_composed();
+        profile("place", start);
+        placed
     }
     #[cfg(feature = "webgpu")]
     pub(super) fn composed_accessibility(&self, index: usize) -> Option<serde_json::Value> {
