@@ -496,6 +496,7 @@ impl<'a> Item<'a> {
                     "overflow",
                     "clipRadius",
                     "fadeEdges",
+                    "anchor",
                     "radius",
                     "radiusTL",
                     "radiusTR",
@@ -1182,14 +1183,16 @@ impl<'a> Interaction<'a> {
         });
         self.hits.len()
     }
-    fn scroll_offset(&mut self, r: Rect, content: f32) -> f32 {
+    fn scroll_offset(&mut self, r: Rect, content: f32, bottom: bool) -> f32 {
         let i = self.scroll_count;
         self.scroll_count += 1;
         if self.scroll.len() <= i {
             self.scroll.push((r, 0., 0.));
         }
         let max = (content - r.h).max(0.);
-        let y = self.scroll[i].1.clamp(0., max);
+        // anchor: "bottom" (chat logs) opens at the end and follows new content while resting there.
+        let (_, old, old_max) = self.scroll[i];
+        let y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
         self.scroll[i] = (r, y, max);
         y
     }
@@ -1630,7 +1633,7 @@ impl<'a> Interaction<'a> {
         // A fading list scrolls one band further, so its last row can rest above the bottom fade.
         let content = if fade > 0. && item.content > r.h { item.content + fade } else { item.content };
         let offset = if scroll {
-            self.scroll_offset(r, content)
+            self.scroll_offset(r, content, keyword(el, "anchor") == "bottom")
         } else {
             0.
         };
@@ -1765,7 +1768,7 @@ impl<'a> Composition<'a> {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
-            s.scroll_offset(viewport, root.content)
+            s.scroll_offset(viewport, root.content, false)
         } else {
             0.
         };
@@ -2125,6 +2128,9 @@ impl<'a> Form<'a> {
         profile("render", start);
         let start = Instant::now();
         let placed = self.place_composed();
+        if let Err(e) = &placed {
+            eprintln!("mui-native: place failed: {e}");
+        }
         profile("place", start);
         placed
     }
