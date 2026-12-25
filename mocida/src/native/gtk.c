@@ -33,6 +33,8 @@
 typedef struct NativeGtk NativeGtk;
 /* The top-level of the view running on the UI thread, for UINative_Window*. */
 static GtkWidget *runningWindow;
+void mocida_capture_bind_window(GtkWidget *window);
+int mocida_capture_see_through(void);
 typedef struct {
     MocidaRegionCache tile;
     UIMaterialPointer light;
@@ -1442,6 +1444,13 @@ static gboolean mouse_area_crossing(GtkWidget *widget, GdkEventCrossing *event, 
 static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
+    if (mocida_capture_see_through()) {
+        cairo_save(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
     if (!host->failed && !mocida_canvas_cairo(cr, gtk_widget_get_allocated_width(widget),
             gtk_widget_get_allocated_height(widget), host->view, &host->canvases[slot->index])) {
         host->failed = TRUE;
@@ -1782,6 +1791,9 @@ static void window_decoration(GtkWindow *window, int *dw, int *dh) {
     *dh = MAX(0, outer.height - h);
 }
 
+static UINativeRect placedFrame;
+static int placedKnown;
+
 int UINative_WindowFrame(UINativeRect *frame) {
     if (!frame || !runningWindow) return 0;
     GtkWindow *window = GTK_WINDOW(runningWindow);
@@ -1789,6 +1801,13 @@ int UINative_WindowFrame(UINativeRect *frame) {
     if (gdk && gtk_widget_get_visible(runningWindow)) {
         GdkRectangle outer;
         gdk_window_get_frame_extents(gdk, &outer);
+        /* Wayland often reports the origin as 0,0. The frame the app asked for
+         * is the position the glass capture has to crop. */
+        if (wayland_display(gtk_widget_get_display(runningWindow)) && placedKnown && outer.x == 0 && outer.y == 0 &&
+            (placedFrame.x || placedFrame.y)) {
+            outer.x = placedFrame.x;
+            outer.y = placedFrame.y;
+        }
         *frame = (UINativeRect){outer.x, outer.y, outer.width, outer.height};
     } else {
         int x = 0, y = 0, w = 0, h = 0;
@@ -1807,6 +1826,8 @@ int UINative_WindowSetFrame(const UINativeRect *frame) {
     /* The view's minimum must not keep a compact overlay from shrinking. */
     gtk_widget_set_size_request(runningWindow, 1, 1);
     gtk_window_resize(window, MAX(1, frame->width - dw), MAX(1, frame->height - dh));
+    placedFrame = *frame;
+    placedKnown = 1;
     if (wayland_display(gtk_widget_get_display(runningWindow))) return 0;
     gtk_window_move(window, frame->x, frame->y);
     return 1;
@@ -1942,12 +1963,19 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     host.skin = make_skin(&host);
     host.loop = g_main_loop_new(NULL, FALSE);
     host.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    /* An RGBA visual lets a later see-through pill keep per-pixel alpha. Opaque
+     * frames still paint every pixel, so ordinary windows look the same. */
+    GdkScreen *screen = gtk_widget_get_screen(host.window);
+    GdkVisual *rgba = screen ? gdk_screen_get_rgba_visual(screen) : NULL;
+    if (rgba) gtk_widget_set_visual(host.window, rgba);
+    gtk_widget_set_app_paintable(host.window, TRUE);
     gtk_window_set_title(GTK_WINDOW(host.window), view->title ? view->title : "");
     gtk_window_set_default_size(GTK_WINDOW(host.window), view->width, view->height);
     gtk_widget_set_size_request(host.window, MAX(1, view->minWidth), MAX(1, view->minHeight));
     if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
     runningWindow = host.window;
+    mocida_capture_bind_window(host.window);
 
     /* The overlay keeps fixed control requisitions out of the top-level
      * minimum: a responsive view must be able to shrink after it grows. */
@@ -2000,6 +2028,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     }
 cleanup:
     runningWindow = NULL;
+    mocida_capture_bind_window(NULL);
     if (host.surfaceFailed) status = UI_NATIVE_ERROR;
     detach_surface(&host);
     if (host.dialogIndex >= 0) gtk_widget_destroy(host.slots[host.dialogIndex].widget);

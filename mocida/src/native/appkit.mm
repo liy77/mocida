@@ -1981,6 +1981,30 @@ extern "C" int UINative_WindowSetStyle(uint32_t flags) {
     return 1;
 }
 
+extern "C" int UINative_WindowSeeThrough(int32_t on) {
+    NSWindow *window = activeWindow();
+    if (!window) return 0;
+    window.opaque = on == 0;
+    window.backgroundColor = on ? NSColor.clearColor : NSColor.windowBackgroundColor;
+    window.hasShadow = on == 0;
+    [window.contentView setNeedsDisplay:YES];
+    return 1;
+}
+
+extern "C" void UINative_DesktopFollow(void) {}
+extern "C" void UINative_DesktopStop(void) {}
+extern "C" void UINative_DesktopNotify(void (*changed)(void)) { (void)changed; }
+extern "C" void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height) {
+    (void)x; (void)y; (void)width; (void)height;
+}
+extern "C" void UINative_DesktopPump(void) {}
+extern "C" int UINative_DesktopNeedBehind(void) { return 0; }
+extern "C" int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
+                                    uint64_t *generation, uint32_t *pixels, int32_t capacity) {
+    (void)x; (void)y; (void)width; (void)height; (void)generation; (void)pixels; (void)capacity;
+    return 0;
+}
+
 extern "C" int UINative_WindowShow(int32_t visible, int32_t activate) {
     NSWindow *window = activeWindow();
     if (!window) return 0;

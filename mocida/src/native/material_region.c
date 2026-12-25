@@ -1,6 +1,9 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
 #endif
 #include "material_region.h"
 #include <string.h>
@@ -330,6 +333,9 @@ typedef struct {
     float scale, opacity;
 #ifdef _WIN32
     volatile LONG next;
+#else
+    int next;
+    pthread_mutex_t lock;
 #endif
 } MetalRows;
 
@@ -339,11 +345,14 @@ static void metal_rows(MetalRows *job) {
     for (;;) {
 #ifdef _WIN32
         const int begin = InterlockedExchangeAdd(&job->next, 6);
+#else
+        pthread_mutex_lock(&job->lock);
+        const int begin = job->next;
+        job->next = begin + 6;
+        pthread_mutex_unlock(&job->lock);
+#endif
         if (begin >= job->height) break;
         const int end = begin+6 < job->height ? begin+6 : job->height;
-#else
-        const int begin = 0, end = job->height;
-#endif
         for (int j = begin; j < end; ++j) {
             float y = (j+.5f)*(s->height/job->height);
             for (int i = 0; i < job->width; ++i) {
@@ -354,15 +363,17 @@ static void metal_rows(MetalRows *job) {
                     premultiply(UIMetal_Sample(s, &noise, x, y), unit_byte(a)) : 0;
             }
         }
-#ifndef _WIN32
-        break;
-#endif
     }
 }
 #ifdef _WIN32
 static void CALLBACK metal_worker(PTP_CALLBACK_INSTANCE instance, void *arg, PTP_WORK work) {
     (void)instance; (void)work;
     metal_rows((MetalRows*)arg);
+}
+#else
+static void *metal_worker_posix(void *arg) {
+    metal_rows((MetalRows*)arg);
+    return NULL;
 }
 #endif
 
@@ -423,13 +434,27 @@ int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeContro
             DWORD workers = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
             for (DWORD i=1; i<workers && i<12; ++i) SubmitThreadpoolWork(work);
         }
-#endif
         metal_rows(&job);
-#ifdef _WIN32
         if (work) {
             WaitForThreadpoolWorkCallbacks(work, TRUE);
             CloseThreadpoolWork(work);
         }
+#else
+        /* Same scanline batches as Windows, so the sampled metal matches. */
+        pthread_mutex_init(&job.lock, NULL);
+        pthread_t workers[12];
+        int started = 0;
+        if (tw * th >= 8192) {
+            long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+            if (cpus < 1) cpus = 1;
+            if (cpus > 12) cpus = 12;
+            for (long i = 1; i < cpus; ++i) {
+                if (pthread_create(&workers[started], NULL, metal_worker_posix, &job) == 0) started++;
+            }
+        }
+        metal_rows(&job);
+        for (int i = 0; i < started; ++i) pthread_join(workers[i], NULL);
+        pthread_mutex_destroy(&job.lock);
 #endif
     } else
     for (int j = 0; j < th; ++j) {

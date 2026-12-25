@@ -69,7 +69,7 @@ static int blit(cairo_t *cr, const uint32_t *pixels, uint32_t w, uint32_t h,
                 double x, double y, double dw, double dh) {
     if (!pixels || !w || !h || w > 8192 || h > 8192 || !(dw > 0 && dh > 0) ||
         !isfinite(x) || !isfinite(y) || !isfinite(dw) || !isfinite(dh)) return 0;
-    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(image);
         return 0;
@@ -87,6 +87,7 @@ static int blit(cairo_t *cr, const uint32_t *pixels, uint32_t w, uint32_t h,
     cairo_scale(cr, dw / w, dh / h);
     cairo_set_source_surface(cr, image, 0, 0);
     cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     cairo_paint(cr);
     cairo_restore(cr);
     cairo_surface_destroy(image);
@@ -108,7 +109,7 @@ int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPai
                             void *context, uint8_t *out, size_t capacity) {
     if (!paint || !out || w <= 0 || h <= 0 || w > 8192 || h > 8192 ||
         capacity < (size_t)w * h * 4) return 0;
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(surface);
         return 0;

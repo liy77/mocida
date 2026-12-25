@@ -2695,8 +2695,7 @@ unsafe fn try_run_inner(
     view.onEvent = Some(on_event);
     view.onLayout = Some(on_layout);
     // A glass window on X11 repaints when the desktop behind it changes.
-    let desktop_glass =
-        cfg!(all(target_os = "linux", feature = "desktop-glass")) && view.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32;
+    let desktop_glass = cfg!(all(target_os = "linux", feature = "desktop-glass"));
     if session.options.on_poll.is_some() || session.signal_pipe.is_some() || desktop_glass {
         view.onPoll = Some(on_poll);
     }

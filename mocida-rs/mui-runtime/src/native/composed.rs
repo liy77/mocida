@@ -1771,7 +1771,7 @@ impl<'a> Composition<'a> {
         }
         frame.wallpaper(self.material, self.state.dark, &mut self.wallpaper);
         #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
-        if self.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32 {
+        if self.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32 && !super::desktop_glass::see_through() {
             frame.desktop(self.state.dark);
         }
         let s = &mut self.state;
@@ -1810,6 +1810,13 @@ impl<'a> Composition<'a> {
                 .map(|c| super::desktop_glass::Region { x: c.r.x, y: c.r.y, width: c.r.w, height: c.r.h, radius: c.radius })
                 .collect(),
         );
+        #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+        if super::desktop_glass::see_through() {
+            let handle = unsafe { ffi::UINative_WindowHandle() } as isize;
+            super::desktop_glass::follow(handle, desktop_changed);
+            let (w, h, scale) = (frame.width as i32, frame.height as i32, frame.scale);
+            super::desktop_glass::present_pill(&mut frame.pixels, w, h, scale);
+        }
         if profiling() {
             use std::io::Write;
             let path = std::env::temp_dir().join("mocida-profile.log");

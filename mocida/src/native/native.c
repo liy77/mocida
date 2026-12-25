@@ -88,6 +88,20 @@ uint32_t UINative_ContentScalePercent(void) { return 100; }
 uintptr_t UINative_WindowHandle(void) { return 0; }
 int UINative_WindowContentRect(UINativeRect *rect) { (void)rect; return 0; }
 void UINative_RequestPoll(void) {}
+int UINative_WindowSeeThrough(int32_t on) { (void)on; return 0; }
+void UINative_DesktopFollow(void) {}
+void UINative_DesktopStop(void) {}
+void UINative_DesktopNotify(void (*changed)(void)) { (void)changed; }
+void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height) {
+    (void)x; (void)y; (void)width; (void)height;
+}
+void UINative_DesktopPump(void) {}
+int UINative_DesktopNeedBehind(void) { return 0; }
+int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
+                         uint64_t *generation, uint32_t *pixels, int32_t capacity) {
+    (void)x; (void)y; (void)width; (void)height; (void)generation; (void)pixels; (void)capacity;
+    return 0;
+}
 int UINativeCanvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
                                   uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
     (void)p; (void)pixels; (void)w; (void)h; (void)x; (void)y; (void)dw; (void)dh;

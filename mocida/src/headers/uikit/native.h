@@ -393,6 +393,22 @@ int UINative_WindowContentRect(UINativeRect *rect);
 /* Asks the running view to call onPoll soon, from any thread; repeated
  * requests before it runs coalesce. Nothing happens without an onPoll view. */
 void UINative_RequestPoll(void);
+/* Per-pixel alpha for a see-through overlay. The window keeps its pixels until
+ * the next paint; 0 restores an opaque window. GTK and AppKit. */
+int UINative_WindowSeeThrough(int32_t on);
+/* Wayland desktop capture used by Liquid Glass. Follow starts the portal
+ * ScreenCast (PipeWire) and the grim / Screenshot fallbacks. Copy writes the
+ * monitor picture with the see-through window left out, in 0xAARRGGBB, and
+ * reports the stream origin. Pump, from the UI thread, hides the window for
+ * one compositor frame when the picture under it has to be refreshed. */
+void UINative_DesktopFollow(void);
+void UINative_DesktopStop(void);
+void UINative_DesktopNotify(void (*changed)(void));
+void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height);
+void UINative_DesktopPump(void);
+int UINative_DesktopNeedBehind(void);
+int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
+                         uint64_t *generation, uint32_t *pixels, int32_t capacity);
 
 #ifdef __cplusplus
 }

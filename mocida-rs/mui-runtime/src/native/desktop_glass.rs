@@ -14,11 +14,94 @@ use std::sync::Mutex;
 #[path = "desktop_glass_win32.rs"]
 mod platform;
 #[cfg(target_os = "linux")]
-#[path = "desktop_glass_x11.rs"]
+#[path = "desktop_glass_linux.rs"]
 mod platform;
 pub use platform::{backdrop, capture_rect, follow, stop};
 #[cfg(target_os = "linux")]
 pub use platform::set_area;
+
+/// The Linux pill presents like the Windows layered pill: the black backing is
+/// keyed out and the live desktop is painted under the liquid-glass regions.
+#[cfg(target_os = "linux")]
+static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static LIGHT_PILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns the see-through pill presentation on or off. `light` selects the light
+/// theme key, the same choice the Windows pill makes from `pillTheme`.
+#[cfg(target_os = "linux")]
+pub fn set_see_through(on: bool, light: bool) {
+    SEE_THROUGH.store(on, std::sync::atomic::Ordering::SeqCst);
+    LIGHT_PILL.store(light, std::sync::atomic::Ordering::SeqCst);
+    unsafe { mocida::sys::UINative_WindowSeeThrough(i32::from(on)) };
+}
+
+#[cfg(target_os = "linux")]
+pub fn see_through() -> bool {
+    SEE_THROUGH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Keys the composed pill the way the Windows host does, then draws the desktop glass.
+#[cfg(target_os = "linux")]
+pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
+    if !see_through() || width <= 0 || height <= 0 || pixels.len() != (width * height) as usize {
+        return;
+    }
+    let light = LIGHT_PILL.load(std::sync::atomic::Ordering::SeqCst);
+    let inset = 4. * scale;
+    let rad = 26. * scale;
+    let (wf, hf) = (width as f32, height as f32);
+    for (idx, pixel) in pixels.iter_mut().enumerate() {
+        let px = (idx as i32 % width) as f32 + 0.5;
+        let py = (idx as i32 / width) as f32 + 0.5;
+        let cx = (px - wf * 0.5).abs() - (wf * 0.5 - inset - rad);
+        let cy = (py - hf * 0.5).abs() - (hf * 0.5 - inset - rad);
+        let dist = cx.max(0.).hypot(cy.max(0.)) + cx.max(cy).min(0.) - rad;
+        if dist >= 1. {
+            *pixel = 0;
+            continue;
+        }
+        let mask = (0.5 - dist).clamp(0., 1.);
+        let (b, g, r) = (*pixel & 0xff, (*pixel >> 8) & 0xff, (*pixel >> 16) & 0xff);
+        let peak = r.max(g).max(b);
+        if !light {
+            let m = |c: u32| ((c as f32 * mask).round() as u32).min(255);
+            *pixel = (m(peak) << 24) | (m(r) << 16) | (m(g) << 8) | m(b);
+            continue;
+        }
+        let alpha = if peak <= 2 {
+            0
+        } else if peak < 40 {
+            (peak - 2) * 70 / 38
+        } else if peak < 110 {
+            70 + (peak - 40) * 90 / 70
+        } else {
+            160 + (peak - 110) * 95 / 145
+        };
+        let alpha = ((alpha as f32 * mask).round() as u32).min(255);
+        let scaled = |c: u32| (c * alpha + 127) / 255;
+        *pixel = (alpha << 24) | (scaled(r) << 16) | (scaled(g) << 8) | scaled(b);
+    }
+    if let Some(mut back) = backdrop() {
+        if back.width != width || back.height != height {
+            if back.width <= 0 || back.height <= 0 || back.pixels.len() != (back.width * back.height) as usize {
+                return;
+            }
+            let mut scaled = vec![0u32; (width * height) as usize];
+            for y in 0..height {
+                let sy = (y * back.height / height).min(back.height - 1);
+                for x in 0..width {
+                    let sx = (x * back.width / width).min(back.width - 1);
+                    scaled[(y * width + x) as usize] = back.pixels[(sy * back.width + sx) as usize];
+                }
+            }
+            back.pixels = scaled;
+            back.width = width;
+            back.height = height;
+        }
+        paint(pixels, &back, &regions(), scale);
+    }
+}
 
 /// A liquid-glass element of the last composed frame, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]

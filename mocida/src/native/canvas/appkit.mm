@@ -66,7 +66,7 @@ static int blit(CGContextRef gc, const uint32_t *pixels, uint32_t w, uint32_t h,
     CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGImageRef image = provider && space ? CGImageCreate(w, h, 8, 32, w * 4, space,
-        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst),
+            static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst),
         provider, NULL, false, kCGRenderingIntentDefault) : NULL;
     if (space) CGColorSpaceRelease(space);
     if (provider) CGDataProviderRelease(provider);
@@ -102,7 +102,7 @@ extern "C" int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const 
     if (!space) return 0;
     /* BGRA in memory, as the other hosts read back. */
     CGContextRef gc = CGBitmapContextCreate(out, w, h, 8, static_cast<size_t>(w) * 4, space,
-        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst));
+        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst));
     CGColorSpaceRelease(space);
     if (!gc) return 0;
     CGContextTranslateCTM(gc, 0, h);
