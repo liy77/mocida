@@ -32,6 +32,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 #[link(name = "user32")]
 extern "system" {
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn GetTopWindow(hwnd: isize) -> isize;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
@@ -268,7 +269,11 @@ fn cloaked(hwnd: isize) -> bool {
 fn windows_below(window: isize, rect: &RECT) -> Vec<(isize, RECT)> {
     let own = std::process::id();
     let mut out = Vec::new();
-    let mut hwnd = unsafe { GetWindow(window, GW_HWNDNEXT) };
+    let mut hwnd = if window == 0 {
+        unsafe { GetTopWindow(0) }
+    } else {
+        unsafe { GetWindow(window, GW_HWNDNEXT) }
+    };
     let mut guard = 0;
     while hwnd != 0 && guard < 512 {
         guard += 1;
@@ -490,6 +495,140 @@ pub fn backdrop() -> Option<Backdrop> {
         }
     }
     any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.load(Ordering::Relaxed) })
+}
+
+/// One-shot capture of the desktop windows at screen rectangle `(x, y, w, h)`, skipping this
+/// process's own windows. Used for transient floating shapes such as comment balloons.
+pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Option<Backdrop> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let _ = unsafe {
+        windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)
+    };
+    let rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+    let gpu_guard = gpu()?;
+    let gpu = gpu_guard.as_ref()?;
+    let below = windows_below(0, &rect);
+    if below.is_empty() {
+        return None;
+    }
+    let mut sources = Vec::new();
+    for (hwnd, b) in &below {
+        if let Some(mut s) = capture(*hwnd, gpu) {
+            s.bounds = *b;
+            sources.push(s);
+        }
+    }
+    if sources.is_empty() {
+        return None;
+    }
+    // Wait briefly for the first WGC frame from each captured window (usually < 20ms).
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(120) {
+        if sources.iter().all(|s| s.shared.lock().map(|g| g.fresh).unwrap_or(true)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    let mut pixels = vec![0x0010_1216u32; (w * h) as usize];
+    let mut any = false;
+    for source in sources.iter_mut().rev() {
+        read_crop(source, &rect, gpu);
+        let Some((part, crop)) = source.crop.as_ref() else { continue };
+        any = true;
+        let pw = part.right - part.left;
+        for py in part.top.max(rect.top)..part.bottom.min(rect.bottom) {
+            let src = ((py - part.top) * pw) as usize;
+            let dst = ((py - rect.top) * w + (part.left - rect.left)) as usize;
+            let n = (part.right.min(rect.right) - part.left) as usize;
+            if dst + n <= pixels.len() && src + n <= crop.len() {
+                pixels[dst..dst + n].copy_from_slice(&crop[src..src + n]);
+            }
+        }
+    }
+    any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1 })
+}
+
+/// Draws Liquid Glass inside any signed-distance shape `sdf(x, y) <= 0` (in physical pixels,
+/// negative inside) over `back`, under `layer` (premultiplied BGRA). Supports custom shapes
+/// such as speech balloons with pointer arrows.
+pub fn paint_shape(
+    layer: &mut [u32],
+    back: &Backdrop,
+    scale: f32,
+    bezel_px: f32,
+    sdf: impl Fn(f32, f32) -> f32,
+) {
+    let (w, h) = (back.width, back.height);
+    if w <= 0 || h <= 0 || layer.len() != (w * h) as usize || back.pixels.len() != layer.len() {
+        return;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let blurred = soft_blur(&back.pixels, wu, hu, (2.5 * scale).round() as usize);
+    let sample = |x: f32, y: f32| -> [f32; 3] {
+        let x = x.clamp(0., (w - 1) as f32);
+        let y = y.clamp(0., (h - 1) as f32);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(wu - 1), (y0 + 1).min(hu - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let p = |xx: usize, yy: usize| blurred[yy * wu + xx];
+        let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+        let mut out = [0f32; 3];
+        for k in 0..3 {
+            let top = a[k] + (b[k] - a[k]) * fx;
+            let bottom = c[k] + (d[k] - c[k]) * fx;
+            out[k] = top + (bottom - top) * fy;
+        }
+        out
+    };
+    let (lx, ly) = (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+    let bezel = bezel_px.max(4. * scale);
+    let bend = bezel * 1.1;
+    let rim = 1.3 * scale;
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = sdf(fx, fy);
+            let cover = (0.5 - d).clamp(0., 1.);
+            if cover <= 0. {
+                continue;
+            }
+            let gx = sdf(fx + 0.5, fy) - sdf(fx - 0.5, fy);
+            let gy = sdf(fx, fy + 0.5) - sdf(fx, fy - 0.5);
+            let gl = (gx * gx + gy * gy).sqrt().max(1e-4);
+            let (nx, ny) = (gx / gl, gy / gl);
+            let depth = -d;
+            let t = (depth / bezel).clamp(0., 1.);
+            let slope = 1. - (1. - (1. - t) * (1. - t)).sqrt();
+            let shift = bend * slope;
+            let red = sample(fx - nx * shift * 1.18, fy - ny * shift * 1.18)[0];
+            let mid = sample(fx - nx * shift, fy - ny * shift);
+            let blue = sample(fx - nx * shift * 0.82, fy - ny * shift * 0.82)[2];
+            let mut rgb = [red, mid[1], blue];
+            let grey = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+            for v in rgb.iter_mut() {
+                *v = (grey + (*v - grey) * 1.25) * 0.94 + 12.;
+            }
+            let facing = (nx * lx + ny * ly).abs();
+            let edge = (1. - depth / rim).clamp(0., 1.);
+            let glow = (1. - t) * 0.10 * (-ny).max(0.);
+            let shine = edge * (0.22 + 0.6 * facing * facing) + glow + slope * 0.08 * facing;
+            for v in rgb.iter_mut() {
+                *v = *v + (255. - *v) * shine.min(1.);
+            }
+            let i = y as usize * wu + x as usize;
+            let top = layer[i];
+            let ta = ((top >> 24) & 0xff) as f32 / 255.;
+            let inv = (1. - ta) * cover;
+            let mix = |shift_bits: u32, idx: usize| {
+                let fg = ((top >> shift_bits) & 0xff) as f32;
+                ((fg + rgb[idx] * inv).round().clamp(0., 255.) as u32) << shift_bits
+            };
+            let a = ((ta + (1. - ta) * cover) * 255.).round().clamp(0., 255.) as u32;
+            layer[i] = (a << 24) | mix(16, 0) | mix(8, 1) | mix(0, 2);
+        }
+    }
 }
 
 /// Three box passes, close to a Gaussian of about `radius` pixels.
