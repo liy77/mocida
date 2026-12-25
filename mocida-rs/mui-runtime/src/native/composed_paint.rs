@@ -928,17 +928,6 @@ extern "C" {
     ) -> i32;
     fn mocida_native_region_drop(cache: *mut Cache);
 }
-#[cfg(windows)]
-extern "C" {
-    fn UIWin32Canvas_Readback(
-        w: i32,
-        h: i32,
-        paint: unsafe extern "C" fn(*const ffi::UICanvasPainter, *mut c_void) -> i32,
-        context: *mut c_void,
-        out: *mut u8,
-        capacity: usize,
-    ) -> i32;
-}
 impl Drop for Cache {
     fn drop(&mut self) {
         unsafe { mocida_native_region_drop(self) }
@@ -993,6 +982,60 @@ impl Frame {
             }
         }
         self.pixels.copy_from_slice(cache);
+    }
+    /// Under a liquid-glass window material on X11 the window shows the desktop behind it,
+    /// softly blurred and tinted, in place of the portable material. Glass elements then bend
+    /// that desktop like they bend any backing. Keeps the portable material until a picture
+    /// arrives, and wherever there is none (Wayland).
+    #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+    pub(super) fn desktop(&mut self, dark: bool) {
+        use super::super::desktop_glass;
+        let handle = unsafe { ffi::UINative_WindowHandle() } as isize;
+        if handle == 0 {
+            return;
+        }
+        let mut content = ffi::UINativeRect { x: 0, y: 0, width: 0, height: 0 };
+        let area = (unsafe { ffi::UINative_WindowContentRect(&mut content) } != 0)
+            .then_some((content.x, content.y, content.width, content.height));
+        desktop_glass::set_area(area);
+        desktop_glass::follow(handle, desktop_changed);
+        let Some(back) = desktop_glass::backdrop() else { return };
+        let (bw, bh) = (back.width.max(0) as usize, back.height.max(0) as usize);
+        if bw == 0 || bh == 0 || back.pixels.len() != bw * bh || self.width == 0 || self.height == 0 {
+            return;
+        }
+        thread_local! {
+            static TINTED: RefCell<(u64, bool, Vec<u32>)> = const { RefCell::new((u64::MAX, false, Vec::new())) };
+        }
+        let scale = self.scale;
+        TINTED.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.0 != back.generation || cache.1 != dark || cache.2.len() != bw * bh {
+                let soft = desktop_glass::soft_blur(&back.pixels, bw, bh, (12. * scale).round() as usize);
+                let (tint, k) = if dark { ([28., 30., 36.], 0.46) } else { ([244., 246., 250.], 0.38) };
+                let pixels = soft
+                    .iter()
+                    .map(|p| {
+                        let c = |i: usize| ((p[i] * (1. - k) + tint[i] * k).round().clamp(0., 255.)) as u32;
+                        0xff00_0000 | (c(0) << 16) | (c(1) << 8) | c(2)
+                    })
+                    .collect();
+                *cache = (back.generation, dark, pixels);
+            }
+            let tinted = &cache.2;
+            if (bw, bh) == (self.width, self.height) {
+                self.pixels.copy_from_slice(tinted);
+            } else {
+                // While a resize settles the picture lags the frame by a capture.
+                for y in 0..self.height {
+                    let sy = (y * bh / self.height).min(bh - 1);
+                    for x in 0..self.width {
+                        let sx = (x * bw / self.width).min(bw - 1);
+                        self.pixels[y * self.width + x] = tinted[sy * bw + sx];
+                    }
+                }
+            }
+        });
     }
 }
 /// The backing under a Scroll's top and bottom fade bands, before its content.
@@ -1072,7 +1115,6 @@ impl Patch {
     /// Labels sit above the backing, so the ones behind a blurring glass are printed into
     /// its sample first. Returns whether any label was printed.
     /// `scale` is the frame's backing pixels per logical pixel of the labels.
-    #[cfg(windows)]
     fn print(&mut self, labels: &[Label], scale: f32) -> bool {
         struct Job<'a> {
             patch: &'a Patch,
@@ -1104,10 +1146,10 @@ impl Patch {
         let mut out = vec![0u8; self.w * self.h * 4];
         let job = Job { patch: self, labels: behind, scale };
         let ok = unsafe {
-            UIWin32Canvas_Readback(
+            ffi::UINativeCanvas_Readback(
                 self.w as i32,
                 self.h as i32,
-                paint,
+                Some(paint),
                 (&job as *const Job).cast_mut().cast(),
                 out.as_mut_ptr(),
                 out.len(),
@@ -1120,10 +1162,6 @@ impl Patch {
             *px = 0xff000000 | u32::from_le_bytes([b[0], b[1], b[2], 0]);
         }
         true
-    }
-    #[cfg(not(windows))]
-    fn print(&mut self, _: &[Label], _: f32) -> bool {
-        false
     }
     /// Creates the readback canvas and its common text formats before the first
     /// occluding glass needs them, so opening it does not stall a frame.

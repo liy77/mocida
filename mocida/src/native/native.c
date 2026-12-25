@@ -69,6 +69,37 @@ int UINative_OpenFilePoll(char *out, int32_t capacity) {
 }
 #endif
 
+#if !defined(MOCIDA_NATIVE_WIN32) && !defined(MOCIDA_NATIVE_APPKIT) && !defined(MOCIDA_NATIVE_GTK)
+/* Built without a desktop host: there is no window, cursor or monitor to reach. */
+int UINative_WindowFrame(UINativeRect *frame) { (void)frame; return 0; }
+int UINative_WindowSetFrame(const UINativeRect *frame) { (void)frame; return 0; }
+int UINative_WindowSetStyle(uint32_t flags) { (void)flags; return 0; }
+int UINative_WindowShow(int32_t visible, int32_t activate) { (void)visible; (void)activate; return 0; }
+int UINative_WindowVisible(void) { return 0; }
+int UINative_WindowActive(void) { return 0; }
+int UINative_CursorPosition(int32_t *x, int32_t *y) { (void)x; (void)y; return 0; }
+int32_t UINative_MonitorCount(void) { return 0; }
+int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, int32_t *primary) {
+    (void)index; (void)work; (void)bounds; (void)primary;
+    return 0;
+}
+int32_t UINative_MonitorAt(int32_t x, int32_t y) { (void)x; (void)y; return -1; }
+uint32_t UINative_ContentScalePercent(void) { return 100; }
+uintptr_t UINative_WindowHandle(void) { return 0; }
+int UINative_WindowContentRect(UINativeRect *rect) { (void)rect; return 0; }
+void UINative_RequestPoll(void) {}
+int UINativeCanvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                  uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    (void)p; (void)pixels; (void)w; (void)h; (void)x; (void)y; (void)dw; (void)dh;
+    return 0;
+}
+int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPainter *, void *),
+                            void *context, uint8_t *out, size_t capacity) {
+    (void)w; (void)h; (void)paint; (void)context; (void)out; (void)capacity;
+    return 0;
+}
+#endif
+
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
     if (!width || !height || width == height) return 0;
     *width = *height = 0;

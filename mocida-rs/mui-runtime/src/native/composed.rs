@@ -956,7 +956,26 @@ fn content_scale() -> f32 {
     }
     #[cfg(not(windows))]
     {
-        1.
+        unsafe { ffi::UINative_ContentScalePercent() as f32 / 100. }
+    }
+}
+/// Set from the desktop-glass watcher when the desktop behind a glass window changed.
+#[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+static DESKTOP_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+fn desktop_changed() {
+    DESKTOP_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    unsafe { ffi::UINative_RequestPoll() };
+}
+/// Whether the desktop behind a glass window changed since the last call.
+pub(super) fn take_desktop_change() -> bool {
+    #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+    {
+        DESKTOP_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "desktop-glass")))]
+    {
+        false
     }
 }
 fn has_occluding_glass(nodes: &[Node]) -> bool {
@@ -1751,6 +1770,10 @@ impl<'a> Composition<'a> {
             self.wallpaper.clear();
         }
         frame.wallpaper(self.material, self.state.dark, &mut self.wallpaper);
+        #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+        if self.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32 {
+            frame.desktop(self.state.dark);
+        }
         let s = &mut self.state;
         let now = self.clock.elapsed().as_secs_f32() * 1000.;
         s.delta = (now - s.elapsed).clamp(1., 64.);
@@ -1779,7 +1802,7 @@ impl<'a> Composition<'a> {
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
         s.animate |= scrolling;
         profile("draw", start);
-        #[cfg(all(windows, feature = "desktop-glass"))]
+        #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
         super::desktop_glass::publish(
             frame
                 .glass

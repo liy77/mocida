@@ -258,6 +258,7 @@ typedef struct UINativeView {
     /* May update geometry. Called on resize, before repositioning controls. */
     void (*onLayout)(void *userData, int32_t width, int32_t height);
     /* Optional file watcher: return nonzero to close for a reload.
+     * UI_NATIVE_SIGNAL_REDRAW synchronizes live controls on every desktop host.
      * A Win32 composed Canvas may return UI_NATIVE_CANVAS_REDRAW to
      * repaint after an external update. */
     int (*onPoll)(void *userData);
@@ -294,6 +295,18 @@ void UINative_Win32WindowCommand(int32_t command);
  * dpi/96 pixels per logical pixel stays sharp. */
 uint32_t UINative_Win32ContentDpi(void);
 #endif
+/* Device pixels per logical pixel of the view laid out on this thread, in
+ * percent (100 at standard density, 200 on a 2x display). UI thread only. */
+uint32_t UINative_ContentScalePercent(void);
+/* Draws opaque 0x00RRGGBB pixels of w by h stretched to the logical rectangle
+ * (x, y, dw, dh) of a native canvas painter. A bitmap at the content scale
+ * stays sharp. Returns 0 for painters of other hosts. */
+int UINativeCanvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                  uint32_t w, uint32_t h, float x, float y, float dw, float dh);
+/* Runs paint on an offscreen w by h native canvas, one logical pixel per
+ * pixel, and copies its BGRA result into out (w * h * 4 bytes). */
+int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPainter *, void *),
+                            void *context, uint8_t *out, size_t capacity);
 /* 1 when the native browser was built and its platform runtime is available. */
 int UINative_WebViewAvailable(void);
 int UINative_Run(const UINativeView *view);
@@ -337,6 +350,49 @@ int UINative_OpenFileBegin(const char *filter);
 /* Result of the picker opened by UINative_OpenFileBegin: 1 copies the chosen UTF-8
  * path into out, 0 while it is still open, -1 when cancelled, failed or none is open. */
 int UINative_OpenFilePoll(char *out, int32_t capacity);
+
+/* Desktop window control for the view running on this thread, for tray and
+ * overlay apps. UI thread only (onEvent, onPoll). Rectangles are desktop
+ * coordinates with the origin at the top-left of the primary monitor and y
+ * growing downwards: physical pixels on Win32, logical points on AppKit and
+ * GTK. Functions return 1 on success and 0 without a running view or when the
+ * platform refuses (Wayland compositors do not let clients place windows). */
+typedef struct UINativeRect {
+    int32_t x, y, width, height;
+} UINativeRect;
+enum {
+    UI_NATIVE_WINDOW_TOPMOST = 1,      /* stays above normal windows */
+    UI_NATIVE_WINDOW_UNDECORATED = 2,  /* no title bar or frame */
+    UI_NATIVE_WINDOW_NO_TASKBAR = 4,   /* left out of the taskbar, dock and switcher */
+    UI_NATIVE_WINDOW_STYLE_MASK = 7
+};
+/* Outer frame of the window (title bar included). */
+int UINative_WindowFrame(UINativeRect *frame);
+int UINative_WindowSetFrame(const UINativeRect *frame);
+int UINative_WindowSetStyle(uint32_t flags);
+/* visible 0 hides; activate gives the window keyboard focus when showing. */
+int UINative_WindowShow(int32_t visible, int32_t activate);
+int UINative_WindowVisible(void);
+/* Whether the window currently has keyboard focus. */
+int UINative_WindowActive(void);
+/* These work without a running view. */
+int UINative_CursorPosition(int32_t *x, int32_t *y);
+/* Monitors in platform order; index 0 is not necessarily the primary. */
+int32_t UINative_MonitorCount(void);
+/* Work area (excludes taskbar, dock and panels) and full bounds of a monitor.
+ * Either output may be NULL. primary receives 1 for the primary monitor. */
+int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, int32_t *primary);
+/* Index of the monitor containing the point, or the nearest one; -1 on failure. */
+int32_t UINative_MonitorAt(int32_t x, int32_t y);
+/* Platform handle of the running view's window: HWND on Win32, NSWindow on
+ * AppKit, the X11 window id on GTK under X11; 0 without one (or on Wayland). */
+uintptr_t UINative_WindowHandle(void);
+/* Where the view's content sits inside that platform window, in device pixels
+ * from the window's top-left (client decorations and shadows excluded). */
+int UINative_WindowContentRect(UINativeRect *rect);
+/* Asks the running view to call onPoll soon, from any thread; repeated
+ * requests before it runs coalesce. Nothing happens without an onPoll view. */
+void UINative_RequestPoll(void);
 
 #ifdef __cplusplus
 }

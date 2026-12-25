@@ -378,3 +378,13 @@ int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
     }
     return ok;
 }
+
+extern "C" int UINativeCanvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                             uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    return UIWin32Canvas_DrawPixelsRect(p, pixels, w, h, x, y, dw, dh);
+}
+
+extern "C" int UINativeCanvas_Readback(int32_t w, int32_t h, UICanvasPaint paint, void *context,
+                                       uint8_t *out, size_t capacity) {
+    return UIWin32Canvas_Readback(w, h, paint, context, out, capacity);
+}

@@ -79,32 +79,12 @@ impl CanvasPainter<'_> {
     }
 
     /// Like `pixels`, stretched to `dw` by `dh` logical pixels from the origin.
-    /// Win32 canvases only, where a device-resolution bitmap stays sharp.
+    /// Native desktop canvases only, where a device-resolution bitmap stays sharp.
     pub(super) fn pixels_into(&mut self, pixels: &[u32], w: u32, h: u32, dw: f32, dh: f32) -> bool {
         if w == 0 || h == 0 || (w as usize).checked_mul(h as usize) != Some(pixels.len()) {
             return false;
         }
-        #[cfg(windows)]
-        {
-            extern "C" {
-                fn UIWin32Canvas_DrawPixelsRect(
-                    p: *const ffi::UICanvasPainter,
-                    pixels: *const u32,
-                    w: u32,
-                    h: u32,
-                    x: f32,
-                    y: f32,
-                    dw: f32,
-                    dh: f32,
-                ) -> i32;
-            }
-            unsafe { UIWin32Canvas_DrawPixelsRect(self.0, pixels.as_ptr(), w, h, 0., 0., dw, dh) != 0 }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (dw, dh);
-            false
-        }
+        unsafe { ffi::UINativeCanvas_DrawPixelsRect(self.0, pixels.as_ptr(), w, h, 0., 0., dw, dh) != 0 }
     }
 
     /// Current numeric MUI signal. String fields stay private to the form.

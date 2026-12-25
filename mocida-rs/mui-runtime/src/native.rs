@@ -23,7 +23,8 @@ pub mod script;
 mod assets;
 mod canvases;
 mod composed;
-#[cfg(all(windows, feature = "desktop-glass"))]
+pub mod desktop;
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
 pub mod desktop_glass;
 #[cfg(feature = "webgpu")]
 pub mod web;
@@ -2476,6 +2477,9 @@ unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
         if !session.reload && matches!(session.form.poll_pick(), Ok(true)) {
             redraw = session.can_redraw();
         }
+        if !session.reload && composed::take_desktop_change() && session.can_redraw() {
+            redraw |= session.form.refresh_composed().is_ok();
+        }
         if !session.reload {
             // Background work (sidecars, timers) reaches signals between input events.
             redraw |= matches!(session.run_tick(), Ok(true)) && session.can_redraw();
@@ -2690,7 +2694,10 @@ unsafe fn try_run_inner(
     view.userData = (&mut session as *mut Session<'_, '_>).cast();
     view.onEvent = Some(on_event);
     view.onLayout = Some(on_layout);
-    if session.options.on_poll.is_some() || session.signal_pipe.is_some() {
+    // A glass window on X11 repaints when the desktop behind it changes.
+    let desktop_glass =
+        cfg!(all(target_os = "linux", feature = "desktop-glass")) && view.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32;
+    if session.options.on_poll.is_some() || session.signal_pipe.is_some() || desktop_glass {
         view.onPoll = Some(on_poll);
     }
     // SAFETY: every pointer refers to a stable allocation or a local kept
@@ -2731,6 +2738,10 @@ unsafe fn try_run_inner(
     };
     #[cfg(not(feature = "native-scene3d"))]
     let result = run_controls(session.form.has_tree, session.form.info.as_ptr());
+    #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
+    if desktop_glass {
+        desktop_glass::stop();
+    }
     #[cfg(target_os = "windows")]
     unsafe {
         ffi::UINative_Win32WindowOptions(0, 0, 0);

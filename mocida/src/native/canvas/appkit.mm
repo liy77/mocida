@@ -57,9 +57,10 @@ static int text(void *, const char *line, const char *family, float size,
     return 1;
 }
 
-static int draw_pixels(void *ctx, const uint32_t *pixels, uint32_t w, uint32_t h) {
-    if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
-    auto gc = static_cast<CGContextRef>(ctx);
+static int blit(CGContextRef gc, const uint32_t *pixels, uint32_t w, uint32_t h,
+                double x, double y, double dw, double dh) {
+    if (!gc || !pixels || !w || !h || w > 8192 || h > 8192 || !(dw > 0 && dh > 0) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(dw) || !std::isfinite(dh)) return 0;
     CFDataRef data = CFDataCreate(NULL, reinterpret_cast<const UInt8 *>(pixels), (CFIndex)w * h * 4);
     if (!data) return 0;
     CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
@@ -72,18 +73,56 @@ static int draw_pixels(void *ctx, const uint32_t *pixels, uint32_t w, uint32_t h
     CFRelease(data);
     if (!image) return 0;
     CGContextSaveGState(gc);
-    CGContextTranslateCTM(gc, 0, h);
+    CGContextTranslateCTM(gc, x, y + dh);
     CGContextScaleCTM(gc, 1, -1);
-    CGContextDrawImage(gc, CGRectMake(0, 0, w, h), image);
+    CGContextSetInterpolationQuality(gc, kCGInterpolationHigh);
+    CGContextDrawImage(gc, CGRectMake(0, 0, dw, dh), image);
     CGContextRestoreGState(gc);
     CGImageRelease(image);
     return 1;
 }
 
+static int draw_pixels(void *ctx, const uint32_t *pixels, uint32_t w, uint32_t h) {
+    return blit(static_cast<CGContextRef>(ctx), pixels, w, h, 0, 0, w, h);
+}
+
+static const UICanvasPainterOps ops = {rect, circle, polygon, text, draw_pixels, NULL};
+
+extern "C" int UINativeCanvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
+                                             uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    return p && p->ops == &ops && p->context &&
+           blit(static_cast<CGContextRef>(p->context), pixels, w, h, x, y, dw, dh);
+}
+
+extern "C" int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPainter *, void *),
+                                       void *context, uint8_t *out, size_t capacity) {
+    if (!paint || !out || w <= 0 || h <= 0 || w > 8192 || h > 8192 ||
+        capacity < static_cast<size_t>(w) * h * 4) return 0;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return 0;
+    /* BGRA in memory, as the other hosts read back. */
+    CGContextRef gc = CGBitmapContextCreate(out, w, h, 8, static_cast<size_t>(w) * 4, space,
+        static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst));
+    CGColorSpaceRelease(space);
+    if (!gc) return 0;
+    CGContextTranslateCTM(gc, 0, h);
+    CGContextScaleCTM(gc, 1, -1);
+    int ok = 0;
+    @autoreleasepool {
+        NSGraphicsContext *previous = [NSGraphicsContext currentContext];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:gc flipped:YES]];
+        const UICanvasPainter p = {static_cast<float>(w), static_cast<float>(h), gc, &ops};
+        ok = paint(&p, context);
+        [NSGraphicsContext setCurrentContext:previous];
+    }
+    CGContextFlush(gc);
+    CGContextRelease(gc);
+    return ok;
+}
+
 int mocida_canvas_appkit(CGContextRef ctx, double width, double height,
                          const UINativeView *view, const UINativeCanvasBinding *binding) {
     if (!ctx || !(width > 0 && height > 0)) return 0;
-    static const UICanvasPainterOps ops = {rect, circle, polygon, text, draw_pixels, NULL};
     const UICanvasPainter p = {(float)width, (float)height, ctx, &ops};
     CGContextSaveGState(ctx);
     CGContextClipToRect(ctx, CGRectMake(0, 0, width, height));

@@ -16,7 +16,7 @@
 #ifdef MOCIDA_NATIVE_WEBVIEW_GTK
 #include "webview_gtk.h"
 #endif
-#ifdef MOCIDA_NATIVE_SURFACE_X11
+#if defined(MOCIDA_NATIVE_SURFACE_X11) || defined(GDK_WINDOWING_X11)
 #include <gdk/gdkx.h>
 #endif
 #ifdef MOCIDA_NATIVE_SURFACE_WAYLAND
@@ -31,6 +31,8 @@
 #include <string.h>
 
 typedef struct NativeGtk NativeGtk;
+/* The top-level of the view running on the UI thread, for UINative_Window*. */
+static GtkWidget *runningWindow;
 typedef struct {
     MocidaRegionCache tile;
     UIMaterialPointer light;
@@ -1040,7 +1042,7 @@ static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data)
 }
 
 static void window_destroyed(GtkWidget *window, gpointer data) {
-    (void)window;
+    if (runningWindow == window) runningWindow = NULL;
     NativeGtk *host = data;
     host->window = NULL;
     request_close(host);
@@ -1256,8 +1258,45 @@ static void activated_switch(GObject *widget, GParamSpec *property, gpointer dat
 
 static gboolean poll_watcher(gpointer data) {
     NativeGtk *host = data;
-    if (!host->closing && host->view->onPoll(host->view->userData)) request_close(host);
+    if (!host->closing) {
+        int result = host->view->onPoll(host->view->userData);
+        if (result == UI_NATIVE_SIGNAL_REDRAW || result == UI_NATIVE_CANVAS_REDRAW) sync_controls(host);
+        else if (result) request_close(host);
+    }
     return G_SOURCE_CONTINUE; /* unregistered synchronously after the loop */
+}
+
+/* The view whose loop is running, touched on the UI thread only. */
+static NativeGtk *pollingHost;
+static gint pollQueued;
+
+static gboolean poll_requested(gpointer data) {
+    (void)data;
+    g_atomic_int_set(&pollQueued, 0);
+    if (pollingHost) poll_watcher(pollingHost);
+    return G_SOURCE_REMOVE;
+}
+
+void UINative_RequestPoll(void) {
+    if (g_atomic_int_compare_and_exchange(&pollQueued, 0, 1)) g_idle_add(poll_requested, NULL);
+}
+
+uintptr_t UINative_WindowHandle(void) {
+#ifdef GDK_WINDOWING_X11
+    GdkWindow *gdk = runningWindow ? gtk_widget_get_window(runningWindow) : NULL;
+    if (gdk && GDK_IS_X11_WINDOW(gdk)) return (uintptr_t)gdk_x11_window_get_xid(gdk);
+#endif
+    return 0;
+}
+
+int UINative_WindowContentRect(UINativeRect *rect) {
+    GtkWidget *child = runningWindow ? gtk_bin_get_child(GTK_BIN(runningWindow)) : NULL;
+    int x = 0, y = 0;
+    if (!rect || !child || !gtk_widget_translate_coordinates(child, runningWindow, 0, 0, &x, &y)) return 0;
+    const int scale = MAX(1, gtk_widget_get_scale_factor(runningWindow));
+    *rect = (UINativeRect){x * scale, y * scale, gtk_widget_get_allocated_width(child) * scale,
+                           gtk_widget_get_allocated_height(child) * scale};
+    return rect->width > 0 && rect->height > 0;
 }
 
 static void dropped_files(GtkWidget *widget, GdkDragContext *drag, gint x, gint y,
@@ -1726,6 +1765,145 @@ int mocida_native_check_assets(const UINativeView *view) {
     return valid;
 }
 
+static gboolean wayland_display(GdkDisplay *display) {
+    return display && strcmp(G_OBJECT_TYPE_NAME(display), "GdkWaylandDisplay") == 0;
+}
+
+/* Decoration size: outer frame minus the client area GTK sizes. */
+static void window_decoration(GtkWindow *window, int *dw, int *dh) {
+    *dw = *dh = 0;
+    GdkWindow *gdk = gtk_widget_get_window(GTK_WIDGET(window));
+    if (!gdk) return;
+    GdkRectangle outer;
+    gdk_window_get_frame_extents(gdk, &outer);
+    int w = 0, h = 0;
+    gtk_window_get_size(window, &w, &h);
+    *dw = MAX(0, outer.width - w);
+    *dh = MAX(0, outer.height - h);
+}
+
+int UINative_WindowFrame(UINativeRect *frame) {
+    if (!frame || !runningWindow) return 0;
+    GtkWindow *window = GTK_WINDOW(runningWindow);
+    GdkWindow *gdk = gtk_widget_get_window(runningWindow);
+    if (gdk && gtk_widget_get_visible(runningWindow)) {
+        GdkRectangle outer;
+        gdk_window_get_frame_extents(gdk, &outer);
+        *frame = (UINativeRect){outer.x, outer.y, outer.width, outer.height};
+    } else {
+        int x = 0, y = 0, w = 0, h = 0;
+        gtk_window_get_position(window, &x, &y);
+        gtk_window_get_size(window, &w, &h);
+        *frame = (UINativeRect){x, y, w, h};
+    }
+    return 1;
+}
+
+int UINative_WindowSetFrame(const UINativeRect *frame) {
+    if (!frame || !runningWindow || frame->width < 1 || frame->height < 1) return 0;
+    GtkWindow *window = GTK_WINDOW(runningWindow);
+    int dw = 0, dh = 0;
+    window_decoration(window, &dw, &dh);
+    /* The view's minimum must not keep a compact overlay from shrinking. */
+    gtk_widget_set_size_request(runningWindow, 1, 1);
+    gtk_window_resize(window, MAX(1, frame->width - dw), MAX(1, frame->height - dh));
+    if (wayland_display(gtk_widget_get_display(runningWindow))) return 0;
+    gtk_window_move(window, frame->x, frame->y);
+    return 1;
+}
+
+int UINative_WindowSetStyle(uint32_t flags) {
+    if (!runningWindow || (flags & ~UI_NATIVE_WINDOW_STYLE_MASK)) return 0;
+    GtkWindow *window = GTK_WINDOW(runningWindow);
+    gtk_window_set_keep_above(window, (flags & UI_NATIVE_WINDOW_TOPMOST) != 0);
+    gtk_window_set_decorated(window, (flags & UI_NATIVE_WINDOW_UNDECORATED) == 0);
+    const gboolean skip = (flags & UI_NATIVE_WINDOW_NO_TASKBAR) != 0;
+    gtk_window_set_skip_taskbar_hint(window, skip);
+    gtk_window_set_skip_pager_hint(window, skip);
+    return 1;
+}
+
+int UINative_WindowShow(int32_t visible, int32_t activate) {
+    if (!runningWindow) return 0;
+    GtkWindow *window = GTK_WINDOW(runningWindow);
+    if (!visible) {
+        gtk_widget_hide(runningWindow);
+        return 1;
+    }
+    gtk_window_set_focus_on_map(window, activate != 0);
+    gtk_window_set_accept_focus(window, TRUE);
+    if (activate) gtk_window_present(window);
+    else gtk_widget_show(runningWindow);
+    return 1;
+}
+
+int UINative_WindowVisible(void) {
+    return runningWindow && gtk_widget_get_visible(runningWindow);
+}
+
+int UINative_WindowActive(void) {
+    return runningWindow && gtk_window_is_active(GTK_WINDOW(runningWindow));
+}
+
+int UINative_CursorPosition(int32_t *x, int32_t *y) {
+    GdkDisplay *display = gdk_display_get_default();
+    if (!x || !y || !display) return 0;
+    GdkSeat *seat = gdk_display_get_default_seat(display);
+    GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+    if (!pointer) return 0;
+    gint px = 0, py = 0;
+    gdk_device_get_position(pointer, NULL, &px, &py);
+    *x = px;
+    *y = py;
+    return 1;
+}
+
+int32_t UINative_MonitorCount(void) {
+    GdkDisplay *display = gdk_display_get_default();
+    return display ? gdk_display_get_n_monitors(display) : 0;
+}
+
+int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, int32_t *primary) {
+    GdkDisplay *display = gdk_display_get_default();
+    GdkMonitor *monitor = display && index >= 0 ? gdk_display_get_monitor(display, index) : NULL;
+    if (!monitor) return 0;
+    GdkRectangle r;
+    if (work) {
+        gdk_monitor_get_workarea(monitor, &r);
+        *work = (UINativeRect){r.x, r.y, r.width, r.height};
+    }
+    if (bounds) {
+        gdk_monitor_get_geometry(monitor, &r);
+        *bounds = (UINativeRect){r.x, r.y, r.width, r.height};
+    }
+    if (primary) *primary = gdk_monitor_is_primary(monitor);
+    return 1;
+}
+
+int32_t UINative_MonitorAt(int32_t x, int32_t y) {
+    GdkDisplay *display = gdk_display_get_default();
+    GdkMonitor *target = display ? gdk_display_get_monitor_at_point(display, x, y) : NULL;
+    if (!target) return -1;
+    const int count = gdk_display_get_n_monitors(display);
+    for (int i = 0; i < count; ++i)
+        if (gdk_display_get_monitor(display, i) == target) return i;
+    return -1;
+}
+
+uint32_t UINative_ContentScalePercent(void) {
+    int scale = 1;
+    if (runningWindow) {
+        scale = gtk_widget_get_scale_factor(runningWindow);
+    } else {
+        GdkDisplay *display = gdk_display_get_default();
+        GdkMonitor *monitor = display ? gdk_display_get_primary_monitor(display) : NULL;
+        if (!monitor && display && gdk_display_get_n_monitors(display) > 0)
+            monitor = gdk_display_get_monitor(display, 0);
+        if (monitor) scale = gdk_monitor_get_scale_factor(monitor);
+    }
+    return 100u * (uint32_t)MAX(1, scale);
+}
+
 int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
                                const UINativeSurface *surface,
                                const UINativeCanvasBinding *canvases) {
@@ -1769,6 +1947,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_widget_set_size_request(host.window, MAX(1, view->minWidth), MAX(1, view->minHeight));
     if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
+    runningWindow = host.window;
 
     /* The overlay keeps fixed control requisitions out of the top-level
      * minimum: a responsive view must be able to shrink after it grows. */
@@ -1813,10 +1992,14 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
             sync_modal(&host);
         }
         guint timer = view->onPoll ? g_timeout_add(200, poll_watcher, &host) : 0;
+        NativeGtk *outerPolling = pollingHost;
+        if (view->onPoll) pollingHost = &host;
         if (!host.closing) g_main_loop_run(host.loop);
+        pollingHost = outerPolling;
         if (timer) g_source_remove(timer);
     }
 cleanup:
+    runningWindow = NULL;
     if (host.surfaceFailed) status = UI_NATIVE_ERROR;
     detach_surface(&host);
     if (host.dialogIndex >= 0) gtk_widget_destroy(host.slots[host.dialogIndex].widget);

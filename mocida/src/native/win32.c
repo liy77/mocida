@@ -91,6 +91,26 @@ static __declspec(thread) HWND runningWindow;
 #else
 static _Thread_local HWND runningWindow;
 #endif
+/* The latest running view with a poll timer, for UINative_RequestPoll from any thread. */
+static HWND volatile pollWindow;
+
+void UINative_RequestPoll(void) {
+    HWND w = pollWindow;
+    if (w) PostMessageW(w, WM_TIMER, WATCH_TIMER, 0);
+}
+
+uintptr_t UINative_WindowHandle(void) {
+    return (uintptr_t)runningWindow;
+}
+
+int UINative_WindowContentRect(UINativeRect *rect) {
+    RECT client, window;
+    POINT origin = {0, 0};
+    if (!rect || !runningWindow || !GetClientRect(runningWindow, &client) ||
+        !GetWindowRect(runningWindow, &window) || !ClientToScreen(runningWindow, &origin)) return 0;
+    *rect = (UINativeRect){origin.x - window.left, origin.y - window.top, client.right, client.bottom};
+    return 1;
+}
 
 void UINative_Win32WindowCommand(int32_t command) {
     HWND w = runningWindow;
@@ -114,6 +134,116 @@ static _Thread_local UINT contentDpi = 96;
 
 uint32_t UINative_Win32ContentDpi(void) {
     return contentDpi;
+}
+
+uint32_t UINative_ContentScalePercent(void) {
+    return (contentDpi * 100u + 48u) / 96u;
+}
+
+int UINative_WindowFrame(UINativeRect *frame) {
+    RECT r;
+    if (!frame || !runningWindow || !GetWindowRect(runningWindow, &r)) return 0;
+    *frame = (UINativeRect){r.left, r.top, r.right - r.left, r.bottom - r.top};
+    return 1;
+}
+
+int UINative_WindowSetFrame(const UINativeRect *frame) {
+    if (!frame || !runningWindow || frame->width < 1 || frame->height < 1) return 0;
+    return SetWindowPos(runningWindow, NULL, frame->x, frame->y, frame->width, frame->height,
+                        SWP_NOZORDER | SWP_NOACTIVATE) != 0;
+}
+
+int UINative_WindowSetStyle(uint32_t flags) {
+    HWND w = runningWindow;
+    if (!w || (flags & ~UI_NATIVE_WINDOW_STYLE_MASK)) return 0;
+    LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    const LONG_PTR frame = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+    style = (flags & UI_NATIVE_WINDOW_UNDECORATED) ? ((style & ~frame) | WS_POPUP) : ((style & ~WS_POPUP) | frame);
+    ex = (flags & UI_NATIVE_WINDOW_NO_TASKBAR) ? ((ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+                                               : ((ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+    SetWindowLongPtrW(w, GWL_STYLE, style);
+    SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+    return SetWindowPos(w, (flags & UI_NATIVE_WINDOW_TOPMOST) ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED) != 0;
+}
+
+int UINative_WindowShow(int32_t visible, int32_t activate) {
+    HWND w = runningWindow;
+    if (!w) return 0;
+    if (!visible) {
+        ShowWindow(w, SW_HIDE);
+        return 1;
+    }
+    ShowWindow(w, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
+    if (activate) SetForegroundWindow(w);
+    return 1;
+}
+
+int UINative_WindowVisible(void) {
+    return runningWindow && IsWindowVisible(runningWindow);
+}
+
+int UINative_WindowActive(void) {
+    return runningWindow && GetForegroundWindow() == runningWindow;
+}
+
+int UINative_CursorPosition(int32_t *x, int32_t *y) {
+    POINT p;
+    if (!x || !y || !GetCursorPos(&p)) return 0;
+    *x = p.x;
+    *y = p.y;
+    return 1;
+}
+
+typedef struct WinMonitorWalk {
+    int32_t want, seen;
+    HMONITOR found;
+} WinMonitorWalk;
+
+static BOOL CALLBACK walk_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM data) {
+    (void)dc;
+    (void)rect;
+    WinMonitorWalk *walk = (WinMonitorWalk *)data;
+    if (walk->seen++ == walk->want) {
+        walk->found = monitor;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+int32_t UINative_MonitorCount(void) {
+    WinMonitorWalk walk = {-1, 0, NULL};
+    EnumDisplayMonitors(NULL, NULL, walk_monitor, (LPARAM)&walk);
+    return walk.seen;
+}
+
+int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, int32_t *primary) {
+    WinMonitorWalk walk = {index, 0, NULL};
+    if (index < 0) return 0;
+    EnumDisplayMonitors(NULL, NULL, walk_monitor, (LPARAM)&walk);
+    MONITORINFO info = {sizeof(info)};
+    if (!walk.found || !GetMonitorInfoW(walk.found, &info)) return 0;
+    if (work)
+        *work = (UINativeRect){info.rcWork.left, info.rcWork.top, info.rcWork.right - info.rcWork.left,
+                               info.rcWork.bottom - info.rcWork.top};
+    if (bounds)
+        *bounds = (UINativeRect){info.rcMonitor.left, info.rcMonitor.top,
+                                 info.rcMonitor.right - info.rcMonitor.left,
+                                 info.rcMonitor.bottom - info.rcMonitor.top};
+    if (primary) *primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    return 1;
+}
+
+int32_t UINative_MonitorAt(int32_t x, int32_t y) {
+    HMONITOR target = MonitorFromPoint((POINT){x, y}, MONITOR_DEFAULTTONEAREST);
+    const int32_t count = UINative_MonitorCount();
+    for (int32_t i = 0; i < count; ++i) {
+        WinMonitorWalk walk = {i, 0, NULL};
+        EnumDisplayMonitors(NULL, NULL, walk_monitor, (LPARAM)&walk);
+        if (walk.found == target) return i;
+    }
+    return -1;
 }
 
 struct NativeHost {
@@ -2627,6 +2757,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     }
     h.ready = 1;
     runningWindow = h.window;
+    if (view->onPoll && !(view->flags & UI_NATIVE_PROBE)) pollWindow = h.window;
     layout(&h);
     sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
@@ -2740,6 +2871,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
 cleanup:
     h.ready = 0;
     if (runningWindow == h.window) runningWindow = NULL;
+    if (pollWindow == h.window) pollWindow = NULL;
     if (h.surfaceAttached) surface->onDetach(surface->userData);
     if (h.dialogIndex >= 0) DestroyWindow(h.items[h.dialogIndex].hwnd);
     if (h.window) DestroyWindow(h.window);

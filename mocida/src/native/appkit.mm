@@ -503,7 +503,14 @@ static BOOL appkitReducesTransparency(void) {
 
 @interface MocidaControlWindow : NSWindow
 @end
+/* The window of the view running on the main thread, for UINative_Window*. */
+static __weak NSWindow *runningWindow;
+/* The running host with an onPoll callback, for UINative_RequestPoll. */
+static __weak id runningPoller;
 @implementation MocidaControlWindow
+/* A borderless overlay (UINative_WindowSetStyle) still takes typing. */
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
 - (BOOL)makeFirstResponder:(NSResponder *)responder {
     const BOOL accepted = [super makeFirstResponder:responder];
     if (accepted && [responder isKindOfClass:NSView.class]) {
@@ -1543,8 +1550,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 - (void)stop {
     _closing = YES;
     if (_spec->flags & UI_NATIVE_PROBE) return;
-    if (_spec->flags & UI_NATIVE_HIDDEN) CFRunLoopStop(CFRunLoopGetMain());
-    else if (NSApp.modalWindow == _window) [NSApp stopModal];
+    if (_spec->flags & UI_NATIVE_HIDDEN) {
+        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                                      modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                                            subtype:0 data1:0 data2:0];
+        [NSApp postEvent:wake atStart:YES];
+    } else if (NSApp.modalWindow == _window) [NSApp stopModal];
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
@@ -1564,7 +1575,10 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 
 - (void)poll:(NSTimer *)timer {
     (void)timer;
-    if (!_closing && _spec->onPoll(_spec->userData)) [self stop];
+    if (_closing) return;
+    int result = _spec->onPoll(_spec->userData);
+    if (result == UI_NATIVE_SIGNAL_REDRAW || result == UI_NATIVE_CANVAS_REDRAW) [self syncControls];
+    else if (result) [self stop];
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -1711,6 +1725,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                   NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
     if (!_window) return UI_NATIVE_UNAVAILABLE;
+    runningWindow = _window;
     _window.releasedWhenClosed = NO;
     _window.contentMinSize = NSMakeSize(spec->minWidth, spec->minHeight);
     _window.title = nativeString(spec->title);
@@ -1839,12 +1854,27 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
                                            userInfo:nil repeats:YES];
             [NSRunLoop.currentRunLoop addTimer:watcher
                                         forMode:(hidden ? NSDefaultRunLoopMode : NSModalPanelRunLoopMode)];
+            runningPoller = self;
         }
-        if (hidden) CFRunLoopRun();
-        else [NSApp runModalForWindow:_window];
+        if (hidden) {
+            /* Dispatch real events, so the window takes input once the app shows it. */
+            while (!_closing) {
+                @autoreleasepool {
+                    NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                        untilDate:NSDate.distantFuture
+                                                           inMode:NSDefaultRunLoopMode
+                                                          dequeue:YES];
+                    if (event) [NSApp sendEvent:event];
+                }
+            }
+        } else {
+            [NSApp runModalForWindow:_window];
+        }
         [watcher invalidate];
     }
     _closing = YES;
+    if (runningWindow == _window) runningWindow = nil;
+    if (runningPoller == self) runningPoller = nil;
     if (_dialog) {
         if (_dialog.parentWindow) [_window removeChildWindow:_dialog];
         [_dialog close];
@@ -1867,12 +1897,176 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
     }
 }
 
+static BOOL needsLaunch;
+static BOOL accessoryApp;
+
+/* Desktop coordinates put the origin at the top-left of the primary screen
+ * (the one with the menu bar); Cocoa puts it at the bottom-left. */
+static CGFloat primaryTop(void) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    return screens.count ? NSMaxY(screens[0].frame) : 0;
+}
+
+static UINativeRect desktopRect(NSRect r) {
+    return (UINativeRect){(int32_t)lround(NSMinX(r)), (int32_t)lround(primaryTop() - NSMaxY(r)),
+                          (int32_t)lround(NSWidth(r)), (int32_t)lround(NSHeight(r))};
+}
+
+static NSRect cocoaRect(const UINativeRect *r) {
+    return NSMakeRect(r->x, primaryTop() - r->y - r->height, r->width, r->height);
+}
+
+static NSWindow *activeWindow(void) {
+    return [NSThread isMainThread] ? runningWindow : nil;
+}
+
+extern "C" uintptr_t UINative_WindowHandle(void) {
+    return (uintptr_t)(__bridge void *)activeWindow();
+}
+
+extern "C" int UINative_WindowContentRect(UINativeRect *rect) {
+    NSWindow *window = activeWindow();
+    if (!rect || !window) return 0;
+    const NSRect frame = window.frame;
+    const NSRect content = [window contentRectForFrameRect:frame];
+    const CGFloat s = window.backingScaleFactor;
+    *rect = (UINativeRect){(int32_t)lround((NSMinX(content) - NSMinX(frame)) * s),
+                           (int32_t)lround((NSMaxY(frame) - NSMaxY(content)) * s),
+                           (int32_t)lround(NSWidth(content) * s), (int32_t)lround(NSHeight(content) * s)};
+    return 1;
+}
+
+extern "C" void UINative_RequestPoll(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id host = runningPoller;
+        if (host) [host poll:nil];
+    });
+}
+
+extern "C" int UINative_WindowFrame(UINativeRect *frame) {
+    NSWindow *window = activeWindow();
+    if (!frame || !window) return 0;
+    *frame = desktopRect(window.frame);
+    return 1;
+}
+
+extern "C" int UINative_WindowSetFrame(const UINativeRect *frame) {
+    NSWindow *window = activeWindow();
+    if (!frame || !window || frame->width < 1 || frame->height < 1) return 0;
+    window.contentMinSize = NSMakeSize(1, 1);
+    [window setFrame:cocoaRect(frame) display:YES];
+    return 1;
+}
+
+extern "C" int UINative_WindowSetStyle(uint32_t flags) {
+    NSWindow *window = activeWindow();
+    if (!window || (flags & ~UI_NATIVE_WINDOW_STYLE_MASK)) return 0;
+    const NSRect frame = window.frame;
+    window.styleMask = (flags & UI_NATIVE_WINDOW_UNDECORATED)
+        ? NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable
+        : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+          NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
+    [window setFrame:frame display:YES];
+    const BOOL topmost = (flags & UI_NATIVE_WINDOW_TOPMOST) != 0;
+    window.level = topmost ? NSStatusWindowLevel : NSNormalWindowLevel;
+    window.collectionBehavior = topmost
+        ? NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
+          NSWindowCollectionBehaviorIgnoresCycle
+        : NSWindowCollectionBehaviorDefault;
+    window.hidesOnDeactivate = NO;
+    accessoryApp = (flags & UI_NATIVE_WINDOW_NO_TASKBAR) != 0;
+    if (NSApp.activationPolicy != NSApplicationActivationPolicyProhibited)
+        [NSApp setActivationPolicy:accessoryApp ? NSApplicationActivationPolicyAccessory
+                                                : NSApplicationActivationPolicyRegular];
+    return 1;
+}
+
+extern "C" int UINative_WindowShow(int32_t visible, int32_t activate) {
+    NSWindow *window = activeWindow();
+    if (!window) return 0;
+    if (!visible) {
+        [window orderOut:nil];
+        return 1;
+    }
+    /* A view started hidden runs without a launched, UI-capable application. */
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
+        [NSApp setActivationPolicy:accessoryApp ? NSApplicationActivationPolicyAccessory
+                                                : NSApplicationActivationPolicyRegular];
+    if (needsLaunch) {
+        [NSApp finishLaunching];
+        needsLaunch = NO;
+    }
+    if (activate) {
+        [NSApp activateIgnoringOtherApps:YES];
+        [window makeKeyAndOrderFront:nil];
+    } else {
+        [window orderFrontRegardless];
+    }
+    return 1;
+}
+
+extern "C" int UINative_WindowVisible(void) {
+    NSWindow *window = activeWindow();
+    return window && window.visible;
+}
+
+extern "C" int UINative_WindowActive(void) {
+    NSWindow *window = activeWindow();
+    return window && window.keyWindow && NSApp.active;
+}
+
+extern "C" int UINative_CursorPosition(int32_t *x, int32_t *y) {
+    if (!x || !y || !NSScreen.screens.count) return 0;
+    const NSPoint p = NSEvent.mouseLocation;
+    *x = (int32_t)lround(p.x);
+    *y = (int32_t)lround(primaryTop() - p.y);
+    return 1;
+}
+
+extern "C" int32_t UINative_MonitorCount(void) {
+    return (int32_t)NSScreen.screens.count;
+}
+
+extern "C" int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, int32_t *primary) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (index < 0 || (NSUInteger)index >= screens.count) return 0;
+    NSScreen *screen = screens[(NSUInteger)index];
+    if (work) *work = desktopRect(screen.visibleFrame);
+    if (bounds) *bounds = desktopRect(screen.frame);
+    if (primary) *primary = index == 0;
+    return 1;
+}
+
+extern "C" int32_t UINative_MonitorAt(int32_t x, int32_t y) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    const NSPoint p = NSMakePoint(x, primaryTop() - y);
+    int32_t nearest = -1;
+    CGFloat best = CGFLOAT_MAX;
+    for (NSUInteger i = 0; i < screens.count; ++i) {
+        const NSRect f = screens[i].frame;
+        if (NSPointInRect(p, f)) return (int32_t)i;
+        const CGFloat dx = MAX(0, MAX(NSMinX(f) - p.x, p.x - NSMaxX(f)));
+        const CGFloat dy = MAX(0, MAX(NSMinY(f) - p.y, p.y - NSMaxY(f)));
+        if (dx * dx + dy * dy < best) {
+            best = dx * dx + dy * dy;
+            nearest = (int32_t)i;
+        }
+    }
+    return nearest;
+}
+
+extern "C" uint32_t UINative_ContentScalePercent(void) {
+    NSWindow *window = activeWindow();
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    const CGFloat scale = window ? window.backingScaleFactor : (screen ? screen.backingScaleFactor : 1.0);
+    return (uint32_t)lround(MAX(1.0, scale) * 100.0);
+}
+
 extern "C" int mocida_native_platform_run(const UINativeView *view, const UINativeContainerInfo *tree,
                                const UINativeSurface *surface,
                                const UINativeCanvasBinding *canvases) {
     if (![NSThread isMainThread]) return UI_NATIVE_UNAVAILABLE;
     @autoreleasepool {
-        static BOOL needsLaunch;
         if (!NSApp) {
             [NSApplication sharedApplication];
             needsLaunch = YES;
