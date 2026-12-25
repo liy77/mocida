@@ -234,6 +234,10 @@ is `cargo test --release -p mui-runtime --test stack_layout -- --ignored --nocap
 Works on `Rectangle` / `Gradient` / `Box` / `Rect`, on `Stack` background, on
 `Text` glyphs, and as a **underpaint** on other widgets via universal props.
 
+On the native host a color prop can also name a string signal holding
+`#RRGGBB` or `#RRGGBBAA` (`mut acc = signal("#0a84ff")`, then `fill: acc`), so
+a theme recolors every surface by setting a few signals.
+
 | Prop | Meaning |
 | ---- | ------- |
 | `fill` / `background` / `bg` / `color` | Flat fill (widget-dependent) |
@@ -329,7 +333,7 @@ App(background: #0000, backdrop: "auto") { … }
 | `transitionEase` | UIEase int (0 linear, 2 OutQuad, …) |
 | `fadeIn` / `fadeOut` | ms opacity tween on mount |
 | `animateIn` | Preset: `fadeIn` · `popIn` · `slideUp` |
-| `hoverBackground` | Color while hovered |
+| `hoverBackground` | Color while hovered. On a container (`ZStack` with children) the native host paints it over the children, clipped to the container `radius`, so a button's opaque gradient still lightens |
 | `hoverOpacity` / `hoverScale` | Hover targets (animated if `transition` set) |
 | `focusRing` / `focusRingColor` + `focusRingWidth` | Focus outline |
 
