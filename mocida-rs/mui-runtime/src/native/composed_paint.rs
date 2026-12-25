@@ -1,5 +1,6 @@
-//! Raster backing for authored decorations. Coordinates are logical pixels.
-//! Text uses the platform shaper and lives above the bitmap.
+//! Raster backing for authored decorations. The public drawing calls take
+//! logical pixels; the backing holds `scale` device pixels per logical pixel.
+//! Text uses the platform shaper and lives above the bitmap, in logical pixels.
 use super::*;
 #[path = "composed_glass.rs"]
 mod liquid;
@@ -8,6 +9,8 @@ pub(super) use liquid::Contour;
 pub(in crate::native) struct Frame {
     pub(super) width: usize,
     pub(super) height: usize,
+    /// Backing pixels per logical pixel, 1 or more.
+    pub(super) scale: f32,
     pub(super) pixels: Vec<u32>,
     pub(super) labels: Vec<Label>,
     pub(super) masks: Vec<(Rect, f32)>,
@@ -31,7 +34,8 @@ pub(super) struct Label {
     pub layout: Option<(Rect, Rect, i32)>,
 }
 impl Label {
-    fn draw(&self, p: &mut CanvasPainter<'_>, dx: f32, dy: f32) -> bool {
+    /// Draws at `s` painter pixels per logical pixel, offset by (-dx, -dy) painter pixels.
+    fn draw(&self, p: &mut CanvasPainter<'_>, dx: f32, dy: f32, s: f32) -> bool {
         let font = if self.bold {
             "Segoe UI Semibold"
         } else {
@@ -39,12 +43,21 @@ impl Label {
         };
         let color = self.color.rotate_left(8);
         if let Some((r, clip, align)) = self.layout {
-            let bounds = [r.x - dx, r.y - dy, r.w, r.h, clip.x - dx, clip.y - dy, clip.w, clip.h];
-            if let Some(ok) = p.draw_text_box(&self.text, font, self.size, bounds, align, color) {
+            let bounds = [
+                r.x * s - dx,
+                r.y * s - dy,
+                r.w * s,
+                r.h * s,
+                clip.x * s - dx,
+                clip.y * s - dy,
+                clip.w * s,
+                clip.h * s,
+            ];
+            if let Some(ok) = p.draw_text_box(&self.text, font, self.size * s, bounds, align, color) {
                 return ok;
             }
         }
-        p.draw_text(&self.text, font, self.size, self.x - dx, self.y - dy, color)
+        p.draw_text(&self.text, font, self.size * s, self.x * s - dx, self.y * s - dy, color)
     }
     fn bounds(&self) -> Rect {
         match self.layout {
@@ -206,12 +219,16 @@ impl Ink {
     }
 }
 impl Frame {
-    pub(super) fn clear(&mut self, w: usize, h: usize, bg: u32) -> Result<(), String> {
+    /// Starts a frame of `w` by `h` logical pixels backed at `scale` pixels each.
+    pub(super) fn clear_scaled(&mut self, w: usize, h: usize, scale: f32, bg: u32) -> Result<(), String> {
+        let scale = if scale.is_finite() { scale.clamp(1., 4.) } else { 1. };
+        let (w, h) = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
         if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
             return Err("invalid composition size".into());
         }
         self.width = w;
         self.height = h;
+        self.scale = scale;
         self.pixels.resize(w * h, bg);
         self.pixels.fill(bg);
         self.metal_index = 0;
@@ -222,8 +239,32 @@ impl Frame {
         Ok(())
     }
     pub(in crate::native) fn paint(&self, p: &mut CanvasPainter<'_>) -> bool {
-        p.pixels(&self.pixels, self.width as u32, self.height as u32)
-            && self.labels.iter().all(|l| l.draw(p, 0., 0.))
+        let (w, h) = (self.width as u32, self.height as u32);
+        let backing = if self.scale > 1. {
+            p.pixels_into(&self.pixels, w, h, w as f32 / self.scale, h as f32 / self.scale)
+        } else {
+            p.pixels(&self.pixels, w, h)
+        };
+        backing && self.labels.iter().all(|l| l.draw(p, 0., 0., 1.))
+    }
+    /// A logical rect in backing pixels. Edges snap to whole pixels, so a rect
+    /// on logical pixel edges stays crisp and keeps the solid fill path.
+    pub(super) fn px(&self, r: Rect) -> Rect {
+        if self.scale == 1. {
+            return r;
+        }
+        let s = self.scale;
+        let (x0, y0) = ((r.x * s).round(), (r.y * s).round());
+        Rect::new(x0, y0, (((r.x + r.w) * s).round() - x0).max(0.), (((r.y + r.h) * s).round() - y0).max(0.))
+    }
+    /// A backing-pixel rect in logical pixels.
+    pub(super) fn logical(&self, r: Rect) -> Rect {
+        let s = self.scale;
+        if s == 1. { r } else { Rect::new(r.x / s, r.y / s, r.w / s, r.h / s) }
+    }
+    /// Clips later drawing to a logical rounded rect, until `masks.pop()`.
+    pub(super) fn push_mask(&mut self, r: Rect, radius: f32) {
+        self.masks.push((self.px(r), radius * self.scale));
     }
     /// Text lives above the bitmap, so an opaque surface must cut the labels queued before it.
     /// A label keeps the larger part of its box outside the surface; its clip is a single rect.
@@ -376,6 +417,9 @@ impl Frame {
         h: usize,
         opacity: f32,
     ) {
+        self.blit_px(self.px(r), self.px(clip), data, w, h, opacity);
+    }
+    fn blit_px(&mut self, r: Rect, clip: Rect, data: &[u32], w: usize, h: usize, opacity: f32) {
         self.raster(r, clip, |x, y, dst| {
             let u = (((x - r.x) * w as f32 / r.w) as usize).min(w - 1);
             let v = (((y - r.y) * h as f32 / r.h) as usize).min(h - 1);
@@ -396,16 +440,27 @@ impl Frame {
         });
     }
     pub(super) fn picture(&mut self, r: Rect, clip: Rect, picture: &Picture, opacity: f32) {
+        let (r, clip) = (self.px(r), self.px(clip));
         let (w, h) = (r.w.round() as usize, r.h.round() as usize);
         if w == 0 || h == 0 || opacity <= 0. || w.saturating_mul(h) > 16_777_216 {
             return;
         }
         let data = picture.at(w, h);
-        self.blit(Rect::new(r.x.round(), r.y.round(), w as f32, h as f32), clip, &data, w, h, opacity);
+        self.blit_px(Rect::new(r.x.round(), r.y.round(), w as f32, h as f32), clip, &data, w, h, opacity);
     }
     pub(super) fn shape(&mut self, r: Rect, clip: Rect, ink: &Ink) {
         let start = std::time::Instant::now();
-        self.shape_fill(r, clip, ink);
+        let (r, clip) = (self.px(r), self.px(clip));
+        if self.scale == 1. {
+            self.shape_fill(r, clip, ink);
+        } else {
+            let s = self.scale;
+            let mut ink = ink.clone();
+            ink.corners = ink.corners.map(|v| v * s);
+            ink.width *= s;
+            ink.blur *= s;
+            self.shape_fill(r, clip, &ink);
+        }
         let a = r.intersection(clip);
         if a.w * a.h > 20000. && super::profiling() {
             super::profile(&format!("shape:{}x{}:b{}", a.w as i32, a.h as i32, ink.blur as i32), start);
@@ -480,7 +535,7 @@ impl Frame {
             && ink.blur == 0.
             && visible.w > 0.
             && visible.h > 0.
-            && (6000.0..=4_000_000.0).contains(&(visible.w * visible.h))
+            && (6000.0..=16_777_216.0).contains(&(visible.w * visible.h))
             && self.gradient_index < 8
         {
             let i = self.gradient_index;
@@ -794,6 +849,59 @@ impl Frame {
         self.pixels.copy_from_slice(cache);
     }
 }
+/// The backing under a Scroll's top and bottom fade bands, before its content.
+pub(super) struct Backdrop(Vec<Patch>);
+/// Smoothstep from transparent at the edge to opaque `band` logical pixels in.
+fn edge_alpha(distance: f32, band: f32) -> f32 {
+    if band <= 0. {
+        return 1.;
+    }
+    let t = (distance / band).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+impl Frame {
+    pub(super) fn backdrop(&self, r: Rect, clip: Rect, band: f32) -> Backdrop {
+        let bands = [Rect::new(r.x, r.y, r.w, band), Rect::new(r.x, r.y + r.h - band, r.w, band)];
+        Backdrop(
+            bands
+                .iter()
+                .map(|b| self.px(b.intersection(clip)))
+                .filter(|b| b.w >= 1. && b.h >= 1.)
+                .map(|b| Patch::capture(self, b, 0.))
+                .collect(),
+        )
+    }
+    /// Blends the content drawn since `backdrop` back into it along the edges of `r`,
+    /// over `top` and `bottom` logical pixels; labels from index `labels` fade with it.
+    pub(super) fn fade_edges(&mut self, under: &Backdrop, r: Rect, top: f32, bottom: f32, labels: usize) {
+        let s = self.scale;
+        let area = self.px(r);
+        let alpha_at = |y: f32| edge_alpha(y - area.y, top * s).min(edge_alpha(area.y + area.h - y, bottom * s));
+        for p in &under.0 {
+            let x1 = (p.x + p.w).min(self.width).min((area.x + area.w).max(0.) as usize);
+            let x0 = p.x.max(area.x.max(0.) as usize);
+            let rows = p.y.max(area.y.max(0.) as usize)..(p.y + p.h).min(self.height).min((area.y + area.h).max(0.) as usize);
+            for j in rows {
+                let k = alpha_at(j as f32 + 0.5);
+                if k >= 1. || x0 >= x1 {
+                    continue;
+                }
+                let row = &mut self.pixels[j * self.width + x0..j * self.width + x1];
+                let saved = &p.pixels[(j - p.y) * p.w + (x0 - p.x)..(j - p.y) * p.w + (x1 - p.x)];
+                for (dst, &behind) in row.iter_mut().zip(saved) {
+                    *dst = mix(behind, *dst, k) | 0xff000000;
+                }
+            }
+        }
+        for l in self.labels.iter_mut().skip(labels) {
+            let b = l.bounds();
+            let k = alpha_at((b.y + b.h * 0.5) * s);
+            if k < 1. {
+                l.color = alpha(l.color, k);
+            }
+        }
+    }
+}
 // Filter only the part of the backing store sampled by this glass region.
 // Sliding sums keep the cost independent of the authored blur radius.
 /// See Patch::warm.
@@ -811,30 +919,36 @@ struct Patch {
 impl Patch {
     fn filtered(frame: &Frame, r: Rect, blur: f32, print: bool) -> Self {
         let mut patch = Self::capture(frame, r, blur);
-        patch.printed = print && patch.print(&frame.labels);
+        patch.printed = print && patch.print(&frame.labels, frame.scale);
         patch.blur(blur);
         patch
     }
     /// Labels sit above the backing, so the ones behind a blurring glass are printed into
     /// its sample first. Returns whether any label was printed.
+    /// `scale` is the frame's backing pixels per logical pixel of the labels.
     #[cfg(windows)]
-    fn print(&mut self, labels: &[Label]) -> bool {
+    fn print(&mut self, labels: &[Label], scale: f32) -> bool {
         struct Job<'a> {
             patch: &'a Patch,
             labels: Vec<&'a Label>,
+            scale: f32,
         }
         unsafe extern "C" fn paint(raw: *const ffi::UICanvasPainter, ctx: *mut c_void) -> i32 {
             let job = unsafe { &*ctx.cast::<Job>() };
             let mut p = CanvasPainter::borrowed(unsafe { &*raw });
             let (x, y) = (job.patch.x as f32, job.patch.y as f32);
             let (w, h) = (job.patch.w as u32, job.patch.h as u32);
-            i32::from(p.pixels(&job.patch.pixels, w, h) && job.labels.iter().all(|l| l.draw(&mut p, x, y)))
+            i32::from(
+                p.pixels(&job.patch.pixels, w, h)
+                    && job.labels.iter().all(|l| l.draw(&mut p, x, y, job.scale)),
+            )
         }
         let area = Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32);
         let behind: Vec<&Label> = labels
             .iter()
             .filter(|l| {
-                let hit = l.bounds().intersection(area);
+                let b = l.bounds();
+                let hit = Rect::new(b.x * scale, b.y * scale, b.w * scale, b.h * scale).intersection(area);
                 hit.w > 0. && hit.h > 0.
             })
             .collect();
@@ -842,7 +956,7 @@ impl Patch {
             return false;
         }
         let mut out = vec![0u8; self.w * self.h * 4];
-        let job = Job { patch: self, labels: behind };
+        let job = Job { patch: self, labels: behind, scale };
         let ok = unsafe {
             UIWin32Canvas_Readback(
                 self.w as i32,
@@ -862,7 +976,7 @@ impl Patch {
         true
     }
     #[cfg(not(windows))]
-    fn print(&mut self, _: &[Label]) -> bool {
+    fn print(&mut self, _: &[Label], _: f32) -> bool {
         false
     }
     /// Creates the readback canvas and its common text formats before the first
@@ -873,7 +987,7 @@ impl Patch {
             .iter()
             .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, x: 2., y: 2., size, bold, color: 0xffffffff })
             .collect();
-        patch.print(&labels);
+        patch.print(&labels, 1.);
     }
     fn halo(blur: f32) -> f32 {
         let high = (((1. + 4. * (blur * 0.57).powi(2)).sqrt() - 1.) * 0.5).floor() + 1.;
@@ -989,6 +1103,10 @@ impl Frame {
         if r.w < 1. || r.h < 1. || r.intersection(clip).w == 0. || r.intersection(clip).h == 0. {
             return Ok(());
         }
+        let cover = r.intersection(clip);
+        let light = pointer.filter(|&(x, y)| r.contains(x, y)).map(|(x, y)| ((x - r.x) / r.w, (y - r.y) / r.h));
+        let k = self.scale;
+        let (r, clip) = (self.px(r), self.px(clip));
         let effect = ev.text(el, "effect");
         let material = match effect.as_str() {
             "metal" | "liquid-metal" => 2,
@@ -1010,8 +1128,8 @@ impl Frame {
             opacity += 0.25;
         }
         let frost = matches!(effect.as_str(), "acrylic" | "frost");
-        let blur = ev.number(el, "blur", 8.).clamp(0., 128.);
-        let patch = if material == 1 && blur > 2. {
+        let blur = ev.number(el, "blur", 8.).clamp(0., 128.) * k;
+        let patch = if material == 1 && blur > 2. * k {
             Some(Patch::filtered(self, r, blur, flag(el, "occlude")))
         } else {
             None
@@ -1019,7 +1137,7 @@ impl Frame {
         let c = ffi::UINativeControl {
             kind: ffi::UI_NATIVE_MATERIAL_REGION.0 as i32,
             value: material,
-            minimum: (ev.number(el, "radius", 0.).clamp(0., 512.) * 16.) as i32,
+            minimum: (ev.number(el, "radius", 0.).clamp(0., 512.) * k * 16.) as i32,
             maximum: if patch.is_some() {
                 0
             } else {
@@ -1040,11 +1158,10 @@ impl Frame {
             flags: if dark { 2 } else { 0 },
             ..Default::default()
         };
-        let light = pointer
-            .filter(|&(x, y)| r.contains(x, y))
-            .map(|(x, y)| Light {
-                u: (x - r.x) / r.w,
-                v: (y - r.y) / r.h,
+        let light = light
+            .map(|(u, v)| Light {
+                u,
+                v,
                 strength: ev.number(el, "lightStrength", 1.).clamp(0., 1.),
             })
             .unwrap_or_default();
@@ -1130,7 +1247,7 @@ impl Frame {
             self.metals[self.metal_index - 1] = cache;
         }
         if patch.as_ref().is_some_and(|p| p.printed) {
-            self.occlude(r.intersection(clip));
+            self.occlude(cover);
         }
         Ok(())
     }

@@ -280,6 +280,10 @@ void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32
  * maxPercent/100 of its size (an effective DPI), so text, images and controls
  * grow together. Layout then receives the design size, wider on one axis. */
 void UINative_Win32ContentZoom(int32_t maxPercent);
+/* DPI of the Win32 view most recently laid out on this thread (96 before any):
+ * the monitor DPI times the content zoom. Raster content drawn at
+ * dpi/96 pixels per logical pixel stays sharp. */
+uint32_t UINative_Win32ContentDpi(void);
 #endif
 /* 1 when the native browser was built and its platform runtime is available. */
 int UINative_WebViewAvailable(void);

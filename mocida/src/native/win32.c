@@ -24,7 +24,8 @@
 #include <uikit/appearance.h>
 #include <uikit/native_canvas_win32.h>
 
-enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1, INPUT_ACTION = 0x10000 };
+enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1, INPUT_ACTION = 0x10000,
+       WM_LAYOUT = WM_APP + 146 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 static const DWORD DIALOG_STYLE = WS_POPUP | WS_CAPTION | WS_CLIPCHILDREN;
 static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
@@ -55,6 +56,8 @@ typedef struct NativeItem {
     wchar_t *label;
     NativeHost *host;
     RECT placedBounds; /* last logical model frame, not scrolled device pixels */
+    RECT devicePlacement; /* last SetWindowPos origin and size (right/bottom hold cx/cy) */
+    int devicePlaced;
     WinRegion *region;
     MocidaRegionCache pane;
     HBRUSH brush;
@@ -83,6 +86,16 @@ void UINative_Win32ContentZoom(int32_t maxPercent) {
     pendingOptions.maxZoom = maxPercent > 100 && maxPercent <= 400 ? maxPercent : 0;
 }
 
+#ifdef _MSC_VER
+static __declspec(thread) UINT contentDpi = 96;
+#else
+static _Thread_local UINT contentDpi = 96;
+#endif
+
+uint32_t UINative_Win32ContentDpi(void) {
+    return contentDpi;
+}
+
 struct NativeHost {
     const UINativeView *view;
     WinWindowOptions options;
@@ -93,6 +106,14 @@ struct NativeHost {
     HWND window;
     UINT dpi;        /* content DPI: the monitor's, raised by the content zoom */
     UINT monitorDpi; /* the window frame and its size limits always use this */
+    /* Last composed frame, behind native overlays; editors crop their backgrounds from it. */
+    HDC under;
+    HBITMAP underBitmap;
+    HGDIOBJ underPrevious;
+    int underW, underH, underValid;
+    HDWP batch[8];
+    HWND batchParent[8];
+    int batching, batchCount, batchFailed, layoutPending;
     NativeItem *items;
     NativeAssets *assets;
     MocidaWinPaint *paint;
@@ -590,7 +611,8 @@ static int update_fonts(NativeHost *h) {
             c->kind == UI_NATIVE_POPUP || c->kind == UI_NATIVE_SPINNER ||
             c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_DIALOG ||
             c->kind == UI_NATIVE_MATERIAL_REGION || c->kind == UI_NATIVE_GESTURE ||
-            c->kind == UI_NATIVE_WEBVIEW) continue;
+            c->kind == UI_NATIVE_WEBVIEW || c->kind == UI_NATIVE_MOUSE_AREA ||
+            c->kind == UI_NATIVE_CANVAS) continue;
         HFONT font = control_font(h->assets, i, c, h->dpi);
         if (!font) return 0;
         SendMessageW(item->hwnd, WM_SETFONT, (WPARAM)font, FALSE);
@@ -614,7 +636,9 @@ static int update_fonts(NativeHost *h) {
             }
             SendMessageW(item->hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(space, space));
             SetWindowPos(item->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOREDRAW);
+            /* Repaint with the next frame: a synchronous repaint renders the whole canvas again. */
+            RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
         }
     }
     return 1;
@@ -638,9 +662,44 @@ static void place(NativeHost *h, int index, int scrollX, int scrollY) {
                      r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
         return;
     }
-    SetWindowPos(h->items[index].hwnd, NULL, x - scrollX, y - scrollY,
-                 pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y,
-                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+    NativeItem *item = &h->items[index];
+    const RECT device = {x - scrollX, y - scrollY, pixels(h, c->x + c->width) - x, pixels(h, c->y + c->height) - y};
+    if (item->devicePlaced && EqualRect(&item->devicePlacement, &device)) return;
+    item->devicePlaced = 1;
+    item->devicePlacement = device;
+    const UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW;
+    /* Nothing reads a MouseArea's size back during layout, so its move can wait for the batch. */
+    if (h->batching && c->kind == UI_NATIVE_MOUSE_AREA) {
+        HWND parent = GetParent(item->hwnd);
+        int k = 0;
+        while (k < h->batchCount && h->batchParent[k] != parent) ++k;
+        if (k == h->batchCount && k < (int)(sizeof h->batch / sizeof h->batch[0])) {
+            h->batch[k] = BeginDeferWindowPos(64);
+            h->batchParent[k] = parent;
+            h->batchCount += h->batch[k] != NULL;
+        }
+        if (k < h->batchCount && h->batch[k]) {
+            h->batch[k] = DeferWindowPos(h->batch[k], item->hwnd, NULL, device.left, device.top,
+                                         device.right, device.bottom, flags);
+            if (h->batch[k]) return;
+            h->batchFailed = 1; /* the batch was freed, with the moves already in it */
+        }
+    }
+    SetWindowPos(item->hwnd, NULL, device.left, device.top, device.right, device.bottom, flags);
+}
+
+static void begin_batch(NativeHost *h) {
+    h->batching = 1;
+    h->batchCount = h->batchFailed = 0;
+}
+
+/* Applies deferred MouseArea moves. Returns 0 when a batch failed and its moves were lost. */
+static int end_batch(NativeHost *h) {
+    int ok = !h->batchFailed;
+    for (int k = 0; k < h->batchCount; ++k)
+        if (!h->batch[k] || !EndDeferWindowPos(h->batch[k])) ok = 0;
+    h->batching = h->batchCount = h->batchFailed = 0;
+    return ok;
 }
 
 static int scroll_extent(NativeItem *item, int axis) {
@@ -735,6 +794,48 @@ static int composed_view(const NativeHost *h) {
 
 static int canvas_frame(const UICanvasPainter *p, void *data);
 
+static void drop_under(NativeHost *h) {
+    if (h->under) {
+        if (h->underPrevious) SelectObject(h->under, h->underPrevious);
+        DeleteDC(h->under);
+    }
+    if (h->underBitmap) DeleteObject(h->underBitmap);
+    h->under = NULL;
+    h->underBitmap = NULL;
+    h->underPrevious = NULL;
+    h->underW = h->underH = h->underValid = 0;
+}
+
+/* The composed canvas at its client size, rendered again when `repaint` is set
+ * or the size or layout changed since the last render. */
+static HDC composed_snapshot(NativeHost *h, int repaint) {
+    NativeItem *base = &h->items[0];
+    RECT full;
+    if (!base->canvas || !base->hwnd || !GetClientRect(base->hwnd, &full) ||
+        full.right < 1 || full.bottom < 1) return NULL;
+    if (!h->under || h->underW != full.right || h->underH != full.bottom) {
+        drop_under(h);
+        HDC screen = GetDC(base->hwnd);
+        if (!screen) return NULL;
+        h->under = CreateCompatibleDC(screen);
+        h->underBitmap = h->under ? CreateCompatibleBitmap(screen, full.right, full.bottom) : NULL;
+        ReleaseDC(base->hwnd, screen);
+        if (!h->underBitmap) {
+            drop_under(h);
+            return NULL;
+        }
+        h->underPrevious = SelectObject(h->under, h->underBitmap);
+        h->underW = full.right;
+        h->underH = full.bottom;
+    }
+    if (repaint || !h->underValid) {
+        h->underValid = UIWin32Canvas_PaintScaledDC(base->canvas, h->under, full.right, full.bottom,
+                                                    h->dpi, canvas_frame, base);
+        if (!h->underValid) return NULL;
+    }
+    return h->under;
+}
+
 /* A borderless editor on a composed view shows the canvas pixels behind it,
  * so the authored field surface stays the only visible box. */
 static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) {
@@ -753,31 +854,19 @@ static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) 
         MapWindowPoints(item->hwnd, base->hwnd, &at, 1);
     }
     if (full.right < 1 || full.bottom < 1 || box.right < 1 || box.bottom < 1) return NULL;
-    HDC screen = GetDC(item->hwnd);
-    if (!screen) return NULL;
-    HDC whole = CreateCompatibleDC(screen);
-    HDC part = CreateCompatibleDC(screen);
-    HBITMAP canvas = whole ? CreateCompatibleBitmap(screen, full.right, full.bottom) : NULL;
-    HBITMAP crop = part ? CreateCompatibleBitmap(screen, box.right, box.bottom) : NULL;
+    HDC whole = composed_snapshot(h, 0);
+    if (!whole) return NULL;
+    HDC part = CreateCompatibleDC(whole);
+    HBITMAP crop = part ? CreateCompatibleBitmap(whole, box.right, box.bottom) : NULL;
     HBRUSH brush = NULL;
-    if (canvas && crop) {
-        HGDIOBJ oldWhole = SelectObject(whole, canvas);
+    if (crop) {
         HGDIOBJ oldPart = SelectObject(part, crop);
-        if (UIWin32Canvas_PaintScaledDC(base->canvas, whole, full.right, full.bottom, h->dpi,
-                                        canvas_frame, base)) {
-            BitBlt(part, 0, 0, box.right, box.bottom, whole, at.x, at.y, SRCCOPY);
-            SelectObject(part, oldPart);
-            oldPart = NULL;
-            brush = CreatePatternBrush(crop);
-        }
-        if (oldPart) SelectObject(part, oldPart);
-        SelectObject(whole, oldWhole);
+        BitBlt(part, 0, 0, box.right, box.bottom, whole, at.x, at.y, SRCCOPY);
+        SelectObject(part, oldPart);
+        brush = CreatePatternBrush(crop);
+        DeleteObject(crop);
     }
-    if (crop) DeleteObject(crop);
-    if (canvas) DeleteObject(canvas);
     if (part) DeleteDC(part);
-    if (whole) DeleteDC(whole);
-    ReleaseDC(item->hwnd, screen);
     if (brush) {
         if (item->brush) DeleteObject(item->brush);
         item->brush = brush;
@@ -818,9 +907,12 @@ static void layout(NativeHost *h) {
     GetClientRect(h->window, &bounds);
     if (bounds.right <= 0 || bounds.bottom <= 0) return;
     apply_zoom(h);
+    contentDpi = h->dpi;
+    h->underValid = 0;
     if (h->view->onLayout)
         h->view->onLayout(h->view->userData, MulDiv(bounds.right, 96, h->dpi),
                           MulDiv(bounds.bottom, 96, h->dpi));
+    begin_batch(h);
     for (int i = 0; i < h->view->count; ++i) {
         NativeItem *item = &h->items[i];
         const int parent = h->info ? h->info[i].parent : -1;
@@ -835,6 +927,16 @@ static void layout(NativeHost *h) {
                 y = MulDiv(y, (int)h->dpi, (int)item->scrollDpi);
             }
             scroll_to(item, x, y, TRUE);
+        }
+    }
+    if (!end_batch(h)) {
+        for (int i = 0; i < h->view->count; ++i) {
+            if (h->view->controls[i].kind != UI_NATIVE_MOUSE_AREA) continue;
+            const int parent = h->info ? h->info[i].parent : -1;
+            const NativeItem *viewport = parent >= 0 ? &h->items[parent] : NULL;
+            h->items[i].devicePlaced = 0;
+            place(h, i, viewport ? viewport->scrollPos[SB_HORZ] : 0,
+                        viewport ? viewport->scrollPos[SB_VERT] : 0);
         }
     }
     if (!resize_surface(h)) h->failed = 1;
@@ -1502,7 +1604,13 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
         break;
     case WM_SIZE:
-        if (h->ready && wp != SIZE_MINIMIZED) layout(h);
+        /* A maximize or a drag delivers sizes in bursts; lay out once for the latest. */
+        if (h->ready && wp != SIZE_MINIMIZED && !h->layoutPending)
+            h->layoutPending = PostMessageW(window, WM_LAYOUT, 0, 0);
+        return 0;
+    case WM_LAYOUT:
+        h->layoutPending = 0;
+        if (h->ready && !IsIconic(window)) layout(h);
         return 0;
     case WM_DPICHANGED: {
         UINT dpi = LOWORD(wp);
@@ -1920,8 +2028,12 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                     MapWindowPoints(NULL, w, (POINT *)&r, 2);
                     ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
                 }
-                ok = UIWin32Canvas_PaintScaledDC(item->canvas, dc, bounds.right, bounds.bottom,
-                                                item->host->dpi, canvas_frame, item);
+                HDC frame = item->index == 0 ? composed_snapshot(host, 1) : NULL;
+                if (frame)
+                    ok = BitBlt(dc, 0, 0, bounds.right, bounds.bottom, frame, 0, 0, SRCCOPY);
+                else
+                    ok = UIWin32Canvas_PaintScaledDC(item->canvas, dc, bounds.right, bounds.bottom,
+                                                    item->host->dpi, canvas_frame, item);
             } else {
                 ok = UIWin32Canvas_PaintWindowDpi(item->canvas, w, item->host->dpi, canvas_frame, item);
             }
@@ -2550,6 +2662,7 @@ cleanup:
     if (h.surfaceAttached) surface->onDetach(surface->userData);
     if (h.dialogIndex >= 0) DestroyWindow(h.items[h.dialogIndex].hwnd);
     if (h.window) DestroyWindow(h.window);
+    drop_under(&h);
     if (h.items) {
         for (int i = 0; i < view->count; ++i) {
             if (h.items[i].font) DeleteObject(h.items[i].font);

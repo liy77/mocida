@@ -185,7 +185,7 @@ static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
                 float x, float y, float dw, float dh, bool alpha = false) {
     if (!(dw > 0 && dh > 0) || !std::isfinite(x) || !std::isfinite(y) ||
         !std::isfinite(x + dw) || !std::isfinite(y + dh)) return 0;
-    if (!pixels || !w || !h || w > 4096 || h > 4096) return 0;
+    if (!pixels || !w || !h || w > 8192 || h > 8192) return 0;
     auto &s = *static_cast<CanvasFrame *>(context);
     ComPtr<ID2D1Bitmap> bitmap;
     const auto props = D2D1::BitmapProperties(

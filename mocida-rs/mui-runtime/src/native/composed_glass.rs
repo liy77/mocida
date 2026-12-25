@@ -129,7 +129,14 @@ impl Frame {
         if motion.metal <= 0. && opacity > 0. {
             self.glass.extend(shapes.iter().filter(|s| s.r.intersection(clip).w > 0.).copied());
         }
-        let out = self.liquid_surface(shapes, clip, el, ev, motion, opacity);
+        let k = self.scale;
+        let shapes: Vec<Contour> = shapes.iter().map(|s| Contour { r: self.px(s.r), radius: s.radius * k }).collect();
+        let mut motion = motion;
+        motion.cursor = motion.cursor.map(|(x, y)| (x * k, y * k));
+        for wave in &mut motion.trail {
+            (wave.x, wave.y) = (wave.x * k, wave.y * k);
+        }
+        let out = self.liquid_surface(&shapes, self.px(clip), el, ev, motion, opacity);
         if crate::native::composed::profiling() {
             let r = shapes.first().map(|s| s.r).unwrap_or_default();
             crate::native::composed::profile(&format!("liquid:{}:{}x{}", el.name, r.w as i32, r.h as i32), start);
@@ -168,9 +175,11 @@ impl Frame {
                 (area.y + area.h).max(s.r.y + s.r.h) - y,
             );
         }
-        let spacing = ev.number(el, "glassSpacing", 12.).clamp(0., 96.);
-        let pad = if shapes.len() > 1 {
-            spacing * 0.6 + 14.
+        // Shapes, clip and pointer are in backing pixels; authored lengths are logical.
+        let k = self.scale;
+        let spacing = ev.number(el, "glassSpacing", 12.).clamp(0., 96.) * k;
+        let pad = k * if shapes.len() > 1 {
+            spacing / k * 0.6 + 14.
         } else if metal && motion.press == 0. {
             10.
         } else {
@@ -194,7 +203,8 @@ impl Frame {
             )
             .clamp(0., 128.)
             * (1. - 0.82 * clear)
-            * presence;
+            * presence
+            * k;
         let tint = color(el, "tint").unwrap_or(0xffbfdcff);
         let channel = |key: &str, shift: u32| {
             ev.number(el, key, ((tint >> shift) & 255) as f32)
@@ -246,18 +256,16 @@ impl Frame {
         let (tx, ty) = cursor.unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
         let (ux, uy) = ((tx - area.x) / area.w - 0.5, (ty - area.y) / area.h - 0.5);
         let (tilt_x, tilt_y) = (ux * light * 0.55, uy * light * 0.46);
-        let band = ev
-            .number(el, "bevel", 14.)
-            .clamp(1., 48.)
+        let band = (ev.number(el, "bevel", 14.).clamp(1., 48.) * k)
             .min(area.w.min(area.h) * 0.42)
             .max(0.5);
-        let swell = press * (size * 0.058).min(2.5);
+        let swell = press * (size * 0.058).min(2.5 * k);
         // Only pixels under the silhouette read the blur kernel. A shadow
         // outside it needs the original destination but no additional halo.
         // Including a neighbour's reflection here invalidates every tile.
-        let inner = if metal && shapes.len() == 1 && press == 0. && bounds.w > 18. && bounds.h > 18.
+        let inner = if metal && shapes.len() == 1 && press == 0. && bounds.w > 18. * k && bounds.h > 18. * k
         {
-            let inset = Patch::halo(blur).min(8.);
+            let inset = Patch::halo(blur).min(8. * k);
             if bounds == area.inset(-pad) {
                 bounds.inset(inset)
             } else {
@@ -268,8 +276,8 @@ impl Frame {
         };
         let t0 = std::time::Instant::now();
         let mut frost = Patch::capture(self, inner, blur);
-        if !metal && flag(el, "occlude") && frost.print(&self.labels) {
-            self.occlude(area.intersection(clip));
+        if !metal && flag(el, "occlude") && frost.print(&self.labels, k) {
+            self.occlude(self.logical(area.intersection(clip)));
         }
         crate::native::composed::profile("glass-print", t0);
         let id = motion::key(el);
@@ -277,7 +285,7 @@ impl Frame {
         let cacheable = cursor.is_none()
             && self.mask_clip(patch) == (patch, false)
             && press == 0.
-            && frost.pixels.len() <= 220_000
+            && frost.pixels.len() as f32 <= 220_000. * k * k
             && self.width <= 65535
             && self.height <= 65535
             && (self.resolves.contains_key(&id)
@@ -332,7 +340,7 @@ impl Frame {
             None
         };
         if metal && cacheable {
-            facets.reserve((area.w * area.h).min(220000.) as usize);
+            facets.reserve((area.w * area.h).min(220000. * k * k) as usize);
         }
         let t0 = std::time::Instant::now();
         frost.blur(blur);
@@ -351,11 +359,12 @@ impl Frame {
         let has_current = current.is_some();
         let shade = |x: f32, y: f32, dst: u32| -> (u32, Option<Facet>) {
             let d = sd(x, y);
-            if d > 13. {
+            if d > 13. * k {
                 return (dst, None);
             }
-            let shadow = if d > -1. {
-                let drop = sd(x, y - 2.5 - press * 1.5);
+            let shadow = if d > -k {
+                let drop = sd(x, y - (2.5 + press * 1.5) * k) / k;
+                let d = d / k;
                 mix(
                     dst,
                     0x020817,
@@ -390,13 +399,13 @@ impl Frame {
             let (sx, sy) = (x - nx * shift, y - ny * shift);
             let mut c = sample(sx, sy);
             if shift > 0.05 && dispersion > 0. {
-                let offset = dispersion * shift.min(12.) * 0.15;
+                let offset = dispersion * shift.min(12. * k) * 0.15;
                 c = (sample(sx - nx * offset, sy - ny * offset) & 0xff0000)
                     | (c & 0xff00)
                     | (sample(sx + nx * offset, sy + ny * offset) & 255);
             }
             let glow = cursor.map_or(0., |(px, py)| {
-                let dist = ((px - x) * (px - x) + (py - y) * (py - y)) / 1900.;
+                let dist = ((px - x) * (px - x) + (py - y) * (py - y)) / (1900. * k * k);
                 light / ((1. + dist) * (1. + dist))
             });
             c = graded(c, sat, 5. * (1. - clear));
@@ -422,9 +431,9 @@ impl Frame {
                 // falloff and a softer return reflection at grazing angles.
                 let facing = (nx * (0.52 - tilt_x) + ny * (0.85 - tilt_y)).clamp(-1., 1.);
                 let lobe = facing * facing;
-                let edge = smooth((rim - depth + 0.55) / 1.1) * rim.min(1.);
+                let edge = smooth((rim - depth / k + 0.55) / 1.1) * rim.min(1.);
                 let caustic = smooth(1. - ((depth - 0.55 * band) / (0.5 * band)).abs());
-                let shade = smooth(1. - ((depth - rim - 1.65) / 3.8).abs());
+                let shade = smooth(1. - ((depth / k - rim - 1.65) / 3.8).abs());
                 c = mix(c, 0x071125, shade * (0.06 + 0.14 * (1. - lobe)));
                 let energy = edge * (0.105 + 0.74 * lobe * lobe)
                     + slope * (0.036 + 0.11 * lobe + 0.38 * glow)

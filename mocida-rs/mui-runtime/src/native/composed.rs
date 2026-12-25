@@ -449,6 +449,7 @@ impl<'a> Item<'a> {
                     "cellHeight",
                     "overflow",
                     "clipRadius",
+                    "fadeEdges",
                     "radius",
                     "radiusTL",
                     "radiusTR",
@@ -889,6 +890,17 @@ struct Interaction<'a> {
 // Frame timings only, appended to %TEMP%\mocida-profile.log when MOCIDA_PROFILE is set.
 thread_local! {
     static SELF_TIME: RefCell<HashMap<String, (f64, u32)>> = RefCell::new(HashMap::new());
+}
+/// Device pixels per logical pixel of the window being laid out.
+fn content_scale() -> f32 {
+    #[cfg(windows)]
+    {
+        unsafe { ffi::UINative_Win32ContentDpi() as f32 / 96. }
+    }
+    #[cfg(not(windows))]
+    {
+        1.
+    }
 }
 fn has_occluding_glass(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
@@ -1484,7 +1496,7 @@ impl<'a> Interaction<'a> {
             frame.shape(r.inset(-4.), clip, &ring);
         }
         if clipping {
-            frame.masks.push((r, radius));
+            frame.push_mask(r, radius);
         }
         let offset = if scroll {
             self.scroll_offset(r, item.content)
@@ -1492,6 +1504,8 @@ impl<'a> Interaction<'a> {
             0.
         };
         let top = if scroll { r.y } else { sticky_y };
+        let fade = if scroll { ev.number(el, "fadeEdges", 0.).clamp(0., r.h * 0.5) } else { 0. };
+        let backdrop = (fade > 0.).then(|| (frame.backdrop(r, clip, fade), frame.labels.len()));
         let start = (r.x, r.y - offset);
         for child in item.children.iter().filter(|c| c.sticky) {
             self.draw(child, frame, ev, start, sub, top, opacity)?;
@@ -1533,6 +1547,12 @@ impl<'a> Interaction<'a> {
                 member = children.next().unwrap();
             }
             self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
+        }
+        if let Some((under, labels)) = backdrop {
+            // Each edge fades in as content passes it, so a list at rest keeps a crisp first row.
+            let above = fade * (offset / fade).clamp(0., 1.);
+            let below = fade * ((item.content - r.h - offset) / fade).clamp(0., 1.);
+            frame.fade_edges(&under, r, above, below, labels);
         }
         if clipping {
             frame.masks.pop();
@@ -1583,10 +1603,11 @@ impl<'a> Composition<'a> {
         root.measure(&ev, w, h, false);
         profile("layout", start);
         let mut frame = self.frame.borrow_mut();
-        if (frame.width, frame.height) != (width as usize, height as usize) {
+        let before = (frame.width, frame.height);
+        frame.clear_scaled(width as usize, height as usize, content_scale(), self.background)?;
+        if (frame.width, frame.height) != before {
             self.wallpaper.clear();
         }
-        frame.clear(width as usize, height as usize, self.background)?;
         frame.wallpaper(self.material, self.state.dark, &mut self.wallpaper);
         let s = &mut self.state;
         let now = self.clock.elapsed().as_secs_f32() * 1000.;
