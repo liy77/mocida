@@ -78,6 +78,7 @@ pub(super) struct Effects {
     pub opaque: usize,
     pub tree: Vec<[f32; 4]>,
     casters: Vec<[u32; 3]>,
+    shadow_map: Option<shadow_map::Settings>,
     inputs: Vec<(usize, Param)>,
     materials: Vec<Material>,
     pub base: Vec<[f32; 12]>,
@@ -96,6 +97,7 @@ impl Default for Effects {
             opaque: 0,
             tree: vec![],
             casters: vec![],
+            shadow_map: None,
             inputs: vec![],
             materials: vec![],
             base: vec![],
@@ -106,6 +108,10 @@ impl Default for Effects {
     }
 }
 impl Effects {
+    pub fn uses_shadow_map(&self) -> bool {
+        self.shadow_map.is_some()
+    }
+
     pub fn material(
         &mut self,
         el: &Element,
@@ -181,6 +187,11 @@ impl Effects {
                 "enabled",
                 "castsShadow",
                 "casts_shadow",
+                "shadowMap",
+                "shadowMapSize",
+                "shadowMapBias",
+                "shadowMapRadius",
+                "shadowMapStrength",
             ],
         )?;
         if !el.children.is_empty() || el.positional.is_some() {
@@ -188,14 +199,53 @@ impl Effects {
         }
         let casts =
             lighting::flag(el, "castsShadow", false)? || lighting::flag(el, "casts_shadow", false)?;
-        if casts {
-            self.data[117] += (1u32 << self.data[3] as u32) as f32;
-        }
         let directional = matches!(el.name.as_str(), "DirectionalLight" | "DirLight");
         let spot = el.name == "SpotLight";
-        let i = 16 + 12 * self.data[3] as usize;
+        let light_index = self.data[3] as usize;
+        let i = 16 + 12 * light_index;
         if i >= 112 {
             return Err("maximum eight dynamic lights".into());
+        }
+        let use_map = lighting::flag(el, "shadowMap", false)?;
+        let map_props = [
+            "shadowMapSize",
+            "shadowMapBias",
+            "shadowMapRadius",
+            "shadowMapStrength",
+        ];
+        if !use_map && map_props.iter().any(|key| find_prop(el, key).is_some()) {
+            return Err("shadow map parameters require shadowMap:true".into());
+        }
+        if use_map {
+            if !directional || light_index != 0 {
+                return Err("shadowMap requires the first declared DirectionalLight".into());
+            }
+            for key in ["castsShadow", "casts_shadow"] {
+                if find_prop(el, key).is_some() && !lighting::flag(el, key, true)? {
+                    return Err("shadowMap conflicts with castsShadow:false".into());
+                }
+            }
+            let size = number(el, "shadowMapSize", 512., 2048.)?;
+            let radius = number(el, "shadowMapRadius", 1., 3.)?;
+            if size < 0. || size.fract() != 0. || radius < 0. || radius.fract() != 0. {
+                return Err("shadowMapSize and shadowMapRadius require integer values".into());
+            }
+            let settings = shadow_map::Settings {
+                size: size as usize,
+                bias: number(el, "shadowMapBias", 0.001, 0.02)?,
+                radius: radius as usize,
+                strength: number(el, "shadowMapStrength", 1., 1.)?,
+            };
+            settings.validate()?;
+            self.shadow_map = Some(settings);
+        } else if casts {
+            if self.shadow_map.is_some() {
+                return Err(
+                    "a directional shadow map cannot be combined with another shadow-casting light"
+                        .into(),
+                );
+            }
+            self.data[117] += (1u32 << light_index) as f32;
         }
         self.enabled = true;
         self.data[3] += 1.;
@@ -307,11 +357,15 @@ impl Effects {
         Ok(())
     }
     pub fn casters(&mut self, spans: &[lighting::Span], faces: &[u32]) -> Result<(), String> {
-        if self.data[117] == 0. {
+        if self.data[117] == 0. && self.shadow_map.is_none() {
             return Ok(());
         }
         for span in spans.iter().filter(|s| s.casts_shadow) {
-            for ids in faces[span.indices.clone()].chunks_exact(3) {
+            for ids in faces
+                .get(span.indices.clone())
+                .ok_or("invalid shadow caster span")?
+                .chunks_exact(3)
+            {
                 if self.casters.len() >= 32768 {
                     return Err("dynamic shadow caster limit is 32768 triangles".into());
                 }
@@ -349,7 +403,11 @@ impl Effects {
         let mut dirty = sort;
         for (slot, p) in &self.inputs {
             let value = p.value();
-            dirty |= self.data[*slot] != value;
+            let changed = self.data[*slot] != value;
+            dirty |= changed;
+            if self.shadow_map.is_some() && matches!(*slot, 24..=26) && changed {
+                rebuild = true;
+            }
             self.data[*slot] = value;
         }
         for pass in &mut self.passes {
@@ -371,17 +429,64 @@ impl Effects {
             }
         }
         if rebuild {
-            self.tree.clear();
-            let mut faces = self
-                .casters
-                .iter()
-                .copied()
-                .filter(|t| self.attributes[t[0] as usize][0] > 0.)
-                .collect::<Vec<_>>();
-            build_tree(&mut self.tree, &mut faces, vertices, &self.attributes);
-            self.data[116] = self.tree.len() as f32;
-            if self.tree.is_empty() {
-                self.tree.push([0.; 4]);
+            if let Some(settings) = self.shadow_map {
+                let vertices = vertices
+                    .get(..self.base.len())
+                    .ok_or("shadow map base vertices unavailable")?;
+                let positions = vertices.iter().map(|v| v.xyz).collect::<Vec<_>>();
+                let mut faces = Vec::with_capacity(self.casters.len());
+                for &triangle in &self.casters {
+                    let mut invisible = true;
+                    for id in triangle {
+                        let material = self
+                            .attributes
+                            .get(id as usize)
+                            .ok_or("shadow map caster outside material stream")?;
+                        invisible &= material[0] == 0.;
+                    }
+                    if invisible {
+                        continue;
+                    }
+                    // A single nearest-depth texel cannot represent alpha
+                    // transmission or sample a masked albedo. Never silently
+                    // substitute opaque shadows for these casters.
+                    for id in triangle {
+                        let material = &self.attributes[id as usize];
+                        if material[0] != 1.
+                            || material[1] != 0.
+                            || self
+                                .trans_texture
+                                .get(id as usize)
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            return Err("shadow map casters must be opaque without cutout or translucent texture; use castsShadow:false on that mesh or BVH shadows".into());
+                        }
+                    }
+                    faces.push(triangle);
+                }
+                let packet = shadow_map::build(
+                    &positions,
+                    &faces,
+                    [self.data[24], self.data[25], self.data[26]],
+                    settings,
+                )?;
+                self.tree = packet;
+                self.data[116] = -(settings.size as f32);
+                self.data[117] = 0.;
+            } else {
+                self.tree.clear();
+                let mut faces = self
+                    .casters
+                    .iter()
+                    .copied()
+                    .filter(|t| self.attributes[t[0] as usize][0] > 0.)
+                    .collect::<Vec<_>>();
+                build_tree(&mut self.tree, &mut faces, vertices, &self.attributes);
+                self.data[116] = self.tree.len() as f32;
+                if self.tree.is_empty() {
+                    self.tree.push([0.; 4]);
+                }
             }
         }
         if !sort {
@@ -532,6 +637,163 @@ mod tests {
             .unwrap();
         assert_eq!(fx.opaque, 9);
     }
+    #[test]
+    fn parsed_directional_map_properties_and_incompatible_lights_fail_closed() {
+        fn parsed_light(props: &str) -> Element {
+            let doc = mui_syntax::parse(&format!("view Test() {{ {props} }}"));
+            assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+            let Node::Element(el) = doc
+                .views
+                .into_iter()
+                .next()
+                .unwrap()
+                .body
+                .into_iter()
+                .next()
+                .unwrap()
+            else {
+                panic!("expected light element")
+            };
+            el
+        }
+        let env = Env::default();
+        let mut timeline = motion::Timeline::default();
+        let mut fx = Effects::default();
+        fx.light(&parsed_light("DirectionalLight(dx: 0, dy: 1, dz: 0, castsShadow: true, shadowMap: true, shadowMapSize: 1024, shadowMapBias: 0.002, shadowMapRadius: 3, shadowMapStrength: 0.8)"), &env, &mut timeline).unwrap();
+        let map = fx.shadow_map.unwrap();
+        assert_eq!(map.size, 1024);
+        assert_eq!(map.bias, 0.002);
+        assert_eq!(map.radius, 3);
+        assert_eq!(map.strength, 0.8);
+        assert_eq!(fx.data[117], 0.);
+        assert!(fx
+            .light(&parsed_light("PointLight()"), &env, &mut timeline)
+            .is_ok());
+        assert!(fx
+            .light(
+                &parsed_light("PointLight(castsShadow:true)"),
+                &env,
+                &mut timeline
+            )
+            .is_err());
+        assert!(fx
+            .light(
+                &parsed_light("DirectionalLight(shadowMap:true)"),
+                &env,
+                &mut timeline
+            )
+            .is_err());
+        for bad in [
+            "PointLight(shadowMap:true)",
+            "DirectionalLight(shadowMap:true, castsShadow:false)",
+            "DirectionalLight(shadowMapSize:512)",
+            "DirectionalLight(shadowMap:true,shadowMapSize:300)",
+            "DirectionalLight(shadowMap:true,shadowMapBias:0.03)",
+            "DirectionalLight(shadowMap:true,shadowMapRadius:1.5)",
+            "DirectionalLight(shadowMap:true,shadowMapStrength:2)",
+        ] {
+            assert!(
+                Effects::default()
+                    .light(&parsed_light(bad), &env, &mut timeline)
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_scene_rejects_directional_map_before_rendering() {
+        let doc = mui_syntax::parse(
+            r#"view Demo() { Scene3D(mode:"3d", shader:"hd2d", height:240) { Mesh3D(shape:"box",z:-100,scale:20) DirectionalLight(dy:1, shadowMap:true) } }"#,
+        );
+        assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+        let Node::Element(scene) = &doc.views[0].body[0] else {
+            panic!("expected Scene3D")
+        };
+        let mut assets = Assets::default();
+        assets.browser = true;
+        let error = Scene::parse(scene, 0, &HashSet::new(), &Env::default(), &assets)
+            .err()
+            .expect("browser must refuse map");
+        assert!(error.contains("Win32 D3D12"), "{error}");
+    }
+
+    #[test]
+    fn shadow_map_collects_casters_without_ray_mask_and_rebuilds_on_light_direction_signal() {
+        let mut vertices = vec![vertex(0.), vertex(0.), vertex(0.), vertex(2.)];
+        vertices[0].xyz = [-1., -1., 0.];
+        vertices[1].xyz = [1., -1., 0.];
+        vertices[2].xyz = [0., 1., 0.];
+        let source = Rc::new(Cell::new(0.));
+        let mut fx = Effects {
+            enabled: true,
+            base: vec![[1., 0., 0.5, 0., 0., 0., 0., 0., 0., 0., 0., 0.]; 4],
+            shadow_map: Some(shadow_map::Settings {
+                size: 256,
+                bias: 0.001,
+                radius: 1,
+                strength: 1.,
+            }),
+            inputs: vec![(
+                24,
+                Param {
+                    source: source.clone(),
+                    scale: 1.,
+                    lo: -10.,
+                    hi: 10.,
+                },
+            )],
+            ..Default::default()
+        };
+        fx.data[3] = 1.;
+        fx.data[26] = 1.;
+        let faces = [0, 1, 2];
+        fx.casters(
+            &[lighting::Span {
+                vertices: 0..3,
+                indices: 0..3,
+                plane: None,
+                is_plane: false,
+                casts_shadow: true,
+            }],
+            &faces,
+        )
+        .unwrap();
+        assert_eq!(fx.casters.len(), 1);
+        assert_eq!(fx.data[117], 0.);
+        fx.prepare(&faces, true);
+        let camera = Camera {
+            x: 0.,
+            y: 0.,
+            z: 0.,
+            yaw: 0.,
+            pitch: 0.,
+            fov: 60.,
+            near: 1.,
+            far: 1000.,
+        };
+        let mut indices = vec![];
+        assert!(fx
+            .update(camera, &mut vertices, &mut indices, false)
+            .unwrap());
+        assert_eq!(fx.data[116], -256.);
+        assert_eq!(fx.tree.len(), 4 + 256 * 256 / 4);
+        let before = fx.tree[2];
+        assert!(!fx
+            .update(camera, &mut vertices, &mut indices, false)
+            .unwrap());
+        source.set(1.);
+        assert!(fx
+            .update(camera, &mut vertices, &mut indices, false)
+            .unwrap());
+        assert_ne!(fx.tree[2], before);
+        fx.attributes[0][0] = 0.5;
+        assert!(fx
+            .update(camera, &mut vertices, &mut indices, true)
+            .unwrap_err()
+            .contains("opaque"));
+    }
+
     #[test]
     fn shadow_nodes_skip_subtrees_and_preserve_opacity() {
         let mut tree = vec![];

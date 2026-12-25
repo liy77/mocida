@@ -1,0 +1,21 @@
+App() {
+  title: "Mocida - Directional Shadow Map"
+  width: 640
+  height: 440
+  minWidth: 480
+  minHeight: 360
+  background: #f5f7fa
+  entry: ShadowMapDemo
+}
+
+view ShadowMapDemo() {
+  VStack(width: Window.width, height: Window.height, alignment: stretch, spacing: 8, padding: 12) {
+    Text("Direct3D 12 directional depth map", size: 20, height: 32)
+    Scene3D(mode: "3d", shader: "hd2d", height: 320, camY: -80, pitch: -18, background: #141b2a) {
+      DirectionalLight(dx: 0.55, dy: 1, dz: 0.35, intensity: 0.90, color: #fff8e8, castsShadow: true, shadowMap: true, shadowMapSize: 512, shadowMapBias: 0.001, shadowMapRadius: 2, shadowMapStrength: 1.0)
+      Mesh3D(shape: "plane", y: 45, z: -295, scale: 295, color: #9ca9be, castsShadow: false)
+      Mesh3D(shape: "box", x: -20, y: -5, z: -235, scale: 70, yaw: 24, color: #f15e45, castsShadow: true)
+      Mesh3D(shape: "pyramid", x: -100, y: 8, z: -318, scale: 66, color: #35c9b1, castsShadow: true)
+    }
+  }
+}

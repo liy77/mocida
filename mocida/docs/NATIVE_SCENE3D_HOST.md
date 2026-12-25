@@ -83,6 +83,55 @@ cc mocida/tools/verify-native-scene3d-shadow.c $(pkg-config --cflags --libs libp
 build/verify-native-shadow with-shadow.png without-shadow.png
 ```
 
+## Explicit directional shadow maps (Win32 / D3D12)
+
+The [native shadow-map example](../../mui/examples/native_scene3d_shadow_map.mui)
+requests a depth map instead of the older planar/BVH shadow paths:
+
+```mui
+DirectionalLight(dx: 0.55, dy: 1, dz: 0.35, intensity: 0.75,
+  color: #fff8e8, castsShadow: true, shadowMap: true,
+  shadowMapSize: 512, shadowMapBias: 0.001,
+  shadowMapRadius: 1, shadowMapStrength: 1)
+```
+
+- `shadowMap: true` is explicit and must be on the first directional light.
+  Later lights may illuminate but cannot also cast shadows. A map is distinct
+  from `castsShadow: true` on its own (which keeps the existing paths).
+- `shadowMapSize` permits 256, 512 (default), 1024, or 2048. `shadowMapBias`
+  is normalized depth (0–0.02, default 0.001); `shadowMapRadius` is integer
+  tent-PCF radius 0–3 (default 1); strength is 0–1 (default 1).
+- The **CPU rasterizes an orthographic light-space nearest-depth map** fitted
+  to both scene casters and receivers; the existing Direct3D 12 pixel shader
+  samples it with slope-scaled bias and tent PCF. This is a real depth-map
+  algorithm, not a GPU depth-raster render pass, cascaded maps or point-light
+  cubemaps. It rebuilds when geometry, caster opacity or light direction changes,
+  not merely camera motion. Existing effects upload remains responsible for
+  transferring the packet to the graphics device.
+- Limits per map: at most 250,000 source vertices, 32,768 caster triangles,
+  and 33,554,432 candidate raster pixels per rebuild; oversize/invalid data
+  is rejected rather than truncated. A 2048 map carries 16 MiB of packed
+  f32 depth plus its four-row transform/filter header. Alpha-cutout and
+  translucent casters are unsupported by a single nearest-depth layer; set
+  their mesh `castsShadow: false` or use the existing BVH path instead.
+- The first direct native Scene3D viewport and built-in D3D12 shader are required.
+  Extra/composed/captioned viewports, a custom ShaderPass, WebGPU, Metal,
+  Vulkan and SDL cannot serve this declaration; there is no silent fallback.
+  Native readiness is emitted only after a real initial D3D12 submission;
+  a failed or skipped initial frame is not acknowledged.
+
+Use the strict native route on a Windows host built with `native-scene3d`:
+
+```sh
+mui-dev --ui-backend native mui/examples/native_scene3d_shadow_map.mui
+```
+
+CPU raster tests exercise actual nearest-depth/occluder semantics, validation,
+work limits and animated light-direction rebuilds. The Rust source and parser
+regressions can be typechecked without linking the native graphics archive.
+These checks alone do **not** demonstrate a Windows GPU presentation or a
+visible pixel comparison; perform that validation on the real D3D12 host.
+
 ## Animated meshes and custom stages
 
 [Motion](../../mui/examples/native_rig.mui) selects the embedded Glide clip.

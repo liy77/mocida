@@ -66,6 +66,34 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+// Shadow-map declarations cannot be rendered by the legacy SDL scene path.
+// Treat even an inactive/invalid declaration conservatively: no silent SDL
+// fallback if the strict native renderer cannot mount the document.
+fn requires_shadow_map_host(doc: &mui_syntax::ast::Document) -> bool {
+    use mui_syntax::ast::Node;
+    fn has(nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Element(el) => {
+                el.props.iter().any(|p| {
+                    matches!(
+                        p.name.as_str(),
+                        "shadowMap"
+                            | "shadowMapSize"
+                            | "shadowMapBias"
+                            | "shadowMapRadius"
+                            | "shadowMapStrength"
+                    )
+                }) || has(&el.children)
+            }
+            Node::If { then, els, .. } => has(then) || els.as_ref().is_some_and(|nodes| has(nodes)),
+            Node::For { body, .. } => has(body),
+            Node::Match { arms, .. } => arms.iter().any(|arm| has(&arm.body)),
+            _ => false,
+        })
+    }
+    doc.views.iter().any(|view| has(&view.body))
+}
+
 pub(super) fn try_launch(
     opts: &CliOptions,
     path: Option<&str>,
@@ -79,6 +107,14 @@ pub(super) fn try_launch(
         std::env::var("MOCIDA_UI_BACKEND").ok().as_deref(),
         opts.native_probe,
     )?;
+    let pref = if requires_shadow_map_host(doc) {
+        if pref == Backend::Sdl {
+            return Err("directional shadow maps require the native Win32 D3D12 host; --ui-backend sdl is unsupported".into());
+        }
+        Backend::Native
+    } else {
+        pref
+    };
     if pref == Backend::Sdl {
         return Ok(Launch::Sdl);
     }
@@ -134,6 +170,7 @@ pub(super) fn try_launch(
             probe: opts.native_probe,
             on_ready: Some(&mut ready),
             on_poll: None,
+            on_tick: None,
         };
         if path.is_some() && !opts.native_probe {
             options.on_poll = Some(&mut poll);
@@ -164,6 +201,18 @@ pub(super) fn try_launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shadow_maps_have_no_legacy_fallback() {
+        let doc = mui_syntax::parse(
+            "view Test() { VStack() { Scene3D() { DirectionalLight(shadowMap:true) } } }",
+        );
+        assert!(doc.errors.is_empty());
+        assert!(requires_shadow_map_host(&doc));
+        let ordinary =
+            mui_syntax::parse("view Test() { Scene3D() { DirectionalLight(castsShadow:true) } }");
+        assert!(!requires_shadow_map_host(&ordinary));
+    }
+
     #[test]
     fn cli_takes_precedence_and_probe_is_strict() {
         assert_eq!(preference(None, None, false), Ok(Backend::Auto));

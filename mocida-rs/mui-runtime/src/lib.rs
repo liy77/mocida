@@ -7749,6 +7749,11 @@ fn scene3d_add_element(
     mesh_yaw_binds: &mut Vec<(Element, usize, Option<String>, Option<String>)>,
     mesh_textures: &mut EditorMeshTextures,
 ) -> Result<()> {
+    if ["shadowMap", "shadowMapSize", "shadowMapBias", "shadowMapRadius", "shadowMapStrength"]
+        .iter().any(|key| find_prop(child,key).is_some())
+    {
+        return Err(BuildError::Unsupported("directional shadow maps require the direct native Win32 D3D12 Scene3D host; SDL cannot render this declaration".into()));
+    }
     match child.name.as_str() {
         "Sprite3D" | "Sprite" => {
             let source = child

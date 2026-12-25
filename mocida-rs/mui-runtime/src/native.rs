@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+#[cfg(feature = "native-scene3d")]
+use std::{cell::Cell, rc::Rc};
 pub mod program;
 pub mod script;
 mod assets;
@@ -2261,6 +2263,8 @@ struct Session<'a, 'b> {
     failed: bool,
     reload: bool,
     signal_pipe: Option<signal_ipc::Pipe>,
+    #[cfg(feature = "native-scene3d")]
+    shadow_map_frame: Option<Rc<Cell<bool>>>,
 }
 
 impl Form<'_> {
@@ -2432,6 +2436,18 @@ unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
     let session = unsafe { &mut *p.cast::<Session<'_, '_>>() };
     if catch_unwind(AssertUnwindSafe(|| {
         session.form.layout(width, height);
+        // A Win32 surface attaches, uploads the actual map and submits its
+        // initial frame before layout. Never acknowledge an unsubmitted map.
+        #[cfg(feature = "native-scene3d")]
+        if session
+            .shadow_map_frame
+            .as_ref()
+            .is_some_and(|frame| !frame.get())
+        {
+            session.failed = true;
+            eprintln!("mui-native: directional shadow map was not submitted before readiness");
+            return;
+        }
         // Ready first: a hidden window may get no later tick to see what the host set up.
         if let Some(ready) = session.options.on_ready.take() {
             ready(compiled_backend());
@@ -2653,7 +2669,14 @@ unsafe fn try_run_inner(
             .controls
             .iter()
             .any(|c| c.kind == ffi::UI_NATIVE_BUTTON.0 as i32 && c.value == 0);
+    #[cfg(feature = "native-scene3d")]
+    let shadow_map_frame = form
+        .scene
+        .as_ref()
+        .and_then(scene::Scene::shadow_map_readiness);
     let mut session = Session {
+        #[cfg(feature = "native-scene3d")]
+        shadow_map_frame,
         form,
         options,
         events: 0,

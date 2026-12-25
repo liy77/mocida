@@ -44,6 +44,9 @@ impl Layer {
             }
             let (scene, camera) =
                 scene::Scene::parse(root, layers.len(), &form.integers, &form.env, &form.assets)?;
+            if scene.uses_shadow_map() {
+                return Err("directional shadow maps require the direct primary Scene3D viewport, not composed layers".into());
+            }
             form.cameras.push(camera);
             let backend = if form.assets.browser {
                 #[cfg(feature = "webgpu")]

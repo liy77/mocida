@@ -153,6 +153,9 @@ impl<'a> Form<'a> {
             &self.env,
             &self.assets,
         )?;
+        if scene.uses_shadow_map() {
+            return Err("directional shadow maps require the direct primary Scene3D viewport, not extra or caption overlays".into());
+        }
         let index = self.container(
             ffi::UINativeControl {
                 kind: ffi::UI_NATIVE_CANVAS.0 as i32,
@@ -234,6 +237,9 @@ impl<'a> Form<'a> {
             &self.env,
             &self.assets,
         )?;
+        if scene.uses_shadow_map() {
+            return Err("directional shadow maps require the direct primary Scene3D viewport, not extra or caption overlays".into());
+        }
         let mut overlay = Overlay {
             scene,
             pixels: vec![],

@@ -18,6 +18,8 @@ use std::rc::Rc;
 mod effects;
 #[path = "scene_motion.rs"]
 mod motion;
+#[path = "scene_shadow_map.rs"]
+mod shadow_map;
 #[path = "scene_transparency.rs"]
 mod transparency;
 #[cfg(feature = "webgpu")]
@@ -157,6 +159,7 @@ pub(super) struct Scene {
     last_frame: Option<(u32, u32, Camera)>,
     pub(super) error: Option<String>,
     pub(super) submitted: u32,
+    first_shadow_frame: Rc<Cell<bool>>,
     probe: bool,
 }
 
@@ -456,6 +459,7 @@ impl Scene {
             last_frame: None,
             error: None,
             submitted: 0,
+            first_shadow_frame: Rc::new(Cell::new(false)),
             probe: false,
         };
         if el.children.is_empty() || el.children.len() > 128 {
@@ -499,6 +503,15 @@ impl Scene {
         if lights.len() == 1
             && matches!(lights[0].name.as_str(), "DirectionalLight" | "DirLight")
             && !scene.fx.enabled
+            && [
+                "shadowMap",
+                "shadowMapSize",
+                "shadowMapBias",
+                "shadowMapRadius",
+                "shadowMapStrength",
+            ]
+            .iter()
+            .all(|key| find_prop(lights[0], key).is_none())
             && find_prop(lights[0], "intensitySignal").is_none()
             && ["dx", "dy", "dz", "intensity"].iter().all(|k| {
                 find_prop(lights[0], k).is_none() || style::f32_prop(lights[0], k).is_some()
@@ -530,6 +543,14 @@ impl Scene {
         for light in lights {
             scene.fx.light(light, env, &mut scene.timeline)?;
         }
+        if scene.fx.uses_shadow_map() {
+            if assets.browser || super::compiled_backend() != "win32" {
+                return Err("directional shadow maps require native Win32 D3D12; WebGPU, Metal and Vulkan are unsupported".into());
+            }
+            if scene.pass.vertex.is_some() || scene.pass.fragment.is_some() {
+                return Err("directional shadow maps require the built-in D3D12 effects shader, not a custom ShaderPass".into());
+            }
+        }
         scene.fx.casters(&spans, &scene.indices)?;
         scene.fx.prepare(&scene.indices, !affine);
         if scene.fx.enabled && !assets.browser && super::compiled_backend() != "win32" {
@@ -549,6 +570,14 @@ impl Scene {
                 scale: scale.map(|s| (s, height)),
             },
         ))
+    }
+
+    pub(in crate::native) fn uses_shadow_map(&self) -> bool {
+        self.fx.uses_shadow_map()
+    }
+    pub(in crate::native) fn shadow_map_readiness(&self) -> Option<Rc<Cell<bool>>> {
+        self.uses_shadow_map()
+            .then(|| self.first_shadow_frame.clone())
     }
 
     fn add_mesh(
@@ -1059,6 +1088,10 @@ unsafe extern "C" fn attach(context: *mut c_void, kind: i32, handle: *mut c_void
             return 0;
         }
     };
+    if scene.uses_shadow_map() && api != D3D12 {
+        scene.error = Some("directional shadow map requires D3D12 window surface".into());
+        return 0;
+    }
     let renderer = unsafe { UINative3D_CreateForWindow(api, kind, handle) };
     upload_renderer(scene, renderer, name, surface)
 }
@@ -1126,6 +1159,10 @@ unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i3
     let frame = (width, height, camera);
     if width == 0 || height == 0 {
         scene.last_frame = None;
+        if scene.uses_shadow_map() && !scene.first_shadow_frame.get() {
+            scene.error = Some("directional shadow map needs a visible initial surface".into());
+            return 0;
+        }
         return 1;
     }
     if scene.last_frame == Some(frame) {
@@ -1142,7 +1179,14 @@ unsafe extern "C" fn resize(context: *mut c_void, width: u32, height: u32) -> i3
         SUBMITTED => {
             scene.last_frame = Some(frame);
             scene.submitted += 1;
+            if scene.uses_shadow_map() {
+                scene.first_shadow_frame.set(true);
+            }
             HOST_PRESENTED
+        }
+        SKIPPED if scene.uses_shadow_map() && !scene.first_shadow_frame.get() => {
+            scene.error = Some("directional shadow map first frame was not submitted".into());
+            0
         }
         SKIPPED => 1,
         _ => {

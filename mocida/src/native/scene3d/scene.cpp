@@ -6,6 +6,7 @@
 using namespace mocida3d;
 struct UINative3D {
     std::unique_ptr<Backend> driver;
+    UINative3DBackend backend{};
     float scale25D = 0;
     bool uploaded = false;
     uint32_t vertexCount = 0, indexCount = 0;
@@ -45,6 +46,7 @@ UINative3D* UINative3D_Create(UINative3DBackend backend) {
     lastError[0] = 0;
     try {
         auto scene = std::make_unique<UINative3D>();
+        scene->backend = backend;
         switch (backend) {
 #ifdef MOCIDA_HAS_D3D12
         case UI_NATIVE_3D_D3D12: scene->driver = createD3D12(); break;
@@ -81,6 +83,7 @@ UINative3D* UINative3D_CreateForWindow(UINative3DBackend backend, UINative3DWind
             if (!scene) return nullptr;
             scene->driver->attachWindow(kind, nativeWindow);
         }
+        scene->backend = backend;
         scene->window = true;
         return scene.release();
     } catch (const std::exception& e) {
@@ -162,13 +165,21 @@ int UINative3D_SetMappedEffects(UINative3D* scene, const float *data, const floa
     // Four float4 rows describe the light transform + filter, followed by packed depth.
     const bool map = data[116]<0;
     if (map) {
+        if (scene->backend!=UI_NATIVE_3D_D3D12) return fail("Shadow maps require D3D12");
+        // The built-in PCF shader uses the first light only. Reject maps
+        // paired with point/spot/directionless lights or an empty light list.
+        if (data[3]<1 || std::floor(data[3])!=data[3] || data[19]!=0 || data[27]!=0 ||
+            (std::abs(data[24])+std::abs(data[25])+std::abs(data[26]))<1e-6f)
+            return fail("Shadow map requires the first directional light");
         const float size=-data[116];
         if (!(size==256 || size==512 || size==1024 || size==2048) ||
             rows!=4+uint32_t(size*size)/4 || data[117]!=0)
             return fail("Invalid shadow map dimensions");
         for (unsigned i=0;i<16;++i) if(!std::isfinite(tree[i])) return fail("Invalid shadow map basis");
-        if (tree[12]<0 || tree[12]>.02f || tree[13]<0 || tree[13]>3 || tree[14]<0 || tree[14]>1)
+        if (tree[12]<0 || tree[12]>.02f || tree[13]<0 || tree[13]>3 || std::floor(tree[13])!=tree[13] || tree[14]<0 || tree[14]>1)
             return fail("Invalid shadow map parameters");
+        for (uint32_t i=16;i<4*rows;++i)
+            if (!(tree[i]>=0 && tree[i]<=1)) return fail("Invalid shadow map depth");
     } else if (rows>196605 || (rows==1 && data[116]!=0) || (rows!=1 && (rows%3 || data[116]!=float(rows))) ||
         data[117]<0 || data[117]>255) return fail("Invalid shadow buffer");
     for (uint32_t i=0; !map && i+2<rows; i+=3) {
