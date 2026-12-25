@@ -2362,6 +2362,7 @@ pub unsafe fn try_run(
         );
     }
     #[cfg(feature = "native-scene3d")]
+        ffi::UINative_Win32ContentZoom((cfg.max_zoom * 100.).round().clamp(0., 400.) as i32);
     let result = if let Some(renderer) = scene.as_mut() {
         renderer.run(
             &view,
@@ -2379,6 +2380,7 @@ pub unsafe fn try_run(
         ffi::UINative_Win32WindowOptions(0, 0, 0);
     }
     #[cfg(feature = "native-scene3d")]
+        ffi::UINative_Win32ContentZoom(0);
     if let Some(renderer) = scene {
         if let Some(reason) = renderer.error {
             let message = format!("native Scene3D: {reason}");

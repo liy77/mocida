@@ -1241,6 +1241,9 @@ pub struct WindowConfig {
     pub min_height: i32,
     pub max_width: i32,
     pub max_height: i32,
+    /// How far content grows with the window past `width`/`height` (`1.6` = 160%).
+    /// `0` = off (Win32 native only).
+    pub max_zoom: f32,
     /// Render tuning (desktop). Empty/None = leave the engine default.
     pub renderer: Option<String>,
     /// Per-OS renderer overrides (from the `.mui` `rendererWindows`/`rendererMacos`/
@@ -1276,6 +1279,7 @@ impl Default for WindowConfig {
             min_height: 0,
             max_width: 0,
             max_height: 0,
+            max_zoom: 0.,
             renderer: None,
             renderer_windows: None,
             renderer_macos: None,
@@ -1362,6 +1366,9 @@ pub fn window_config(doc: &mui_syntax::ast::Document, entry_view_name: &str) -> 
         }
         if let Some(v) = app.max_height {
             cfg.max_height = v;
+        }
+        if let Some(v) = app.max_zoom {
+            cfg.max_zoom = v;
         }
         cfg.renderer = app.renderer.clone();
         cfg.renderer_windows = app.renderer_windows.clone();

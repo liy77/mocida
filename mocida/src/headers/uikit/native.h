@@ -275,6 +275,11 @@ const char *UINative_Backend(void);
  * to clear after an unsuccessful run. Sizes are logical client pixels.
  * Kept separate to preserve the UINativeView ABI for existing bindings. */
 void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32_t maxHeight);
+/* Applies to the next Win32 view created on this thread; 0 clears it. When the
+ * client area grows past the view's width/height, the content is drawn at up to
+ * maxPercent/100 of its size (an effective DPI), so text, images and controls
+ * grow together. Layout then receives the design size, wider on one axis. */
+void UINative_Win32ContentZoom(int32_t maxPercent);
 #endif
 /* 1 when the native browser was built and its platform runtime is available. */
 int UINative_WebViewAvailable(void);

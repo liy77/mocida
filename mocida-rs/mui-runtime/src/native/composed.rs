@@ -1558,6 +1558,7 @@ pub(super) struct Composition<'a> {
     material: i32,
     wallpaper: Vec<u32>,
     clock: Instant,
+    design: (f32, f32),
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
@@ -1570,6 +1571,8 @@ impl<'a> Composition<'a> {
             dims: style::DimEnv {
                 window_w: Some(w),
                 window_h: Some(h),
+                design_w: Some(self.design.0),
+                design_h: Some(self.design.1),
                 ..Default::default()
             },
             remaining: 4096,
@@ -1675,6 +1678,7 @@ impl<'a> Form<'a> {
             material: self.material,
             wallpaper: Vec::new(),
             clock: Instant::now(),
+            design: (cfg.width as f32, cfg.height as f32),
         };
         collect_pictures(&root.children, &self.assets, &mut layer.state.pictures)?;
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]

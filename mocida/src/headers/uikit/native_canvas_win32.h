@@ -33,6 +33,9 @@ void UIWin32Canvas_Destroy(UIWin32Canvas *canvas);
  * next frame after a device-loss result. Returns 0 on failure or empty area. */
 int UIWin32Canvas_PaintWindow(UIWin32Canvas *canvas, HWND window,
                               UICanvasPaint paint, void *context);
+/* Same, with logical coordinates determined by dpi instead of the window's. */
+int UIWin32Canvas_PaintWindowDpi(UIWin32Canvas *canvas, HWND window, unsigned dpi,
+                                 UICanvasPaint paint, void *context);
 
 /* Render to the top-left pixel region of a BGRA-compatible memory DC or
  * device context at 96 DPI. Useful for capture/testing without a visible

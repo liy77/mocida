@@ -259,11 +259,15 @@ static void dropWindow(UIWin32Canvas *c) {
 
 int UIWin32Canvas_PaintWindow(UIWin32Canvas *c, HWND window, UICanvasPaint paint,
                               void *context) {
+    return UIWin32Canvas_PaintWindowDpi(c, window, window ? GetDpiForWindow(window) : 96, paint, context);
+}
+
+int UIWin32Canvas_PaintWindowDpi(UIWin32Canvas *c, HWND window, unsigned dpi, UICanvasPaint paint,
+                                 void *context) {
     RECT client;
     if (!c || c->inFrame || !paint || !GetClientRect(window, &client) ||
         client.right <= 0 || client.bottom <= 0)
         return 0;
-    const UINT dpi = GetDpiForWindow(window);
     const float density = dpi ? float(dpi) : 96.0f;
     const auto pixels = D2D1::SizeU(UINT32(client.right), UINT32(client.bottom));
     if (c->window != window) {

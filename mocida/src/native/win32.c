@@ -65,7 +65,7 @@ typedef struct NativeItem {
 } NativeItem;
 
 typedef struct {
-    int customTitlebar, maxWidth, maxHeight;
+    int customTitlebar, maxWidth, maxHeight, maxZoom;
 } WinWindowOptions;
 #ifdef _MSC_VER
 static __declspec(thread) WinWindowOptions pendingOptions;
@@ -79,6 +79,10 @@ void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32
     pendingOptions.maxHeight = maxHeight > 0 && maxHeight <= 32767 ? maxHeight : 0;
 }
 
+void UINative_Win32ContentZoom(int32_t maxPercent) {
+    pendingOptions.maxZoom = maxPercent > 100 && maxPercent <= 400 ? maxPercent : 0;
+}
+
 struct NativeHost {
     const UINativeView *view;
     WinWindowOptions options;
@@ -87,7 +91,8 @@ struct NativeHost {
     int surfaceAttached;
     const UINativeCanvasBinding *canvases;
     HWND window;
-    UINT dpi;
+    UINT dpi;        /* content DPI: the monitor's, raised by the content zoom */
+    UINT monitorDpi; /* the window frame and its size limits always use this */
     NativeItem *items;
     NativeAssets *assets;
     MocidaWinPaint *paint;
@@ -175,8 +180,8 @@ static DWORD window_style(const NativeHost *h) {
 }
 
 static RECT frame(const NativeHost *h, int width, int height) {
-    RECT r = {0, 0, pixels(h, width), pixels(h, height)};
-    AdjustWindowRectExForDpi(&r, window_style(h), FALSE, WS_EX_CONTROLPARENT, h->dpi);
+    RECT r = {0, 0, MulDiv(width, (int)h->monitorDpi, 96), MulDiv(height, (int)h->monitorDpi, 96)};
+    AdjustWindowRectExForDpi(&r, window_style(h), FALSE, WS_EX_CONTROLPARENT, h->monitorDpi);
     return r;
 }
 
@@ -792,10 +797,27 @@ static int has_native_overlays(const NativeHost *h) {
     return 0;
 }
 
+/* Content zoom: past the design size, the content DPI grows with the client area
+ * (the smaller of the two axes), up to the configured maximum. */
+static void apply_zoom(NativeHost *h) {
+    if (!h->options.maxZoom || !h->monitorDpi || h->view->width <= 0 || h->view->height <= 0) return;
+    RECT bounds;
+    if (!GetClientRect(h->window, &bounds) || bounds.right <= 0 || bounds.bottom <= 0) return;
+    const double designW = MulDiv(h->view->width, (int)h->monitorDpi, 96);
+    const double designH = MulDiv(h->view->height, (int)h->monitorDpi, 96);
+    double zoom = min(bounds.right / designW, bounds.bottom / designH);
+    zoom = max(1.0, min(zoom, h->options.maxZoom / 100.0));
+    const UINT dpi = (UINT)(h->monitorDpi * zoom + 0.5);
+    if (dpi == h->dpi) return;
+    h->dpi = dpi;
+    if (h->ready && !update_fonts(h)) h->failed = 1;
+}
+
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
     if (bounds.right <= 0 || bounds.bottom <= 0) return;
+    apply_zoom(h);
     if (h->view->onLayout)
         h->view->onLayout(h->view->userData, MulDiv(bounds.right, 96, h->dpi),
                           MulDiv(bounds.bottom, 96, h->dpi));
@@ -1484,7 +1506,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DPICHANGED: {
         UINT dpi = LOWORD(wp);
-        if (dpi) h->dpi = dpi;
+        if (dpi) h->dpi = h->monitorDpi = dpi;
         if (h->ready && !update_fonts(h)) h->failed = 1;
         const RECT *r = (const RECT *)lp;
         SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
@@ -1901,7 +1923,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                 ok = UIWin32Canvas_PaintScaledDC(item->canvas, dc, bounds.right, bounds.bottom,
                                                 item->host->dpi, canvas_frame, item);
             } else {
-                ok = UIWin32Canvas_PaintWindow(item->canvas, w, canvas_frame, item);
+                ok = UIWin32Canvas_PaintWindowDpi(item->canvas, w, item->host->dpi, canvas_frame, item);
             }
         }
         if (!ok && item->canvasRejected) {
@@ -2344,6 +2366,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     NativeHost h = {0};
     h.options = pendingOptions;
     UINative_Win32WindowOptions(0, 0, 0);
+    UINative_Win32ContentZoom(0);
     h.dialogIndex = -1;
     int result = UI_NATIVE_UNAVAILABLE;
     HINSTANCE instance = GetModuleHandleW(NULL);
@@ -2373,6 +2396,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     }
     h.dpi = GetDpiForSystem();
     if (!h.dpi) h.dpi = 96;
+    h.monitorDpi = h.dpi;
     h.items = (NativeItem *)calloc((size_t)view->count, sizeof(NativeItem));
     wchar_t *title = utf16(view->title);
     if (!h.items || !title) goto cleanup;
@@ -2397,7 +2421,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         goto cleanup;
     UINT dpi = GetDpiForWindow(h.window);
     if (dpi && dpi != h.dpi) {
-        h.dpi = dpi;
+        h.dpi = h.monitorDpi = dpi;
         r = frame(&h, view->width, view->height);
         SetWindowPos(h.window, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
