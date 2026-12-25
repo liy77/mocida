@@ -91,7 +91,62 @@ thread_local! {
     /// Signal values for the frame being composed, so color props can name a signal.
     static FRAME_SIGNALS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
+/// `color: auto`: dark or light text, whichever reads against what is behind it.
+/// A fully transparent sentinel, resolved when the text is composed.
+const AUTO_INK: u32 = 0x00ff_00ff;
+const DARK_INK: u32 = 0xff15171b;
+const LIGHT_INK: u32 = 0xffffffff;
+
+/// Perceived lightness (0 to 1) of premultiplied ARGB `pixel` over a background of `behind`.
+fn lightness(pixel: u32, behind: f32) -> f32 {
+    let [a, r, g, b] = pixel.to_be_bytes().map(|v| v as f32 / 255.);
+    0.299 * r + 0.587 * g + 0.114 * b + (1. - a) * behind
+}
+
+/// The ink that reads over `r`, sampled from what the frame already holds there.
+fn auto_ink(frame: &Frame, r: Rect, dark: bool) -> u32 {
+    // Where the window is see-through, the desktop behind it counts too.
+    #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
+    let desktop = super::desktop_glass::see_through()
+        .then(super::desktop_glass::backdrop)
+        .flatten();
+    let theme = if dark { 0.08 } else { 0.95 };
+    let (mut sum, mut count) = (0., 0u32);
+    for row in 0..4 {
+        for col in 0..12 {
+            let x = ((r.x + r.w * (col as f32 + 0.5) / 12.) * frame.scale) as isize;
+            let y = ((r.y + r.h * (row as f32 + 0.5) / 4.) * frame.scale) as isize;
+            if x < 0 || y < 0 || x as usize >= frame.width || y as usize >= frame.height {
+                continue;
+            }
+            #[allow(unused_mut)]
+            let mut behind = theme;
+            #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
+            if let Some(d) = &desktop {
+                let dx = (x as i64 * d.width as i64 / frame.width as i64) as usize;
+                let dy = (y as i64 * d.height as i64 / frame.height as i64) as usize;
+                if let Some(p) = d.pixels.get(dy * d.width as usize + dx) {
+                    behind = lightness(*p | 0xff00_0000, 0.);
+                }
+            }
+            sum += lightness(frame.pixels[y as usize * frame.width + x as usize], behind);
+            count += 1;
+        }
+    }
+    let light_behind = if count == 0 { !dark } else { sum / count as f32 > 0.55 };
+    if light_behind {
+        DARK_INK
+    } else {
+        LIGHT_INK
+    }
+}
+
 fn color(el: &Element, key: &str) -> Option<u32> {
+    if let Some(PropValue::Expr(e)) = find_prop(el, key).map(|p| &p.value) {
+        if matches!(&e.kind, ExprKind::Ident(n) if n == "auto") {
+            return Some(AUTO_INK);
+        }
+    }
     if let Some(c) = style::color_prop(el, key) {
         return Some(packed(c));
     }
@@ -1449,6 +1504,13 @@ impl<'a> Interaction<'a> {
                         break;
                     }
                     if y < clip.y + clip.h && y + step > clip.y && x < clip.x + clip.w {
+                        // Sampled before the glyphs go on top.
+                        let ink = match color(el, "color") {
+                            Some(AUTO_INK) => auto_ink(frame, r, self.dark),
+                            Some(c) => c,
+                            None if self.dark => LIGHT_INK,
+                            None => DARK_INK,
+                        };
                         let mut label = |x: f32, y: f32, c| {
                             // Centered text uses the renderer's real glyph metrics.
                             let layout = if centered && middle && item.lines.len() == 1 {
@@ -1473,15 +1535,7 @@ impl<'a> Interaction<'a> {
                         {
                             label(x + s.dx, y + s.dy, packed(s.color));
                         }
-                        label(
-                            x,
-                            y,
-                            color(el, "color").unwrap_or(if self.dark {
-                                0xffffffff
-                            } else {
-                                0xff15171b
-                            }),
-                        );
+                        label(x, y, ink);
                     }
                 }
             }
