@@ -821,6 +821,7 @@ static int composed_view(const NativeHost *h) {
 }
 
 static int canvas_frame(const UICanvasPainter *p, void *data);
+static int win_drive_path(const wchar_t *path);
 
 static void drop_under(NativeHost *h) {
     if (h->under) {
@@ -1529,6 +1530,21 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             if (!wp && dc) ReleaseDC(w, dc);
         }
         return result;
+    }
+    /* A file dropped on a single-line field becomes its text, then submits it. */
+    if (kind == UI_NATIVE_INPUT && msg == WM_DROPFILES) {
+        HDROP drop = (HDROP)wp;
+        UINT length = DragQueryFileW(drop, 0, NULL, 0);
+        if (length && length < MOCIDA_FILE_DROP_MAX_BYTES && !h->dialogActive) {
+            wchar_t *wide = (wchar_t *)calloc((size_t)length + 1, sizeof(*wide));
+            if (wide && DragQueryFileW(drop, 0, wide, length + 1) == length && win_drive_path(wide)) {
+                SetWindowTextW(w, wide);
+                if (c->maximum) dispatch(h, w, INPUT_ACTION);
+            }
+            free(wide);
+        }
+        DragFinish(drop);
+        return 0;
     }
     if (kind == UI_NATIVE_INPUT && c->assetPath && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
         InvalidateRect(w, NULL, TRUE);
@@ -2354,6 +2370,7 @@ static int add_controls(NativeHost *h, HINSTANCE instance) {
             if (c->value) style |= ES_PASSWORD;
             /* A composed field paints its own surface; the editor only carries text. */
             ex = composed_view(h) ? 0 : WS_EX_CLIENTEDGE;
+            if (!c->value) ex |= WS_EX_ACCEPTFILES;
             break;
         case UI_NATIVE_TEXTAREA:
             name = L"EDIT";
@@ -2748,5 +2765,87 @@ cleanup:
     free(title);
     if (previous) SetThreadDpiAwarenessContext(previous);
     UnregisterClassW(CLASS_NAME, instance);
+    return result;
+}
+
+/* Open-file picker. The dialog runs on its own STA thread so the UI thread keeps
+ * painting without re-entering the host from inside an input event; the owner
+ * window is disabled while it is shown, exactly as with a modal call. */
+#include <shobjidl.h>
+
+static volatile LONG pick_state; /* 0 idle, 1 open, 2 chosen, 3 cancelled */
+static char pick_path[32768];
+static wchar_t pick_label[256];
+static wchar_t pick_pattern[512];
+static HWND pick_owner;
+
+static DWORD WINAPI pick_thread(LPVOID unused) {
+    (void)unused;
+    LONG result = 3;
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+        IFileOpenDialog *d = NULL;
+        if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                       &IID_IFileOpenDialog, (void **)&d))) {
+            if (pick_pattern[0]) {
+                COMDLG_FILTERSPEC spec[2] = {{pick_label, pick_pattern}, {L"*.*", L"*.*"}};
+                d->lpVtbl->SetFileTypes(d, 2, spec);
+            }
+            FILEOPENDIALOGOPTIONS options = 0;
+            d->lpVtbl->GetOptions(d, &options);
+            d->lpVtbl->SetOptions(d, options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+            IShellItem *item = NULL;
+            if (SUCCEEDED(d->lpVtbl->Show(d, pick_owner)) && SUCCEEDED(d->lpVtbl->GetResult(d, &item))) {
+                PWSTR wide = NULL;
+                if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &wide))) {
+                    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, pick_path,
+                                            (int)sizeof(pick_path), NULL, NULL) > 0)
+                        result = 2;
+                    CoTaskMemFree(wide);
+                }
+                item->lpVtbl->Release(item);
+            }
+            d->lpVtbl->Release(d);
+        }
+        CoUninitialize();
+    }
+    InterlockedExchange(&pick_state, result);
+    if (pick_owner) PostMessageW(pick_owner, WM_NULL, 0, 0);
+    return 0;
+}
+
+int UINative_OpenFileBegin(const char *filter) {
+    if (InterlockedCompareExchange(&pick_state, 1, 0) != 0) return 0;
+    pick_label[0] = pick_pattern[0] = 0;
+    pick_path[0] = 0;
+    if (filter && *filter) {
+        const char *bar = strchr(filter, '|');
+        const char *pattern = bar ? bar + 1 : filter;
+        int n = bar ? (int)(bar - filter) : (int)strlen(filter);
+        int w = n > 0 ? MultiByteToWideChar(CP_UTF8, 0, filter, n, pick_label, 255) : 0;
+        pick_label[w > 0 ? w : 0] = 0;
+        if (!MultiByteToWideChar(CP_UTF8, 0, pattern, -1, pick_pattern, 511)) pick_pattern[0] = 0;
+        if (!pick_label[0]) wcscpy(pick_label, pick_pattern);
+    }
+    pick_owner = GetActiveWindow();
+    HANDLE thread = CreateThread(NULL, 0, pick_thread, NULL, 0, NULL);
+    if (!thread) {
+        InterlockedExchange(&pick_state, 0);
+        return 0;
+    }
+    CloseHandle(thread);
+    return 1;
+}
+
+int UINative_OpenFilePoll(char *out, int32_t capacity) {
+    LONG state = InterlockedCompareExchange(&pick_state, 0, 0);
+    if (state == 1) return 0;
+    if (state == 0) return -1;
+    int result = -1;
+    size_t n = strlen(pick_path);
+    if (state == 2 && out && capacity > 0 && n < (size_t)capacity) {
+        memcpy(out, pick_path, n + 1);
+        result = 1;
+    }
+    InterlockedExchange(&pick_state, 0);
     return result;
 }

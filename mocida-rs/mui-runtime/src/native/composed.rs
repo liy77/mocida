@@ -518,11 +518,13 @@ impl<'a> Item<'a> {
                     "rotation",
                     "hoverRotate",
                     "hoverReach",
+                    "spin",
                     "hoverScale",
                     "hoverBackground",
                     "transition",
                     "transitionEase",
                     "filterBlur",
+                    "blur",
                     "blendMode",
                     "sheen",
                     "reflect",
@@ -538,6 +540,8 @@ impl<'a> Item<'a> {
                     "weight",
                     "placeholder",
                     "onClick",
+                    "pickFile",
+                    "pickFilter",
                     "focusRingColor",
                     "focusRing",
                     "focusRingWidth",
@@ -1523,8 +1527,23 @@ impl<'a> Interaction<'a> {
             }
             "Image" => {
                 let src = image_source(el, &item.label);
-                let picture = if let Some(p) = self.pictures.get(&src) {
-                    Some(p.clone())
+                let cached = self.pictures.get(&src).cloned();
+                let picture = if let Some(old) = cached {
+                    if let Some(path) = old.source_path.as_deref() {
+                        if old.stamp.is_some() && paint::file_stamp(path) != old.stamp {
+                            if let Ok(updated) = paint::Picture::decode(path) {
+                                let updated = Rc::new(updated);
+                                self.pictures.insert(src.clone(), updated.clone());
+                                Some(updated)
+                            } else {
+                                Some(old)
+                            }
+                        } else {
+                            Some(old)
+                        }
+                    } else {
+                        Some(old)
+                    }
                 } else if !src.is_empty() {
                     let p = std::path::Path::new(&src);
                     if p.is_file() {
@@ -1538,11 +1557,20 @@ impl<'a> Interaction<'a> {
                 } else {
                     None
                 };
-                if let Some(picture) = picture {
+                if let Some(mut picture) = picture {
+                    let blur = ev.number(el, "blur", 0.).clamp(0., 64.).round() as usize;
+                    if blur > 0 {
+                        picture = picture.blurred(blur);
+                    }
                     let (pw, ph) = picture.size();
                     let fit = style::enum_member(el, "fillMode").unwrap_or_default();
+                    let mut clip = clip;
                     let area = if matches!(fit.as_str(), "stretch" | "scale") {
                         r
+                    } else if fit == "cover" {
+                        clip = clip.intersection(r);
+                        let k = (r.w / pw).max(r.h / ph);
+                        Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
                     } else {
                         let k = (r.w / pw).min(r.h / ph);
                         Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
@@ -1554,6 +1582,11 @@ impl<'a> Interaction<'a> {
                         let over = self.pointer.is_some_and(|(x, y)| zone.contains(x, y));
                         let ms = lit(el, "transition", 520.);
                         turn += self.spring(el, 41, if over { 1. } else { 0. }, ms) * lit(el, "hoverRotate", 0.);
+                    }
+                    let spin = lit(el, "spin", 0.);
+                    if spin != 0. && r.intersection(clip).w > 0. {
+                        turn += (self.elapsed * spin / 1000.) % 360.;
+                        self.animate = true;
                     }
                     frame.picture_turned(area, clip, &picture, opacity, turn);
                 }

@@ -277,11 +277,13 @@ Set `MOCIDA_LIB_DIR` to the directory that actually contains `mocida_native.lib`
 
 ```text
 # signal(inputs): command
-go_wa: mikasa run --services wa_qr.mika
+go_wa!: mikasa run --services wa_qr.mika
 go_wall(wall_src, wall_blur): mikasa run --services wall.mika
+save: theme, lang, wall_src, t_*
 ```
 
-- The value a trigger has at startup is the baseline. Each later change starts the command, stopping a run that is still active. Increment a counter signal in `onClick` to trigger a run.
+- The value a trigger has at startup is the baseline. Each later change starts the command, stopping a run that is still active. Increment a counter signal in `onClick` to trigger a run. A `!` after the trigger name (`go_wa!`) also runs the command once at launch, for example to resume a saved login.
+- A `save:` line lists signals to keep across restarts. A trailing `*` matches a name prefix (`t_*`). Their values are written to `.data/<view>.saved` when they change and restored at launch, before any command reads its inputs. Keep secrets you must not commit inside `.data/`, and add that folder to `.gitignore`.
 - The child runs in the view folder with no console window. `MUI_DATA` points to `<view folder>/.data`, `MUI_SIGNAL` names the trigger, and each listed input is passed as `MUI_<INPUT>` (`MUI_WALL_SRC`). Stderr is written to `.data/<signal>.log`.
 - Each stdout line `SET <signal> <value>` sets that signal, and the view repaints without an input event. Other lines are ignored, and lines from a stopped run are dropped.
 - Images set this way are decoded when drawn: pass an absolute path, or one relative to the working directory.

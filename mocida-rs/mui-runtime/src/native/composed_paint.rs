@@ -84,10 +84,86 @@ pub(super) struct Picture {
     width: usize,
     height: usize,
     scaled: RefCell<HashMap<(usize, usize), Rc<Vec<u32>>>>,
+    blurred: RefCell<Vec<(usize, Rc<Picture>)>>,
+    /// Modified time and length of the decoded file, so a rewritten file is decoded again.
+    pub(super) stamp: Option<(std::time::SystemTime, u64)>,
+    pub(super) source_path: Option<std::path::PathBuf>,
+}
+/// Longest side a blurred picture is reduced to: blur hides the detail, and the
+/// smaller copy keeps a slider-driven radius within one frame.
+const BLUR_SIDE: usize = 480;
+/// One box-blur pass of premultiplied ARGB along rows (or columns), edges clamped.
+fn box_pass(src: &[u32], dst: &mut [u32], w: usize, h: usize, radius: usize, rows: bool) {
+    let (lines, len) = if rows { (h, w) } else { (w, h) };
+    let at = |line: usize, i: usize| if rows { line * w + i } else { i * w + line };
+    let span = (2 * radius + 1) as u32;
+    for line in 0..lines {
+        let mut sum = [0u32; 4];
+        let px = |i: isize| {
+            let p = src[at(line, i.clamp(0, len as isize - 1) as usize)];
+            [p >> 24, (p >> 16) & 255, (p >> 8) & 255, p & 255]
+        };
+        for i in -(radius as isize)..=radius as isize {
+            let p = px(i);
+            for c in 0..4 {
+                sum[c] += p[c];
+            }
+        }
+        for i in 0..len {
+            let v = sum.map(|s| (s + span / 2) / span);
+            dst[at(line, i)] = v[0] << 24 | v[1] << 16 | v[2] << 8 | v[3];
+            let (add, sub) = (px(i as isize + radius as isize + 1), px(i as isize - radius as isize));
+            for c in 0..4 {
+                sum[c] = sum[c] + add[c] - sub[c];
+            }
+        }
+    }
+}
+pub(super) fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 impl Picture {
+    /// The picture reduced to at most BLUR_SIDE and box-blurred three times by
+    /// `radius` pixels of that copy (close to a Gaussian). Keeps the last 12 radii.
+    pub(super) fn blurred(&self, radius: usize) -> Rc<Picture> {
+        if let Some((_, hit)) = self.blurred.borrow().iter().find(|(r, _)| *r == radius) {
+            return hit.clone();
+        }
+        let k = (BLUR_SIDE as f32 / self.width.max(self.height) as f32).min(1.);
+        let (w, h) = (
+            ((self.width as f32 * k).round() as usize).max(1),
+            ((self.height as f32 * k).round() as usize).max(1),
+        );
+        let mut px = if (w, h) == (self.width, self.height) {
+            self.pixels.clone()
+        } else {
+            self.at(w, h).as_ref().clone()
+        };
+        let mut tmp = vec![0u32; px.len()];
+        for _ in 0..3 {
+            box_pass(&px, &mut tmp, w, h, radius, true);
+            box_pass(&tmp, &mut px, w, h, radius, false);
+        }
+        let pic = Rc::new(Picture {
+            pixels: px,
+            width: w,
+            height: h,
+            scaled: RefCell::default(),
+            blurred: RefCell::default(),
+            stamp: None,
+            source_path: None,
+        });
+        let mut cache = self.blurred.borrow_mut();
+        if cache.len() >= 12 {
+            cache.remove(0);
+        }
+        cache.push((radius, pic.clone()));
+        pic
+    }
     pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
         let name = path.display();
+        let stamp = file_stamp(path);
         let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -114,7 +190,15 @@ impl Picture {
                 u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
             })
             .collect();
-        Ok(Self { pixels, width: w, height: h, scaled: RefCell::default() })
+        Ok(Self {
+            pixels,
+            width: w,
+            height: h,
+            scaled: RefCell::default(),
+            blurred: RefCell::default(),
+            stamp,
+            source_path: Some(path.to_path_buf()),
+        })
     }
     pub(super) fn size(&self) -> (f32, f32) {
         (self.width as f32, self.height as f32)

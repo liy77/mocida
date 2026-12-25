@@ -166,11 +166,15 @@ fn run() -> Result<(), String> {
 
 /// Background commands next to the UI. `<stem>.sidecar` holds lines like
 /// `go_wa: mikasa run --services wa_qr.mika` or `go_wall(wall_src, wall_blur): ...`.
+/// `go_wa!: ...` also starts the command once at launch.
 /// A change of the signal starts the command (replacing a previous run) in the UI
 /// folder with `MUI_DATA` set to its `.data` folder and each listed input as
 /// `MUI_<NAME>`. Its stdout lines `SET name value` become signal updates.
+/// `save: theme, wall_path, t_*` keeps those signals (a trailing `*` matches a
+/// prefix) in `.data/<stem>.saved`, restored at launch before any job runs.
 mod sidecar {
     use mui_runtime::native::SignalBridge;
+    use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -181,6 +185,7 @@ mod sidecar {
         inputs: Vec<String>,
         program: String,
         args: Vec<String>,
+        autostart: bool,
         seen: Option<String>,
         run: u64,
         child: Option<Child>,
@@ -193,6 +198,39 @@ mod sidecar {
         jobs: Vec<Job>,
         tx: Sender<Line>,
         rx: Receiver<Line>,
+        save: Vec<String>,
+        store: PathBuf,
+        restored: bool,
+        saved: BTreeMap<String, String>,
+    }
+
+    fn wanted(patterns: &[String], name: &str) -> bool {
+        patterns.iter().any(|p| match p.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => p == name,
+        })
+    }
+
+    fn escape(v: &str) -> String {
+        v.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r")
+    }
+
+    fn unescape(v: &str) -> String {
+        let mut out = String::with_capacity(v.len());
+        let mut chars = v.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        out
     }
 
     impl Sidecar {
@@ -204,12 +242,25 @@ mod sidecar {
             let plain = dir.to_str().and_then(|d| d.strip_prefix(r"\\?\")).map(PathBuf::from);
             let dir = plain.unwrap_or(dir);
             let mut jobs = Vec::new();
+            let mut save = Vec::new();
             for line in text.lines().map(str::trim) {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
                 }
                 let Some((head, command)) = line.split_once(':') else {
                     continue;
+                };
+                let head = head.trim();
+                if head == "save" {
+                    save.extend(command.split(',').map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()));
+                    continue;
+                }
+                let (head, autostart) = match head.split_once('(') {
+                    Some((name, rest)) if name.trim_end().ends_with('!') => {
+                        (format!("{}({rest}", name.trim_end().trim_end_matches('!')), true)
+                    }
+                    None if head.ends_with('!') => (head.trim_end_matches('!').to_owned(), true),
+                    _ => (head.to_owned(), false),
                 };
                 let (signal, inputs) = match head.split_once('(') {
                     Some((name, rest)) => (
@@ -231,23 +282,69 @@ mod sidecar {
                     inputs,
                     program,
                     args: words.collect(),
+                    autostart,
                     seen: None,
                     run: 0,
                     child: None,
                 });
             }
-            if jobs.is_empty() {
+            if jobs.is_empty() && save.is_empty() {
                 return None;
             }
+            let stem = ui.file_stem().and_then(|s| s.to_str()).unwrap_or("ui");
+            let store = dir.join(".data").join(format!("{stem}.saved"));
             let (tx, rx) = channel();
-            Some(Self { dir, jobs, tx, rx })
+            Some(Self { dir, jobs, tx, rx, save, store, restored: false, saved: BTreeMap::new() })
+        }
+
+        /// Seeds the saved signals once, before any job sees its first value.
+        fn restore(&mut self, b: &mut SignalBridge<'_>) {
+            self.restored = true;
+            let Ok(text) = std::fs::read_to_string(&self.store) else {
+                return;
+            };
+            for line in text.lines() {
+                if let Some((name, value)) = line.split_once('=') {
+                    if wanted(&self.save, name) {
+                        let value = unescape(value);
+                        b.set(name, value.clone());
+                        self.saved.insert(name.to_owned(), value);
+                    }
+                }
+            }
+        }
+
+        fn persist(&mut self, b: &SignalBridge<'_>) {
+            let mut now = BTreeMap::new();
+            for name in b.names() {
+                if wanted(&self.save, &name) {
+                    let value = b.get(&name).unwrap_or("").to_owned();
+                    now.insert(name, value);
+                }
+            }
+            if now == self.saved {
+                return;
+            }
+            let text: String = now.iter().map(|(k, v)| format!("{k}={}\n", escape(v))).collect();
+            let _ = std::fs::create_dir_all(self.dir.join(".data"));
+            let tmp = self.store.with_extension("saved.tmp");
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &self.store).is_ok() {
+                self.saved = now;
+            }
         }
 
         pub fn tick(&mut self, b: &mut SignalBridge<'_>) {
+            if !self.restored {
+                self.restore(b);
+            }
             for (index, job) in self.jobs.iter_mut().enumerate() {
                 let now = b.get(&job.signal).unwrap_or("").to_owned();
-                // The first value is the baseline; only later changes start a run.
-                let changed = job.seen.as_ref().is_some_and(|seen| *seen != now);
+                // The first value is the baseline; only later changes start a run,
+                // unless the line is marked `name!` to run once at launch too.
+                let changed = match &job.seen {
+                    Some(seen) => *seen != now,
+                    None => job.autostart,
+                };
                 job.seen = Some(now);
                 if changed {
                     start(&self.dir, &self.tx, index, job, b);
@@ -257,6 +354,9 @@ mod sidecar {
                 if self.jobs[index].run == run {
                     b.set(&name, value);
                 }
+            }
+            if !self.save.is_empty() {
+                self.persist(b);
             }
         }
     }

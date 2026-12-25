@@ -56,6 +56,19 @@ static int valid_utf8(const char *text) {
     return 1;
 }
 
+#if !defined(MOCIDA_NATIVE_WIN32)
+int UINative_OpenFileBegin(const char *filter) {
+    (void)filter;
+    return 0;
+}
+
+int UINative_OpenFilePoll(char *out, int32_t capacity) {
+    (void)out;
+    (void)capacity;
+    return -1;
+}
+#endif
+
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
     if (!width || !height || width == height) return 0;
     *width = *height = 0;

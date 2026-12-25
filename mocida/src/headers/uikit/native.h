@@ -330,6 +330,13 @@ int UINative_CheckCanvasTreeAssets(const UINativeView *view, const UINativeConta
 /* Check intrinsic dimensions before decoding pixels. Returns 1 on success,
  * 0 on a missing/unsupported/oversized image or a native-disabled build. */
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height);
+/* UI thread only. Opens the platform "open file" picker without blocking the UI
+ * thread. filter is "Label|*.png;*.jpg" (or just the pattern) or NULL for any file.
+ * Returns 1 when the picker opened, 0 when one is already open or it is unsupported. */
+int UINative_OpenFileBegin(const char *filter);
+/* Result of the picker opened by UINative_OpenFileBegin: 1 copies the chosen UTF-8
+ * path into out, 0 while it is still open, -1 when cancelled, failed or none is open. */
+int UINative_OpenFilePoll(char *out, int32_t capacity);
 
 #ifdef __cplusplus
 }
