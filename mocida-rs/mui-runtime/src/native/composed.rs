@@ -1091,6 +1091,10 @@ fn image_source(el: &Element, label: &str) -> String {
         .or_else(|| style::string_prop(el, "source"))
         .unwrap_or_else(|| label.to_owned())
 }
+fn literal_label(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Literal(Literal::Str(t))
+        if t.parts.iter().all(|part| matches!(part, StrPart::Lit(_))))
+}
 /// Decodes every authored Image once, before the first frame, so a missing file fails the mount.
 fn collect_pictures(
     nodes: &[Node],
@@ -1101,8 +1105,9 @@ fn collect_pictures(
         match node {
             Node::Element(el) => {
                 if el.name == "Image" {
+                    // A signal-driven source is decoded when drawn, once it names a file.
                     let label = match &el.positional {
-                        Some(expr) if plain_label(expr) => render_label(expr, &Env::default()),
+                        Some(expr) if literal_label(expr) => render_label(expr, &Env::default()),
                         _ => String::new(),
                     };
                     let src = image_source(el, &label);

@@ -240,7 +240,7 @@ int main(void) {
 - Positions are nonnegative logical units from the content area's top left. Dimensions are 1 to 32767; minimum window sizes cannot exceed the initial size. A view accepts 1 to 1024 controls. Windows, AppKit and GTK use different font and widget metrics: allow room for each theme's minimum control size, especially text fields and buttons. Sliders require `minimum < maximum` and an in-range value.
 - `onLayout` can update control rectangles at startup and on resize. `onEvent` receives a zero-based control index and a value: button 1, toggle 0/1, slider position, or input text. Input text is borrowed only for the call: copy it to persistent storage before assigning it to a control. Change label text or values in place; return nonzero to close.
 - For images, provide a local file path and choose `UI_NATIVE_FIT_CONTAIN`, `UI_NATIVE_FIT_COVER` or `UI_NATIVE_FIT_STRETCH`. `UINative_ImageSize` reports intrinsic dimensions with no window; invalid or unsupported assets return zero. `UINative_CheckAssets` checks image decoding and font availability before opening a window, without reserving the files or invoking callbacks. Font aliases in `UINativeView.fonts` are scoped to the run, not installed globally. Keep asset paths and font definitions immutable during that run.
-- Leave `onPoll` null unless a file watcher is needed. A nonzero return closes the host. `UI_NATIVE_HIDDEN` runs the normal event loop without showing the window; `UI_NATIVE_PROBE` runs the one-shot button check instead.
+- Leave `onPoll` null unless a file watcher or background updates are needed. On a composed canvas, returning `UI_NATIVE_CANVAS_REDRAW` repaints the view; any other nonzero return closes the host. `UI_NATIVE_HIDDEN` runs the normal event loop without showing the window; `UI_NATIVE_PROBE` runs the one-shot button check instead.
 - Compare status explicitly: `UI_NATIVE_COMPLETE` is success, `UI_NATIVE_UNAVAILABLE` allows fallback, `UI_NATIVE_INVALID` signals bad input, and `UI_NATIVE_ERROR` must not replay callbacks. A Boolean test would treat negative errors as success.
 
 ## Standalone MUI runner
@@ -270,6 +270,21 @@ cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
 ```
 
 Set `MOCIDA_LIB_DIR` to the directory that actually contains `mocida_native.lib` or `libmocida_native.a`. The Cargo feature enables the binary, the library name selects the SDL-free archive, and the `native` profile removes unused renderer code at link time. Drop `--native-probe` to run interactively. An incompatible form must exit with an error, not open an SDL window. Use the full build for `mui-dev` and other SDL targets.
+
+### Background jobs (`.sidecar`)
+
+`mui-native` can run slow work (network logins, image processing) in a child process, so the window stays responsive. Put a `<view>.sidecar` file next to the view (`app.mika` → `app.sidecar`). Each line binds a trigger signal to a command:
+
+```text
+# signal(inputs): command
+go_wa: mikasa run --services wa_qr.mika
+go_wall(wall_src, wall_blur): mikasa run --services wall.mika
+```
+
+- The value a trigger has at startup is the baseline. Each later change starts the command, stopping a run that is still active. Increment a counter signal in `onClick` to trigger a run.
+- The child runs in the view folder with no console window. `MUI_DATA` points to `<view folder>/.data`, and each listed input is passed as `MUI_<INPUT>` (`MUI_WALL_SRC`). Stderr is written to `.data/<signal>.log`.
+- Each stdout line `SET <signal> <value>` sets that signal, and the view repaints without an input event. Other lines are ignored, and lines from a stopped run are dropped.
+- Images set this way are decoded when drawn: pass an absolute path, or one relative to the working directory.
 
 ## Test the native host
 

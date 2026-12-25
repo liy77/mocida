@@ -258,8 +258,8 @@ typedef struct UINativeView {
     /* May update geometry. Called on resize, before repositioning controls. */
     void (*onLayout)(void *userData, int32_t width, int32_t height);
     /* Optional file watcher: return nonzero to close for a reload.
-     * Win32 composed Canvas with UI_NATIVE_CANVAS_KEYS may return
-     * UI_NATIVE_CANVAS_REDRAW to repaint after an external update. */
+     * A Win32 composed Canvas may return UI_NATIVE_CANVAS_REDRAW to
+     * repaint after an external update. */
     int (*onPoll)(void *userData);
     /* Assets are immutable for the duration of a run. No system install. */
     const UINativeFont *fonts;

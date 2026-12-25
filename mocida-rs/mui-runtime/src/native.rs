@@ -2165,9 +2165,10 @@ struct Session<'a, 'b> {
 }
 
 impl Session<'_, '_> {
-    fn run_tick(&mut self) -> Result<(), &'static str> {
+    /// Runs the host tick; true when it changed a signal.
+    fn run_tick(&mut self) -> Result<bool, &'static str> {
         let Some(tick) = self.options.on_tick.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let mut bridge = SignalBridge {
             env: &mut self.form.env,
@@ -2183,7 +2184,16 @@ impl Session<'_, '_> {
         if animate && !self.form.controls.is_empty() {
             self.form.controls[0].value = 1;
         }
-        Ok(())
+        Ok(dirty)
+    }
+
+    /// Win32 repaints a poll-time update only for a composed canvas; other
+    /// results from a poll close the view.
+    fn can_redraw(&self) -> bool {
+        self.form
+            .controls
+            .first()
+            .is_some_and(|c| c.kind == ffi::UI_NATIVE_CANVAS.0 as i32 && c.minimum == 1)
     }
 }
 
@@ -2235,16 +2245,27 @@ unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
 
 unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
     let session = unsafe { &mut *p.cast::<Session<'_, '_>>() };
+    let mut redraw = false;
     if catch_unwind(AssertUnwindSafe(|| {
         if let Some(poll) = &mut session.options.on_poll {
             session.reload = poll();
+        }
+        if !session.reload {
+            // Background work (sidecars, timers) reaches signals between input events.
+            redraw = matches!(session.run_tick(), Ok(true)) && session.can_redraw();
         }
     }))
     .is_err()
     {
         session.failed = true;
     }
-    i32::from(session.failed || session.reload)
+    if session.failed || session.reload {
+        1
+    } else if redraw {
+        ffi::UI_NATIVE_CANVAS_REDRAW.0 as i32
+    } else {
+        0
+    }
 }
 
 /// Validate an in-memory form without allowing filesystem resources.

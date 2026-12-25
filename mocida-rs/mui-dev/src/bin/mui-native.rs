@@ -115,28 +115,41 @@ fn run() -> Result<(), String> {
     #[cfg(all(windows, not(mui_native_plain)))]
     let mut demo_host = versailles_demo::DemoHost::default();
     #[cfg(all(windows, not(mui_native_plain)))]
-    let mut tick_fn = |b: &mut native::SignalBridge<'_>| {
-        if is_versailles && !probe {
+    let hosted = is_versailles && !probe;
+    #[cfg(all(windows, not(mui_native_plain)))]
+    let mut hosts = |b: &mut native::SignalBridge<'_>| {
+        if hosted {
             voice_host.tick(b);
             provider_host.tick(b);
             demo_host.tick(b);
         }
     };
+    #[cfg(any(not(windows), mui_native_plain))]
+    let hosted = false;
+    #[cfg(any(not(windows), mui_native_plain))]
+    let mut hosts = |_: &mut native::SignalBridge<'_>| {};
+    let mut sidecar = if probe { None } else { sidecar::Sidecar::load(&path) };
+    let has_sidecar = sidecar.is_some();
+    let mut tick_fn = |b: &mut native::SignalBridge<'_>| {
+        hosts(b);
+        if let Some(s) = sidecar.as_mut() {
+            s.tick(b);
+        }
+    };
+    // The poll timer is what lets sidecar output reach the UI between input events.
+    let mut poll_fn = || false;
     let options = Options {
         base_dir: path.parent(),
         seed: None,
         hidden: std::env::var("MOCIDA_WINDOW_HIDDEN").as_deref() == Ok("1"),
         probe,
         on_ready: Some(&mut ready),
-        on_poll: None,
-        #[cfg(all(windows, not(mui_native_plain)))]
-        on_tick: if is_versailles && !probe {
+        on_poll: if has_sidecar { Some(&mut poll_fn) } else { None },
+        on_tick: if hosted || has_sidecar {
             Some(&mut tick_fn)
         } else {
             None
         },
-        #[cfg(any(not(windows), mui_native_plain))]
-        on_tick: None,
     };
     // SAFETY: run() is invoked once, synchronously, from main().
     match unsafe { native::try_run(&doc, &cfg, options) }? {
@@ -148,5 +161,167 @@ fn run() -> Result<(), String> {
         }
         Outcome::Unsupported(reason) => Err(format!("native UI unavailable: {reason}")),
         Outcome::Reload(_) => Err("unexpected reload request".into()),
+    }
+}
+
+/// Background commands next to the UI. `<stem>.sidecar` holds lines like
+/// `go_wa: mikasa run --services wa_qr.mika` or `go_wall(wall_src, wall_blur): ...`.
+/// A change of the signal starts the command (replacing a previous run) in the UI
+/// folder with `MUI_DATA` set to its `.data` folder and each listed input as
+/// `MUI_<NAME>`. Its stdout lines `SET name value` become signal updates.
+mod sidecar {
+    use mui_runtime::native::SignalBridge;
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    struct Job {
+        signal: String,
+        inputs: Vec<String>,
+        program: String,
+        args: Vec<String>,
+        seen: Option<String>,
+        run: u64,
+        child: Option<Child>,
+    }
+
+    type Line = (usize, u64, String, String);
+
+    pub struct Sidecar {
+        dir: PathBuf,
+        jobs: Vec<Job>,
+        tx: Sender<Line>,
+        rx: Receiver<Line>,
+    }
+
+    impl Sidecar {
+        pub fn load(ui: &Path) -> Option<Self> {
+            let text = std::fs::read_to_string(ui.with_extension("sidecar")).ok()?;
+            let parent = ui.parent().filter(|p| !p.as_os_str().is_empty());
+            let dir = parent.unwrap_or(Path::new(".")).canonicalize().ok()?;
+            // Child tools and the image loader expect a plain drive path, not \\?\C:\...
+            let plain = dir.to_str().and_then(|d| d.strip_prefix(r"\\?\")).map(PathBuf::from);
+            let dir = plain.unwrap_or(dir);
+            let mut jobs = Vec::new();
+            for line in text.lines().map(str::trim) {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((head, command)) = line.split_once(':') else {
+                    continue;
+                };
+                let (signal, inputs) = match head.split_once('(') {
+                    Some((name, rest)) => (
+                        name.trim(),
+                        rest.trim_end_matches(')')
+                            .split(',')
+                            .map(|v| v.trim().to_owned())
+                            .filter(|v| !v.is_empty())
+                            .collect(),
+                    ),
+                    None => (head.trim(), Vec::new()),
+                };
+                let mut words = command.split_whitespace().map(str::to_owned);
+                let Some(program) = words.next() else {
+                    continue;
+                };
+                jobs.push(Job {
+                    signal: signal.to_owned(),
+                    inputs,
+                    program,
+                    args: words.collect(),
+                    seen: None,
+                    run: 0,
+                    child: None,
+                });
+            }
+            if jobs.is_empty() {
+                return None;
+            }
+            let (tx, rx) = channel();
+            Some(Self { dir, jobs, tx, rx })
+        }
+
+        pub fn tick(&mut self, b: &mut SignalBridge<'_>) {
+            for (index, job) in self.jobs.iter_mut().enumerate() {
+                let now = b.get(&job.signal).unwrap_or("").to_owned();
+                // The first value is the baseline; only later changes start a run.
+                let changed = job.seen.as_ref().is_some_and(|seen| *seen != now);
+                job.seen = Some(now);
+                if changed {
+                    start(&self.dir, &self.tx, index, job, b);
+                }
+            }
+            while let Ok((index, run, name, value)) = self.rx.try_recv() {
+                if self.jobs[index].run == run {
+                    b.set(&name, value);
+                }
+            }
+        }
+    }
+
+    impl Drop for Sidecar {
+        fn drop(&mut self) {
+            for job in &mut self.jobs {
+                stop(job);
+            }
+        }
+    }
+
+    fn stop(job: &mut Job) {
+        if let Some(mut child) = job.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn start(dir: &Path, tx: &Sender<Line>, index: usize, job: &mut Job, b: &SignalBridge<'_>) {
+        stop(job);
+        job.run += 1;
+        let data = dir.join(".data");
+        let _ = std::fs::create_dir_all(&data);
+        let log = std::fs::File::create(data.join(format!("{}.log", job.signal)))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        let mut command = Command::new(&job.program);
+        command
+            .args(&job.args)
+            .current_dir(dir)
+            .env("MUI_DATA", &data)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log);
+        for input in &job.inputs {
+            command.env(format!("MUI_{}", input.to_ascii_uppercase()), b.get(input).unwrap_or(""));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                eprintln!("mui-native: sidecar {}: {e}", job.program);
+                return;
+            }
+        };
+        if let Some(out) = child.stdout.take() {
+            let (tx, run) = (tx.clone(), job.run);
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    let Some(rest) = line.strip_prefix("SET ") else {
+                        continue;
+                    };
+                    let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                    if tx.send((index, run, name.to_owned(), value.trim_end().to_owned())).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        job.child = Some(child);
     }
 }
