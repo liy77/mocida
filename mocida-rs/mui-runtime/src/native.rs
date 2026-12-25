@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+pub mod program;
+pub mod script;
 mod assets;
 mod canvases;
 mod composed;
