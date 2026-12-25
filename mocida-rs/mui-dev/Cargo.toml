@@ -37,6 +37,8 @@ mui-runtime = { path = "../mui-runtime" }
 mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
 ort = { version = "=2.0.0-rc.15", optional = true }
 serde_json = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-core = { version = "0.62", optional = true }
 windows = { version = "0.62", optional = true, features = [
     "Foundation",
