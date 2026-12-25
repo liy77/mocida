@@ -4,13 +4,13 @@ use mui_runtime::native::{self, Options, Outcome};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(windows)]
+#[cfg(all(windows, not(mui_native_plain)))]
 #[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\voice.rs"]
 mod versailles_voice;
-#[cfg(windows)]
+#[cfg(all(windows, not(mui_native_plain)))]
 #[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\providers.rs"]
 mod versailles_providers;
-#[cfg(windows)]
+#[cfg(all(windows, not(mui_native_plain)))]
 #[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\demo.rs"]
 mod versailles_demo;
 
@@ -103,18 +103,18 @@ fn run() -> Result<(), String> {
             && p.draw_text("AZIMUTE", "Segoe UI", 12., 22., 7., 0xc7d6ebff)
     });
     let mut ready = |name: &str| eprintln!("mui-native: ui-backend={name}");
-    #[cfg(windows)]
+    #[cfg(all(windows, not(mui_native_plain)))]
     let is_versailles = path
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.to_ascii_lowercase().contains("versailles"));
-    #[cfg(windows)]
+    #[cfg(all(windows, not(mui_native_plain)))]
     let mut voice_host = versailles_voice::VoiceHost::default();
-    #[cfg(windows)]
+    #[cfg(all(windows, not(mui_native_plain)))]
     let mut provider_host = versailles_providers::ProviderHost::default();
-    #[cfg(windows)]
+    #[cfg(all(windows, not(mui_native_plain)))]
     let mut demo_host = versailles_demo::DemoHost::default();
-    #[cfg(windows)]
+    #[cfg(all(windows, not(mui_native_plain)))]
     let mut tick_fn = |b: &mut native::SignalBridge<'_>| {
         if is_versailles && !probe {
             voice_host.tick(b);
@@ -129,13 +129,13 @@ fn run() -> Result<(), String> {
         probe,
         on_ready: Some(&mut ready),
         on_poll: None,
-        #[cfg(windows)]
+        #[cfg(all(windows, not(mui_native_plain)))]
         on_tick: if is_versailles && !probe {
             Some(&mut tick_fn)
         } else {
             None
         },
-        #[cfg(not(windows))]
+        #[cfg(any(not(windows), mui_native_plain))]
         on_tick: None,
     };
     // SAFETY: run() is invoked once, synchronously, from main().

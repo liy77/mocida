@@ -87,6 +87,26 @@ void UINative_Win32ContentZoom(int32_t maxPercent) {
 }
 
 #ifdef _MSC_VER
+static __declspec(thread) HWND runningWindow;
+#else
+static _Thread_local HWND runningWindow;
+#endif
+
+void UINative_Win32WindowCommand(int32_t command) {
+    HWND w = runningWindow;
+    if (!w) return;
+    /* Posted, so an event callback never re-enters the host mid-dispatch. */
+    switch (command) {
+    case UI_NATIVE_WINDOW_MINIMIZE: PostMessageW(w, WM_SYSCOMMAND, SC_MINIMIZE, 0); break;
+    case UI_NATIVE_WINDOW_MAXIMIZE:
+        PostMessageW(w, WM_SYSCOMMAND, IsZoomed(w) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        break;
+    case UI_NATIVE_WINDOW_CLOSE: PostMessageW(w, WM_CLOSE, 0, 0); break;
+    default: break;
+    }
+}
+
+#ifdef _MSC_VER
 static __declspec(thread) UINT contentDpi = 96;
 #else
 static _Thread_local UINT contentDpi = 96;
@@ -202,7 +222,9 @@ static DWORD window_style(const NativeHost *h) {
 
 static RECT frame(const NativeHost *h, int width, int height) {
     RECT r = {0, 0, MulDiv(width, (int)h->monitorDpi, 96), MulDiv(height, (int)h->monitorDpi, 96)};
-    AdjustWindowRectExForDpi(&r, window_style(h), FALSE, WS_EX_CONTROLPARENT, h->monitorDpi);
+    /* A custom title bar's client covers the whole frame (WM_NCCALCSIZE). */
+    if (!h->options.customTitlebar)
+        AdjustWindowRectExForDpi(&r, window_style(h), FALSE, WS_EX_CONTROLPARENT, h->monitorDpi);
     return r;
 }
 
@@ -229,6 +251,12 @@ static void refresh_tile(NativeHost *h) {
     /* Unsupported attributes simply leave the system title bar unchanged. */
     BOOL dark = !h->highContrast && (h->view->flags & UI_NATIVE_DARK);
     DwmSetWindowAttribute(h->window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    if (h->options.customTitlebar) {
+        /* The app draws its own chrome: round the frame and drop the accent outline. */
+        DWORD round = 2 /* DWMWCP_ROUND */, border = 0xFFFFFFFE /* DWMWA_COLOR_NONE */;
+        DwmSetWindowAttribute(h->window, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round));
+        DwmSetWindowAttribute(h->window, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
+    }
 }
 
 static void paint_paper_at(NativeHost *h, HDC dc, POINT origin) {
@@ -1622,12 +1650,40 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->ready) layout(h);
         return 0;
     }
+    case WM_NCCALCSIZE:
+        if (!h->options.customTitlebar || !wp) break;
+        /* The app draws all chrome: the client covers the frame, so no accent
+         * strip shows. A maximized window would overhang the monitor by the
+         * frame thickness, so keep that much out of the client. */
+        if (IsZoomed(window)) {
+            RECT *r = &((NCCALCSIZE_PARAMS *)lp)->rgrc[0];
+            const int edge = GetSystemMetricsForDpi(SM_CXFRAME, h->dpi) +
+                             GetSystemMetricsForDpi(SM_CXPADDEDBORDER, h->dpi);
+            InflateRect(r, -edge, -edge);
+        }
+        return 0;
     case WM_NCHITTEST: {
         if (!h->options.customTitlebar) break;
         LRESULT hit = DefWindowProcW(window, msg, wp, lp);
         if (hit != HTCLIENT) return hit;
         POINT point = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(window, &point);
+        if (!IsZoomed(window)) {
+            RECT client;
+            GetClientRect(window, &client);
+            const int edge = GetSystemMetricsForDpi(SM_CXFRAME, h->dpi) +
+                             GetSystemMetricsForDpi(SM_CXPADDEDBORDER, h->dpi);
+            const int left = point.x < edge, right = point.x >= client.right - edge;
+            const int top = point.y < edge, bottom = point.y >= client.bottom - edge;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
         /* Child controls keep their clicks. Empty title-strip space drags
          * the window and supports the standard double-click gesture. */
         return point.y < pixels(h, 32) ? HTCAPTION : HTCLIENT;
@@ -2553,6 +2609,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
             !SetTimer(h.window, 3, 16, NULL)) goto cleanup;
     }
     h.ready = 1;
+    runningWindow = h.window;
     layout(&h);
     sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
@@ -2665,6 +2722,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     result = h.failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 cleanup:
     h.ready = 0;
+    if (runningWindow == h.window) runningWindow = NULL;
     if (h.surfaceAttached) surface->onDetach(surface->userData);
     if (h.dialogIndex >= 0) DestroyWindow(h.items[h.dialogIndex].hwnd);
     if (h.window) DestroyWindow(h.window);

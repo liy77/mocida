@@ -470,6 +470,8 @@ impl<'a> Item<'a> {
                     "textShadow",
                     "scale",
                     "rotation",
+                    "hoverRotate",
+                    "hoverReach",
                     "hoverScale",
                     "hoverBackground",
                     "transition",
@@ -862,6 +864,8 @@ struct Interaction<'a> {
     wheeled: Option<Instant>,
     pointer: Option<(f32, f32)>,
     previous: Option<(f32, f32)>,
+    /// Pointer travel since a MouseArea press; a short one is a click.
+    travel: f32,
     pressed: bool,
     active: usize,
     feedback: HashMap<usize, motion::Feedback>,
@@ -1056,7 +1060,7 @@ fn collect_pictures(
                         _ => String::new(),
                     };
                     let src = image_source(el, &label);
-                    if !out.contains_key(&src) {
+                    if !src.is_empty() && !out.contains_key(&src) {
                         let path = assets.resolve_image(&src)?;
                         out.insert(src, Rc::new(paint::Picture::decode(&path)?));
                     }
@@ -1341,11 +1345,14 @@ impl<'a> Interaction<'a> {
                 let step = (item.size * 1.25).ceil() + spacing;
                 let block = step * item.lines.len() as f32 - spacing;
                 let room = (r.h - t - bottom - block).max(0.);
+                let middle = matches!(keyword(el, "vAlign").as_str(), "center" | "middle");
+                let inner = Rect::new(r.x + l, r.y + t, (r.w - l - right).max(1.), (r.h - t - bottom).max(1.));
                 let t = t + match keyword(el, "vAlign").as_str() {
                     "center" | "middle" => room * 0.5,
                     "bottom" => room,
                     _ => 0.,
                 };
+                let centered = keyword(el, "align") == "center";
                 for (i, line) in item.lines.iter().enumerate() {
                     let w = line_width(line, item.size, item.bold);
                     let x = r.x
@@ -1359,14 +1366,18 @@ impl<'a> Interaction<'a> {
                         break;
                     }
                     if y < clip.y + clip.h && y + step > clip.y && x < clip.x + clip.w {
-                        let mut label = |x, y, c| {
+                        let mut label = |x: f32, y: f32, c| {
+                            // Centered text uses the renderer's real glyph metrics.
+                            let layout = if centered && middle && item.lines.len() == 1 {
+                                (Rect::new(inner.x + x - r.x - (r.w - w) * 0.5, inner.y + y - (r.y + t), inner.w, inner.h), clip, 2)
+                            } else if centered {
+                                (Rect::new(inner.x + x - r.x - (r.w - w) * 0.5, y, inner.w, step), clip, 2)
+                            } else {
+                                (Rect::new(x, y, (clip.x + clip.w - x).max(1.), step), clip, 0)
+                            };
                             frame.labels.push(Label {
                                 text: line.clone(),
-                                layout: Some((
-                                    Rect::new(x, y, (clip.x + clip.w - x).max(1.), step),
-                                    clip,
-                                    0,
-                                )),
+                                layout: Some(layout),
                                 x,
                                 y,
                                 size: item.size,
@@ -1454,7 +1465,23 @@ impl<'a> Interaction<'a> {
                 self.target(item, r, 5);
             }
             "Image" => {
-                if let Some(picture) = self.pictures.get(&image_source(el, &item.label)).cloned() {
+                let src = image_source(el, &item.label);
+                let picture = if let Some(p) = self.pictures.get(&src) {
+                    Some(p.clone())
+                } else if !src.is_empty() {
+                    let p = std::path::Path::new(&src);
+                    if p.is_file() {
+                        paint::Picture::decode(p).ok().map(Rc::new).map(|pic| {
+                            self.pictures.insert(src, pic.clone());
+                            pic
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(picture) = picture {
                     let (pw, ph) = picture.size();
                     let fit = style::enum_member(el, "fillMode").unwrap_or_default();
                     let area = if matches!(fit.as_str(), "stretch" | "scale") {
@@ -1463,7 +1490,15 @@ impl<'a> Interaction<'a> {
                         let k = (r.w / pw).min(r.h / ph);
                         Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
                     };
-                    frame.picture(area, clip, &picture, opacity);
+                    let mut turn = lit(el, "rotation", 0.);
+                    if find_prop(el, "hoverRotate").is_some() {
+                        let reach = lit(el, "hoverReach", 12.).max(0.);
+                        let zone = Rect::new(r.x - reach, r.y - reach, r.w + reach * 2., r.h + reach * 2.);
+                        let over = self.pointer.is_some_and(|(x, y)| zone.contains(x, y));
+                        let ms = lit(el, "transition", 520.);
+                        turn += self.spring(el, 41, if over { 1. } else { 0. }, ms) * lit(el, "hoverRotate", 0.);
+                    }
+                    frame.picture_turned(area, clip, &picture, opacity, turn);
                 }
             }
             "Glass" => {
@@ -1811,7 +1846,7 @@ impl<'a> Form<'a> {
     }
     fn mouse_binding(&self, el: &'a Element, kind: i32) -> Result<Binding, String> {
         let mut binding = Binding::None;
-        if kind == 7 {
+        if kind == 7 || kind == 5 {
             binding = self.button_actions(el)?;
         }
         if kind == 3 && el.name != "Toggle" {
@@ -2156,11 +2191,17 @@ impl<'a> Form<'a> {
                         if kind == 5 && dragged && !drop.is_empty() {
                             self.env.vars.insert(drop, "1".into());
                         }
+                        let click = kind == 5 && code == 1 && dragged && s.travel < 6.;
+                        if click && !matches!(self.slots[index].binding, Binding::None) {
+                            self.refresh_composed()?;
+                            return Ok(false);
+                        }
                     }
                     (6, 7) => {}
                     (1 | 5, 2) => {
                         s.pressed = hit.kind == 5;
                         s.previous = Some((x, y));
+                        s.travel = 0.;
                         let dy = signal(el, "dragDySignal");
                         if hit.kind == 5 && !dy.is_empty() {
                             self.env.vars.insert(dy, "0".into());
@@ -2168,6 +2209,7 @@ impl<'a> Form<'a> {
                     }
                     (1 | 5, 7) => {
                         if let Some((px, py)) = s.previous.replace((x, y)) {
+                            s.travel += (x - px).abs() + (y - py).abs();
                             if hit.kind == 1 {
                                 s.wheel(px, py, py - y);
                             } else {

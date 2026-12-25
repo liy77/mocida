@@ -468,6 +468,48 @@ impl Frame {
         let data = picture.at(w, h);
         self.blit_px(Rect::new(r.x.round(), r.y.round(), w as f32, h as f32), clip, &data, w, h, opacity);
     }
+    pub(super) fn picture_turned(&mut self, r: Rect, clip: Rect, picture: &Picture, opacity: f32, degrees: f32) {
+        let degrees = degrees.rem_euclid(360.);
+        if degrees.abs() < 0.01 || (360. - degrees) < 0.01 {
+            return self.picture(r, clip, picture, opacity);
+        }
+        let (r, clip) = (self.px(r), self.px(clip));
+        let (w, h) = (r.w.round() as usize, r.h.round() as usize);
+        if w == 0 || h == 0 || opacity <= 0. || w.saturating_mul(h) > 4_194_304 {
+            return;
+        }
+        let src = picture.at(w, h);
+        let (s, c) = degrees.to_radians().sin_cos();
+        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+        let fetch = |x: i64, y: i64| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                return [0.; 4];
+            }
+            let p = src[y as usize * w + x as usize];
+            [(p >> 24) as f32, (p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32]
+        };
+        let mut out = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let u = c * dx + s * dy + cx - 0.5;
+                let v = -s * dx + c * dy + cy - 0.5;
+                let (x0, y0) = (u.floor(), v.floor());
+                let (fx, fy) = (u - x0, v - y0);
+                let (x0, y0) = (x0 as i64, y0 as i64);
+                let (a, b, e, d) = (fetch(x0, y0), fetch(x0 + 1, y0), fetch(x0, y0 + 1), fetch(x0 + 1, y0 + 1));
+                let mut px = 0u32;
+                for k in 0..4 {
+                    let top = a[k] + (b[k] - a[k]) * fx;
+                    let bot = e[k] + (d[k] - e[k]) * fx;
+                    let value = (top + (bot - top) * fy).round().clamp(0., 255.) as u32;
+                    px |= value << (24 - k * 8);
+                }
+                out[y * w + x] = px;
+            }
+        }
+        self.blit_px(Rect::new(r.x.round(), r.y.round(), w as f32, h as f32), clip, &out, w, h, opacity);
+    }
     pub(super) fn shape(&mut self, r: Rect, clip: Rect, ink: &Ink) {
         let start = std::time::Instant::now();
         let (r, clip) = (self.px(r), self.px(clip));

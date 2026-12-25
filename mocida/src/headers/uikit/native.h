@@ -280,6 +280,15 @@ void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32
  * maxPercent/100 of its size (an effective DPI), so text, images and controls
  * grow together. Layout then receives the design size, wider on one axis. */
 void UINative_Win32ContentZoom(int32_t maxPercent);
+/* Window commands for views that draw their own title bar. They act on the
+ * view running on this thread and are queued, so they are safe from onEvent.
+ * Without a running view they do nothing. */
+typedef enum UINativeWindowCommand {
+    UI_NATIVE_WINDOW_MINIMIZE = 1,
+    UI_NATIVE_WINDOW_MAXIMIZE = 2, /* toggles maximize and restore */
+    UI_NATIVE_WINDOW_CLOSE = 3
+} UINativeWindowCommand;
+void UINative_Win32WindowCommand(int32_t command);
 /* DPI of the Win32 view most recently laid out on this thread (96 before any):
  * the monitor DPI times the content zoom. Raster content drawn at
  * dpi/96 pixels per logical pixel stays sharp. */

@@ -215,6 +215,8 @@ enum Binding {
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Actions(Vec<HandlerAction>),
+    /// `App.minimize()` / `App.maximize()` / `App.close()` from a custom title bar.
+    Window(i32),
     Link(navigation::Link),
     Mouse(Vec<(i32, HandlerAction)>),
     Radio(radios::Choice),
@@ -390,6 +392,21 @@ fn handler<'a>(el: &'a Element, key: &str) -> Result<&'a Handler, String> {
         "{}: {key} requires one supported statement",
         el.name
     ))
+}
+
+fn window_command(raw: &str) -> Option<i32> {
+    let body: String = raw.split_whitespace().collect();
+    let body = body.trim_end_matches(';');
+    let (owner, call) = body.split_once('.')?;
+    if !matches!(owner, "App" | "Window") {
+        return None;
+    }
+    Some(match call {
+        "minimize()" => 1,
+        "maximize()" | "toggleMaximize()" => 2,
+        "close()" | "quit()" => 3,
+        _ => return None,
+    })
 }
 
 fn render_label(e: &Expr, env: &Env) -> String {
@@ -1029,6 +1046,9 @@ impl<'a> Form<'a> {
         let PropValue::Handler(handler) = &prop.value else {
             return Err("expected a button handler".into());
         };
+        if let Some(command) = window_command(&handler.raw) {
+            return Ok(Binding::Window(command));
+        }
         let actions = handler.actions();
         // actions() drops unrecognised statements. Reject the whole handler if
         // any statement cannot run, including mixed native and script actions.
@@ -1872,11 +1892,21 @@ impl<'a> Form<'a> {
                     .ok_or("invalid state")?;
                 (name.to_owned(), action.apply(old).to_string())
             }
-            Binding::Click(_) | Binding::Actions(_)
+            Binding::Click(_) | Binding::Actions(_) | Binding::Window(_)
                 if self.controls[index].kind == ffi::UI_NATIVE_BUTTON.0 as i32
                     && self.controls[index].value != 0 =>
             {
                 return Ok(())
+            }
+            Binding::Window(command) => {
+                #[cfg(target_os = "windows")]
+                // SAFETY: queues a message to the window running on this thread.
+                unsafe {
+                    ffi::UINative_Win32WindowCommand(*command)
+                };
+                #[cfg(not(target_os = "windows"))]
+                let _ = command;
+                return Ok(());
             }
             Binding::Actions(actions) => {
                 for action in actions.clone() {
