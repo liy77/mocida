@@ -26,6 +26,17 @@ pub use platform::set_area;
 static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(target_os = "linux")]
 static LIGHT_PILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Painted on the pill before the Windows-style key, so listening waves sit in the glass.
+#[cfg(target_os = "linux")]
+static PILL_OVERLAY: Mutex<Option<fn(&mut [u32], i32, i32, f32)>> = Mutex::new(None);
+
+/// The host draws the listening waves here, the same place the Windows pill paints them.
+#[cfg(target_os = "linux")]
+pub fn set_pill_overlay(paint: Option<fn(&mut [u32], i32, i32, f32)>) {
+    if let Ok(mut slot) = PILL_OVERLAY.lock() {
+        *slot = paint;
+    }
+}
 
 /// Turns the see-through pill presentation on or off. `light` selects the light
 /// theme key, the same choice the Windows pill makes from `pillTheme`.
@@ -48,6 +59,9 @@ pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
         return;
     }
     let light = LIGHT_PILL.load(std::sync::atomic::Ordering::SeqCst);
+    if let Some(overlay) = PILL_OVERLAY.lock().ok().and_then(|slot| *slot) {
+        overlay(pixels, width, height, scale);
+    }
     let inset = 4. * scale;
     let rad = 26. * scale;
     let (wf, hf) = (width as f32, height as f32);

@@ -912,6 +912,18 @@ static void wsl_stop(void) {
     wslReady = 0;
 }
 
+/* Foreign-window calls share this helper. The caller holds the lock between
+ * mocida_wsl_lock and mocida_wsl_unlock, and uses the two pipes itself. */
+int mocida_wsl_lock(int *inFd, int *outFd) {
+    if (!inFd || !outFd || !wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    *inFd = wslIn;
+    *outFd = wslOut;
+    return 1;
+}
+
+void mocida_wsl_unlock(void) { pthread_mutex_unlock(&wslLock); }
+
 static int wsl_bind_locked(int32_t w, int32_t h) {
     const char *title = captureWindow ? gtk_window_get_title(GTK_WINDOW(captureWindow)) : "";
     if (!title) title = "";

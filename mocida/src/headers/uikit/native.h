@@ -411,6 +411,32 @@ int UINative_DesktopNeedBehind(void);
 int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
                          uint64_t *generation, uint32_t *pixels, int32_t capacity);
 
+/* Other apps' windows, for an assistant that lists, focuses and acts on them.
+ * GTK fills this from EWMH on X11, from AT-SPI on Wayland, and on WSLg from
+ * the Windows desktop those Linux windows are shown on. Ids are stable for
+ * the life of the window. List returns how many windows were written. */
+typedef struct UINativeForeignWindow {
+    intptr_t id;
+    uint32_t pid;
+    int32_t x, y, width, height;
+    char title[256];
+    char program[64];
+} UINativeForeignWindow;
+int32_t UINative_ForeignList(UINativeForeignWindow *out, int32_t capacity);
+intptr_t UINative_ForeignForeground(void);
+int UINative_ForeignActivate(intptr_t id);
+int UINative_ForeignFrame(intptr_t id, UINativeRect *frame);
+int UINative_ForeignTitle(intptr_t id, char *out, int32_t capacity);
+uint32_t UINative_ForeignPid(intptr_t id);
+int UINative_ForeignProgram(uint32_t pid, char *out, int32_t capacity);
+intptr_t UINative_ForeignAt(int32_t x, int32_t y);
+int UINative_PointerMove(int32_t x, int32_t y);
+int UINative_PointerClick(int32_t button, int32_t count);
+int UINative_PointerButton(int32_t button, int32_t down);
+int UINative_Wheel(int32_t dx, int32_t dy);
+int UINative_Key(const char *combo);
+int UINative_Type(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

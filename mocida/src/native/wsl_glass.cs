@@ -16,15 +16,44 @@ static class WslGlass {
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendMessageTimeoutText(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint procId);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
     [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] static extern int _setmode(int fd, int mode);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+    [StructLayout(LayoutKind.Explicit)] struct INPUTUNION {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT {
+        public int dx, dy;
+        public uint mouseData, flags, time;
+        public IntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT {
+        public ushort vk, scan;
+        public uint flags, time;
+        public IntPtr extra;
+    }
 
     static IntPtr hwnd = IntPtr.Zero;
     static string want = "";
@@ -40,8 +69,16 @@ static class WslGlass {
     }
 
     static string TitleOf(IntPtr h) {
-        var sb = new StringBuilder(512);
-        GetWindowText(h, sb, 512);
+        /* A plain GetWindowText waits for the window's thread. MoonFall's UI
+         * thread can itself be waiting on this helper, so the title is read
+         * with a timeout and an empty answer means the window is skipped. */
+        IntPtr lenp;
+        if (SendMessageTimeout(h, 0x000E, IntPtr.Zero, IntPtr.Zero, 2, 60, out lenp) == IntPtr.Zero) return "";
+        int len = lenp.ToInt32();
+        if (len <= 0 || len > 512) return "";
+        var sb = new StringBuilder(len + 1);
+        IntPtr copied;
+        if (SendMessageTimeoutText(h, 0x000D, (IntPtr)(len + 1), sb, 2, 60, out copied) == IntPtr.Zero) return "";
         return sb.ToString();
     }
 
@@ -171,6 +208,89 @@ static class WslGlass {
                 int ok = 0;
                 if (hwnd != IntPtr.Zero) ok = ShowWindow(hwnd, I32(a, 0) != 0 ? 5 : 0) ? 1 : 0;
                 WriteI32(outp, ok);
+            } else if (cmd == 8) {
+                WriteList(outp);
+            } else if (cmd == 9) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                IntPtr target = new IntPtr(BitConverter.ToInt64(a, 0));
+                int ok = 0;
+                if (target != IntPtr.Zero) {
+                    ShowWindow(target, 9);
+                    AllowSetForegroundWindow(-1);
+                    IntPtr front = GetForegroundWindow();
+                    uint ignored;
+                    uint self = GetCurrentThreadId();
+                    uint fore = front != IntPtr.Zero ? GetWindowThreadProcessId(front, out ignored) : 0;
+                    uint dest = GetWindowThreadProcessId(target, out ignored);
+                    if (fore != 0) AttachThreadInput(self, fore, true);
+                    if (dest != 0 && dest != fore) AttachThreadInput(self, dest, true);
+                    BringWindowToTop(target);
+                    ok = SetForegroundWindow(target) ? 1 : 0;
+                    if (fore != 0) AttachThreadInput(self, fore, false);
+                    if (dest != 0 && dest != fore) AttachThreadInput(self, dest, false);
+                    if (ok == 0 && GetForegroundWindow() == target) ok = 1;
+                }
+                WriteI32(outp, ok);
+            } else if (cmd == 10) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                IntPtr target = new IntPtr(BitConverter.ToInt64(a, 0));
+                RECT r;
+                if (target == IntPtr.Zero || !GetWindowRect(target, out r)) { WriteI32(outp, 0); }
+                else {
+                    int ox, oy; Origin(out ox, out oy);
+                    WriteI32(outp, 1);
+                    WriteI32(outp, r.L - ox);
+                    WriteI32(outp, r.T - oy);
+                    WriteI32(outp, r.R - r.L);
+                    WriteI32(outp, r.B - r.T);
+                }
+            } else if (cmd == 11) {
+                IntPtr front = GetForegroundWindow();
+                WriteI32(outp, front != IntPtr.Zero ? 1 : 0);
+                WriteI64(outp, front.ToInt64());
+            } else if (cmd == 12) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                int ox, oy; Origin(out ox, out oy);
+                WriteI32(outp, SetCursorPos(I32(a, 0) + ox, I32(a, 4) + oy) ? 1 : 0);
+            } else if (cmd == 13) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                int button = I32(a, 0), count = I32(a, 4);
+                uint down = button == 3 ? 0x0008u : button == 2 ? 0x0020u : 0x0002u;
+                uint up = button == 3 ? 0x0010u : button == 2 ? 0x0040u : 0x0004u;
+                if (count < 1) count = 1;
+                if (count > 3) count = 3;
+                for (int i = 0; i < count; i++) {
+                    mouse_event(down, 0, 0, 0, UIntPtr.Zero);
+                    mouse_event(up, 0, 0, 0, UIntPtr.Zero);
+                }
+                WriteI32(outp, 1);
+            } else if (cmd == 17) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                int button = I32(a, 0), down = I32(a, 4);
+                uint flag = button == 3 ? (down != 0 ? 0x0008u : 0x0010u) : button == 2 ? (down != 0 ? 0x0020u : 0x0040u) : (down != 0 ? 0x0002u : 0x0004u);
+                mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+                WriteI32(outp, 1);
+            } else if (cmd == 14) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                int dx = I32(a, 0), dy = I32(a, 4);
+                if (dy != 0) mouse_event(0x0800, 0, 0, unchecked((uint)(-dy)), UIntPtr.Zero);
+                if (dx != 0) mouse_event(0x1000, 0, 0, unchecked((uint)dx), UIntPtr.Zero);
+                WriteI32(outp, 1);
+            } else if (cmd == 15 || cmd == 16) {
+                byte[] nbuf = new byte[4];
+                if (!ReadExact(inn, nbuf, 4)) break;
+                int n = I32(nbuf, 0);
+                if (n < 0 || n > 4096) break;
+                byte[] raw = new byte[n];
+                if (n > 0 && !ReadExact(inn, raw, n)) break;
+                string text = Encoding.UTF8.GetString(raw);
+                WriteI32(outp, cmd == 15 ? SendCombo(text) : SendText(text));
             } else break;
             outp.Flush();
         }
@@ -180,5 +300,136 @@ static class WslGlass {
     static void WriteI32(Stream s, int v) {
         byte[] b = BitConverter.GetBytes(v);
         s.Write(b, 0, 4);
+    }
+
+    static void WriteI64(Stream s, long v) {
+        byte[] b = BitConverter.GetBytes(v);
+        s.Write(b, 0, 8);
+    }
+
+    static void WriteText(Stream s, string text) {
+        byte[] raw = Encoding.UTF8.GetBytes(text ?? "");
+        WriteI32(s, raw.Length);
+        if (raw.Length > 0) s.Write(raw, 0, raw.Length);
+    }
+
+    static bool Cloaked(IntPtr h) {
+        int cloaked;
+        return DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0;
+    }
+
+    static void WriteList(Stream outp) {
+        var rows = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h) || Cloaked(h)) return true;
+            if (GetWindow(h, 4) != IntPtr.Zero) return true;
+            if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+            if (hwnd != IntPtr.Zero && h == hwnd) return true;
+            RECT r;
+            if (!GetWindowRect(h, out r) || r.R - r.L < 40 || r.B - r.T < 40) return true;
+            string title = TitleOf(h);
+            if (title.Length == 0) return true;
+            rows.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        int ox, oy; Origin(out ox, out oy);
+        WriteI32(outp, 1);
+        WriteI32(outp, rows.Count);
+        foreach (IntPtr h in rows) {
+            uint procId;
+            GetWindowThreadProcessId(h, out procId);
+            string program = "";
+            try { program = Process.GetProcessById((int)procId).ProcessName.ToLowerInvariant(); } catch { }
+            RECT r; GetWindowRect(h, out r);
+            WriteI64(outp, h.ToInt64());
+            WriteI32(outp, (int)procId);
+            WriteI32(outp, r.L - ox);
+            WriteI32(outp, r.T - oy);
+            WriteI32(outp, r.R - r.L);
+            WriteI32(outp, r.B - r.T);
+            WriteText(outp, TitleOf(h));
+            WriteText(outp, program);
+        }
+    }
+
+    static ushort Vk(string key) {
+        switch (key) {
+            case "ctrl": return 0x11;
+            case "alt": return 0x12;
+            case "shift": return 0x10;
+            case "win": case "cmd": return 0x5B;
+            case "return": case "enter": return 0x0D;
+            case "escape": case "esc": return 0x1B;
+            case "tab": return 0x09;
+            case "space": return 0x20;
+            case "backspace": return 0x08;
+            case "delete": return 0x2E;
+            case "home": return 0x24;
+            case "end": return 0x23;
+            case "page-up": return 0x21;
+            case "page-down": return 0x22;
+            case "up": return 0x26;
+            case "down": return 0x28;
+            case "left": return 0x25;
+            case "right": return 0x27;
+            case "comma": return 0xBC;
+            case "period": return 0xBE;
+            case "slash": return 0xBF;
+            case "backslash": return 0xDC;
+            case "minus": return 0xBD;
+            case "equal": return 0xBB;
+            case "left-bracket": return 0xDB;
+            case "right-bracket": return 0xDD;
+            case "semicolon": return 0xBA;
+            case "quote": return 0xDE;
+            case "grave": return 0xC0;
+        }
+        if (key.Length == 1) {
+            char c = char.ToUpperInvariant(key[0]);
+            if (c >= 'A' && c <= 'Z') return c;
+            if (c >= '0' && c <= '9') return c;
+        }
+        if (key.Length > 1 && key[0] == 'f') {
+            int n;
+            if (int.TryParse(key.Substring(1), out n) && n >= 1 && n <= 24) return (ushort)(0x70 + n - 1);
+        }
+        return 0;
+    }
+
+    static int SendCombo(string combo) {
+        string[] keys = combo.Split('+');
+        var vks = new System.Collections.Generic.List<ushort>();
+        foreach (string key in keys) {
+            ushort vk = Vk(key.Trim().ToLowerInvariant());
+            if (vk == 0) return 0;
+            vks.Add(vk);
+        }
+        foreach (ushort vk in vks) Key(vk, false);
+        for (int i = vks.Count - 1; i >= 0; i--) Key(vks[i], true);
+        return 1;
+    }
+
+    static int SendText(string text) {
+        foreach (char c in text) {
+            KeyUnicode(c, false);
+            KeyUnicode(c, true);
+        }
+        return 1;
+    }
+
+    static void Key(ushort vk, bool up) {
+        INPUT[] one = new INPUT[1];
+        one[0].type = 1;
+        one[0].u.ki.vk = vk;
+        one[0].u.ki.flags = up ? 2u : 0u;
+        SendInput(1, one, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static void KeyUnicode(char c, bool up) {
+        INPUT[] one = new INPUT[1];
+        one[0].type = 1;
+        one[0].u.ki.scan = c;
+        one[0].u.ki.flags = 4u | (up ? 2u : 0u);
+        SendInput(1, one, Marshal.SizeOf(typeof(INPUT)));
     }
 }
