@@ -42,6 +42,7 @@ mod radios;
 mod regions;
 #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
 mod scene;
+mod signal_ipc;
 pub use assets::image_dimensions;
 use assets::Assets;
 use indicators::progress_value;
@@ -2259,6 +2260,109 @@ struct Session<'a, 'b> {
     events: usize,
     failed: bool,
     reload: bool,
+    signal_pipe: Option<signal_ipc::Pipe>,
+}
+
+impl Form<'_> {
+    fn signal_bridge_request(
+        &mut self,
+        request: signal_ipc::Request,
+    ) -> Result<(signal_ipc::Reply, bool), &'static str> {
+        let name = request.signal_name();
+        match request {
+            signal_ipc::Request::Get { .. } | signal_ipc::Request::GetNamed { .. } => {
+                let current = self
+                    .env
+                    .get(&name)
+                    .filter(|_| self.integers.contains(&name))
+                    .and_then(|v| v.parse::<i32>().ok());
+                match current {
+                    None => Ok((signal_ipc::Reply::Int { status: -2, value: 0 }, false)),
+                    Some(v) => Ok((signal_ipc::Reply::Int { status: 0, value: v }, false)),
+                }
+            }
+            signal_ipc::Request::Set { value, .. }
+            | signal_ipc::Request::SetNamed { value, .. } => {
+                let exists = self
+                    .env
+                    .get(&name)
+                    .filter(|_| self.integers.contains(&name))
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .is_some();
+                if !exists {
+                    return Ok((signal_ipc::Reply::Int { status: -2, value: 0 }, false));
+                }
+                if self
+                    .slots
+                    .iter()
+                    .zip(&self.controls)
+                    .any(|(slot, control)| {
+                        matches!(&slot.binding, Binding::Number(n) if n == &name)
+                            && !(control.minimum..=control.maximum).contains(&value)
+                    })
+                {
+                    return Ok((signal_ipc::Reply::Int { status: -3, value: 0 }, false));
+                }
+                self.update(name.clone(), value.to_string())?;
+                let actual = self
+                    .env
+                    .get(&name)
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .ok_or("bridge signal lost after update")?;
+                if actual != value {
+                    return Err("bridge signal update mismatch");
+                }
+                Ok((signal_ipc::Reply::Int { status: 0, value: actual }, true))
+            }
+            signal_ipc::Request::GetStr { .. } | signal_ipc::Request::GetNamedStr { .. } => {
+                let current = self
+                    .env
+                    .get(&name)
+                    .filter(|_| !self.integers.contains(&name))
+                    .map(|v| v.to_string());
+                match current {
+                    None => Ok((
+                        signal_ipc::Reply::Str {
+                            status: -2,
+                            value: String::new(),
+                        },
+                        false,
+                    )),
+                    Some(v) => Ok((signal_ipc::Reply::Str { status: 0, value: v }, false)),
+                }
+            }
+            signal_ipc::Request::SetStr { value, .. }
+            | signal_ipc::Request::SetNamedStr { value, .. } => {
+                let exists = self
+                    .env
+                    .get(&name)
+                    .filter(|_| !self.integers.contains(&name))
+                    .is_some();
+                if !exists {
+                    return Ok((
+                        signal_ipc::Reply::Str {
+                            status: -2,
+                            value: String::new(),
+                        },
+                        false,
+                    ));
+                }
+                self.update(name.clone(), value.clone())?;
+                let actual = self
+                    .env
+                    .get(&name)
+                    .map(|v| v.to_string())
+                    .ok_or("bridge string signal lost after update")?;
+                Ok((
+                    signal_ipc::Reply::Str {
+                        status: 0,
+                        value: actual,
+                    },
+                    true,
+                ))
+            }
+        }
+    }
 }
 
 impl Session<'_, '_> {
@@ -2333,6 +2437,11 @@ unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
             ready(compiled_backend());
         }
         let _ = session.run_tick();
+        if let Some(pipe) = &mut session.signal_pipe {
+            if pipe.ready(compiled_backend()).is_err() {
+                session.failed = true;
+            }
+        }
     }))
     .is_err()
     {
@@ -2343,6 +2452,7 @@ unsafe extern "C" fn on_layout(p: *mut c_void, width: i32, height: i32) {
 unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
     let session = unsafe { &mut *p.cast::<Session<'_, '_>>() };
     let mut redraw = false;
+    let mut signal_redraw = false;
     if catch_unwind(AssertUnwindSafe(|| {
         if let Some(poll) = &mut session.options.on_poll {
             session.reload = poll();
@@ -2354,6 +2464,30 @@ unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
             // Background work (sidecars, timers) reaches signals between input events.
             redraw |= matches!(session.run_tick(), Ok(true)) && session.can_redraw();
         }
+        if !session.reload {
+            if let Some(pipe) = &mut session.signal_pipe {
+                match pipe.request() {
+                    Ok(Some(req)) => {
+                        let seq = req.seq();
+                        let (reply, did_redraw) = match session.form.signal_bridge_request(req) {
+                            Ok(r) => r,
+                            Err(_) => {
+                                session.failed = true;
+                                (signal_ipc::Reply::Int { status: -1, value: 0 }, false)
+                            }
+                        };
+                        if pipe.reply(seq, reply).is_err() {
+                            session.failed = true;
+                        }
+                        signal_redraw = did_redraw;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        session.failed = true;
+                    }
+                }
+            }
+        }
     }))
     .is_err()
     {
@@ -2361,6 +2495,8 @@ unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
     }
     if session.failed || session.reload {
         1
+    } else if signal_redraw {
+        ffi::UI_NATIVE_SIGNAL_REDRAW.0 as i32
     } else if redraw {
         ffi::UI_NATIVE_CANVAS_REDRAW.0 as i32
     } else {
@@ -2449,6 +2585,30 @@ pub unsafe fn try_run(
     cfg: &WindowConfig,
     options: Options<'_>,
 ) -> Result<Outcome, String> {
+    unsafe { try_run_inner(doc, cfg, options, None) }
+}
+
+/// Dedicated IPC-enabled native renderer. Requests are handled on the OS UI
+/// thread and ACKs report the real form signal; there is no SDL fallback.
+/// # Safety
+/// Same requirements as try_run. Stdout is used by the protocol.
+pub unsafe fn try_run_signal_bridge(
+    doc: &Document,
+    cfg: &WindowConfig,
+    options: Options<'_>,
+) -> Result<Outcome, String> {
+    if options.probe || options.on_poll.is_some() || options.on_tick.is_some() {
+        return Err("signal bridge requires an ordinary native renderer session".into());
+    }
+    unsafe { try_run_inner(doc, cfg, options, Some(signal_ipc::Pipe::open())) }
+}
+
+unsafe fn try_run_inner(
+    doc: &Document,
+    cfg: &WindowConfig,
+    options: Options<'_>,
+    signal_pipe: Option<signal_ipc::Pipe>,
+) -> Result<Outcome, String> {
     let backend = compiled_backend();
     if backend == "none" {
         return Ok(Outcome::Unsupported("native host not built".into()));
@@ -2499,6 +2659,7 @@ pub unsafe fn try_run(
         events: 0,
         failed: false,
         reload: false,
+        signal_pipe,
     };
     let mut view = session.form.view(cfg);
     view.title = title.as_ptr();
@@ -2506,7 +2667,7 @@ pub unsafe fn try_run(
     view.userData = (&mut session as *mut Session<'_, '_>).cast();
     view.onEvent = Some(on_event);
     view.onLayout = Some(on_layout);
-    if session.options.on_poll.is_some() {
+    if session.options.on_poll.is_some() || session.signal_pipe.is_some() {
         view.onPoll = Some(on_poll);
     }
     // SAFETY: every pointer refers to a stable allocation or a local kept

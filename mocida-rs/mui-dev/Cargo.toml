@@ -17,6 +17,11 @@ versailles-asr = ["dep:ort"]
 versailles-agent = ["dep:windows", "dep:windows-core", "dep:serde_json", "mui-runtime/desktop-glass"]
 
 [[bin]]
+name = "mui-signal-host"
+path = "src/bin/mui-signal-host.rs"
+required-features = ["standalone-native"]
+
+[[bin]]
 name = "mui-native"
 path = "src/bin/mui-native.rs"
 required-features = ["standalone-native"]

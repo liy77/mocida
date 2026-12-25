@@ -1639,7 +1639,8 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 3 && h->surfaceAttached && !IsIconic(window) && !resize_surface(h)) h->failed = 1;
         if (wp == WATCH_TIMER && h->view->onPoll && !h->syncing) {
             int result = h->view->onPoll(h->view->userData);
-            if (result == UI_NATIVE_CANVAS_REDRAW && composed_view(h)) sync_controls(h);
+            if (result == UI_NATIVE_SIGNAL_REDRAW ||
+                (result == UI_NATIVE_CANVAS_REDRAW && composed_view(h))) sync_controls(h);
             else if (result) h->done = 1;
         }
         return 0;
