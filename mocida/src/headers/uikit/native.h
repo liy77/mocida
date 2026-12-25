@@ -397,10 +397,11 @@ void UINative_RequestPoll(void);
  * the next paint; 0 restores an opaque window. GTK and AppKit. */
 int UINative_WindowSeeThrough(int32_t on);
 /* Wayland desktop capture used by Liquid Glass. Follow starts the portal
- * ScreenCast (PipeWire) and the grim / Screenshot fallbacks. Copy writes the
- * monitor picture with the see-through window left out, in 0xAARRGGBB, and
- * reports the stream origin. Pump, from the UI thread, hides the window for
- * one compositor frame when the picture under it has to be refreshed. */
+ * ScreenCast (PipeWire), or on WSLg the Windows desktop behind the window,
+ * and the grim / Screenshot fallbacks. Copy writes the picture with the
+ * see-through window left out, in 0xAARRGGBB, and reports the origin. Pump,
+ * from the UI thread, hides the window for one compositor frame when the
+ * picture under it has to be refreshed. */
 void UINative_DesktopFollow(void);
 void UINative_DesktopStop(void);
 void UINative_DesktopNotify(void (*changed)(void));

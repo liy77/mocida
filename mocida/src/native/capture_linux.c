@@ -11,13 +11,17 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include "wsl_glass_src.h"
 
 static GtkWidget *captureWindow;
 static int seeThrough;
@@ -782,9 +786,267 @@ static int screenshot_portal(void) {
     return ok;
 }
 
+/* ---- WSLg: the Windows desktop is the picture behind the glass ---- */
+
+static pid_t wslPid;
+static int wslIn = -1, wslOut = -1;
+static int wslReady;
+static pthread_mutex_t wslLock = PTHREAD_MUTEX_INITIALIZER;
+
+static int io_exact(int fd, void *buf, size_t n, int writing) {
+    unsigned char *p = buf;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = writing ? write(fd, p + got, n - got) : read(fd, p + got, n - got);
+        if (r <= 0) return 0;
+        got += (size_t)r;
+    }
+    return 1;
+}
+
+static int wsl_i32(int fd, int32_t *v, int writing) {
+    return io_exact(fd, v, 4, writing);
+}
+
+int mocida_wsl_session(void) {
+    return access("/mnt/c/Windows/System32/cmd.exe", X_OK) == 0 ||
+           access("/mnt/c/Windows/System32/cmd.exe", F_OK) == 0;
+}
+
+static int wsl_compile(char *exe, size_t exeLen) {
+    const char *home = getenv("HOME");
+    if (!home) return 0;
+    char dir[512], src[560];
+    snprintf(dir, sizeof dir, "%s/.cache/mocida", home);
+    g_mkdir_with_parents(dir, 0755);
+    snprintf(src, sizeof src, "%s/wsl_glass.cs", dir);
+    snprintf(exe, exeLen, "%s/wsl_glass.exe", dir);
+    int stale = 1;
+    FILE *old = fopen(src, "rb");
+    if (old) {
+        fseek(old, 0, SEEK_END);
+        long n = ftell(old);
+        fseek(old, 0, SEEK_SET);
+        if (n == (long)strlen(mocida_wsl_glass_cs)) {
+            char *prev = malloc((size_t)n + 1);
+            if (prev && fread(prev, 1, (size_t)n, old) == (size_t)n && memcmp(prev, mocida_wsl_glass_cs, (size_t)n) == 0)
+                stale = 0;
+            free(prev);
+        }
+        fclose(old);
+    }
+    FILE *f = fopen(src, "wb");
+    if (!f) return 0;
+    fputs(mocida_wsl_glass_cs, f);
+    fclose(f);
+    if (!stale && access(exe, F_OK) == 0) { chmod(exe, 0755); return 1; }
+    remove(exe);
+    const char *csc = "/mnt/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe";
+    if (access(csc, F_OK) != 0) return 0;
+    char *wsrc = g_filename_to_utf8(src, -1, NULL, NULL, NULL);
+    gchar *outUri = NULL;
+    /* csc is a Windows program: give it Windows paths. */
+    gchar *winSrc = NULL, *winExe = NULL;
+    {
+        gchar *argv[] = {"wslpath", "-w", src, NULL};
+        gchar *stdoutText = NULL;
+        if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &stdoutText, NULL, NULL, NULL) && stdoutText) {
+            winSrc = g_strstrip(stdoutText);
+        }
+    }
+    {
+        gchar *argv[] = {"wslpath", "-w", exe, NULL};
+        gchar *stdoutText = NULL;
+        if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &stdoutText, NULL, NULL, NULL) && stdoutText) {
+            winExe = g_strstrip(stdoutText);
+        }
+    }
+    (void)wsrc; (void)outUri;
+    if (!winSrc || !winExe) { g_free(winSrc); g_free(winExe); return 0; }
+    gchar *outArg = g_strdup_printf("-out:%s", winExe);
+    gchar *argv[] = {(gchar *)csc, "-nologo", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll", outArg, winSrc, NULL};
+    gint status = 0;
+    gboolean ok = g_spawn_sync(NULL, argv, NULL, 0, NULL, NULL, NULL, NULL, &status, NULL) && g_spawn_check_wait_status(status, NULL);
+    g_free(outArg); g_free(winSrc); g_free(winExe);
+    if (!ok || access(exe, F_OK) != 0) return 0;
+    chmod(exe, 0755);
+    return 1;
+}
+
+static int wsl_start(void) {
+    if (wslReady) return 1;
+    if (!mocida_wsl_session()) return 0;
+    char exe[560];
+    if (!wsl_compile(exe, sizeof exe)) return 0;
+    int toHelper[2], fromHelper[2];
+    if (pipe(toHelper) || pipe(fromHelper)) return 0;
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        dup2(toHelper[0], 0);
+        dup2(fromHelper[1], 1);
+        close(toHelper[0]); close(toHelper[1]);
+        close(fromHelper[0]); close(fromHelper[1]);
+        execl(exe, exe, (char *)NULL);
+        _exit(127);
+    }
+    close(toHelper[0]);
+    close(fromHelper[1]);
+    wslPid = pid;
+    wslIn = toHelper[1];
+    wslOut = fromHelper[0];
+    wslReady = 1;
+    return 1;
+}
+
+static void wsl_stop(void) {
+    if (!wslReady) return;
+    close(wslIn);
+    close(wslOut);
+    wslIn = wslOut = -1;
+    if (wslPid > 0) {
+        kill(wslPid, SIGTERM);
+        waitpid(wslPid, NULL, 0);
+    }
+    wslPid = 0;
+    wslReady = 0;
+}
+
+static int wsl_bind_locked(int32_t w, int32_t h) {
+    const char *title = captureWindow ? gtk_window_get_title(GTK_WINDOW(captureWindow)) : "";
+    if (!title) title = "";
+    int32_t cmd = 3, n = (int32_t)strlen(title), ok = 0;
+    if (w < 1) w = winW;
+    if (h < 1) h = winH;
+    if ((w < 1 || h < 1) && captureWindow) {
+        int cw = 0, ch = 0;
+        gtk_window_get_size(GTK_WINDOW(captureWindow), &cw, &ch);
+        if (w < 1) w = cw;
+        if (h < 1) h = ch;
+    }
+    if (!wsl_i32(wslIn, &cmd, 1) || !wsl_i32(wslIn, &n, 1)) return 0;
+    if (n > 0 && !io_exact(wslIn, (void *)title, (size_t)n, 1)) return 0;
+    if (!wsl_i32(wslIn, &w, 1) || !wsl_i32(wslIn, &h, 1) || !wsl_i32(wslOut, &ok, 0)) return 0;
+    return ok;
+}
+
+int mocida_wsl_window_frame(UINativeRect *frame) {
+    if (!frame || !wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 5, ok = 0, x = 0, y = 0, w = 0, h = 0;
+    int good = wsl_bind_locked(0, 0) && wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslOut, &ok, 0) && ok &&
+               wsl_i32(wslOut, &x, 0) && wsl_i32(wslOut, &y, 0) && wsl_i32(wslOut, &w, 0) && wsl_i32(wslOut, &h, 0);
+    pthread_mutex_unlock(&wslLock);
+    if (!good || w < 1 || h < 1) return 0;
+    *frame = (UINativeRect){x, y, w, h};
+    return 1;
+}
+
+int mocida_wsl_window_move(const UINativeRect *frame) {
+    if (!frame || !wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 4, ok = 0;
+    int32_t x = frame->x, y = frame->y, w = frame->width, h = frame->height;
+    int good = wsl_bind_locked(frame->width, frame->height) && wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslIn, &x, 1) && wsl_i32(wslIn, &y, 1) &&
+               wsl_i32(wslIn, &w, 1) && wsl_i32(wslIn, &h, 1) && wsl_i32(wslOut, &ok, 0);
+    pthread_mutex_unlock(&wslLock);
+    return good && ok;
+}
+
+int mocida_wsl_cursor(int32_t *x, int32_t *y) {
+    if (!x || !y || !wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 2, ok = 0, cx = 0, cy = 0;
+    int good = wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslOut, &ok, 0) && ok && wsl_i32(wslOut, &cx, 0) && wsl_i32(wslOut, &cy, 0);
+    pthread_mutex_unlock(&wslLock);
+    if (!good) return 0;
+    *x = cx; *y = cy;
+    return 1;
+}
+
+static int wsl_show(int visible) {
+    if (!wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 7, v = visible, ok = 0;
+    int good = wsl_bind_locked(0, 0) && wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslIn, &v, 1) && wsl_i32(wslOut, &ok, 0);
+    pthread_mutex_unlock(&wslLock);
+    return good && ok;
+}
+
+static int wsl_capture_once(void) {
+    if (!wsl_start()) return 0;
+    /* The UI thread publishes the frame. Asking Windows for the title from
+     * this thread deadlocks when the UI thread is inside the same helper. */
+    UINativeRect frame = {winX, winY, winW, winH};
+    if (frame.width < 1 || frame.height < 1) return 0;
+    /* Capture only while the UI thread has made the window transparent.
+     * A helper ShowWindow here deadlocks: the UI thread can be waiting on
+     * this same helper for the frame or the move. */
+    if (seeThrough && !hiding) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 6, ok = 0, w = 0, h = 0;
+    int32_t x = frame.x, y = frame.y, cw = frame.width, ch = frame.height;
+    int sent = wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslIn, &x, 1) && wsl_i32(wslIn, &y, 1) &&
+               wsl_i32(wslIn, &cw, 1) && wsl_i32(wslIn, &ch, 1) && wsl_i32(wslOut, &ok, 0);
+    uint32_t *pixels = NULL;
+    if (sent && ok && wsl_i32(wslOut, &w, 0) && wsl_i32(wslOut, &h, 0) && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+        pixels = malloc((size_t)w * (size_t)h * 4);
+        if (!pixels || !io_exact(wslOut, pixels, (size_t)w * (size_t)h * 4, 0)) {
+            free(pixels);
+            pixels = NULL;
+        }
+    }
+    pthread_mutex_unlock(&wslLock);
+    if (!pixels) return 0;
+    /* CopyFromScreen is BGRA, the same byte order pack_pixel expects. */
+    for (int i = 0; i < w * h; ++i) {
+        unsigned char *p = (unsigned char *)&pixels[i];
+        pixels[i] = pack_pixel(p, SPA_VIDEO_FORMAT_BGRA);
+    }
+    publish_shot(pixels, w, h, frame.x, frame.y);
+    return 1;
+}
+
+int mocida_x11_cursor(int32_t *x, int32_t *y) {
+    if (!x || !y || !getenv("DISPLAY") || !getenv("DISPLAY")[0]) return 0;
+    static void *lib;
+    static void *(*openDisplay)(const char *);
+    static unsigned long (*rootWindow)(void *);
+    static int (*query)(void *, unsigned long, unsigned long *, unsigned long *, int *, int *, int *, int *, unsigned *);
+    static int (*closeDisplay)(void *);
+    if (!lib) {
+        lib = dlopen("libX11.so.6", RTLD_NOW);
+        if (!lib) return 0;
+        openDisplay = dlsym(lib, "XOpenDisplay");
+        rootWindow = dlsym(lib, "XDefaultRootWindow");
+        query = dlsym(lib, "XQueryPointer");
+        closeDisplay = dlsym(lib, "XCloseDisplay");
+    }
+    if (!openDisplay || !rootWindow || !query || !closeDisplay) return 0;
+    void *display = openDisplay(NULL);
+    if (!display) return 0;
+    unsigned long root = rootWindow(display), rootRet = 0, child = 0;
+    int rx = 0, ry = 0, wx = 0, wy = 0;
+    unsigned mask = 0;
+    int ok = query(display, root, &rootRet, &child, &rx, &ry, &wx, &wy, &mask);
+    closeDisplay(display);
+    if (!ok) return 0;
+    *x = rx; *y = ry;
+    return 1;
+}
+
 static void *portal_main(void *arg) {
     (void)arg;
     portalBusy = 1;
+    if (mocida_wsl_session() && wsl_start()) {
+        portalReady = 1;
+        portalBusy = 0;
+        while (followOn) {
+            wsl_capture_once();
+            g_usleep(hiding ? 10000 : 40000);
+        }
+        return NULL;
+    }
     if (!portal_open()) {
         /* The stream needs the desktop's permission. Until a frame arrives, a
          * compositor grab or the screenshot portal still gives the glass a picture. */
@@ -824,6 +1086,7 @@ void UINative_DesktopStop(void) {
     }
     g_free(sessionPath);
     sessionPath = NULL;
+    wsl_stop();
     pthread_mutex_lock(&shotLock);
     free(shot); shot = NULL;
     free(behind); behind = NULL;
@@ -857,7 +1120,7 @@ void UINative_DesktopPump(void) {
     hiding = 1;
     gtk_widget_set_opacity(captureWindow, 0.0);
     if (hideTimer) g_source_remove(hideTimer);
-    hideTimer = g_timeout_add(48, reveal_window, NULL);
+    hideTimer = g_timeout_add(160, reveal_window, NULL);
 }
 
 int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,

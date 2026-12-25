@@ -35,6 +35,11 @@ typedef struct NativeGtk NativeGtk;
 static GtkWidget *runningWindow;
 void mocida_capture_bind_window(GtkWidget *window);
 int mocida_capture_see_through(void);
+int mocida_wsl_session(void);
+int mocida_wsl_window_frame(UINativeRect *frame);
+int mocida_wsl_window_move(const UINativeRect *frame);
+int mocida_wsl_cursor(int32_t *x, int32_t *y);
+int mocida_x11_cursor(int32_t *x, int32_t *y);
 typedef struct {
     MocidaRegionCache tile;
     UIMaterialPointer light;
@@ -1803,10 +1808,18 @@ int UINative_WindowFrame(UINativeRect *frame) {
         gdk_window_get_frame_extents(gdk, &outer);
         /* Wayland often reports the origin as 0,0. The frame the app asked for
          * is the position the glass capture has to crop. */
-        if (wayland_display(gtk_widget_get_display(runningWindow)) && placedKnown && outer.x == 0 && outer.y == 0 &&
-            (placedFrame.x || placedFrame.y)) {
-            outer.x = placedFrame.x;
-            outer.y = placedFrame.y;
+        if (wayland_display(gtk_widget_get_display(runningWindow))) {
+            UINativeRect live;
+            if (mocida_wsl_session() && mocida_wsl_window_frame(&live)) {
+                *frame = live;
+                return 1;
+            }
+            /* Other Wayland compositors report the origin as 0,0. The frame the
+             * app asked for is the position the glass capture has to crop. */
+            if (placedKnown && outer.x == 0 && outer.y == 0 && (placedFrame.x || placedFrame.y)) {
+                outer.x = placedFrame.x;
+                outer.y = placedFrame.y;
+            }
         }
         *frame = (UINativeRect){outer.x, outer.y, outer.width, outer.height};
     } else {
@@ -1828,7 +1841,11 @@ int UINative_WindowSetFrame(const UINativeRect *frame) {
     gtk_window_resize(window, MAX(1, frame->width - dw), MAX(1, frame->height - dh));
     placedFrame = *frame;
     placedKnown = 1;
-    if (wayland_display(gtk_widget_get_display(runningWindow))) return 0;
+    if (wayland_display(gtk_widget_get_display(runningWindow))) {
+        /* WSLg owns the Windows window behind this surface, and that window can move. */
+        if (mocida_wsl_session() && mocida_wsl_window_move(frame)) return 1;
+        return 0;
+    }
     gtk_window_move(window, frame->x, frame->y);
     return 1;
 }
@@ -1874,6 +1891,12 @@ int UINative_CursorPosition(int32_t *x, int32_t *y) {
     if (!pointer) return 0;
     gint px = 0, py = 0;
     gdk_device_get_position(pointer, NULL, &px, &py);
+    /* Wayland does not give a client the global pointer. XWayland and the
+     * WSLg host still know where it is, in the same coordinates as the monitors. */
+    if (wayland_display(display) && px == 0 && py == 0) {
+        if (mocida_wsl_session() && mocida_wsl_cursor(x, y)) return 1;
+        if (mocida_x11_cursor(x, y)) return 1;
+    }
     *x = px;
     *y = py;
     return 1;
