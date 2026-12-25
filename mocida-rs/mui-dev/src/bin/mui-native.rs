@@ -409,6 +409,8 @@ mod sidecar {
                 return;
             }
         };
+        #[cfg(windows)]
+        reaper::adopt(&child);
         if let Some(out) = child.stdout.take() {
             let (tx, run) = (tx.clone(), job.run);
             std::thread::spawn(move || {
@@ -424,5 +426,69 @@ mod sidecar {
             });
         }
         job.child = Some(child);
+    }
+
+    /// Windows does not end children with their parent. Each job joins one Job
+    /// object that is never closed by hand, so the system ends the whole tree
+    /// (including the `guest.exe` that `mikasa run` starts) when the window exits.
+    #[cfg(windows)]
+    mod reaper {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::OnceLock;
+
+        #[repr(C)]
+        struct BasicLimit {
+            per_process_time: i64,
+            per_job_time: i64,
+            flags: u32,
+            min_working_set: usize,
+            max_working_set: usize,
+            active_processes: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        struct ExtendedLimit {
+            basic: BasicLimit,
+            io: [u64; 6],
+            process_memory: usize,
+            job_memory: usize,
+            peak_process_memory: usize,
+            peak_job_memory: usize,
+        }
+
+        extern "system" {
+            fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
+            fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
+            fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        }
+
+        const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+        const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+        fn job() -> usize {
+            static JOB: OnceLock<usize> = OnceLock::new();
+            *JOB.get_or_init(|| unsafe {
+                let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if job.is_null() {
+                    return 0;
+                }
+                let mut info: ExtendedLimit = std::mem::zeroed();
+                info.basic.flags = KILL_ON_JOB_CLOSE;
+                let len = std::mem::size_of::<ExtendedLimit>() as u32;
+                SetInformationJobObject(job, EXTENDED_LIMIT_INFORMATION, (&info as *const ExtendedLimit).cast(), len);
+                job as usize
+            })
+        }
+
+        pub fn adopt(child: &std::process::Child) {
+            let job = job();
+            if job != 0 {
+                unsafe { AssignProcessToJobObject(job as *mut c_void, child.as_raw_handle() as *mut c_void) };
+            }
+        }
     }
 }
