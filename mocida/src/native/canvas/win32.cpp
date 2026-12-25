@@ -166,13 +166,15 @@ static int drawTextBox(void *context, const char *text, const char *family,
         }
         s.target->PushAxisAlignedClip(D2D1::RectF(cx, cy, cx + cw, cy + ch),
                                       D2D1_ANTIALIAS_MODE_ALIASED);
-        s.target->DrawTextLayout(D2D1::Point2F(x + dx, y + dy), layout.Get(), s.brush);
+        s.target->DrawTextLayout(D2D1::Point2F(x + dx, y + dy), layout.Get(), s.brush,
+                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         s.target->PopAxisAlignedClip();
         return 1;
     }
     s.target->DrawText(s.text->data(), UINT32(textChars - 1), s.format->Get(),
                         D2D1::RectF(x, y, extent.width, extent.height), s.brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        DWRITE_MEASURING_MODE_NATURAL);
     return 1;
 }
 
