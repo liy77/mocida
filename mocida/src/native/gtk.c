@@ -33,6 +33,8 @@
 typedef struct NativeGtk NativeGtk;
 /* The top-level of the view running on the UI thread, for UINative_Window*. */
 static GtkWidget *runningWindow;
+/* Custom title bar and maximum size for the view about to run. */
+static int customTitlebar, maxWidth, maxHeight;
 void mocida_capture_bind_window(GtkWidget *window);
 int mocida_capture_see_through(void);
 int mocida_wsl_session(void);
@@ -205,8 +207,30 @@ static cairo_surface_t *make_tile(const UINativeView *view, gboolean highContras
     return tile;
 }
 
+static void clear_see_through(cairo_t *cr) {
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+static gboolean draw_window_glass(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    (void)widget;
+    (void)data;
+    /* The layered Windows pill shows the desktop through clear pixels. The
+     * GTK window has to start from the same clear surface, or the theme fill
+     * hides the capture. */
+    if (mocida_capture_see_through()) clear_see_through(cr);
+    return FALSE;
+}
+
 static gboolean draw_material(GtkWidget *area, cairo_t *cr, gpointer data) {
     const NativeGtk *host = data;
+    if (mocida_capture_see_through()) {
+        clear_see_through(cr);
+        return FALSE;
+    }
     const double size = cairo_image_surface_get_width(host->tile);
     cairo_save(cr);
     cairo_scale(cr, gtk_widget_get_allocated_width(area) / size,
@@ -771,12 +795,13 @@ static void sync_controls(NativeGtk *host) {
  * overlap the next row on themes with larger controls or accessibility fonts.
  * Validate a complete offscreen tree before invoking any client callback. */
 static gboolean controls_fit(NativeGtk *host) {
+    /* The form already chose each control's rectangle. GTK's own minimum
+     * (a button's padding, a switch) can be larger than a compact chrome
+     * button; the window still opens and the control keeps that rectangle. */
     for (int i = 0; i < host->view->count; ++i) {
         const GtkSlot *slot = &host->slots[i];
         if (host->view->controls[i].kind == UI_NATIVE_DIALOG) continue;
-        GtkRequisition minimum;
-        gtk_widget_get_preferred_size(slot->widget, &minimum, NULL);
-        if (minimum.width > slot->w || minimum.height > slot->h) return FALSE;
+        if (!slot->widget || slot->w < 1 || slot->h < 1) return FALSE;
     }
     return TRUE;
 }
@@ -1842,19 +1867,75 @@ int UINative_WindowSetFrame(const UINativeRect *frame) {
     placedFrame = *frame;
     placedKnown = 1;
     if (wayland_display(gtk_widget_get_display(runningWindow))) {
-        /* WSLg owns the Windows window behind this surface, and that window can move. */
-        if (mocida_wsl_session() && mocida_wsl_window_move(frame)) return 1;
+        /* WSLg owns the Windows window behind this surface, and that window can move.
+         * The helper finds it by size, so the resize has to reach Windows first. */
+        if (mocida_wsl_session()) {
+            for (int attempt = 0; attempt < 25; attempt++) {
+                while (gtk_events_pending()) gtk_main_iteration();
+                if (mocida_wsl_window_move(frame)) return 1;
+                g_usleep(10000);
+            }
+        }
         return 0;
     }
     gtk_window_move(window, frame->x, frame->y);
     return 1;
 }
 
+void UINative_WindowOptions(int32_t custom, int32_t width, int32_t height) {
+    customTitlebar = custom != 0;
+    maxWidth = width > 0 && width <= 32767 ? width : 0;
+    maxHeight = height > 0 && height <= 32767 ? height : 0;
+}
+
+void UINative_WindowCommand(int32_t command) {
+    if (!runningWindow) return;
+    GtkWindow *window = GTK_WINDOW(runningWindow);
+    if (command == UI_NATIVE_WINDOW_MINIMIZE) gtk_window_iconify(window);
+    else if (command == UI_NATIVE_WINDOW_MAXIMIZE) {
+        if (gtk_window_is_maximized(window)) gtk_window_unmaximize(window);
+        else gtk_window_maximize(window);
+    } else if (command == UI_NATIVE_WINDOW_CLOSE) gtk_window_close(window);
+}
+
+/* The app paints its own title bar: empty space in the top strip drags the
+ * window, the edges resize it, and a double click toggles maximize. */
+static gboolean custom_chrome_press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+    (void)data;
+    if (!customTitlebar || event->button != 1 || mocida_capture_see_through()) return FALSE;
+    GtkAllocation box;
+    gtk_widget_get_allocation(widget, &box);
+    const int edge = 6;
+    const int x = (int)event->x, y = (int)event->y;
+    GdkWindowEdge side = GDK_WINDOW_EDGE_SOUTH_EAST;
+    int resize = 0;
+    if (y < edge && x < edge) { side = GDK_WINDOW_EDGE_NORTH_WEST; resize = 1; }
+    else if (y < edge && x >= box.width - edge) { side = GDK_WINDOW_EDGE_NORTH_EAST; resize = 1; }
+    else if (y >= box.height - edge && x < edge) { side = GDK_WINDOW_EDGE_SOUTH_WEST; resize = 1; }
+    else if (y >= box.height - edge && x >= box.width - edge) { side = GDK_WINDOW_EDGE_SOUTH_EAST; resize = 1; }
+    else if (x < edge) { side = GDK_WINDOW_EDGE_WEST; resize = 1; }
+    else if (x >= box.width - edge) { side = GDK_WINDOW_EDGE_EAST; resize = 1; }
+    else if (y < edge) { side = GDK_WINDOW_EDGE_NORTH; resize = 1; }
+    else if (y >= box.height - edge) { side = GDK_WINDOW_EDGE_SOUTH; resize = 1; }
+    if (resize && !gtk_window_is_maximized(GTK_WINDOW(widget))) {
+        gtk_window_begin_resize_drag(GTK_WINDOW(widget), side, event->button, (int)event->x_root, (int)event->y_root, event->time);
+        return TRUE;
+    }
+    if (y >= 32) return FALSE;
+    if (event->type == GDK_2BUTTON_PRESS) {
+        UINative_WindowCommand(UI_NATIVE_WINDOW_MAXIMIZE);
+        return TRUE;
+    }
+    gtk_window_begin_move_drag(GTK_WINDOW(widget), event->button, (int)event->x_root, (int)event->y_root, event->time);
+    return TRUE;
+}
+
 int UINative_WindowSetStyle(uint32_t flags) {
     if (!runningWindow || (flags & ~UI_NATIVE_WINDOW_STYLE_MASK)) return 0;
     GtkWindow *window = GTK_WINDOW(runningWindow);
     gtk_window_set_keep_above(window, (flags & UI_NATIVE_WINDOW_TOPMOST) != 0);
-    gtk_window_set_decorated(window, (flags & UI_NATIVE_WINDOW_UNDECORATED) == 0);
+    /* A custom title bar stays undecorated after the pill gives the frame back. */
+    gtk_window_set_decorated(window, !customTitlebar && (flags & UI_NATIVE_WINDOW_UNDECORATED) == 0);
     const gboolean skip = (flags & UI_NATIVE_WINDOW_NO_TASKBAR) != 0;
     gtk_window_set_skip_taskbar_hint(window, skip);
     gtk_window_set_skip_pager_hint(window, skip);
@@ -1995,8 +2076,20 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_window_set_title(GTK_WINDOW(host.window), view->title ? view->title : "");
     gtk_window_set_default_size(GTK_WINDOW(host.window), view->width, view->height);
     gtk_widget_set_size_request(host.window, MAX(1, view->minWidth), MAX(1, view->minHeight));
+    if (customTitlebar) {
+        gtk_window_set_decorated(GTK_WINDOW(host.window), FALSE);
+        gtk_widget_add_events(host.window, GDK_BUTTON_PRESS_MASK);
+        g_signal_connect(host.window, "button-press-event", G_CALLBACK(custom_chrome_press), NULL);
+    }
+    if (maxWidth || maxHeight) {
+        GdkGeometry hints = {0};
+        hints.max_width = maxWidth ? maxWidth : 32767;
+        hints.max_height = maxHeight ? maxHeight : 32767;
+        gtk_window_set_geometry_hints(GTK_WINDOW(host.window), NULL, &hints, GDK_HINT_MAX_SIZE);
+    }
     if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
+    g_signal_connect(host.window, "draw", G_CALLBACK(draw_window_glass), NULL);
     runningWindow = host.window;
     mocida_capture_bind_window(host.window);
 
@@ -2009,6 +2102,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     gtk_container_add(GTK_CONTAINER(host.window), overlay);
     gtk_container_add(GTK_CONTAINER(overlay), area);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), host.fixed);
+    gtk_widget_set_app_paintable(area, TRUE);
     g_signal_connect(area, "draw", G_CALLBACK(draw_material), &host);
     host.slots = g_new0(GtkSlot, view->count);
     /* The validated sidecar always puts scroll parents before their leaves. */

@@ -271,6 +271,13 @@ typedef struct UINativeView {
  * Callers own the view, controls and all strings for the duration of Run;
  * changed text must remain valid after the callback. */
 const char *UINative_Backend(void);
+/* Window commands for views that draw their own title bar. They act on the
+ * view running on this thread. Without a running view they do nothing. */
+typedef enum UINativeWindowCommand {
+    UI_NATIVE_WINDOW_MINIMIZE = 1,
+    UI_NATIVE_WINDOW_MAXIMIZE = 2, /* toggles maximize and restore */
+    UI_NATIVE_WINDOW_CLOSE = 3
+} UINativeWindowCommand;
 #ifdef _WIN32
 /* Applies to the next Win32 view created on this thread. Pass three zeros
  * to clear after an unsuccessful run. Sizes are logical client pixels.
@@ -281,20 +288,18 @@ void UINative_Win32WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32
  * maxPercent/100 of its size (an effective DPI), so text, images and controls
  * grow together. Layout then receives the design size, wider on one axis. */
 void UINative_Win32ContentZoom(int32_t maxPercent);
-/* Window commands for views that draw their own title bar. They act on the
- * view running on this thread and are queued, so they are safe from onEvent.
- * Without a running view they do nothing. */
-typedef enum UINativeWindowCommand {
-    UI_NATIVE_WINDOW_MINIMIZE = 1,
-    UI_NATIVE_WINDOW_MAXIMIZE = 2, /* toggles maximize and restore */
-    UI_NATIVE_WINDOW_CLOSE = 3
-} UINativeWindowCommand;
 void UINative_Win32WindowCommand(int32_t command);
 /* DPI of the Win32 view most recently laid out on this thread (96 before any):
  * the monitor DPI times the content zoom. Raster content drawn at
  * dpi/96 pixels per logical pixel stays sharp. */
 uint32_t UINative_Win32ContentDpi(void);
 #endif
+/* Custom title bar and maximum size for the next view on this thread.
+ * GTK and AppKit read these the same way the Win32 host reads its own options.
+ * Sizes are logical pixels; 0 leaves that limit unset. Pass three zeros to clear. */
+void UINative_WindowOptions(int32_t customTitlebar, int32_t maxWidth, int32_t maxHeight);
+/* Minimize, maximize or close the view running on this thread. */
+void UINative_WindowCommand(int32_t command);
 /* Device pixels per logical pixel of the view laid out on this thread, in
  * percent (100 at standard density, 200 on a 2x display). UI thread only. */
 uint32_t UINative_ContentScalePercent(void);
@@ -425,6 +430,10 @@ typedef struct UINativeForeignWindow {
 int32_t UINative_ForeignList(UINativeForeignWindow *out, int32_t capacity);
 intptr_t UINative_ForeignForeground(void);
 int UINative_ForeignActivate(intptr_t id);
+int UINative_ForeignClose(intptr_t id);
+/* 1 when the pill shortcut was pressed since the last call. On WSLg the
+ * Windows host sees Alt+Space even when the Wayland client does not. */
+int UINative_HotkeyPressed(void);
 int UINative_ForeignFrame(intptr_t id, UINativeRect *frame);
 int UINative_ForeignTitle(intptr_t id, char *out, int32_t capacity);
 uint32_t UINative_ForeignPid(intptr_t id);

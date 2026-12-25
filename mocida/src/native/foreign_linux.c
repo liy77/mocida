@@ -611,6 +611,28 @@ int UINative_ForeignActivate(intptr_t id) {
     return win && spi.grab && spi.grab(win, NULL);
 }
 
+static int x11_close(intptr_t id) {
+    if (!x11_load() || !x11.send || id <= 0) return 0;
+    unsigned char event[192];
+    memset(event, 0, sizeof event);
+    *(int *)event = 33; /* ClientMessage */
+    *(unsigned long *)(event + 32) = (unsigned long)id;
+    *(unsigned long *)(event + 40) = x11.atom(x11.display, "_NET_CLOSE_WINDOW", 0);
+    *(int *)(event + 48) = 32;
+    *(long *)(event + 56) = 0;
+    long mask = (1L << 20) | (1L << 19);
+    int ok = x11.send(x11.display, x11.root(x11.display), 0, mask, event);
+    if (x11.flush) x11.flush(x11.display);
+    return ok != 0;
+}
+
+int UINative_ForeignClose(intptr_t id) {
+    if (id == 0) return 0;
+    if (mocida_wsl_session() && wsl_simple_id(18, id)) return 1;
+    if (x11_close(id)) return 1;
+    return 0;
+}
+
 int UINative_ForeignFrame(intptr_t id, UINativeRect *frame) {
     if (!frame || id == 0) return 0;
     if (mocida_wsl_session() && wsl_frame(id, frame)) return 1;

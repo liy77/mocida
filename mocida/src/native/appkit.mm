@@ -19,6 +19,9 @@
 #include <uikit/appearance.h>
 #include <math.h>
 #include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 
 static size_t read_asset_bytes(void *info, void *buffer, off_t position, size_t count) {
     FILE *file = (FILE *)info;
@@ -255,6 +258,23 @@ static BOOL appkitReducesTransparency(void) {
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
+
+- (void)mouseDown:(NSEvent *)event {
+    if (!customTitlebar) {
+        [super mouseDown:event];
+        return;
+    }
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (point.y >= 32) {
+        [super mouseDown:event];
+        return;
+    }
+    if (event.clickCount == 2) {
+        [self.window zoom:nil];
+        return;
+    }
+    [self.window performWindowDragWithEvent:event];
+}
 
 - (void)drawRect:(NSRect)dirtyRect {
     if (!_tile) {
@@ -505,6 +525,8 @@ static BOOL appkitReducesTransparency(void) {
 @end
 /* The window of the view running on the main thread, for UINative_Window*. */
 static __weak NSWindow *runningWindow;
+/* Custom title bar and maximum size for the view about to run. */
+static int customTitlebar, maxWidth, maxHeight;
 /* The running host with an onPoll callback, for UINative_RequestPoll. */
 static __weak id runningPoller;
 @implementation MocidaControlWindow
@@ -1719,15 +1741,27 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     _highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     _styled = !_highContrast && !UIAppearance_UsesSystem();
     _palette = UIAppearance_GetPalette((spec->flags & UI_NATIVE_DARK) != 0);
+    NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
+    if (customTitlebar) mask |= NSWindowStyleMaskFullSizeContentView;
     _window = [[MocidaControlWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, spec->width, spec->height)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                  NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+        styleMask:mask
         backing:NSBackingStoreBuffered defer:NO];
     if (!_window) return UI_NATIVE_UNAVAILABLE;
     runningWindow = _window;
     _window.releasedWhenClosed = NO;
     _window.contentMinSize = NSMakeSize(spec->minWidth, spec->minHeight);
+    if (maxWidth || maxHeight)
+        _window.contentMaxSize = NSMakeSize(maxWidth ? maxWidth : 100000, maxHeight ? maxHeight : 100000);
+    if (customTitlebar) {
+        _window.titlebarAppearsTransparent = YES;
+        _window.titleVisibility = NSWindowTitleHidden;
+        _window.movableByWindowBackground = NO;
+        [[_window standardWindowButton:NSWindowCloseButton] setHidden:YES];
+        [[_window standardWindowButton:NSWindowMiniaturizeButton] setHidden:YES];
+        [[_window standardWindowButton:NSWindowZoomButton] setHidden:YES];
+    }
     _window.title = nativeString(spec->title);
     if (@available(macOS 10.14, *)) {
         _window.appearance = [NSAppearance appearanceNamed:
@@ -1958,14 +1992,36 @@ extern "C" int UINative_WindowSetFrame(const UINativeRect *frame) {
     return 1;
 }
 
+extern "C" void UINative_WindowOptions(int32_t custom, int32_t width, int32_t height) {
+    customTitlebar = custom != 0;
+    maxWidth = width > 0 && width <= 32767 ? width : 0;
+    maxHeight = height > 0 && height <= 32767 ? height : 0;
+}
+
+extern "C" void UINative_WindowCommand(int32_t command) {
+    NSWindow *window = activeWindow();
+    if (!window) return;
+    if (command == UI_NATIVE_WINDOW_MINIMIZE) [window miniaturize:nil];
+    else if (command == UI_NATIVE_WINDOW_MAXIMIZE) [window zoom:nil];
+    else if (command == UI_NATIVE_WINDOW_CLOSE) [window performClose:nil];
+}
+
 extern "C" int UINative_WindowSetStyle(uint32_t flags) {
     NSWindow *window = activeWindow();
     if (!window || (flags & ~UI_NATIVE_WINDOW_STYLE_MASK)) return 0;
     const NSRect frame = window.frame;
-    window.styleMask = (flags & UI_NATIVE_WINDOW_UNDECORATED)
-        ? NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable
-        : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-          NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
+    if (flags & UI_NATIVE_WINDOW_UNDECORATED) {
+        window.styleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable;
+    } else if (customTitlebar) {
+        window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                           NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable |
+                           NSWindowStyleMaskFullSizeContentView;
+        window.titlebarAppearsTransparent = YES;
+        window.titleVisibility = NSWindowTitleHidden;
+    } else {
+        window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                           NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
+    }
     [window setFrame:frame display:YES];
     const BOOL topmost = (flags & UI_NATIVE_WINDOW_TOPMOST) != 0;
     window.level = topmost ? NSStatusWindowLevel : NSNormalWindowLevel;
@@ -1981,9 +2037,21 @@ extern "C" int UINative_WindowSetStyle(uint32_t flags) {
     return 1;
 }
 
+static int glassSeeThrough;
+static int glassFollow, glassNeed;
+static int glassX, glassY, glassW, glassH;
+static uint64_t glassGen;
+static uint32_t *glassPixels;
+static int deskX, deskY, deskW, deskH;
+static void (*glassNotify)(void);
+static pthread_mutex_t glassLock = PTHREAD_MUTEX_INITIALIZER;
+
+extern "C" int UINative_HotkeyPressed(void) { return 0; }
+
 extern "C" int UINative_WindowSeeThrough(int32_t on) {
     NSWindow *window = activeWindow();
     if (!window) return 0;
+    glassSeeThrough = on != 0;
     window.opaque = on == 0;
     window.backgroundColor = on ? NSColor.clearColor : NSColor.windowBackgroundColor;
     window.hasShadow = on == 0;
@@ -1991,18 +2059,107 @@ extern "C" int UINative_WindowSeeThrough(int32_t on) {
     return 1;
 }
 
-extern "C" void UINative_DesktopFollow(void) {}
-extern "C" void UINative_DesktopStop(void) {}
-extern "C" void UINative_DesktopNotify(void (*changed)(void)) { (void)changed; }
-extern "C" void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height) {
-    (void)x; (void)y; (void)width; (void)height;
+/* Captures the windows under this one. The glass window itself stays out, so the
+ * picture is the desktop the glass has to show. Coordinates match WindowFrame. */
+static void glass_capture(void) {
+    if (!glassFollow || deskW < 1 || deskH < 1 || deskW > 8192 || deskH > 8192) return;
+    if (@available(macOS 10.15, *)) {
+        if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+    }
+    CGWindowID below = kCGNullWindowID;
+    if ([NSThread isMainThread] && runningWindow) below = (CGWindowID)runningWindow.windowNumber;
+    CGRect rect = CGRectMake(deskX, deskY, deskW, deskH);
+    CGImageRef image = CGWindowListCreateImage(rect,
+        below ? kCGWindowListOptionOnScreenBelowWindow : kCGWindowListOptionOnScreenOnly,
+        below, kCGWindowImageNominalResolution);
+    if (!image) return;
+    const size_t width = CGImageGetWidth(image);
+    const size_t height = CGImageGetHeight(image);
+    if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+        CGImageRelease(image);
+        return;
+    }
+    uint32_t *raw = (uint32_t *)calloc(width * height, sizeof(uint32_t));
+    uint32_t *packed = (uint32_t *)malloc(width * height * sizeof(uint32_t));
+    if (!raw || !packed) {
+        free(raw);
+        free(packed);
+        CGImageRelease(image);
+        return;
+    }
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(raw, width, height, 8, width * 4, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(space);
+    if (!ctx) {
+        free(raw);
+        free(packed);
+        CGImageRelease(image);
+        return;
+    }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(ctx);
+    CGImageRelease(image);
+    for (size_t i = 0; i < width * height; i++) {
+        const unsigned char *p = (const unsigned char *)&raw[i];
+        packed[i] = ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0];
+    }
+    free(raw);
+    pthread_mutex_lock(&glassLock);
+    free(glassPixels);
+    glassPixels = packed;
+    glassX = deskX;
+    glassY = deskY;
+    glassW = (int)width;
+    glassH = (int)height;
+    glassGen++;
+    glassNeed = 0;
+    pthread_mutex_unlock(&glassLock);
+    if (glassNotify) glassNotify();
+    UINative_RequestPoll();
 }
-extern "C" void UINative_DesktopPump(void) {}
-extern "C" int UINative_DesktopNeedBehind(void) { return 0; }
+
+extern "C" void UINative_DesktopFollow(void) {
+    glassFollow = 1;
+    glassNeed = 1;
+    glass_capture();
+}
+extern "C" void UINative_DesktopStop(void) {
+    glassFollow = 0;
+    glassNeed = 0;
+    pthread_mutex_lock(&glassLock);
+    free(glassPixels);
+    glassPixels = NULL;
+    glassW = glassH = 0;
+    pthread_mutex_unlock(&glassLock);
+}
+extern "C" void UINative_DesktopNotify(void (*changed)(void)) { glassNotify = changed; }
+extern "C" void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (x != deskX || y != deskY || width != deskW || height != deskH) glassNeed = 1;
+    deskX = x;
+    deskY = y;
+    deskW = width;
+    deskH = height;
+}
+extern "C" void UINative_DesktopPump(void) {
+    if (glassFollow && glassNeed) glass_capture();
+}
+extern "C" int UINative_DesktopNeedBehind(void) { return glassSeeThrough && glassNeed; }
 extern "C" int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
                                     uint64_t *generation, uint32_t *pixels, int32_t capacity) {
-    (void)x; (void)y; (void)width; (void)height; (void)generation; (void)pixels; (void)capacity;
-    return 0;
+    pthread_mutex_lock(&glassLock);
+    int ok = glassPixels && glassW > 0 && glassH > 0;
+    if (x) *x = glassX;
+    if (y) *y = glassY;
+    if (width) *width = glassW;
+    if (height) *height = glassH;
+    if (generation) *generation = glassGen;
+    if (ok && pixels) {
+        if (capacity < glassW * glassH) ok = 0;
+        else memcpy(pixels, glassPixels, (size_t)glassW * (size_t)glassH * sizeof(uint32_t));
+    }
+    pthread_mutex_unlock(&glassLock);
+    return ok;
 }
 
 extern "C" int UINative_WindowShow(int32_t visible, int32_t activate) {

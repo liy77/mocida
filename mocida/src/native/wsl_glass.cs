@@ -19,7 +19,11 @@ static class WslGlass {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendMessageTimeoutText(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint procId);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
@@ -34,8 +38,37 @@ static class WslGlass {
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+    [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vk; public uint scan; public uint flags; public uint time; public UIntPtr extra; }
+    static HookProc hookProc;
+    static IntPtr hook;
+    static int hotkey;
+    static readonly object hotkeyLock = new object();
+
+    static IntPtr OnKey(int code, IntPtr w, IntPtr l) {
+        if (code >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104)) {
+            KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(l, typeof(KBDLLHOOKSTRUCT));
+            bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+            if (info.vk == 0x20 && alt) {
+                lock (hotkeyLock) hotkey = 1;
+                return (IntPtr)1;
+            }
+        }
+        return CallNextHookEx(hook, code, w, l);
+    }
+
+    static void WatchHotkey() {
+        hookProc = OnKey;
+        hook = SetWindowsHookEx(13, hookProc, GetModuleHandle(null), 0);
+        Application.Run();
+    }
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+    [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetWindowRect(IntPtr h, int attr, out RECT value, int size);
     [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] static extern int _setmode(int fd, int mode);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
@@ -96,16 +129,98 @@ static class WslGlass {
             hwnd = IntPtr.Zero;
         }
         IntPtr bySize = IntPtr.Zero;
+        IntPtr closest = IntPtr.Zero;
+        int closestScore = int.MaxValue;
         EnumWindows((h, l) => {
             if (!IsWindowVisible(h) || !IsMsrdc(h)) return true;
             RECT r; GetWindowRect(h, out r);
             int w = r.R - r.L, hh = r.B - r.T;
             /* Title lookup can wait on the Linux UI thread, which may itself
              * be waiting for this helper. Size is enough for the glass window. */
-            if (wantW > 0 && Math.Abs(w - wantW) <= 16 && Math.Abs(hh - wantH) <= 48) bySize = h;
-            return bySize == IntPtr.Zero;
+            if (wantW > 0 && Math.Abs(w - wantW) <= 16 && Math.Abs(hh - wantH) <= 48) {
+                bySize = h;
+                return false;
+            }
+            if (wantW > 0) {
+                int score = Math.Abs(w - wantW) + Math.Abs(hh - wantH);
+                if (score < closestScore) { closestScore = score; closest = h; }
+            }
+            return true;
         }, IntPtr.Zero);
-        return bySize;
+        /* The Wayland window can still have its old size when the move is asked.
+         * The closest Linux window is then resized to the requested frame. */
+        return bySize != IntPtr.Zero ? bySize : closest;
+    }
+
+    static RECT BoundsOf(IntPtr h) {
+        RECT frame;
+        /* Extended frame bounds match the Windows glass capture, without the shadow. */
+        if (DwmGetWindowRect(h, 9, out frame, Marshal.SizeOf(typeof(RECT))) != 0)
+            GetWindowRect(h, out frame);
+        return frame;
+    }
+
+    static bool Intersects(RECT a, Rectangle b) {
+        return a.L < b.Right && a.R > b.Left && a.T < b.Bottom && a.B > b.Top;
+    }
+
+    /* Windows under the glass window, topmost first. The glass window itself is
+     * left out, so the picture is the desktop the pill sits on. */
+    static System.Collections.Generic.List<IntPtr> WindowsBelow(IntPtr glass, Rectangle target) {
+        var below = new System.Collections.Generic.List<IntPtr>();
+        IntPtr cur = GetTopWindow(IntPtr.Zero);
+        bool seen = glass == IntPtr.Zero;
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard < 512) {
+            guard++;
+            IntPtr next = GetWindow(cur, 2);
+            if (cur == glass) seen = true;
+            else if (seen && IsWindowVisible(cur) && !IsIconic(cur) && !Cloaked(cur)) {
+                int ex = GetWindowLong(cur, -20);
+                if ((ex & 0x20) == 0 && Intersects(BoundsOf(cur), target)) below.Add(cur);
+            }
+            cur = next;
+        }
+        return below;
+    }
+
+    static bool PaintWindow(Graphics dest, IntPtr window, Rectangle target) {
+        RECT bounds = BoundsOf(window);
+        int ww = bounds.R - bounds.L, wh = bounds.B - bounds.T;
+        if (ww < 1 || wh < 1 || ww > 8192 || wh > 8192) return false;
+        try {
+            using (Bitmap shot = new Bitmap(ww, wh, PixelFormat.Format32bppArgb))
+            using (Graphics wg = Graphics.FromImage(shot)) {
+                IntPtr hdc = wg.GetHdc();
+                bool ok = PrintWindow(window, hdc, 2);
+                wg.ReleaseHdc(hdc);
+                if (!ok) return false;
+                int left = Math.Max(bounds.L, target.Left);
+                int top = Math.Max(bounds.T, target.Top);
+                int right = Math.Min(bounds.R, target.Right);
+                int bottom = Math.Min(bounds.B, target.Bottom);
+                if (right <= left || bottom <= top) return false;
+                dest.DrawImage(shot,
+                    new Rectangle(left - target.Left, top - target.Top, right - left, bottom - top),
+                    new Rectangle(left - bounds.L, top - bounds.T, right - left, bottom - top),
+                    GraphicsUnit.Pixel);
+                return true;
+            }
+        } catch {
+            return false;
+        }
+    }
+
+    static void WriteBitmap(Stream outp, Bitmap bmp, int w, int h) {
+        BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        byte[] px = new byte[w * h * 4];
+        for (int row = 0; row < h; row++)
+            Marshal.Copy(data.Scan0 + row * data.Stride, px, row * w * 4, w * 4);
+        bmp.UnlockBits(data);
+        WriteI32(outp, 1);
+        WriteI32(outp, w);
+        WriteI32(outp, h);
+        outp.Write(px, 0, px.Length);
     }
 
     static bool ReadExact(Stream s, byte[] buf, int n) {
@@ -123,6 +238,10 @@ static class WslGlass {
     public static int Main() {
         _setmode(0, 0x8000);
         _setmode(1, 0x8000);
+        var watch = new System.Threading.Thread(WatchHotkey);
+        watch.IsBackground = true;
+        watch.SetApartmentState(System.Threading.ApartmentState.STA);
+        watch.Start();
         Stream inn = Console.OpenStandardInput();
         Stream outp = Console.OpenStandardOutput();
         byte[] hdr = new byte[4];
@@ -185,18 +304,21 @@ static class WslGlass {
                 if (w < 1 || h < 1 || w > 8192 || h > 8192) { WriteI32(outp, 0); continue; }
                 int ox, oy; Origin(out ox, out oy);
                 try {
+                    if (hwnd == IntPtr.Zero) hwnd = Find();
+                    Rectangle target = new Rectangle(x + ox, y + oy, w, h);
                     using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
                     using (Graphics g = Graphics.FromImage(bmp)) {
-                        g.CopyFromScreen(x + ox, y + oy, 0, 0, bmp.Size, CopyPixelOperation.SourceCopy);
-                        BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-                        byte[] px = new byte[w * h * 4];
-                        for (int row = 0; row < h; row++)
-                            Marshal.Copy(data.Scan0 + row * data.Stride, px, row * w * 4, w * 4);
-                        bmp.UnlockBits(data);
-                        WriteI32(outp, 1);
-                        WriteI32(outp, w);
-                        WriteI32(outp, h);
-                        outp.Write(px, 0, px.Length);
+                        g.Clear(Color.FromArgb(255, 16, 18, 22));
+                        var below = WindowsBelow(hwnd, target);
+                        int painted = 0;
+                        for (int i = below.Count - 1; i >= 0; i--)
+                            if (PaintWindow(g, below[i], target)) painted++;
+                        /* PrintWindow can fail for a protected window. A see-through
+                         * glass window then still leaves the desktop visible, so the
+                         * composed screen is the picture behind it. */
+                        if (painted == 0)
+                            g.CopyFromScreen(target.X, target.Y, 0, 0, bmp.Size, CopyPixelOperation.SourceCopy);
+                        WriteBitmap(outp, bmp, w, h);
                     }
                 } catch {
                     WriteI32(outp, 0);
@@ -246,6 +368,16 @@ static class WslGlass {
                     WriteI32(outp, r.R - r.L);
                     WriteI32(outp, r.B - r.T);
                 }
+            } else if (cmd == 19) {
+                int hit;
+                lock (hotkeyLock) { hit = hotkey; hotkey = 0; }
+                WriteI32(outp, hit);
+            } else if (cmd == 18) {
+                byte[] a = new byte[8];
+                if (!ReadExact(inn, a, 8)) break;
+                IntPtr target = new IntPtr(BitConverter.ToInt64(a, 0));
+                int ok = target != IntPtr.Zero && PostMessage(target, 0x0010, IntPtr.Zero, IntPtr.Zero) ? 1 : 0;
+                WriteI32(outp, ok);
             } else if (cmd == 11) {
                 IntPtr front = GetForegroundWindow();
                 WriteI32(outp, front != IntPtr.Zero ? 1 : 0);

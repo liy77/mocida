@@ -129,6 +129,8 @@ int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPai
     return ok;
 }
 
+int mocida_capture_see_through(void);
+
 int mocida_canvas_cairo(cairo_t *cr, double width, double height,
                         const UINativeView *view, const UINativeCanvasBinding *binding) {
     if (!(width > 0 && height > 0) || cairo_status(cr) != CAIRO_STATUS_SUCCESS) return 0;
@@ -137,7 +139,11 @@ int mocida_canvas_cairo(cairo_t *cr, double width, double height,
     cairo_new_path(cr);
     cairo_rectangle(cr, 0, 0, width, height);
     cairo_clip(cr);
-    const int ok = mocida_native_canvas_paint(&p, view, binding);
+    /* The shared painter fills the theme paper first. A see-through pill has
+     * already cleared the canvas, and that paper would hide the desktop. */
+    const int ok = mocida_capture_see_through()
+        ? binding && binding->paint && binding->paint(&p, binding->userData)
+        : mocida_native_canvas_paint(&p, view, binding);
     cairo_new_path(cr);
     cairo_restore(cr);
     return ok;

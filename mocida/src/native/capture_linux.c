@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -222,6 +223,9 @@ static uint32_t *behind;
 static int behindW, behindH;
 static int winX, winY, winW, winH;
 static int needBehind = 1;
+/* The WSLg helper composites the windows under the glass window, so that
+ * picture is already the desktop behind it and must replace the old one. */
+static int shotIsBehind;
 static void (*notify)(void);
 
 static int overlaps(int x, int y, int w, int h) {
@@ -245,7 +249,7 @@ static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
         needBehind = 1;
     }
     if (behind) {
-        if (hiding || !seeThrough) {
+        if (hiding || !seeThrough || shotIsBehind) {
             memcpy(behind, pixels, (size_t)w * (size_t)h * sizeof(uint32_t));
             needBehind = 0;
         } else {
@@ -797,6 +801,11 @@ static int io_exact(int fd, void *buf, size_t n, int writing) {
     unsigned char *p = buf;
     size_t got = 0;
     while (got < n) {
+        if (!writing) {
+            struct pollfd wait = {fd, POLLIN, 0};
+            /* A helper that never answers must not freeze the pill. */
+            if (poll(&wait, 1, 1500) <= 0) return 0;
+        }
         ssize_t r = writing ? write(fd, p + got, n - got) : read(fd, p + got, n - got);
         if (r <= 0) return 0;
         got += (size_t)r;
@@ -965,6 +974,16 @@ int mocida_wsl_window_move(const UINativeRect *frame) {
     return good && ok;
 }
 
+int UINative_HotkeyPressed(void) {
+    if (!mocida_wsl_session() || !wsl_start()) return 0;
+    pthread_mutex_lock(&wslLock);
+    int32_t cmd = 19, hit = 0;
+    int good = wsl_i32(wslIn, &cmd, 1) && wsl_i32(wslOut, &hit, 0);
+    if (!good) wsl_stop();
+    pthread_mutex_unlock(&wslLock);
+    return good && hit;
+}
+
 int mocida_wsl_cursor(int32_t *x, int32_t *y) {
     if (!x || !y || !wsl_start()) return 0;
     pthread_mutex_lock(&wslLock);
@@ -991,10 +1010,9 @@ static int wsl_capture_once(void) {
      * this thread deadlocks when the UI thread is inside the same helper. */
     UINativeRect frame = {winX, winY, winW, winH};
     if (frame.width < 1 || frame.height < 1) return 0;
-    /* Capture only while the UI thread has made the window transparent.
-     * A helper ShowWindow here deadlocks: the UI thread can be waiting on
-     * this same helper for the frame or the move. */
-    if (seeThrough && !hiding) return 0;
+    /* The helper paints the windows under this one, the same picture the
+     * Windows pill captures. The glass window itself stays out, so the UI
+     * thread does not have to hide it for the shot. */
     pthread_mutex_lock(&wslLock);
     int32_t cmd = 6, ok = 0, w = 0, h = 0;
     int32_t x = frame.x, y = frame.y, cw = frame.width, ch = frame.height;
@@ -1010,12 +1028,14 @@ static int wsl_capture_once(void) {
     }
     pthread_mutex_unlock(&wslLock);
     if (!pixels) return 0;
-    /* CopyFromScreen is BGRA, the same byte order pack_pixel expects. */
+    /* The helper writes BGRA, the same byte order pack_pixel expects. */
     for (int i = 0; i < w * h; ++i) {
         unsigned char *p = (unsigned char *)&pixels[i];
         pixels[i] = pack_pixel(p, SPA_VIDEO_FORMAT_BGRA);
     }
+    shotIsBehind = 1;
     publish_shot(pixels, w, h, frame.x, frame.y);
+    shotIsBehind = 0;
     return 1;
 }
 
@@ -1126,6 +1146,8 @@ static gboolean reveal_window(gpointer data) {
 }
 
 void UINative_DesktopPump(void) {
+    /* WSLg capture already leaves this window out. Hiding it would only blink. */
+    if (mocida_wsl_session()) return;
     if (!captureWindow || !seeThrough || !needBehind || hiding) return;
     /* One compositor frame with the glass window invisible, so the monitor
      * picture is the desktop behind it rather than the glass itself. */

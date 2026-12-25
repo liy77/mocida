@@ -78,11 +78,9 @@ fn check_window(doc: &Document, cfg: &WindowConfig, browser: bool) -> Result<(),
             ));
         }
     }
-    if (browser || !cfg!(target_os = "windows"))
-        && (cfg.max_width > 0 || cfg.max_height > 0 || cfg.wants_custom_titlebar())
-    {
+    if browser && (cfg.max_width > 0 || cfg.max_height > 0 || cfg.wants_custom_titlebar()) {
         return Err(
-            "A barra personalizada e os limites máximos exigem o host Win32 do Mocida Native."
+            "A barra personalizada e os limites máximos exigem o host nativo do Mocida."
                 .into(),
         );
     }
@@ -1966,13 +1964,15 @@ impl<'a> Form<'a> {
                 return Ok(())
             }
             Binding::Window(command) => {
-                #[cfg(target_os = "windows")]
-                // SAFETY: queues a message to the window running on this thread.
+                // SAFETY: the command acts on the window running on this thread.
                 unsafe {
-                    ffi::UINative_Win32WindowCommand(*command)
-                };
-                #[cfg(not(target_os = "windows"))]
-                let _ = command;
+                    #[cfg(target_os = "windows")]
+                    ffi::UINative_Win32WindowCommand(*command);
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    ffi::UINative_WindowCommand(*command);
+                    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+                    let _ = command;
+                }
                 return Ok(());
             }
             Binding::Pick { signal, filter, then } => {
@@ -2724,6 +2724,14 @@ unsafe fn try_run_inner(
         );
         ffi::UINative_Win32ContentZoom((cfg.max_zoom * 100.).round().clamp(0., 400.) as i32);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+        ffi::UINative_WindowOptions(
+            i32::from(cfg.wants_custom_titlebar()),
+            cfg.max_width,
+            cfg.max_height,
+        );
+    }
     #[cfg(feature = "native-scene3d")]
     let result = if let Some(renderer) = scene.as_mut() {
         renderer.run(
@@ -2745,6 +2753,10 @@ unsafe fn try_run_inner(
     unsafe {
         ffi::UINative_Win32WindowOptions(0, 0, 0);
         ffi::UINative_Win32ContentZoom(0);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+        ffi::UINative_WindowOptions(0, 0, 0);
     }
     #[cfg(feature = "native-scene3d")]
     if let Some(renderer) = scene {
