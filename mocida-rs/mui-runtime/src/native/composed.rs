@@ -224,6 +224,18 @@ struct Eval<'a> {
 }
 impl Eval<'_> {
     fn number(&self, el: &Element, k: &str, default: f32) -> f32 {
+        if let Some(s) = style::string_prop(el, k) {
+            if let Some(v) = s.strip_suffix("vw").and_then(|n| n.trim().parse::<f32>().ok()) {
+                if let Some(w) = self.dims.window_w {
+                    return (w * v / 100.).clamp(-32767., 32767.);
+                }
+            }
+            if let Some(v) = s.strip_suffix("vh").and_then(|n| n.trim().parse::<f32>().ok()) {
+                if let Some(h) = self.dims.window_h {
+                    return (h * v / 100.).clamp(-32767., 32767.);
+                }
+            }
+        }
         style::f32_prop_reactive(el, k, Some(&self.values))
             .or_else(|| style::dim_prop(el, k, &self.dims))
             .filter(|n| n.is_finite())
