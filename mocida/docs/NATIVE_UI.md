@@ -282,7 +282,7 @@ go_wall(wall_src, wall_blur): mikasa run --services wall.mika
 ```
 
 - The value a trigger has at startup is the baseline. Each later change starts the command, stopping a run that is still active. Increment a counter signal in `onClick` to trigger a run.
-- The child runs in the view folder with no console window. `MUI_DATA` points to `<view folder>/.data`, and each listed input is passed as `MUI_<INPUT>` (`MUI_WALL_SRC`). Stderr is written to `.data/<signal>.log`.
+- The child runs in the view folder with no console window. `MUI_DATA` points to `<view folder>/.data`, `MUI_SIGNAL` names the trigger, and each listed input is passed as `MUI_<INPUT>` (`MUI_WALL_SRC`). Stderr is written to `.data/<signal>.log`.
 - Each stdout line `SET <signal> <value>` sets that signal, and the view repaints without an input event. Other lines are ignored, and lines from a stopped run are dropped.
 - Images set this way are decoded when drawn: pass an absolute path, or one relative to the working directory.
 

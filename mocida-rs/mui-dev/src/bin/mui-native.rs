@@ -289,6 +289,7 @@ mod sidecar {
             .args(&job.args)
             .current_dir(dir)
             .env("MUI_DATA", &data)
+            .env("MUI_SIGNAL", &job.signal)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(log);
