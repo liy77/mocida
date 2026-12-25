@@ -858,6 +858,8 @@ struct Interaction<'a> {
     hits: Vec<Hit<'a>>,
     scroll: Vec<(Rect, f32, f32)>,
     scroll_count: usize,
+    /// Last wheel step. Frames right after one render at logical resolution.
+    wheeled: Option<Instant>,
     pointer: Option<(f32, f32)>,
     previous: Option<(f32, f32)>,
     pressed: bool,
@@ -1133,6 +1135,7 @@ impl<'a> Interaction<'a> {
         y
     }
     fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
+        self.wheeled = Some(Instant::now());
         for (area, off, max) in self.scroll.iter_mut().rev() {
             if area.contains(x, y) {
                 let old = *off;
@@ -1498,13 +1501,15 @@ impl<'a> Interaction<'a> {
         if clipping {
             frame.push_mask(r, radius);
         }
+        let fade = if scroll { ev.number(el, "fadeEdges", 0.).clamp(0., r.h * 0.5) } else { 0. };
+        // A fading list scrolls one band further, so its last row can rest above the bottom fade.
+        let content = if fade > 0. && item.content > r.h { item.content + fade } else { item.content };
         let offset = if scroll {
-            self.scroll_offset(r, item.content)
+            self.scroll_offset(r, content)
         } else {
             0.
         };
         let top = if scroll { r.y } else { sticky_y };
-        let fade = if scroll { ev.number(el, "fadeEdges", 0.).clamp(0., r.h * 0.5) } else { 0. };
         let backdrop = (fade > 0.).then(|| (frame.backdrop(r, clip, fade), frame.labels.len()));
         let start = (r.x, r.y - offset);
         for child in item.children.iter().filter(|c| c.sticky) {
@@ -1549,17 +1554,18 @@ impl<'a> Interaction<'a> {
             self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
         }
         if let Some((under, labels)) = backdrop {
-            // Each edge fades in as content passes it, so a list at rest keeps a crisp first row.
+            // The top edge fades in as content passes it, so a list at rest keeps a crisp
+            // first row; the bottom one stays while the list scrolls at all.
             let above = fade * (offset / fade).clamp(0., 1.);
-            let below = fade * ((item.content - r.h - offset) / fade).clamp(0., 1.);
+            let below = if content > r.h { fade } else { 0. };
             frame.fade_edges(&under, r, above, below, labels);
         }
         if clipping {
             frame.masks.pop();
         }
-        if scroll && item.content > r.h {
-            let h = (r.h * r.h / item.content).max(16.);
-            let y = (r.h - h) * offset / (item.content - r.h);
+        if scroll && content > r.h {
+            let h = (r.h * r.h / content).max(16.);
+            let y = (r.h - h) * offset / (content - r.h);
             frame.shape(
                 Rect::new(r.x + r.w - 6., r.y + y, 4., h),
                 clip,
@@ -1604,7 +1610,11 @@ impl<'a> Composition<'a> {
         profile("layout", start);
         let mut frame = self.frame.borrow_mut();
         let before = (frame.width, frame.height);
-        frame.clear_scaled(width as usize, height as usize, content_scale(), self.background)?;
+        // While a wheel scroll moves, a full-resolution frame of a large window lags the
+        // wheel; labels stay vector-sharp, and the frame after the motion settles is sharp.
+        let scrolling = self.state.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180);
+        let scale = if scrolling { 1. } else { content_scale() };
+        frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
         if (frame.width, frame.height) != before {
             self.wallpaper.clear();
         }
@@ -1635,6 +1645,7 @@ impl<'a> Composition<'a> {
         }
         let start = Instant::now();
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        s.animate |= scrolling;
         profile("draw", start);
         #[cfg(all(windows, feature = "desktop-glass"))]
         super::desktop_glass::publish(

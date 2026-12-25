@@ -2616,9 +2616,15 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     view->controls[1].minimum == 1 && msg.message == WM_MOUSEWHEEL) {
                     POINT pt = screen;
                     ScreenToClient(h.window, &pt);
+                    /* One frame for every queued step: a frame slower than the wheel must not lag it. */
+                    int delta = GET_WHEEL_DELTA_WPARAM(msg.wParam);
+                    MSG next;
+                    while (delta > -32000 && delta < 32000 &&
+                           PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE))
+                        delta += GET_WHEEL_DELTA_WPARAM(next.wParam);
                     char payload[64];
                     snprintf(payload, sizeof(payload), "%d,%d,%d", MulDiv(pt.x, 96, h.dpi),
-                        MulDiv(pt.y, 96, h.dpi), -GET_WHEEL_DELTA_WPARAM(msg.wParam));
+                        MulDiv(pt.y, 96, h.dpi), -delta);
                     pointer_payload(&h.items[1], 9, payload);
                     sync_composed_pointer(&h);
                     continue;

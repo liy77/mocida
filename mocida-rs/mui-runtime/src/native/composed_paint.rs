@@ -23,6 +23,15 @@ pub(in crate::native) struct Frame {
     resolves: HashMap<usize, liquid::Resolved>,
     gradients: Vec<Gradient>,
     gradient_index: usize,
+    /// The retained tiles of the other backing scale, so alternating scales reuse both.
+    other: Option<Box<Retained>>,
+}
+#[derive(Default)]
+struct Retained {
+    scale: f32,
+    metals: Vec<Cache>,
+    resolves: HashMap<usize, liquid::Resolved>,
+    gradients: Vec<Gradient>,
 }
 pub(super) struct Label {
     pub text: String,
@@ -225,6 +234,17 @@ impl Frame {
         let (w, h) = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
         if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
             return Err("invalid composition size".into());
+        }
+        if scale != self.scale && self.scale != 0. {
+            let mut other = self.other.take().unwrap_or_default();
+            if other.scale != scale {
+                *other = Retained::default();
+            }
+            std::mem::swap(&mut other.metals, &mut self.metals);
+            std::mem::swap(&mut other.resolves, &mut self.resolves);
+            std::mem::swap(&mut other.gradients, &mut self.gradients);
+            other.scale = self.scale;
+            self.other = Some(other);
         }
         self.width = w;
         self.height = h;
