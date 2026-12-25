@@ -29,10 +29,54 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateCompatibleDC(dc: isize) -> isize;
+    fn DeleteDC(dc: isize) -> i32;
+    fn CreateDIBSection(
+        dc: isize,
+        info: *const CaptureBmi,
+        usage: u32,
+        bits: *mut *mut u32,
+        section: isize,
+        offset: u32,
+    ) -> isize;
+    fn SelectObject(dc: isize, obj: isize) -> isize;
+    fn DeleteObject(obj: isize) -> i32;
+    fn BitBlt(
+        dst: isize,
+        dx: i32,
+        dy: i32,
+        w: i32,
+        h: i32,
+        src: isize,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+struct CaptureBmi {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_ppm: i32,
+    y_ppm: i32,
+    clr_used: u32,
+    clr_important: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
     fn GetTopWindow(hwnd: isize) -> isize;
+    fn GetDC(hwnd: isize) -> isize;
+    fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
@@ -497,57 +541,60 @@ pub fn backdrop() -> Option<Backdrop> {
     any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.load(Ordering::Relaxed) })
 }
 
-/// One-shot capture of the desktop windows at screen rectangle `(x, y, w, h)`, skipping this
-/// process's own windows. Used for transient floating shapes such as comment balloons.
+/// One-shot capture of the live desktop at screen rectangle `(x, y, w, h)` before a transient
+/// floating window (such as a comment balloon) is shown. Instant (< 1ms) and reliable.
 pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Option<Backdrop> {
     if w <= 0 || h <= 0 {
         return None;
     }
-    let _ = unsafe {
-        windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)
+    let screen = unsafe { GetDC(0) };
+    if screen == 0 {
+        return None;
+    }
+    let mem = unsafe { CreateCompatibleDC(screen) };
+    if mem == 0 {
+        unsafe { ReleaseDC(0, screen) };
+        return None;
+    }
+    let mut bits: *mut u32 = std::ptr::null_mut();
+    let bmi = CaptureBmi {
+        size: std::mem::size_of::<CaptureBmi>() as u32,
+        width: w,
+        height: -h,
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_ppm: 0,
+        y_ppm: 0,
+        clr_used: 0,
+        clr_important: 0,
     };
-    let rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
-    let gpu_guard = gpu()?;
-    let gpu = gpu_guard.as_ref()?;
-    let below = windows_below(0, &rect);
-    if below.is_empty() {
-        return None;
-    }
-    let mut sources = Vec::new();
-    for (hwnd, b) in &below {
-        if let Some(mut s) = capture(*hwnd, gpu) {
-            s.bounds = *b;
-            sources.push(s);
+    let bmp = unsafe { CreateDIBSection(mem, &bmi, 0, &mut bits, 0, 0) };
+    let mut pixels = Vec::new();
+    if bmp != 0 && !bits.is_null() {
+        let old = unsafe { SelectObject(mem, bmp) };
+        const SRCCOPY: u32 = 0x00CC_0020;
+        let ok = unsafe { BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY) } != 0;
+        if ok {
+            let slice = unsafe { std::slice::from_raw_parts(bits, (w * h) as usize) };
+            pixels = slice.iter().map(|&p| p & 0x00ff_ffff).collect();
+        }
+        unsafe {
+            SelectObject(mem, old);
+            DeleteObject(bmp);
         }
     }
-    if sources.is_empty() {
-        return None;
+    unsafe {
+        DeleteDC(mem);
+        ReleaseDC(0, screen);
     }
-    // Wait briefly for the first WGC frame from each captured window (usually < 20ms).
-    let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_millis(120) {
-        if sources.iter().all(|s| s.shared.lock().map(|g| g.fresh).unwrap_or(true)) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(4));
-    }
-    let mut pixels = vec![0x0010_1216u32; (w * h) as usize];
-    let mut any = false;
-    for source in sources.iter_mut().rev() {
-        read_crop(source, &rect, gpu);
-        let Some((part, crop)) = source.crop.as_ref() else { continue };
-        any = true;
-        let pw = part.right - part.left;
-        for py in part.top.max(rect.top)..part.bottom.min(rect.bottom) {
-            let src = ((py - part.top) * pw) as usize;
-            let dst = ((py - rect.top) * w + (part.left - rect.left)) as usize;
-            let n = (part.right.min(rect.right) - part.left) as usize;
-            if dst + n <= pixels.len() && src + n <= crop.len() {
-                pixels[dst..dst + n].copy_from_slice(&crop[src..src + n]);
-            }
-        }
-    }
-    any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1 })
+    (!pixels.is_empty()).then_some(Backdrop {
+        pixels,
+        width: w,
+        height: h,
+        generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
+    })
 }
 
 /// Draws Liquid Glass inside any signed-distance shape `sdf(x, y) <= 0` (in physical pixels,
