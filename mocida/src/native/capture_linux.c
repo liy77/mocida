@@ -818,8 +818,10 @@ static int wsl_i32(int fd, int32_t *v, int writing) {
 }
 
 int mocida_wsl_session(void) {
-    return access("/mnt/c/Windows/System32/cmd.exe", X_OK) == 0 ||
-           access("/mnt/c/Windows/System32/cmd.exe", F_OK) == 0;
+    /* Asked on every frame, and it never changes. */
+    static int known = -1;
+    if (known < 0) known = access("/mnt/c/Windows/System32/cmd.exe", F_OK) == 0;
+    return known;
 }
 
 static int wsl_compile(char *exe, size_t exeLen) {

@@ -1201,6 +1201,8 @@ static void dispatch(NativeGtk *host, int index, int value, const char *text) {
     if (host->view->onEvent && host->view->onEvent(host->view->userData, index, value, text))
         request_close(host);
     else if (!host->closing) {
+        /* The program hears of what the person did now, not at the next look. */
+        if (host->view->onPoll && value != 10) UINative_RequestPoll();
         sync_controls(host);
         if (host->failed) {
             request_close(host);
