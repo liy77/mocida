@@ -7,6 +7,7 @@
 #include "file_drop_gtk.h"
 #include "assets_posix.h"
 #include "canvas/painter.h"
+#include <dlfcn.h>
 #include <uikit/appearance.h>
 
 #include <gtk/gtk.h>
@@ -222,6 +223,121 @@ static gboolean draw_window_glass(GtkWidget *widget, cairo_t *cr, gpointer data)
      * GTK window has to start from the same clear surface, or the theme fill
      * hides the capture. */
     if (mocida_capture_see_through()) clear_see_through(cr);
+    return FALSE;
+}
+
+/* Clear pixels need a compositor. Without one X11 shows them black, so the window is cut to
+ * what was drawn: every pixel of `mask` that is not clear. */
+#define MOCIDA_SHAPE_ALPHA 6
+static cairo_region_t *shape_of(cairo_surface_t *mask) {
+    cairo_region_t *region = cairo_region_create();
+    cairo_surface_flush(mask);
+    const unsigned char *pixels = cairo_image_surface_get_data(mask);
+    const int stride = cairo_image_surface_get_stride(mask);
+    const int width = cairo_image_surface_get_width(mask), height = cairo_image_surface_get_height(mask);
+    for (int y = 0; y < height; ++y) {
+        const unsigned char *row = pixels + y * stride;
+        for (int x = 0; x < width; ++x) {
+            if (row[x] < MOCIDA_SHAPE_ALPHA) continue;
+            const int from = x;
+            while (x < width && row[x] >= MOCIDA_SHAPE_ALPHA) ++x;
+            cairo_region_union_rectangle(region, &(cairo_rectangle_int_t){from, y, x - from, 1});
+        }
+    }
+    return region;
+}
+
+/* Set at the X server, not through GDK: GDK would then draw inside the old shape only, and a
+ * window that grows would stay cut. NULL gives the window its rectangle back. */
+static void set_window_shape(GtkWidget *widget, const cairo_region_t *region) {
+#ifdef GDK_WINDOWING_X11
+    static void (*combine)(Display *, Window, int, int, int, XRectangle *, int, int, int);
+    static void (*reset)(Display *, Window, int, int, int, Pixmap, int);
+    GdkWindow *window = gtk_widget_get_window(widget);
+    if (!window || !GDK_IS_X11_WINDOW(window)) return;
+    if (!combine) {
+        void *ext = dlopen("libXext.so.6", RTLD_NOW);
+        if (!ext) return;
+        reset = dlsym(ext, "XShapeCombineMask");
+        combine = dlsym(ext, "XShapeCombineRectangles");
+    }
+    if (!combine || !reset) return;
+    Display *display = GDK_WINDOW_XDISPLAY(window);
+    /* Bounding (0) is what is seen, input (2) follows it by itself; 0 is ShapeSet. */
+    if (!region) {
+        reset(display, GDK_WINDOW_XID(window), 0, 0, 0, None, 0);
+        return;
+    }
+    const int scale = gdk_window_get_scale_factor(window), count = cairo_region_num_rectangles(region);
+    XRectangle *rects = g_new(XRectangle, MAX(1, count));
+    for (int i = 0; i < count; ++i) {
+        cairo_rectangle_int_t r;
+        cairo_region_get_rectangle(region, i, &r);
+        rects[i] = (XRectangle){(short)(r.x * scale), (short)(r.y * scale),
+                                (unsigned short)(r.width * scale), (unsigned short)(r.height * scale)};
+    }
+    combine(display, GDK_WINDOW_XID(window), 0, 0, 0, rects, count, 0, 0);
+    g_free(rects);
+#else
+    (void)widget;
+    (void)region;
+#endif
+}
+
+typedef struct {
+    cairo_surface_t *mask;
+    cairo_region_t *region;
+} WindowShape;
+
+static void free_shape(WindowShape *shape) {
+    if (shape->mask) cairo_surface_destroy(shape->mask);
+    if (shape->region) cairo_region_destroy(shape->region);
+    *shape = (WindowShape){0};
+}
+
+/* Runs after the children, when the frame is complete. */
+static gboolean draw_window_shape(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    WindowShape *shape = data;
+    if (!mocida_capture_see_through() || gdk_screen_is_composited(gtk_widget_get_screen(widget))) {
+        if (shape->region) set_window_shape(widget, NULL);
+        free_shape(shape);
+        return FALSE;
+    }
+    const int width = gtk_widget_get_allocated_width(widget), height = gtk_widget_get_allocated_height(widget);
+    if (shape->mask && (cairo_image_surface_get_width(shape->mask) != width ||
+                        cairo_image_surface_get_height(shape->mask) != height)) {
+        cairo_surface_destroy(shape->mask);
+        shape->mask = NULL;
+    }
+    if (!shape->mask) shape->mask = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
+    /* Only the damaged part of the frame is on the target. */
+    cairo_rectangle_list_t *damage = cairo_copy_clip_rectangle_list(cr);
+    cairo_t *copy = cairo_create(shape->mask);
+    if (damage->status == CAIRO_STATUS_SUCCESS) {
+        for (int i = 0; i < damage->num_rectangles; ++i) {
+            const cairo_rectangle_t *r = &damage->rectangles[i];
+            cairo_rectangle(copy, r->x, r->y, r->width, r->height);
+        }
+        cairo_clip(copy);
+    }
+    cairo_rectangle_list_destroy(damage);
+    cairo_set_operator(copy, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_surface(copy, cairo_get_target(cr), 0, 0);
+    cairo_paint(copy);
+    cairo_destroy(copy);
+    cairo_region_t *region = shape_of(shape->mask);
+    if (!shape->region || !cairo_region_equal(region, shape->region)) {
+        set_window_shape(widget, region);
+        if (shape->region) cairo_region_destroy(shape->region);
+        shape->region = region;
+    } else cairo_region_destroy(region);
+    /* Clear glass has nothing behind it here: it gets the ground of its theme. */
+    const double ground = mocida_capture_see_through() == 2 ? 0.95 : 0.11;
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OVER);
+    cairo_set_source_rgb(cr, ground, ground, ground + 0.02);
+    cairo_paint(cr);
+    cairo_restore(cr);
     return FALSE;
 }
 
@@ -2101,6 +2217,9 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
     g_signal_connect(host.window, "draw", G_CALLBACK(draw_window_glass), NULL);
+    static WindowShape windowShape;
+    free_shape(&windowShape);
+    g_signal_connect_after(host.window, "draw", G_CALLBACK(draw_window_shape), &windowShape);
     runningWindow = host.window;
     mocida_capture_bind_window(host.window);
 

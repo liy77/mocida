@@ -44,7 +44,7 @@ pub fn set_pill_overlay(paint: Option<fn(&mut [u32], i32, i32, f32)>) {
 pub fn set_see_through(on: bool, light: bool) {
     SEE_THROUGH.store(on, std::sync::atomic::Ordering::SeqCst);
     LIGHT_PILL.store(light, std::sync::atomic::Ordering::SeqCst);
-    unsafe { mocida::sys::UINative_WindowSeeThrough(i32::from(on)) };
+    unsafe { mocida::sys::UINative_WindowSeeThrough(if on { 1 + i32::from(light) } else { 0 }) };
 }
 
 #[cfg(target_os = "linux")]
