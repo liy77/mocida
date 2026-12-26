@@ -1,6 +1,7 @@
 /* Exercise only this thread's own hidden Win32 controls, without desktop input. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "native_win32_layout.h"
 #include <commctrl.h>
 #include <stdio.h>
 #include <string.h>
@@ -112,6 +113,7 @@ static int poll(void *context) {
     int old_w = t->wide, old_h = t->high, old_layouts = t->layout_count;
     CHECK(t, SetWindowPos(t->window, NULL, 0, 0, r.right - r.left + MulDiv(96, dpi, 96),
           r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    flush_native_layout(t->window);
     CHECK(t, t->layout_count > old_layouts && t->wide == old_w + 96 && t->high == old_h);
     CHECK(t, position(viewport, NULL) == max && ChildWindowFromPoint(viewport, hit) == last);
     CHECK(t, SendMessageW(tab, TCM_GETCURSEL, 0, 0) == 1 && t->tab_events == 1);

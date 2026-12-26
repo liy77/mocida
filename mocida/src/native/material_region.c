@@ -484,11 +484,14 @@ int mocida_native_region_raw_tile(MocidaRegionCache *cache, const UINativeContro
                     uint32_t prism=(red&0xff0000u)|(behind&0xff00u)|(blue&0xffu);
                     behind=UIMaterial_MixRGB(behind,prism,.46f*slope);
                 }
-                const uint32_t glaze=UIMaterial_SurfacePointerRGB(UIMATERIAL_LIQUID_GLASS,u,v,tint,&light);
-                rgb=UIMaterial_MixRGB(behind,glaze,opacity*(.55f+.45f*slope));
-                /* Light from the top left: a soft sheen falls across the upper body. */
-                const float sheen=UIMaterial_Unit(1.f-py/fmaxf(1.f,fminf(height*.55f,90.f)));
-                rgb=UIMaterial_MixRGB(rgb,0xffffffu,.07f*sheen*sheen);
+                rgb = behind;
+                if (opacity > 0.f) {
+                    const uint32_t glaze=UIMaterial_SurfacePointerRGB(UIMATERIAL_LIQUID_GLASS,u,v,tint,&light);
+                    rgb=UIMaterial_MixRGB(behind,glaze,opacity*(.55f+.45f*slope));
+                    /* Light from the top left: a soft sheen falls across the upper body. */
+                    const float sheen=UIMaterial_Unit(1.f-py/fmaxf(1.f,fminf(height*.55f,90.f)));
+                    rgb=UIMaterial_MixRGB(rgb,0xffffffu,.07f*sheen*sheen);
+                }
                 if (edge>0.f) {
                     /* The lit (top left) and opposite (bottom right) rims catch the specular;
                      * every rim keeps a thin bright line, and the inner meniscus glows. */
