@@ -969,6 +969,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     NSSize _lastSize;
     BOOL _syncing;
     BOOL _closing, _failed;
+    NSTimer *_frameTimer;
 }
 
 - (BOOL)prepareAssets {
@@ -1601,6 +1602,33 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     int result = _spec->onPoll(_spec->userData);
     if (result == UI_NATIVE_SIGNAL_REDRAW || result == UI_NATIVE_CANVAS_REDRAW) [self syncControls];
     else if (result) [self stop];
+    [self keepMoving];
+}
+
+/* Asks for the next frame while a composed view is in motion: 1 animates the whole frame;
+ * 2 only advances moving pictures, at their slower pace. */
+- (void)keepMoving {
+    if (_closing || _frameTimer || _spec->count < 1 || !_spec->onEvent) return;
+    const UINativeControl *c = &_spec->controls[0];
+    if (c->kind != UI_NATIVE_CANVAS || c->minimum != 1 || !c->value) return;
+    _frameTimer = [NSTimer timerWithTimeInterval:(c->value == 2 ? 0.04 : 0.016) target:self
+                                        selector:@selector(nextFrame:) userInfo:nil repeats:NO];
+    [NSRunLoop.currentRunLoop addTimer:_frameTimer forMode:NSRunLoopCommonModes];
+    [NSRunLoop.currentRunLoop addTimer:_frameTimer forMode:NSModalPanelRunLoopMode];
+}
+
+- (void)nextFrame:(NSTimer *)timer {
+    (void)timer;
+    _frameTimer = nil;
+    if (_closing || _syncing || !_window.visible) return;
+    if (_spec->onEvent(_spec->userData, 0, 10, NULL)) {
+        [self stop];
+        return;
+    }
+    if (_closing) return;
+    [self syncControls];
+    if (_failed) [self stop];
+    else [self keepMoving];
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -1621,6 +1649,7 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
         [self syncControls];
         if (_failed) [self stop];
         else [self refreshSurface];
+        [self keepMoving];
     }
 }
 
@@ -1905,6 +1934,8 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             [NSApp runModalForWindow:_window];
         }
         [watcher invalidate];
+        [_frameTimer invalidate];
+        _frameTimer = nil;
     }
     _closing = YES;
     if (runningWindow == _window) runningWindow = nil;

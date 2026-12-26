@@ -95,6 +95,7 @@ struct NativeGtk {
     gboolean highContrast;
     gboolean syncing;
     gboolean closing, failed;
+    guint frameTimer; /* the next frame of a composed view in motion */
 };
 
 static gboolean high_contrast(void);
@@ -1587,6 +1588,14 @@ static gboolean mouse_area_crossing(GtkWidget *widget, GdkEventCrossing *event, 
     return FALSE;
 }
 
+static gboolean next_frame(gpointer data) {
+    NativeGtk *host = data;
+    host->frameTimer = 0;
+    /* The frame it paints asks for the one after it. */
+    if (!host->closing && !host->failed && gtk_widget_get_mapped(host->window)) dispatch(host, 0, 10, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -1602,6 +1611,10 @@ static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
         host->failed = TRUE;
         request_close(host);
     }
+    const UINativeControl *c = &host->view->controls[slot->index];
+    /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
+    if (slot->index == 0 && c->minimum == 1 && c->value && !host->frameTimer && !host->closing)
+        host->frameTimer = g_timeout_add(c->value == 2 ? 40 : 16, next_frame, host);
     return FALSE;
 }
 
@@ -2271,6 +2284,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (view->onPoll) pollingHost = &host;
         if (!host.closing) g_main_loop_run(host.loop);
         pollingHost = outerPolling;
+        if (host.frameTimer) g_source_remove(host.frameTimer);
+        host.frameTimer = 0;
         if (timer) g_source_remove(timer);
     }
 cleanup:
