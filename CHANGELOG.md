@@ -17,8 +17,21 @@ All notable changes to this monorepo.
 - Demos: `mui/examples/visual_fx.mui`, `css_polish.mui`, `css_rest.mui`.
 - Docs: `mui/STYLE.md`, `mocida/docs/VISUAL.md`; MUI README/SPEC brought current.
 
+- Composed native views: `pickMany` for the file picker; `filesSignal` and
+  `onFiles` for files dropped on the window and files or pictures pasted into a
+  text field (Win32); a clock state (4) for `Ticks`.
+- `mui-native` jobs: `SWAP name old new` sets a signal only while it still is
+  `old`. What a job prints wakes the window at once.
+
 ### Changed
+- Composed native views repaint only the areas that changed since the last
+  frame. `MOCIDA_FULL_REPAINT=1` draws every frame whole, to compare.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
+
+### Fixed
+- `color: auto` on a composed `Text` follows the pinned ink and the desktop
+  behind the window, like buttons and pictures.
+- A thread that printed text behind glass no longer hangs when it ends (Win32).
 
 ### Known limits
 - Sticky: top in Scroll first. Grid: no `minmax()` yet. SVG remains raster.

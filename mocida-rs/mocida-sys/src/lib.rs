@@ -41,11 +41,12 @@ mod bindings {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+#[cfg(not(any(docsrs, feature = "docs-only")))]
 pub use bindings::*;
 
 /// Safe RAII wrappers for the menu bar API (see
 /// `uikit/menu_bar.h`). The raw `unsafe` bindings are at the crate
 /// root via the `pub use bindings::*` above; the wrappers add `Drop`
 /// and builder ergonomics.
-#[cfg(not(target_os = "emscripten"))]
+#[cfg(not(any(target_os = "emscripten", docsrs, feature = "docs-only")))]
 pub mod menu_bar;

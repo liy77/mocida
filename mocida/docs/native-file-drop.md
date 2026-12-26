@@ -29,3 +29,21 @@ The Win32 test feeds two paths through the real shell `HDROP` message, GTK3
 checks toolkit registration and the actual local URI parser, and the AppKit
 test uses a private pasteboard. None uses desktop-wide input or touches the
 files whose paths appear in the tests.
+
+## Picking, dropping and pasting in composed views
+
+A composed view takes files without a drop target of its own:
+
+```mui
+mut files = signal("")
+Button("Attach", pickFile: "files", pickFilter: "Pictures|*.png;*.jpg", pickMany: true)
+TextField(value: draft, filesSignal: "files", onFiles: { count += 1 })
+```
+
+`pickFile` opens the system picker; with `pickMany: true` several files may be
+chosen. `filesSignal` names the string signal that receives files dropped
+anywhere on the window, and files or a picture pasted into a text field. A
+pasted picture arrives as a file in the temporary folder. In both cases the
+paths come together in one string, apart by `|`, and the actions run after the
+signal is set. Use one `filesSignal` per window. The picker, drop and paste
+are Win32 only; other hosts ignore them.

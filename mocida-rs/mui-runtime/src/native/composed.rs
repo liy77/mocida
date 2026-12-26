@@ -75,6 +75,9 @@ fn layered_scene(e: &Element) -> bool {
             .any(|c| matches!(c,Node::Element(child) if layered_scene(child)))
 }
 #[cfg(test)]
+#[path = "composed_damage_tests.rs"]
+mod damage_tests;
+#[cfg(test)]
 #[path = "composed_tests.rs"]
 mod tests;
 pub(super) use paint::Frame;
@@ -124,7 +127,7 @@ type Edges = (f32, f32, f32, f32);
 fn sides(el: &Element, key: &str) -> Edges {
     style::box_spacing(el, key).unwrap_or_default()
 }
-fn flag(el: &Element, key: &str) -> bool {
+pub(super) fn flag(el: &Element, key: &str) -> bool {
     style::bool_prop(el, key) == Some(true)
 }
 fn keyword(el: &Element, key: &str) -> String {
@@ -262,7 +265,8 @@ thread_local! {
     static NATURAL: RefCell<HashMap<String, (f32, f32)>> = RefCell::default();
 }
 /// Picture dimensions from its file header, remembered per path.
-/// One or two check marks in the middle of `r`: 1 sent, 2 delivered, 3 read (blue).
+/// One or two check marks in the middle of `r`: 1 sent, 2 delivered, 3 read (blue); 4 is a
+/// small clock, for what is still on its way.
 fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opacity: f32) {
     if state == 0 {
         return;
@@ -279,6 +283,15 @@ fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opaci
         pen.rotation = dy.atan2(dx).to_degrees();
         frame.shape(Rect::new(cx - long * 0.5, cy - 0.8, long, 1.6), clip, &pen);
     };
+    if state == 4 {
+        line((11., 2.8), (11., 5.6));
+        line((11., 5.6), (12.9, 6.6));
+        let mut face = Ink::flat(0, 4.6 * k);
+        face.stroke = ink;
+        face.width = 1.2;
+        frame.shape(Rect::new(left + 6.4 * k, top + 0.9 * k, 9.2 * k, 9.2 * k), clip, &face);
+        return;
+    }
     if state == 1 {
         line((5., 5.8), (8.2, 9.));
         line((8.2, 9.), (14.8, 1.8));
@@ -782,6 +795,9 @@ impl<'a> Item<'a> {
                     "onClick",
                     "pickFile",
                     "pickFilter",
+                    "pickMany",
+                    "filesSignal",
+                    "onFiles",
                     "focusRingColor",
                     "focusRing",
                     "focusRingWidth",
@@ -914,7 +930,7 @@ impl<'a> Item<'a> {
             rich: None,
             hug: false,
             fill: None,
-            ticks: ev.number(el, "ticks", 0.).clamp(0., 3.) as u8,
+            ticks: ev.number(el, "ticks", 0.).clamp(0., 4.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
             sticky: keyword(el, "position") == "sticky",
             focus: color(el, "focusRingColor")
@@ -1384,9 +1400,14 @@ pub(in crate::native) fn profile(tag: &str, start: Instant) {
         return;
     }
     use std::io::Write;
-    let path = std::env::temp_dir().join("mocida-profile.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{tag} {:.2}", start.elapsed().as_secs_f64() * 1000.);
+    static LOG: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let took = start.elapsed().as_secs_f64() * 1000.;
+    let log = LOG.get_or_init(|| {
+        let path = std::env::temp_dir().join("mocida-profile.log");
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    });
+    if let Some(mut f) = log.as_ref() {
+        let _ = f.write_all(format!("{tag} {took:.2}\n").as_bytes());
     }
 }
 fn element_key(el: &Element) -> usize {
@@ -1981,7 +2002,7 @@ impl<'a> Interaction<'a> {
                     _ => 0.,
                 };
                 let centered = keyword(el, "align") == "center";
-                let auto = (keyword(el, "color") == "auto").then(|| frame.auto_ink(r.intersection(clip)));
+                let auto = (keyword(el, "color") == "auto").then(|| frame.probe(r.intersection(clip), self.dark, auto_ink));
                 for (i, line) in item.lines.iter().enumerate() {
                     let w = line_width(line, item.size, item.bold);
                     let x = r.x
@@ -2120,7 +2141,7 @@ impl<'a> Interaction<'a> {
             }
             // The delivery marks of a message, with the state (0 to 3) as their text.
             "Ticks" => {
-                let state = item.label.trim().parse::<u8>().unwrap_or(0).min(3);
+                let state = item.label.trim().parse::<u8>().unwrap_or(0).min(4);
                 let ink = paint::alpha(color(el, "color").unwrap_or(0xb3ffffff), opacity);
                 draw_ticks(frame, r, clip, state, ink, opacity);
             }
@@ -2227,7 +2248,7 @@ impl<'a> Interaction<'a> {
                         picture = picture.blurred(blur);
                     }
                     if color(el, "tint").or_else(|| color(el, "color")) == Some(AUTO_INK) {
-                        picture = Rc::new(picture.tinted(auto_ink(frame, r, self.dark)));
+                        picture = picture.tinted(frame.probe(r, self.dark, auto_ink));
                     }
                     let (pw, ph) = picture.size();
                     let fit = style::enum_member(el, "fillMode").unwrap_or_default();
@@ -2409,7 +2430,6 @@ pub(super) struct Composition<'a> {
     state: Interaction<'a>,
     background: u32,
     material: i32,
-    wallpaper: Vec<u32>,
     clock: Instant,
     /// Eased values of the signals named in `tween`: from, goal, elapsed ms.
     tweens: HashMap<String, (f32, f32, f32)>,
@@ -2475,16 +2495,12 @@ impl<'a> Composition<'a> {
         root.measure(&ev, w, h, false);
         profile("layout", start);
         let mut frame = self.frame.borrow_mut();
-        let before = (frame.width, frame.height);
         // While a wheel scroll moves, a full-resolution frame of a large window lags the
         // wheel; labels stay vector-sharp, and the frame after the motion settles is sharp.
         let scrolling = self.state.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180);
         let scale = if scrolling { 1. } else { content_scale() };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
-        if (frame.width, frame.height) != before {
-            self.wallpaper.clear();
-        }
-        frame.wallpaper(self.material, self.state.dark, &mut self.wallpaper);
+        frame.wallpaper(self.material, self.state.dark);
         #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
         if self.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32 && !super::desktop_glass::see_through() {
             frame.desktop(self.state.dark);
@@ -2516,8 +2532,18 @@ impl<'a> Composition<'a> {
         }
         let start = Instant::now();
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        if implicit && root.content > h {
+            let size = h * h / root.content;
+            frame.shape(
+                Rect::new(w - 6., dy * h / root.content, 4., size),
+                viewport,
+                &Ink::flat(0x99a8a8a8, 2.),
+            );
+        }
+        // Only what changed since the last frame is painted.
+        let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
-        s.animate |= scrolling;
+        s.animate |= scrolling || again;
         s.sprites = frame.has_sprites();
         s.links = std::mem::take(&mut frame.links);
         #[cfg(windows)]
@@ -2540,6 +2566,7 @@ impl<'a> Composition<'a> {
             super::desktop_glass::follow(handle, desktop_changed);
             let (w, h, scale) = (frame.width as i32, frame.height as i32, frame.scale);
             super::desktop_glass::present_pill(&mut frame.pixels, w, h, scale);
+            frame.spoiled = true;
         }
         if profiling() {
             use std::io::Write;
@@ -2551,14 +2578,6 @@ impl<'a> Composition<'a> {
                     }
                 });
             }
-        }
-        if implicit && root.content > h {
-            let size = h * h / root.content;
-            frame.shape(
-                Rect::new(w - 6., dy * h / root.content, 4., size),
-                viewport,
-                &Ink::flat(0x99a8a8a8, 2.),
-            );
         }
         let live = s.scroll_count;
         for (gone, (_, y, max)) in s.scroll_ids.drain(live..).zip(s.scroll.drain(live..)) {
@@ -2612,7 +2631,6 @@ impl<'a> Form<'a> {
             },
             background: u32::from_be_bytes([a, r, g, b]),
             material: self.material,
-            wallpaper: Vec::new(),
             clock: Instant::now(),
             tweens: HashMap::new(),
             tweened: Instant::now(),
@@ -2732,6 +2750,9 @@ impl<'a> Form<'a> {
                     }
                 }
                 binding = self.input_binding(el, &mut c, name, "onSubmit")?;
+                if let Some(files) = self.incoming_files(el)? {
+                    self.incoming = Some(files);
+                }
                 c.value = i32::from(flag(el, "password"));
             }
         }

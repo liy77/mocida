@@ -1,6 +1,8 @@
 [package]
 name = "mui-dev"
 default-run = "mui-dev"
+# src/bin/shell.rs is a module of mui-native, not a standalone executable.
+autobins = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +17,10 @@ standalone-native = []
 native-scene3d = ["mui-runtime/native-scene3d"]
 versailles-asr = ["dep:ort"]
 versailles-agent = ["dep:windows", "dep:windows-core", "dep:serde_json", "mui-runtime/desktop-glass"]
+
+[[bin]]
+name = "mui-dev"
+path = "src/main.rs"
 
 [[bin]]
 name = "mui-signal-host"
