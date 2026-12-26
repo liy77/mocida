@@ -151,6 +151,27 @@ pub struct Backdrop {
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+static BEHIND_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether what is behind the see-through window is light; `None` while nothing is followed.
+/// The two thresholds keep a middling background from flickering between answers.
+pub fn behind_is_light() -> Option<bool> {
+    use std::sync::atomic::Ordering;
+    let back = backdrop()?;
+    let (mut sum, mut count) = (0u64, 0u64);
+    for p in back.pixels.iter().step_by(61) {
+        let [_, r, g, b] = p.to_be_bytes().map(u64::from);
+        sum += (299 * r + 587 * g + 114 * b) / 1000;
+        count += 1;
+    }
+    match sum.checked_div(count)? {
+        mean if mean > 165 => BEHIND_LIGHT.store(true, Ordering::Relaxed),
+        mean if mean < 135 => BEHIND_LIGHT.store(false, Ordering::Relaxed),
+        _ => {}
+    }
+    Some(BEHIND_LIGHT.load(Ordering::Relaxed))
+}
+
 /// Draws Liquid Glass inside any signed-distance shape `sdf(x, y) <= 0` (in physical pixels,
 /// negative inside) over `back`, under `layer` (premultiplied BGRA). Supports custom shapes
 /// such as speech balloons with pointer arrows.

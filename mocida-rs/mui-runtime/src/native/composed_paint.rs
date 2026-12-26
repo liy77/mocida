@@ -161,6 +161,23 @@ impl Picture {
         cache.push((radius, pic.clone()));
         pic
     }
+    /// The picture's shape in one colour: its alpha (premultiplied) with the ink's RGB.
+    pub(super) fn tinted(&self, ink: u32) -> Picture {
+        let [_, r, g, b] = ink.to_be_bytes().map(u32::from);
+        let pixels = self.pixels.iter().map(|p| {
+            let a = p >> 24;
+            (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
+        });
+        Picture {
+            pixels: pixels.collect(),
+            width: self.width,
+            height: self.height,
+            scaled: RefCell::default(),
+            blurred: RefCell::default(),
+            stamp: None,
+            source_path: None,
+        }
+    }
     pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
         let name = path.display();
         let stamp = file_stamp(path);

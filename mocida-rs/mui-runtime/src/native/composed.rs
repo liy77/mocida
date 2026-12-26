@@ -91,11 +91,24 @@ thread_local! {
     /// Signal values for the frame being composed, so color props can name a signal.
     static FRAME_SIGNALS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
-/// `color: auto`: dark or light text, whichever reads against what is behind it.
-/// A fully transparent sentinel, resolved when the text is composed.
+/// `color: auto` (and `tint: auto` on an Image): dark or light ink, whichever reads against
+/// what is behind. A fully transparent sentinel, resolved while the frame is composed.
 const AUTO_INK: u32 = 0x00ff_00ff;
-const DARK_INK: u32 = 0xff15171b;
+const DARK_INK: u32 = 0xff0b1326;
 const LIGHT_INK: u32 = 0xffffffff;
+/// The host's choice for `auto`: 0 follows the background, 1 dark ink, 2 light ink.
+static PINNED_INK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Pins what `auto` resolves to (`Some(true)` is dark ink), for a host that knows better than
+/// the frame does; `None` follows the background again.
+pub fn set_auto_ink(dark: Option<bool>) {
+    let value = match dark {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    PINNED_INK.store(value, std::sync::atomic::Ordering::SeqCst);
+}
 
 /// Perceived lightness (0 to 1) of premultiplied ARGB `pixel` over a background of `behind`.
 fn lightness(pixel: u32, behind: f32) -> f32 {
@@ -103,13 +116,18 @@ fn lightness(pixel: u32, behind: f32) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b + (1. - a) * behind
 }
 
-/// The ink that reads over `r`, sampled from what the frame already holds there.
+/// The ink that reads over `r`: the host's choice, else the desktop behind a see-through
+/// window, else what the frame already holds there.
 fn auto_ink(frame: &Frame, r: Rect, dark: bool) -> u32 {
-    // Where the window is see-through, the desktop behind it counts too.
+    match PINNED_INK.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => return DARK_INK,
+        2 => return LIGHT_INK,
+        _ => {}
+    }
     #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
-    let desktop = super::desktop_glass::see_through()
-        .then(super::desktop_glass::backdrop)
-        .flatten();
+    if let Some(light) = super::desktop_glass::behind_is_light() {
+        return if light { DARK_INK } else { LIGHT_INK };
+    }
     let theme = if dark { 0.08 } else { 0.95 };
     let (mut sum, mut count) = (0., 0u32);
     for row in 0..4 {
@@ -119,17 +137,7 @@ fn auto_ink(frame: &Frame, r: Rect, dark: bool) -> u32 {
             if x < 0 || y < 0 || x as usize >= frame.width || y as usize >= frame.height {
                 continue;
             }
-            #[allow(unused_mut)]
-            let mut behind = theme;
-            #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
-            if let Some(d) = &desktop {
-                let dx = (x as i64 * d.width as i64 / frame.width as i64) as usize;
-                let dy = (y as i64 * d.height as i64 / frame.height as i64) as usize;
-                if let Some(p) = d.pixels.get(dy * d.width as usize + dx) {
-                    behind = lightness(*p | 0xff00_0000, 0.);
-                }
-            }
-            sum += lightness(frame.pixels[y as usize * frame.width + x as usize], behind);
+            sum += lightness(frame.pixels[y as usize * frame.width + x as usize], theme);
             count += 1;
         }
     }
@@ -138,6 +146,21 @@ fn auto_ink(frame: &Frame, r: Rect, dark: bool) -> u32 {
         DARK_INK
     } else {
         LIGHT_INK
+    }
+}
+
+/// Gives every `auto` label its ink, once the shapes behind the labels are all painted.
+fn resolve_auto_ink(frame: &mut Frame, dark: bool) {
+    for i in 0..frame.labels.len() {
+        let l = &frame.labels[i];
+        if l.color != AUTO_INK {
+            continue;
+        }
+        // Only where the glyphs are: the text's box can be far wider than the words.
+        let words = l.size * 0.55 * l.text.chars().count() as f32;
+        let width = l.layout.map_or(words, |(area, ..)| words.min(area.w));
+        let area = Rect::new(l.x, l.y, width, l.size * 1.25);
+        frame.labels[i].color = auto_ink(frame, area, dark);
     }
 }
 
@@ -1504,13 +1527,6 @@ impl<'a> Interaction<'a> {
                         break;
                     }
                     if y < clip.y + clip.h && y + step > clip.y && x < clip.x + clip.w {
-                        // Sampled before the glyphs go on top.
-                        let ink = match color(el, "color") {
-                            Some(AUTO_INK) => auto_ink(frame, r, self.dark),
-                            Some(c) => c,
-                            None if self.dark => LIGHT_INK,
-                            None => DARK_INK,
-                        };
                         let mut label = |x: f32, y: f32, c| {
                             // Centered text uses the renderer's real glyph metrics.
                             let layout = if centered && middle && item.lines.len() == 1 {
@@ -1535,7 +1551,15 @@ impl<'a> Interaction<'a> {
                         {
                             label(x + s.dx, y + s.dy, packed(s.color));
                         }
-                        label(x, y, ink);
+                        label(
+                            x,
+                            y,
+                            color(el, "color").unwrap_or(if self.dark {
+                                0xffffffff
+                            } else {
+                                0xff15171b
+                            }),
+                        );
                     }
                 }
             }
@@ -1637,6 +1661,9 @@ impl<'a> Interaction<'a> {
                     let blur = ev.number(el, "blur", 0.).clamp(0., 64.).round() as usize;
                     if blur > 0 {
                         picture = picture.blurred(blur);
+                    }
+                    if color(el, "tint").or_else(|| color(el, "color")) == Some(AUTO_INK) {
+                        picture = Rc::new(picture.tinted(auto_ink(frame, r, self.dark)));
                     }
                     let (pw, ph) = picture.size();
                     let fit = style::enum_member(el, "fillMode").unwrap_or_default();
@@ -1854,6 +1881,7 @@ impl<'a> Composition<'a> {
         }
         let start = Instant::now();
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        resolve_auto_ink(&mut frame, s.dark);
         s.animate |= scrolling;
         profile("draw", start);
         #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]

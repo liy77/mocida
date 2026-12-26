@@ -397,3 +397,24 @@ fn wheel_reaches_a_scroll_inside_a_free_layout_root() {
     f.event(surface, 9, "100,100,300").unwrap();
     assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 300.);
 }
+
+#[test]
+fn auto_ink_reads_against_what_is_behind() {
+    let ink = |background: &str| {
+        let doc = mui_syntax::parse(&format!(
+            r#"view Test(){{Stack(freeLayout: true,width: 200,height: 60,background: #000000){{
+            Rectangle(x: 0,y: 0,width: 200,height: 60,background: {background})
+            Text("oi",x: 10,y: 10,color: auto)
+        }}}}"#
+        ));
+        let f = form(&doc);
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        frame.labels.iter().find(|l| l.text == "oi").unwrap().color
+    };
+    set_auto_ink(None);
+    assert_eq!(ink("#f4f6fa"), 0xff0b1326);
+    assert_eq!(ink("#101828"), 0xffffffff);
+    set_auto_ink(Some(true));
+    assert_eq!(ink("#101828"), 0xff0b1326);
+    set_auto_ink(None);
+}

@@ -1787,6 +1787,17 @@ static gboolean add_control(NativeGtk *host, int index) {
         c->kind == UI_NATIVE_CHECKBOX || c->kind == UI_NATIVE_PROGRESS || c->kind == UI_NATIVE_RADIO ||
         c->kind == UI_NATIVE_TABS || c->kind == UI_NATIVE_TABS_DYNAMIC)
         apply_skin(host, slot->widget);
+    /* A composed view draws any field box itself, as on Windows: only the text is native. */
+    if (c->kind == UI_NATIVE_INPUT && host->view->controls[0].kind == UI_NATIVE_CANVAS &&
+        host->view->controls[0].minimum == 1) {
+        GtkCssProvider *bare = gtk_css_provider_new();
+        gtk_css_provider_load_from_data(bare,
+            "entry, entry:focus { background: none; border: none; outline: none; box-shadow: none; }",
+            -1, NULL);
+        gtk_style_context_add_provider(gtk_widget_get_style_context(slot->widget),
+            GTK_STYLE_PROVIDER(bare), GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+        g_object_unref(bare);
+    }
     if (signal) g_signal_connect(slot->widget, signal, G_CALLBACK(activated), slot);
     return TRUE;
 }

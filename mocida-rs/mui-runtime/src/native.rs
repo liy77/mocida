@@ -23,6 +23,7 @@ pub mod script;
 mod assets;
 mod canvases;
 mod composed;
+pub use composed::set_auto_ink;
 pub mod desktop;
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
 pub mod desktop_glass;
