@@ -2,6 +2,7 @@
  * Wayland lists windows through AT-SPI. WSLg shows those windows on the
  * Windows desktop, so the helper lists, focuses and drives that desktop. */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <uikit/native.h>
 
 #include <dlfcn.h>
@@ -211,6 +212,9 @@ static int x11_load(void) {
         }
     }
     if (!x11.open || !x11.prop || !x11.atom || !x11.root) return 0;
+    /* Windows are read from more than one thread at once. */
+    int (*threads)(void) = dlsym(x11.lib, "XInitThreads");
+    if (threads) threads();
     x11.display = x11.open(NULL);
     return x11.display != NULL;
 }
@@ -415,16 +419,107 @@ static int x11_chord(const char *combo, int down_only) {
     return n > 0;
 }
 
-static int x11_type(const char *text) {
-    if (!text) return 0;
-    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        char one[2] = {(char)*p, 0};
-        if (*p >= 0x80) return 0;
-        int shift = (*p >= 'A' && *p <= 'Z');
-        if (shift && !x11_chord("shift", 0)) return 0;
-        if (!x11_chord(one, 0)) return 0;
+/* The next character of a UTF-8 text as a key symbol; 0 when the bytes are no character. */
+static unsigned long next_keysym(const unsigned char **at) {
+    const unsigned char *p = *at;
+    unsigned long c = *p++;
+    int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+    if (c >= 0x80 && !more) return 0;
+    if (more) c &= 0x3f >> more;
+    for (int i = 0; i < more; i++, p++) {
+        if ((*p & 0xc0) != 0x80) return 0;
+        c = c << 6 | (*p & 0x3f);
     }
-    return 1;
+    *at = p;
+    if (c == '\n' || c == '\r') return 0xff0d;
+    if (c == '\t') return 0xff09;
+    return c < 0x100 ? c : 0x01000000 | c;
+}
+
+/* Types any text. A character the keyboard has is pressed where it is, with shift when it needs
+ * it; the others (accents behind a dead key, other scripts, emoji) sit on unused keys meanwhile. */
+static int x11_type(const char *text) {
+    enum { SPARE = 24 };
+    static unsigned long *(*mapping)(void *, unsigned char, int, int *);
+    static int (*change)(void *, int, int, unsigned long *, int);
+    static int (*range)(void *, int *, int *);
+    static int (*sync)(void *, int);
+    if (!text || !x11_load() || !x11.key || !x11.keycode) return 0;
+    if (!mapping) {
+        change = dlsym(x11.lib, "XChangeKeyboardMapping");
+        range = dlsym(x11.lib, "XDisplayKeycodes");
+        sync = dlsym(x11.lib, "XSync");
+        mapping = dlsym(x11.lib, "XGetKeyboardMapping");
+    }
+    if (!mapping || !change || !range || !sync) return 0;
+    int low = 0, high = 0, width = 0;
+    range(x11.display, &low, &high);
+    int keys = high - low + 1;
+    unsigned long *map = mapping(x11.display, (unsigned char)low, keys, &width);
+    if (!map) return 0;
+    unsigned shift = x11.keycode(x11.display, 0xffe1);
+    int spare[SPARE], spares = 0;
+    for (int k = keys - 1; k >= 0 && spares < SPARE; k--) {
+        int empty = 1;
+        for (int l = 0; l < width; l++) empty &= map[k * width + l] == 0;
+        if (empty) spare[spares++] = k + low;
+    }
+    const unsigned char *p = (const unsigned char *)text;
+    int ok = 1;
+    while (*p && ok) {
+        /* As much of the text as the unused keys can hold, so that programs learn them once. */
+        unsigned long lent[SPARE];
+        int used = 0;
+        const unsigned char *end = p;
+        struct { unsigned char code, shift; } keysTo[256];
+        int n = 0;
+        while (*end && n < 256) {
+            const unsigned char *before = end;
+            unsigned long sym = next_keysym(&end);
+            if (!sym) { ok = 0; break; }
+            int code = 0, level = 0;
+            for (int l = 0; l < 2 && l < width && !code; l++)
+                for (int k = 0; k < keys && !code; k++) {
+                    unsigned long here = map[k * width + l];
+                    /* Letters are listed once on some keyboards: the capital is with shift. */
+                    if (here == sym && !(l == 0 && sym >= 'A' && sym <= 'Z')) { code = k + low; level = l; }
+                    else if (l == 0 && sym >= 'A' && sym <= 'Z' && here == sym + 32) { code = k + low; level = 1; }
+                }
+            if (!code) {
+                int s = 0;
+                while (s < used && lent[s] != sym) s++;
+                if (s == used) {
+                    if (used == spares) { end = before; break; }
+                    unsigned long both[2] = {sym, sym};
+                    change(x11.display, spare[s], 2, both, 1);
+                    lent[used++] = sym;
+                }
+                code = spare[s];
+            }
+            keysTo[n].code = (unsigned char)code;
+            keysTo[n++].shift = (unsigned char)level;
+        }
+        if (!n) { ok = 0; break; }
+        if (used) { sync(x11.display, 0); usleep(60000); }
+        for (int i = 0; i < n; i++) {
+            if (keysTo[i].shift) x11.key(x11.display, shift, 1, 0);
+            x11.key(x11.display, keysTo[i].code, 1, 0);
+            x11.key(x11.display, keysTo[i].code, 0, 0);
+            if (keysTo[i].shift) x11.key(x11.display, shift, 0, 0);
+            if (i % 24 == 23) { sync(x11.display, 0); usleep(2000); }
+        }
+        sync(x11.display, 0);
+        if (used) {
+            /* Not before the program has read them. */
+            usleep(120000);
+            unsigned long none[2] = {0, 0};
+            for (int s = 0; s < used; s++) change(x11.display, spare[s], 2, none, 1);
+            sync(x11.display, 0);
+        }
+        p = end;
+    }
+    x11.free(map);
+    return ok;
 }
 
 static int x11_wheel(int32_t dx, int32_t dy) {
@@ -646,13 +741,14 @@ int UINative_ForeignFrame(intptr_t id, UINativeRect *frame) {
 int UINative_ForeignTitle(intptr_t id, char *out, int32_t capacity) {
     if (!out || capacity < 1) return 0;
     out[0] = 0;
+    /* Titles change all the time: the window itself is asked before the list of a moment ago. */
+    if (!mocida_wsl_session() && x11_load()) {
+        x11_text((unsigned long)id, out, (size_t)capacity);
+        if (out[0]) return 1;
+    }
     UINativeForeignWindow *slot = cached(id);
     if (slot) {
         snprintf(out, (size_t)capacity, "%s", slot->title);
-        return out[0] != 0;
-    }
-    if (!mocida_wsl_session() && x11_load()) {
-        x11_text((unsigned long)id, out, (size_t)capacity);
         return out[0] != 0;
     }
     return 0;
