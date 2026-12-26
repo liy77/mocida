@@ -302,6 +302,15 @@ fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opaci
     line((7.6, 7.6), (9., 9.));
     line((9., 9.), (15.6, 1.8));
 }
+thread_local! {
+    /// The folder of the document, which the names of its images start from.
+    static DOCUMENT: RefCell<std::path::PathBuf> = RefCell::default();
+}
+/// The file of an image whose name a signal holds: beside the document, else as it is.
+fn image_file(src: &str) -> std::path::PathBuf {
+    let beside = DOCUMENT.with(|d| d.borrow().join(src));
+    if beside.is_file() { beside } else { src.into() }
+}
 fn natural_size(src: &str) -> Option<(f32, f32)> {
     if src.is_empty() {
         return None;
@@ -309,7 +318,7 @@ fn natural_size(src: &str) -> Option<(f32, f32)> {
     if let Some(hit) = NATURAL.with(|n| n.borrow().get(src).copied()) {
         return Some(hit);
     }
-    let size = paint::Picture::measure(std::path::Path::new(src))?;
+    let size = paint::Picture::measure(&image_file(src))?;
     NATURAL.with(|n| n.borrow_mut().insert(src.to_owned(), size));
     Some(size)
 }
@@ -2230,9 +2239,9 @@ impl<'a> Interaction<'a> {
                         Some(old)
                     }
                 } else if !src.is_empty() {
-                    let p = std::path::Path::new(&src);
+                    let p = image_file(&src);
                     if p.is_file() {
-                        paint::Picture::decode(p).ok().map(Rc::new).map(|pic| {
+                        paint::Picture::decode(&p).ok().map(Rc::new).map(|pic| {
                             self.pictures.insert(src, pic.clone());
                             pic
                         })
@@ -2636,6 +2645,9 @@ impl<'a> Form<'a> {
             tweened: Instant::now(),
             design: (cfg.width as f32, cfg.height as f32),
         };
+        if let Some(folder) = &self.assets.root {
+            DOCUMENT.with(|d| d.borrow_mut().clone_from(folder));
+        }
         collect_pictures(&root.children, &self.assets, &mut layer.state.pictures)?;
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         viewports::Layer::collect(root, self, &mut layer.state.layers)?;

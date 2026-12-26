@@ -61,7 +61,7 @@ fn value(el: &Element, keys: &[&str], mut arg: Option<String>) -> Result<Option<
 
 #[derive(Default)]
 pub(super) struct Assets {
-    root: Option<PathBuf>,
+    pub(super) root: Option<PathBuf>,
     pub(super) browser: bool,
     pub(super) fonts: Vec<ffi::UINativeFont>,
     strings: Vec<CString>,
