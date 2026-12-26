@@ -5,15 +5,14 @@ fn form(doc: &Document) -> Form<'_> {
     Form::prepare(doc, &cfg).unwrap()
 }
 fn target(f: &Form<'_>, kind: i32) -> usize {
-    f.composed
-        .as_ref()
-        .unwrap()
-        .state
-        .hits
-        .iter()
-        .position(|h| h.kind == kind)
-        .unwrap()
-        + 1
+    // Native controls have reserved slots. Only visible painted hits use the pool.
+    let state = &f.composed.as_ref().unwrap().state;
+    state.map.iter().position(|&id| {
+        id != 0 && {
+            let h = &state.hits[id - 1];
+            h.kind == kind
+        }
+    }).unwrap()
 }
 fn label(f: &Form<'_>, text: &str) -> (f32, f32) {
     let frame = f.composed.as_ref().unwrap().frame.borrow();
@@ -244,15 +243,14 @@ fn settle(f: &mut Form<'_>) {
     panic!("idle material should stop requesting frames");
 }
 fn material_button(f: &Form<'_>, name: &str) -> usize {
-    f.composed
-        .as_ref()
-        .unwrap()
-        .state
-        .hits
-        .iter()
-        .position(|h| h.label == name)
-        .unwrap()
-        + 1
+    // Native controls have reserved slots. Only visible painted hits use the pool.
+    let state = &f.composed.as_ref().unwrap().state;
+    state.map.iter().position(|&id| {
+        id != 0 && {
+            let h = &state.hits[id - 1];
+            h.label == name
+        }
+    }).unwrap()
 }
 
 #[test]

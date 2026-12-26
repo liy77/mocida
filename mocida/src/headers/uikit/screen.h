@@ -38,8 +38,10 @@ int UIScreen_GetHeight(void);
  * window everything is 0. Lay your top-level content out inside these so it
  * isn't hidden behind device cutouts:
  *
+ * ~~~c
  *     UIScreenInsets safe = UIScreen_GetSafeArea();
  *     float topY = safe.top + 16.0f;   // 16pt below the notch
+ * ~~~
  */
 typedef struct {
     int top;     /**< Inset from the top edge (notch / status bar). */

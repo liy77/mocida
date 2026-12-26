@@ -2907,6 +2907,8 @@ impl<'a> Form<'a> {
                     }
                 }
                 video_control(index, still, muted, speed, to);
+            } else if *kind == -5 {
+                // An unbound editor owns its text across focus changes and repaints.
             } else if *kind < 0 && self.slots[index].text.as_bytes() != label.as_bytes() {
                 let slot = &mut self.slots[index];
                 slot.text = CString::new(label.as_str()).map_err(|_| "invalid label")?;
