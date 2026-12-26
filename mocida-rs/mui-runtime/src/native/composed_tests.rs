@@ -27,6 +27,13 @@ fn pixels(f: &Form<'_>) -> Vec<u32> {
     f.composed.as_ref().unwrap().frame.borrow().pixels.clone()
 }
 
+/// Lets time pass until no scroll glides any more.
+fn rest(f: &mut Form<'_>) {
+    while !f.composed.as_ref().unwrap().state.glides.is_empty() {
+        f.composed.as_mut().unwrap().clock -= std::time::Duration::from_secs(1);
+        f.refresh_composed().unwrap();
+    }
+}
 #[test]
 fn inline_window_nested_scroll_and_sticky_header() {
     let doc = mui_syntax::parse(include_str!("../../../../mui/examples/css_rest.mui"));
@@ -40,10 +47,12 @@ fn inline_window_nested_scroll_and_sticky_header() {
     let initial = pixels(&f);
     let scroll = target(&f, 1);
     f.event(scroll, 9, "100,300,90").unwrap();
+    rest(&mut f);
     assert_eq!(pos, label(&f, "Sticky header"));
     assert!(initial != pixels(&f));
     assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 0.);
     f.event(scroll, 9, "100,300,1000").unwrap();
+    rest(&mut f);
     assert!(f.composed.as_ref().unwrap().state.scroll[0].1 > 0.);
     label(&f, "Rounded overflow clip");
     f.layout(640, 680);
@@ -109,6 +118,7 @@ fn glass_controls_and_optical_lighting_change_pixels() {
         previous = current;
     }
     f.event(target(&f, 1), 9, "80,480,300").unwrap();
+    rest(&mut f);
     assert!(f.controls.last().unwrap().y + 36 <= 700);
     let doc = mui_syntax::parse(include_str!(
         "../../../../mui/examples/material_interaction.mui"
@@ -391,8 +401,10 @@ fn wheel_reaches_a_scroll_inside_a_free_layout_root() {
     let mut f = form(&doc);
     let surface = target(&f, 1);
     f.event(surface, 9, "100,20,300").unwrap();
+    rest(&mut f);
     assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 0.);
     f.event(surface, 9, "100,100,300").unwrap();
+    rest(&mut f);
     assert_eq!(f.composed.as_ref().unwrap().state.scroll[0].1, 300.);
 }
 
@@ -449,7 +461,35 @@ fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
     f.event(surface, 9, "100,100,300").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     f.refresh_composed().unwrap();
+    rest(&mut f);
     assert_eq!(at(&f), 380.);
+}
+
+#[test]
+fn the_wheel_glides_adds_up_and_stops_at_the_end() {
+    let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+        Scroll(x: 0,y: 0,width: 300,height: 200){{ {rows} }} }} }}"#
+    ));
+    let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,120").unwrap();
+    let first = at(&f);
+    assert!(first > 0. && first < 120., "{first}");
+    assert!(f.composed.as_ref().unwrap().state.animate);
+    // A second step on the way goes on from the first one's goal.
+    f.event(surface, 9, "100,100,120").unwrap();
+    assert!(at(&f) >= first);
+    rest(&mut f);
+    assert_eq!(at(&f), 240.);
+    // A small step, as from a touchpad, follows the finger.
+    f.event(surface, 9, "100,100,7").unwrap();
+    assert_eq!(at(&f), 247.);
+    f.event(surface, 9, "100,100,5000").unwrap();
+    rest(&mut f);
+    assert_eq!(at(&f), 600.);
 }
 
 #[test]

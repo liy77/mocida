@@ -1286,6 +1286,15 @@ struct Hit<'a> {
     kind: i32,
     label: String,
 }
+/// A scroll on its way: where it is, where the wheel sent it, and the frame that last moved it.
+struct Glide {
+    pos: f32,
+    goal: f32,
+    at: Option<f32>,
+}
+/// Time in ms after which about a third of a glide is left.
+const GLIDE_PACE: f32 = 55.;
+
 #[derive(Default)]
 struct Interaction<'a> {
     browser: bool,
@@ -1304,6 +1313,14 @@ struct Interaction<'a> {
     scroll_kept: HashMap<usize, (f32, f32)>,
     /// `focusTick` of each Scroll, and since when (from where) it is on its way to its `focusItem`.
     scroll_focus: HashMap<usize, (f32, Option<(Instant, f32, bool)>)>,
+    /// Areas the wheel set in motion, by element.
+    glides: HashMap<usize, Glide>,
+    /// Reduced motion: the wheel jumps instead of gliding.
+    still: bool,
+    /// The wheel is moving something, so more frames are sure to follow this one.
+    moving: bool,
+    /// Numbers the frames that look different, 1 to 512.
+    shown: i32,
     /// Last wheel step. Frames right after one render at logical resolution.
     wheeled: Option<Instant>,
     pointer: Option<(f32, f32)>,
@@ -1701,7 +1718,21 @@ impl<'a> Interaction<'a> {
         let max = (content - r.h).max(0.);
         // anchor: "bottom" (chat logs) opens at the end and follows new content while resting there.
         let (_, old, old_max) = self.scroll[i];
-        let y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
+        let mut y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
+        if let Some(glide) = self.glides.get_mut(&id) {
+            glide.goal = if bottom && glide.goal >= old_max - 0.5 { max } else { glide.goal.clamp(0., max) };
+            let passed = glide.at.replace(self.elapsed).map_or(16., |at| (self.elapsed - at).max(0.));
+            let left = (glide.goal - glide.pos) * (-passed / GLIDE_PACE).exp();
+            if self.still || left.abs() < 0.6 {
+                y = glide.goal;
+                self.glides.remove(&id);
+            } else {
+                glide.pos = glide.goal - left;
+                // Whole points: text on half a pixel would shimmer.
+                y = glide.pos.round();
+                self.animate = true;
+            }
+        }
         self.scroll[i] = (r, y, max);
         y
     }
@@ -1715,6 +1746,7 @@ impl<'a> Interaction<'a> {
         let entry = self.scroll_focus.entry(std::ptr::from_ref(el) as usize).or_insert((tick, None));
         if entry.0 != tick {
             *entry = (tick, Some((Instant::now(), y, false)));
+            self.glides.remove(&(std::ptr::from_ref(el) as usize));
         }
         let Some((start, from, arrived)) = entry.1 else { return (y, f32::MAX) };
         let age = start.elapsed().as_secs_f32() * 1000.;
@@ -1741,8 +1773,29 @@ impl<'a> Interaction<'a> {
         self.scroll[last].1 = y;
         (y, age)
     }
+    /// A wheel step: the areas under the pointer glide there, the inner one first.
     fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
+        // A touchpad sends many small steps and is smooth by itself.
+        if self.still || dy.abs() < 40. && self.glides.is_empty() {
+            return self.drag(x, y, dy);
+        }
+        for ((area, off, max), id) in self.scroll.iter().zip(&self.scroll_ids).rev() {
+            if !area.contains(x, y) {
+                continue;
+            }
+            let from = self.glides.get(id).map_or(*off, |g| g.goal);
+            let goal = (from + dy).clamp(0., *max);
+            if goal != from {
+                self.glides.entry(*id).or_insert(Glide { pos: *off, goal, at: None }).goal = goal;
+            }
+            dy -= goal - from;
+        }
+    }
+    /// Moves the areas under the pointer right away.
+    fn drag(&mut self, x: f32, y: f32, mut dy: f32) {
+        self.wheeled = Some(Instant::now());
+        self.glides.clear();
         for (area, off, max) in self.scroll.iter_mut().rev() {
             if area.contains(x, y) {
                 let old = *off;
@@ -2224,7 +2277,8 @@ impl<'a> Interaction<'a> {
                 let cached = self.pictures.get(&src).cloned();
                 let picture = if let Some(old) = cached {
                     if let Some(path) = old.source_path.as_deref() {
-                        if old.stamp.is_some() && paint::file_stamp(path) != old.stamp {
+                        // Asking the disk about every picture is slow; the frame after the motion does.
+                        if !self.moving && old.stamp.is_some() && paint::file_stamp(path) != old.stamp {
                             if let Ok(updated) = paint::Picture::decode(path) {
                                 let updated = Rc::new(updated);
                                 self.pictures.insert(src.clone(), updated.clone());
@@ -2506,7 +2560,8 @@ impl<'a> Composition<'a> {
         let mut frame = self.frame.borrow_mut();
         // While a wheel scroll moves, a full-resolution frame of a large window lags the
         // wheel; labels stay vector-sharp, and the frame after the motion settles is sharp.
-        let scrolling = self.state.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180);
+        let scrolling = self.state.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180)
+            || !self.state.glides.is_empty();
         let scale = if scrolling { 1. } else { content_scale() };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
         frame.wallpaper(self.material, self.state.dark);
@@ -2520,6 +2575,8 @@ impl<'a> Composition<'a> {
         s.elapsed = now;
         s.frame_no += 1;
         s.animate = sliding;
+        s.still = ev.comfort.still;
+        s.moving = scrolling;
         s.hits.clear();
         s.menus.clear();
         s.scroll_count = 0;
@@ -2552,6 +2609,9 @@ impl<'a> Composition<'a> {
         // Only what changed since the last frame is painted.
         let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
+        if frame.differs() {
+            s.shown = s.shown % 512 + 1;
+        }
         s.animate |= scrolling || again;
         s.sprites = frame.has_sprites();
         s.links = std::mem::take(&mut frame.links);
@@ -2807,6 +2867,7 @@ impl<'a> Form<'a> {
         let layer = self.composed.as_mut().unwrap();
         let s = &mut layer.state;
         let animate = if s.animate { 1 } else if s.sprites { 2 } else { 0 };
+        let shown = s.shown;
         let mut map = vec![0; count];
         let mut used = vec![false; s.natives.len()];
         let mut next = 0;
@@ -2856,6 +2917,7 @@ impl<'a> Form<'a> {
         base.width = self.client_width;
         base.height = self.client_height;
         base.value = animate;
+        base.fontSize = shown;
         for index in rebind {
             let binding = match &placed[index] {
                 Some((el, kind, ..)) => self.mouse_binding(*el, *kind).map_err(|e| {
@@ -3300,7 +3362,7 @@ impl<'a> Form<'a> {
                         if let Some((px, py)) = s.previous.replace((x, y)) {
                             s.travel += (x - px).abs() + (y - py).abs();
                             if hit.kind == 1 {
-                                s.wheel(px, py, py - y);
+                                s.drag(px, py, py - y);
                             } else {
                                 let nx = (r.x + x - px)
                                     .clamp(0., (self.client_width as f32 - r.w).max(0.));
