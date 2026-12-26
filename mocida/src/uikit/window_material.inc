@@ -96,8 +96,11 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
             }
         }
         const float v = UIMaterial_Unit(py / rect.h);
+        const float span = rect.w - 2.0f * inset;
+        // Outside the corner arcs, a point beyond the lens band has zero shift.
+        const float centerMargin = SDL_max(rad, lensBand);
+        const bool centerRow = py >= centerMargin && py <= rect.h - centerMargin;
         for (int i = 0; i <= cols; ++i) {
-            const float span = rect.w - 2.0f * inset;
             const float px = inset + (lens > 0.0f
                 ? UIMaterial_GlassMeshAxis(i, cols, span, lensBand)
                 : span * (float)i / (float)cols);
@@ -134,7 +137,7 @@ static int DrawSurfaceMeshLit(SDL_Renderer* r, SDL_FRect rect, float radius,
                 vert->color = (SDL_FColor){ a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t,
                                             a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t };
             } else if (tex) {
-                vert->tex_coord = lens > 0.0f
+                vert->tex_coord = lens > 0.0f && !(centerRow && px >= lensBand && px <= rect.w - lensBand)
                     ? MaterialGlassUV(px, py, rect.w, rect.h, rad, lensBand, lens)
                     : (SDL_FPoint){u, v};
                 vert->color = (SDL_FColor){ 1.0f, 1.0f, 1.0f, alpha };

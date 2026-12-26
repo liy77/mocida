@@ -604,11 +604,11 @@ void UITextField_DispatchMouseDown(UIChildren* children, SDL_Window* win,
             // double-click window and the previous click was on this
             // field counts as the next click in the sequence.
             const Uint64 now = SDL_GetTicks();
-            const int near = (tf->lastClickPos >= 0 &&
+            const int nearbyClick = (tf->lastClickPos >= 0 &&
                               ((pos > tf->lastClickPos ? pos - tf->lastClickPos
                                                        : tf->lastClickPos - pos) <= 1));
             if (tf->lastClickMs != 0 &&
-                (now - tf->lastClickMs) <= 500 && near) {
+                (now - tf->lastClickMs) <= 500 && nearbyClick) {
                 tf->clickCount = tf->clickCount + 1;
                 if (tf->clickCount > 3) tf->clickCount = 3;
             } else {

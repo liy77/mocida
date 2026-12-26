@@ -278,6 +278,10 @@ void UIScene3D_SetMeshDetail(UIScene3D* scene, int index, int mapEdge, int smoot
 UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index);
 /** Set a deforming mesh's vertex positions, keeping its previous local pose. */
 void UIScene3D_MeshSetVertexFrame(UIMesh3D* mesh, const float* xyz, int vertexCount);
+/** Replace a static mesh in place, preserving material, transform and index.
+ *  Pass NULL and zero counts to evict it. Failure leaves the old mesh intact. */
+int UIScene3D_StreamGeometry(UIScene3D* scene, int index, const float* xyz, int count,
+                             const uint32_t* indices, int n, const float* uv, int smooth);
 int       UIScene3D_MeshCount(const UIScene3D* scene);
 
 /**
@@ -290,6 +294,7 @@ typedef struct UICollider3D {
     int solid;   /**< 1 = blocks movement */
 } UICollider3D;
 
+/** Stable until ClearColliders or Destroy; returns NULL on allocation failure. */
 UICollider3D* UIScene3D_AddCollider(UIScene3D* scene,
                                     float minX, float minY, float minZ,
                                     float maxX, float maxY, float maxZ);

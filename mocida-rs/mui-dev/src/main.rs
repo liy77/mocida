@@ -397,7 +397,7 @@ fn build_seeded(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("<sample>.mui"));
     mui_runtime::validate_source(source)?;
-    let loaded = mui_syntax::loader::load_from(source, &entry_path);
+    let mut loaded = mui_runtime::mui_loading::load_from(source, &entry_path);
     for w in &loaded.warnings {
         eprintln!("mui-dev: import: {w}");
     }
@@ -411,6 +411,8 @@ fn build_seeded(
         )
         .into());
     }
+    mui_runtime::components::prepare(&mut loaded)?;
+    let doc = &loaded.entry;
     let view = mui_runtime::entry_view(doc).ok_or("no `view` found to render")?;
     // Instantiate against the full registry (imported components + this file's
     // own sibling views), so a view can render another view defined alongside it.

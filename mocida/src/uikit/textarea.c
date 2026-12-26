@@ -1083,10 +1083,10 @@ void UITextArea_DispatchMouseDown(UIChildren* children, SDL_Window* win,
     ta->__lastEditKind = 0;   // clicking ends the current undo run
 
     const Uint64 now = SDL_GetTicks();
-    const int near = (ta->lastClickPos >= 0 &&
+    const int nearbyClick = (ta->lastClickPos >= 0 &&
                       ((pos > ta->lastClickPos ? pos - ta->lastClickPos
                                                : ta->lastClickPos - pos) <= 1));
-    if (ta->lastClickMs != 0 && (now - ta->lastClickMs) <= 500 && near) {
+    if (ta->lastClickMs != 0 && (now - ta->lastClickMs) <= 500 && nearbyClick) {
         ta->clickCount = ta->clickCount + 1;
         if (ta->clickCount > 3) ta->clickCount = 3;
     } else {

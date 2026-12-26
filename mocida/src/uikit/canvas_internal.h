@@ -92,6 +92,7 @@ struct UICanvas {
     void* onHoverEnterUd;
     void* onHoverExitUd;
     void* onKeyDownUd;
+    SDL_Texture* pixelLayer;
 };
 
 /* Called by RenderWidget_Canvas around the onFrame callback: bind renderer +

@@ -231,7 +231,13 @@ if(EXISTS "${_sdl_tray_unix}")
     endif()
 endif()
 
-add_subdirectory(SDL)
+# The pinned SDL 3.4 source includes Nintendo's Switch 2 USB HID driver.
+option(MOCIDA_MODERN_GAMEPADS "Use the vendored SDL 3.4.22 gamepad drivers" ${WIN32})
+if(MOCIDA_MODERN_GAMEPADS)
+    include(vendor/SDL3.cmake)
+else()
+    add_subdirectory(SDL)
+endif()
 
 # When SDL was built static-only, expose SDL3::SDL3 as an alias for
 # SDL3-static so SDL_image / SDL_ttf's lookup of the SDL3 target
@@ -403,6 +409,10 @@ if(MOCIDA_BUILD_SHARED)
         # without these CMake on some platforms prepends/appends extras.
         OUTPUT_NAME mocida
     )
+    # Export scanning needs normal COFF objects, not MSVC LTCG bytecode.
+    if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(mocida PRIVATE $<$<CONFIG:Release>:/GL->)
+    endif()
     message(STATUS "Mocida: building as shared library (DLL)")
 else()
     add_library(mocida STATIC ${MOCIDA_SOURCES} ${MOCIDA_SOURCES_CXX} ${MOCIDA_SOURCES_OBJCXX})
@@ -508,7 +518,8 @@ option(MOCIDA_USE_PCH "Precompile SDL3/SDL.h + C stdlib for faster builds" ON)
 if(MOCIDA_WEB)
     set(MOCIDA_USE_PCH OFF CACHE BOOL "" FORCE)
 endif()
-if(MOCIDA_USE_PCH)
+# PchSym names get truncated in the automatic export list.
+if(MOCIDA_USE_PCH AND NOT (MOCIDA_BUILD_SHARED AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"))
     target_precompile_headers(mocida PRIVATE
         <SDL3/SDL.h>
         <stdio.h>
@@ -630,7 +641,7 @@ if(WIN32 AND NOT MOCIDA_WEB)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/uikit/backdrop_composition.cpp"
         PROPERTIES
             SKIP_PRECOMPILE_HEADERS ON
-            COMPILE_FLAGS "-std=gnu++20")
+            COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=gnu++20>")
 
     # WebView2 headers ALWAYS come from vcpkg (older API, what the
     # webview_dcomp.cpp was written against). The newer NuGet headers

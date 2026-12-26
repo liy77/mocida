@@ -1,4 +1,9 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(mui_native_plain)");
+    if std::env::var_os("CARGO_FEATURE_VERSAILLES_AGENT").is_none() {
+        println!("cargo:rustc-cfg=mui_native_plain");
+    }
+
     println!("cargo:rerun-if-env-changed=MOCIDA_LIB_DIR");
 
     // Versailles.exe icon and version info, compiled by Versailles/windows/tools/build-app.ps1.
