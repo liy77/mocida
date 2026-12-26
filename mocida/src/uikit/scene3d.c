@@ -16,7 +16,7 @@
 #define UI_SCENE_MAX_SPRITES   512
 #include "scene_light_pool.h"
 /* Area-9 ContinuousWorld can mount ~456 Mesh3D; keep headroom above that. */
-#define UI_SCENE_MAX_MESHES    512
+#define UI_SCENE_MAX_MESHES    8192
 #define UI_SCENE_MAX_COLLIDERS 192
 
 #ifndef M_PI
@@ -90,6 +90,20 @@ typedef struct {
     int resolution;
 } ViewportLod;
 
+// Public mesh pointers are retained by the host. Pages never move when the
+// scene grows, and no individual mesh allocation is needed for a slot.
+enum { UI_MESH_PAGE_SIZE = 128 };
+typedef struct {
+    UIMesh3D meshes[UI_MESH_PAGE_SIZE];
+    UIMeshDetail details[UI_MESH_PAGE_SIZE];
+    UIMeshPose history[UI_MESH_PAGE_SIZE];
+} UISceneMeshPage;
+
+#define SCENE_SLOT(s, i, field) ((s)->meshPages[(i) / UI_MESH_PAGE_SIZE]->field[(i) % UI_MESH_PAGE_SIZE])
+#define SCENE_MESH(s, i) SCENE_SLOT(s, i, meshes)
+#define SCENE_DETAIL(s, i) SCENE_SLOT(s, i, details)
+#define SCENE_HISTORY(s, i) SCENE_SLOT(s, i, history)
+
 struct UIScene3D {
     /* Keep the widget type as the first member. */
     const char* __widget_type;
@@ -107,8 +121,9 @@ struct UIScene3D {
     UILightPool lights;
     int lightCount;
     float daylightHour;
-    UIMesh3D meshes[UI_SCENE_MAX_MESHES];
-    UIMeshDetail meshDetail[UI_SCENE_MAX_MESHES];
+    UISceneMeshPage* meshPages[UI_SCENE_MAX_MESHES / UI_MESH_PAGE_SIZE];
+    void* meshScratch;
+    int meshScratchCount;
     int meshCount;
 
     UIMesh3D** viewportOverflow;
@@ -144,7 +159,6 @@ struct UIScene3D {
     int depthW;
     int depthH;
     UICamera3D previousCamera;
-    UIMeshPose previousPose[UI_SCENE_MAX_MESHES];
     float previousProjectionX, previousProjectionY;
     int previousW, previousH;
     int previousMaterialFrame;
@@ -253,26 +267,26 @@ void UIScene3D_Destroy(UIScene3D* scene) {
     }
     free(scene->viewportOverflow);
     for (int i = 0; i < scene->meshCount && i < UI_SCENE_MAX_MESHES; i++) {
-        free(scene->meshes[i].normals);
-        free(scene->meshes[i].tangents);
-        free(scene->meshes[i].pickId);
-        free(scene->meshes[i].positions);
-        free(scene->meshes[i].previousVertices);
-        free(scene->meshDetail[i].weld);
-        free(scene->meshDetail[i].normals);
-        free(scene->meshDetail[i].shade);
-        free(scene->meshes[i].uvs);
-        free(scene->meshes[i].lightmapUvs);
-        free(scene->meshes[i].indices);
-        free(scene->meshes[i].albedoPath);
-        free(scene->meshes[i].normalPath);
-        free(scene->meshes[i].roughPath);
-        free(scene->meshes[i].aoPath);
-        if (scene->meshes[i].albedo) SDL_DestroyTexture(scene->meshes[i].albedo);
-        if (scene->meshes[i].albedoSurf) SDL_DestroySurface(scene->meshes[i].albedoSurf);
-        if (scene->meshes[i].normalSurf) SDL_DestroySurface(scene->meshes[i].normalSurf);
-        if (scene->meshes[i].roughSurf) SDL_DestroySurface(scene->meshes[i].roughSurf);
-        if (scene->meshes[i].aoSurf) SDL_DestroySurface(scene->meshes[i].aoSurf);
+        free(SCENE_MESH(scene, i).normals);
+        free(SCENE_MESH(scene, i).tangents);
+        free(SCENE_MESH(scene, i).pickId);
+        free(SCENE_MESH(scene, i).positions);
+        free(SCENE_MESH(scene, i).previousVertices);
+        free(SCENE_DETAIL(scene, i).weld);
+        free(SCENE_DETAIL(scene, i).normals);
+        free(SCENE_DETAIL(scene, i).shade);
+        free(SCENE_MESH(scene, i).uvs);
+        free(SCENE_MESH(scene, i).lightmapUvs);
+        free(SCENE_MESH(scene, i).indices);
+        free(SCENE_MESH(scene, i).albedoPath);
+        free(SCENE_MESH(scene, i).normalPath);
+        free(SCENE_MESH(scene, i).roughPath);
+        free(SCENE_MESH(scene, i).aoPath);
+        if (SCENE_MESH(scene, i).albedo) SDL_DestroyTexture(SCENE_MESH(scene, i).albedo);
+        if (SCENE_MESH(scene, i).albedoSurf) SDL_DestroySurface(SCENE_MESH(scene, i).albedoSurf);
+        if (SCENE_MESH(scene, i).normalSurf) SDL_DestroySurface(SCENE_MESH(scene, i).normalSurf);
+        if (SCENE_MESH(scene, i).roughSurf) SDL_DestroySurface(SCENE_MESH(scene, i).roughSurf);
+        if (SCENE_MESH(scene, i).aoSurf) SDL_DestroySurface(SCENE_MESH(scene, i).aoSurf);
     }
     if (scene->ownsShaders && scene->shaders) {
         UIShader_DestroyLibrary(scene->shaders);
@@ -283,6 +297,9 @@ void UIScene3D_Destroy(UIScene3D* scene) {
     free(scene->colorScratch);
     if (scene->colorTex) SDL_DestroyTexture(scene->colorTex);
     FreeLightPool(&scene->lights);
+    for (int page = 0; page < UI_SCENE_MAX_MESHES / UI_MESH_PAGE_SIZE; ++page)
+        free(scene->meshPages[page]);
+    free(scene->meshScratch);
     free(scene);
 }
 
@@ -456,6 +473,16 @@ void UIScene3D_ClearLights(UIScene3D* scene) {
     scene->lightCount = 0;
 }
 
+static UIMesh3D* NextSceneMesh(UIScene3D* scene) {
+    const int i = scene->meshCount;
+    const int page = i / UI_MESH_PAGE_SIZE;
+    if (!scene->meshPages[page]) {
+        scene->meshPages[page] = calloc(1, sizeof(UISceneMeshPage));
+        if (!scene->meshPages[page]) return NULL;
+    }
+    return &SCENE_MESH(scene, i);
+}
+
 UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
                             const float* positions, int vertexCount,
                             const uint32_t* indices, int indexCount) {
@@ -480,7 +507,8 @@ UIMesh3D* UIScene3D_AddMesh(UIScene3D* scene,
         if (!m) return NULL;
         scene->viewportOverflow[index] = m;
     } else {
-        m = &scene->meshes[scene->meshCount];
+        m = NextSceneMesh(scene);
+        if (!m) return NULL;
         memset(m, 0, sizeof(*m));
     }
     size_t bytes = (size_t)vertexCount * 3 * sizeof(float);
@@ -560,20 +588,20 @@ int UIScene3D_FillSubViewport(UIScene3D* scene, const char* id, int w, int h) {
 
 void UIScene3D_SetMeshSurface(UIScene3D* scene, int index, UIMeshSurface surface) {
     if (scene && index >= 0 && index < scene->meshCount)
-        scene->meshDetail[index].surface = surface;
+        SCENE_DETAIL(scene, index).surface = surface;
 }
 
 void UIScene3D_SetMeshCutout(UIScene3D* scene, int index) {
     if (scene && index >= 0 && index < scene->meshCount)
-        scene->meshDetail[index].alphaCutout = 1;
+        SCENE_DETAIL(scene, index).alphaCutout = 1;
 }
 
 void UIScene3D_SetMeshDetail(UIScene3D* scene, int index, int mapEdge, int smooth) {
     if (!scene || index < 0 || index >= scene->meshCount) return;
-    UIMeshDetail* detail = &scene->meshDetail[index];
+    UIMeshDetail* detail = &SCENE_DETAIL(scene, index);
     detail->mapEdge = mapEdge >= 2048 ? 2048 : mapEdge >= 1024 ? 1024 : mapEdge >= 512 ? 512 : 0;
     if (!smooth || detail->weld) return;
-    const UIMesh3D* mesh = &scene->meshes[index];
+    const UIMesh3D* mesh = &SCENE_MESH(scene, index);
     const int count = mesh->vertexCount;
     UIMeshWeldKey* keys = malloc((size_t)count * sizeof(*keys));
     int* weld = malloc((size_t)count * sizeof(*weld));
@@ -920,7 +948,7 @@ void UIScene3D_MeshSetVertexFrame(UIMesh3D* mesh, const float* xyz, int vertexCo
 UIMesh3D* UIScene3D_MeshAt(UIScene3D* scene, int index) {
     if (!scene || index < 0 || index >= scene->meshCount) return NULL;
     return index < UI_SCENE_MAX_MESHES
-        ? &scene->meshes[index] : scene->viewportOverflow[index - UI_SCENE_MAX_MESHES];
+        ? &SCENE_MESH(scene, index) : scene->viewportOverflow[index - UI_SCENE_MAX_MESHES];
 }
 
 int UIScene3D_StreamGeometry(UIScene3D* scene, int index, const float* xyz, int count,
@@ -948,8 +976,8 @@ int UIScene3D_StreamGeometry(UIScene3D* scene, int index, const float* xyz, int 
     if (tex) memcpy(tex, uv, uvBytes);
     if (ids) memcpy(ids, indices, indexBytes);
 
-    UIMesh3D* m = &scene->meshes[index];
-    UIMeshDetail* d = &scene->meshDetail[index];
+    UIMesh3D* m = &SCENE_MESH(scene, index);
+    UIMeshDetail* d = &SCENE_DETAIL(scene, index);
     // Release derived buffers before replacing the topology.
     free(m->lightmapUvs);
     free(m->normals);
@@ -959,7 +987,7 @@ int UIScene3D_StreamGeometry(UIScene3D* scene, int index, const float* xyz, int 
     free(d->normals);
     free(d->shade);
     *d = (UIMeshDetail){ .mapEdge = d->mapEdge, .alphaCutout = d->alphaCutout, .surface = d->surface };
-    scene->previousPose[index] = (UIMeshPose){0};
+    SCENE_HISTORY(scene, index) = (UIMeshPose){0};
     free(m->positions);
     free(m->uvs);
     free(m->indices);
@@ -1983,28 +2011,29 @@ void UIScene3D_ClearMeshes(UIScene3D* scene) {
     scene->viewportOverflow = NULL;
     scene->viewportOverflowCapacity = 0;
     for (int i = 0; i < scene->meshCount && i < UI_SCENE_MAX_MESHES; i++) {
-        free(scene->meshes[i].normals);
-        free(scene->meshes[i].tangents);
-        free(scene->meshes[i].pickId);
-        free(scene->meshes[i].positions);
-        free(scene->meshes[i].previousVertices);
-        free(scene->meshDetail[i].weld);
-        free(scene->meshDetail[i].normals);
-        free(scene->meshDetail[i].shade);
-        free(scene->meshes[i].uvs);
-        free(scene->meshes[i].lightmapUvs);
-        free(scene->meshes[i].indices);
-        free(scene->meshes[i].albedoPath);
-        free(scene->meshes[i].normalPath);
-        free(scene->meshes[i].roughPath);
-        free(scene->meshes[i].aoPath);
-        if (scene->meshes[i].albedo) SDL_DestroyTexture(scene->meshes[i].albedo);
-        if (scene->meshes[i].albedoSurf) SDL_DestroySurface(scene->meshes[i].albedoSurf);
-        if (scene->meshes[i].normalSurf) SDL_DestroySurface(scene->meshes[i].normalSurf);
-        if (scene->meshes[i].roughSurf) SDL_DestroySurface(scene->meshes[i].roughSurf);
-        if (scene->meshes[i].aoSurf) SDL_DestroySurface(scene->meshes[i].aoSurf);
-        memset(&scene->meshes[i], 0, sizeof(scene->meshes[i]));
-        memset(&scene->meshDetail[i], 0, sizeof(scene->meshDetail[i]));
+        free(SCENE_MESH(scene, i).normals);
+        free(SCENE_MESH(scene, i).tangents);
+        free(SCENE_MESH(scene, i).pickId);
+        free(SCENE_MESH(scene, i).positions);
+        free(SCENE_MESH(scene, i).previousVertices);
+        free(SCENE_DETAIL(scene, i).weld);
+        free(SCENE_DETAIL(scene, i).normals);
+        free(SCENE_DETAIL(scene, i).shade);
+        free(SCENE_MESH(scene, i).uvs);
+        free(SCENE_MESH(scene, i).lightmapUvs);
+        free(SCENE_MESH(scene, i).indices);
+        free(SCENE_MESH(scene, i).albedoPath);
+        free(SCENE_MESH(scene, i).normalPath);
+        free(SCENE_MESH(scene, i).roughPath);
+        free(SCENE_MESH(scene, i).aoPath);
+        if (SCENE_MESH(scene, i).albedo) SDL_DestroyTexture(SCENE_MESH(scene, i).albedo);
+        if (SCENE_MESH(scene, i).albedoSurf) SDL_DestroySurface(SCENE_MESH(scene, i).albedoSurf);
+        if (SCENE_MESH(scene, i).normalSurf) SDL_DestroySurface(SCENE_MESH(scene, i).normalSurf);
+        if (SCENE_MESH(scene, i).roughSurf) SDL_DestroySurface(SCENE_MESH(scene, i).roughSurf);
+        if (SCENE_MESH(scene, i).aoSurf) SDL_DestroySurface(SCENE_MESH(scene, i).aoSurf);
+        memset(&SCENE_MESH(scene, i), 0, sizeof(SCENE_MESH(scene, i)));
+        memset(&SCENE_DETAIL(scene, i), 0, sizeof(SCENE_DETAIL(scene, i)));
+        SCENE_HISTORY(scene, i) = (UIMeshPose){0};
     }
     scene->meshCount = 0;
     scene->moveTarget = -1;
@@ -3145,13 +3174,29 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     const float fovDeg = fpsMode && scene->fps.lookFov > 1.0f ? scene->fps.lookFov : (fpsMode ? 78.0f : 66.0f);
     const float focal = (bufH * 0.5f) / tanf((fovDeg * 0.5f) * 0.01745329252f);
 
-    UIMeshPose currentPose[UI_SCENE_MAX_MESHES];
 
     /* Mesh maps author at 2K+; keep at most one atlas tile in RAM (512).
        Full-res decode of every albedo+normal+rough+ao was multi-GB. */
     enum { MESH_MAP_MAX_EDGE = 512 };
+    // Reuse one slab per scene. Each slice has an offset divisible by
+    // 128 bytes. Only the active elements are initialized below.
+    if (scene->meshScratchCount < scene->meshCount || !scene->meshScratch) {
+        const int count = ((scene->meshCount > 0 ? scene->meshCount : 1) + UI_MESH_PAGE_SIZE - 1) / UI_MESH_PAGE_SIZE * UI_MESH_PAGE_SIZE;
+        const size_t strideBytes = sizeof(UIMeshPose) + sizeof(int) + sizeof(int);
+        void* next = realloc(scene->meshScratch, (size_t)count * strideBytes);
+        if (!next) {
+            UI_WARN(UI_CAT_RENDER, "Cannot allocate render scratch for %d mesh slots", count);
+            return;
+        }
+        scene->meshScratch = next;
+        scene->meshScratchCount = count;
+    }
+    const int slots = scene->meshScratchCount;
+    UIMeshPose* currentPose = scene->meshScratch;
+    int* textureSlots = (void*)(currentPose + slots);
+    int* normalSlots = (void*)(textureSlots + slots);
     for (int i = 0; i < scene->meshCount; i++) {
-        UIMesh3D* m = &scene->meshes[i];
+        UIMesh3D* m = &SCENE_MESH(scene, i);
         const float ry = m->yaw * 0.01745329252f;
         const float rp = m->pitch * 0.01745329252f;
         const float rr = m->roll * 0.01745329252f;
@@ -3159,7 +3204,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             m->x, m->y, m->z, m->scale, cosf(ry), sinf(ry), cosf(rp), sinf(rp),
             cosf(rr), sinf(rr)};
         if (!m->visible || !m->positions) continue;
-        UIMeshDetail* detail = &scene->meshDetail[i];
+        UIMeshDetail* detail = &SCENE_DETAIL(scene, i);
         const int colorEdge = detail->mapEdge ? detail->mapEdge : MESH_MAP_MAX_EDGE;
         const int normalEdge = SDL_min(colorEdge, 1024);
         UpdateMeshShade(m, detail);
@@ -3211,7 +3256,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     int nTri = 0;
     int hasTranslucent = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
-        UIMesh3D* m = &scene->meshes[mi];
+        UIMesh3D* m = &SCENE_MESH(scene, mi);
         if (!m->visible || !m->positions) continue;
         /* Frustum cull using a cached local AABB. Scanning vertices every
            frame made large maps hitch, and a stride sample could cull a
@@ -3324,9 +3369,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     float* gpuVerts = g_gpuVerts;
     int gpuVertCount = 0;
     int gpuOpaqueCount = 0;
-    int textureSlots[UI_SCENE_MAX_MESHES];
-    int normalSlots[UI_SCENE_MAX_MESHES];
-    for (int i = 0; i < UI_SCENE_MAX_MESHES; ++i) {
+    for (int i = 0; i < scene->meshCount; ++i) {
         textureSlots[i] = -1;
         normalSlots[i] = -1;
     }
@@ -3362,7 +3405,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                props. Old reverse-order starved the floor when Bookcase ate the
                vert budget looking left. */
             int ki = (!tryGpuFill && depthMode) ? (nTri - 1 - kk) : kk;
-            UIMesh3D* m = &scene->meshes[order[ki].mesh];
+            UIMesh3D* m = &SCENE_MESH(scene, order[ki].mesh);
             int t = order[ki].t;
             float faceA = m->color.a * opacity;
             int isAlpha = (faceA < 0.99f);
@@ -3416,7 +3459,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 rawV[v].u = uv[v].x;
                 rawV[v].v = uv[v].y;
                 for (int i = 0; i < 3; ++i) rawV[v].shadeWeights[i] = i == v ? 1.0f : 0.0f;
-                const UIMeshDetail* detail = &scene->meshDetail[order[ki].mesh];
+                const UIMeshDetail* detail = &SCENE_DETAIL(scene, order[ki].mesh);
                 rawV[v].smoothLight = detail->shade ? detail->shade[detail->weld[idx]] : 0.0f;
                 memset(rawV[v].smoothNormal, 0, sizeof(rawV[v].smoothNormal));
                 if (detail->surface == UI_MESH_SURFACE_VEHICLE && detail->normals) {
@@ -3432,7 +3475,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                 rawV[v].world[1] = wy[v];
                 rawV[v].world[2] = wz[v];
                 rawV[v].prevClip[0] = rawV[v].prevClip[1] = rawV[v].prevClip[2] = 0.0f;
-                const UIMeshPose* prev = &scene->previousPose[order[ki].mesh];
+                const UIMeshPose* prev = &SCENE_HISTORY(scene, order[ki].mesh);
                 if (history && prev->geometry == m->positions) {
                     const float* prior = m->previousVertices ? &m->previousVertices[idx * 3] : p;
                     const float px = prior[0] * prev->scale, py = prior[1] * prev->scale, pz = prior[2] * prev->scale;
@@ -3939,7 +3982,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                             tg = 0.44f + fg * 0.56f;
                             tb = 0.44f + fb * 0.56f;
                         }
-                        const UIMeshDetail* meshDetail = &scene->meshDetail[order[ki].mesh];
+                        const UIMeshDetail* meshDetail = &SCENE_DETAIL(scene, order[ki].mesh);
                         const int vehicle = materialPipeline && meshDetail->surface == UI_MESH_SURFACE_VEHICLE;
                         if (vehicle) {
                             // A curved car panel can alternate between the CPU wall
@@ -4075,7 +4118,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                        outR, outG, outB, fa,
                                        softAlb, m->normalSurf, bumpScale,
                                        !isAlpha, isAlpha, depthBias,
-                                       scene->meshDetail[order[ki].mesh].alphaCutout);
+                                       SCENE_DETAIL(scene, order[ki].mesh).alphaCutout);
                     }
                 } else {
                     /* Soft 25D path: D3D11/12 often drops NULL-texture
@@ -4154,7 +4197,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             scene->previousW = scene->depthW;
             scene->previousH = scene->depthH;
             for (int i = 0; i < scene->meshCount; ++i) {
-                scene->previousPose[i] = currentPose[i];
+                SCENE_HISTORY(scene, i) = currentPose[i];
             }
         }
         static int gpuResultLogged = 0;
@@ -4225,7 +4268,7 @@ static int UIScene3D_CollectFullMeshVerts(UIScene3D* scene, float* verts, int ma
         0.32f * cy - 0.41f * sy, 0.85f, 0.32f * sy + 0.41f * cy
     };
     for (int mi = 0; mi < scene->meshCount; ++mi) {
-        UIMesh3D* m = &scene->meshes[mi];
+        UIMesh3D* m = &SCENE_MESH(scene, mi);
         if (!m->positions || m->vertexCount < 3) continue;
         const int triCount = m->indices ? (m->indexCount / 3) : (m->vertexCount / 3);
         if (triCount < 1) continue;
@@ -4420,7 +4463,7 @@ int UIScene3D_BakeLightmap(UIScene3D* scene, const char* path) {
     const float Ldir[3] = { 0.32f * cy - 0.41f * sy, 0.85f, 0.32f * sy + 0.41f * cy };
     int stamped = 0;
     for (int mi = 0; mi < scene->meshCount; ++mi) {
-        UIMesh3D* m = &scene->meshes[mi];
+        UIMesh3D* m = &SCENE_MESH(scene, mi);
         if (!m->positions || m->vertexCount < 3) continue;
         float* uv2 = (float*)calloc((size_t)m->vertexCount * 2u, sizeof(float));
         if (!uv2) continue;
@@ -4496,7 +4539,7 @@ static int UIScene3D_CollectLightSpaceShadowVerts(UIScene3D* scene, float* verts
     const int stride = UI_GPU_LEGACY_VERTEX_FLOATS;
     int vertCount = 0;
     for (int mi = 0; mi < scene->meshCount; ++mi) {
-        UIMesh3D* m = &scene->meshes[mi];
+        UIMesh3D* m = &SCENE_MESH(scene, mi);
         if (!m->positions || !m->castsShadow || m->vertexCount < 3) continue;
         const int triCount = m->indices ? (m->indexCount / 3) : (m->vertexCount / 3);
         for (int t = 0; t < triCount; ++t) {

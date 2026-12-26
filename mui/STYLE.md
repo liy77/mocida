@@ -32,6 +32,56 @@ Strings with units need quotes: `width: "50%"`. Bare numbers are always px.
 
 ## 2. Layout
 
+### Swift-style composition in the native MUI runtime
+
+From `mocida-rs`, run `cargo run -p mui-dev -- ../mui/examples/swift_stacks.mui`.
+No additional renderer or dependency is required. These are runtime shorthands;
+they do not change the separate Mikasa release code generator.
+
+```mui
+view Inspector() {
+  mut snap = signal(true)
+  mut brightness = signal(70)
+  VStack(width: 340, alignment: stretch, spacing: 12, padding: 16) {
+    HStack(spacing: 8) {
+      Text("Snap to grid")
+      Spacer(minLength: 8)
+      Toggle(isOn: snap)
+    }
+    Divider()
+    Slider(bind: brightness, min: 0, max: 100)
+    Text("Light: ${brightness}%")
+  }
+}
+```
+
+- `HStack` and `VStack` lay out a row and a column. They center their
+  children on the cross axis by default and hug their content. Use
+  `alignment: leading`, `trailing`, `top`, `bottom`, `center` or `stretch`.
+  With `stretch`, children fill the space inside the padding without any
+  window-size arithmetic. Legacy `align` / `gap` take priority over
+  `alignment` / `spacing`.
+- `ZStack(alignment: topTrailing)` layers its children back to front in
+  source order (last on top), sized to the largest occupied extents. The
+  default is center; combine top/bottom with leading/trailing for corners.
+  A child's explicit `anchor` or local `x` / `y` takes precedence.
+- A direct `Spacer()` shares available space along the stack axis, respecting
+  `minLength`. Use an explicit main-axis width/height for a fixed gap.
+  `Divider(color: #384357, thickness: 1)` stretches across the other axis
+  unless its length is given. Both allow pointer events through.
+- `Toggle(isOn: flag)` writes 0/1 to a boolean or integer signal.
+  Add a caption inline with `Toggle("Snap to grid", isOn: flag)`.
+  `Slider(bind: level)` writes the rounded value to an integer signal.
+  Changes from the host also update the native controls. Use one writer:
+  for explicit event handling, use `value:` with `onChange:` instead.
+- A component registered under a new shorthand name still wins over the
+  runtime fallback. Classic `Stack(orientation: ...)` remains available.
+
+From `mocida-rs`, run `cargo test -p mui-dev --test swift_stacks -- --ignored`
+to check input and resize in a hidden native window (graphics device needed).
+The repeatable build/teardown benchmark
+is `cargo test --release -p mui-runtime --test stack_layout -- --ignored --nocapture`.
+
 ### Stack
 
 | Prop | Values | Meaning |

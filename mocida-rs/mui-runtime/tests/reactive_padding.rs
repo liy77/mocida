@@ -1,34 +1,22 @@
-// Integration tests for the reactive padding path (Task 5).
-//
-// Spec section 5.2: the macOS topbar reactive padding fix. The runtime now
-// passes a `ReactiveEnv` (built from the live signal slot) into every
-// `box_spacing_reactive` call site, so a `paddingLeft:` prop that uses
-// `${is_macos == "1" ? 80 : 14}` evaluates to `80.0` on macOS and `14.0`
-// elsewhere.
-//
-// We exercise the runtime→mui-syntax contract end-to-end:
-//
-//   1. Parse a tiny `.mui` source.
-//   2. Build a `mui_runtime::Reactive` and seed it.
-//   3. Call `mui_runtime::build_reactive_env` to mirror the runtime's
-//      in-build env construction.
-//   4. Call `mui_syntax::style::box_spacing_reactive` exactly the way
-//      `mui-runtime/src/lib.rs` does on every Stack/Glass/Rectangle/Text/….
-//
-// This intentionally does NOT drive the full C-side render pipeline
-// (`build_view` → mocida widgets), because that path requires a working
-// `mocida-sys` build (MOCIDA_INCLUDE_DIR + libmocida.a), which is broken
-// in this dev env (a pre-existing workspace-level issue, not caused by
-// this change). The 3 cases below cover the reactive-resolution contract
-// that the call-site migration actually depends on; the on-screen
-// behaviour is verified by the Task 7 manual smoke test.
+//! Mirror the live platform environment used by MUI's reactive insets.
+//! No window or renderer is required.
 
-use mui_runtime::{build_reactive_env, Reactive};
+use mui_runtime::{build_reactive_env, build_view, Reactive};
 use mui_syntax::ast::Node;
 use mui_syntax::style::box_spacing_reactive;
 
 const FIXTURE_STATIC: &str = "view V() { Stack(paddingLeft: 14) {} }";
 const FIXTURE_REACTIVE: &str = "view V() { Stack(paddingLeft: ${is_macos == \"1\" ? 80 : 14}) {} }";
+
+/// Host writes only update declared signals. Build the same signal slot as
+/// a real view before calling set_str, rather than writing to an empty map.
+fn platform_signals() -> Reactive {
+    let doc = mui_syntax::parse(r#"view V() { mut is_macos = signal("unset") }"#);
+    assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+    let (_tree, signals) = build_view(&doc.views[0]).unwrap();
+    assert_eq!(signals.get_str("is_macos").as_deref(), Some("unset"));
+    signals
+}
 
 /// Parse `src`, return the first Element in the first view's body.
 fn first_element(src: &str) -> mui_syntax::ast::Element {
@@ -53,11 +41,7 @@ fn first_element(src: &str) -> mui_syntax::ast::Element {
 
 #[test]
 fn static_padding_left_resolves_to_14() {
-    // Regression: a literal `paddingLeft: 14` must still resolve to 14.0
-    // through the new reactive-aware call site. The runtime builds a
-    // ReactiveEnv for every call (it's cheap: an empty HashMap when no
-    // platform signals are set), so the static path is equivalent to the
-    // pre-T5 `box_spacing` call.
+    // A static inset needs no platform signals.
     let reactive = Reactive::new();
     let env = build_reactive_env(&reactive);
     let el = first_element(FIXTURE_STATIC);
@@ -71,7 +55,7 @@ fn reactive_padding_left_is_14_on_non_macos() {
     // The macOS topbar is the only place this matters, but the runtime
     // builds the env unconditionally — so a non-macOS host must still
     // see the spec-mandated `14.0` baseline (the static path's value).
-    let reactive = Reactive::new();
+    let reactive = platform_signals();
     reactive.set_str("is_macos", "0");
     let env = build_reactive_env(&reactive);
     assert_eq!(
@@ -94,7 +78,7 @@ fn reactive_padding_left_is_80_on_macos() {
     // runtime's `build_reactive_env` mirrors it into the env, and
     // `box_spacing_reactive` evaluates the ternary to `80.0` — the
     // value the topbar needs to clear the macOS traffic lights.
-    let reactive = Reactive::new();
+    let reactive = platform_signals();
     reactive.set_str("is_macos", "1");
     let env = build_reactive_env(&reactive);
     let el = first_element(FIXTURE_REACTIVE);

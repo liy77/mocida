@@ -91,6 +91,7 @@ pub mod play3d;
 mod device_frame_catalog;
 mod glb;
 mod highlight;
+mod stack_layout;
 mod layout;
 mod field_audio;
 pub mod world_audio;
@@ -2699,7 +2700,7 @@ fn child_self_align(node: &Node) -> Option<i32> {
 fn child_margin(node: &Node) -> (f32, f32, f32, f32) {
     match node {
         Node::Element(el) => {
-            style::box_spacing_reactive(el, "margin", None).unwrap_or((0.0, 0.0, 0.0, 0.0))
+            stack_layout::spacing(el, "margin", None).unwrap_or((0.0, 0.0, 0.0, 0.0))
         }
         _ => (0.0, 0.0, 0.0, 0.0),
     }
@@ -2734,7 +2735,11 @@ fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Opt
     } else {
         match el.name.as_str() {
             "Rectangle" | "Rect" | "Box" | "Gradient" => build_rectangle(ctx, el, layout)?,
-            "Stack" => build_stack(ctx, el, layout)?,
+            // Shorthand names are fallbacks: a project's existing custom
+            // Spacer, Divider, HStack etc. still wins in the registry above.
+            "Stack" | "HStack" | "VStack" | "ZStack" => build_stack(ctx, el, layout)?,
+            "Spacer" => stack_layout::spacer(ctx, el, layout)?,
+            "Divider" => stack_layout::divider(ctx, el, layout)?,
             "Glass" => build_glass(ctx, el, layout)?,
             "Grid" => build_grid(ctx, el, layout)?,
             "Scroll" => build_scroll(ctx, el, layout)?,
@@ -2747,7 +2752,7 @@ fn build_element(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Opt
             "TextArea" => build_textarea(ctx, el, layout)?,
             "Checkbox" => build_checkbox(ctx, el, layout)?,
             "RadioButton" | "Radio" => build_radio(ctx, el, layout)?,
-            "Switch" => build_switch(ctx, el, layout)?,
+            "Switch" | "Toggle" => build_switch(ctx, el, layout)?,
             "SegmentedControl" | "Segmented" => build_segmented(ctx, el, layout)?,
             "TabBar" => build_tabbar(ctx, el, layout)?,
             "NavBar" | "NavigationBar" => build_navbar(ctx, el, layout)?,
@@ -2911,7 +2916,8 @@ fn apply_visual_fx(ctx: &Ctx<'_>, el: &Element, mut widget: Widget) -> Widget {
     // Skip types that already own a typed gradient (rect/stack/text glyphs).
     let owns_gradient = matches!(
         el.name.as_str(),
-        "Rectangle" | "Rect" | "Box" | "Gradient" | "Stack" | "Text" | "Label"
+        "Rectangle" | "Rect" | "Box" | "Gradient" | "Stack" | "HStack" | "VStack" | "ZStack"
+            | "Text" | "Label"
     );
     let reflect = prop_bool(el, "reflect")
         .or_else(|| prop_bool(el, "reflection"))
@@ -3480,8 +3486,7 @@ fn build_rectangle(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     if let Some(sh2) = shadow_spec_from_prop(el, "shadow2") {
         rect = rect.shadow2(to_shadow(sh2));
     }
-    let padding_env = build_reactive_env(&ctx.reactive);
-    let (pl, pt, pr, pb) = style::box_spacing_reactive(el, "padding", Some(&padding_env))
+    let (pl, pt, pr, pb) = stack_layout::spacing(el, "padding", Some(&ctx.reactive))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
     if pl != 0.0 || pt != 0.0 || pr != 0.0 || pb != 0.0 {
         rect = rect.padding(pl, pt, pr, pb);
@@ -3724,16 +3729,20 @@ fn subscribe_reactive_text_color(ctx: &mut Ctx, el: &Element, ptr: *mut mocida::
 }
 
 fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let horizontal = matches!(
-        style::enum_member(el, "orientation").as_deref(),
-        Some("horizontal")
-    );
+    let horizontal = match el.name.as_str() {
+        "HStack" => true,
+        "VStack" | "ZStack" => false,
+        _ => style::enum_member(el, "orientation").as_deref() == Some("horizontal"),
+    };
+    let layer = (el.name == "ZStack").then(|| stack_layout::layer_anchor(el));
     let orientation = if horizontal {
         StackOrientation::Horizontal
     } else {
         StackOrientation::Vertical
     };
-    let mut gap = style::f32_prop(el, "gap").unwrap_or(8.0);
+    let mut gap = style::f32_prop(el, "gap")
+        .or_else(|| style::f32_prop(el, "spacing"))
+        .unwrap_or(8.0);
     if horizontal {
         if let Some(cg) = style::f32_prop(el, "columnGap") {
             gap = cg;
@@ -3741,9 +3750,11 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     } else if let Some(rg) = style::f32_prop(el, "rowGap") {
         gap = rg;
     }
+    if layer.is_some() {
+        gap = 0.0;
+    }
     // Per-side padding: `padding: N` | `[t,r,b,l]` | `paddingTop:`/`paddingX:` …
-    let padding_env = build_reactive_env(&ctx.reactive);
-    let (pl, pt, pr, pb) = style::box_spacing_reactive(el, "padding", Some(&padding_env))
+    let (pl, pt, pr, pb) = stack_layout::spacing(el, "padding", Some(&ctx.reactive))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
 
     let mut stack = Stack::new(orientation)?.spacing(gap);
@@ -3762,13 +3773,7 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
         stack = stack.padding(pl, pt, pr, pb);
     }
     // Cross-axis alignment of children (`align: center` / `end` / `start`).
-    let align = style::enum_member(el, "align").and_then(|a| match a.as_str() {
-        "center" | "middle" => Some(StackAlign::Center),
-        "end" | "right" | "bottom" => Some(StackAlign::End),
-        "stretch" => Some(StackAlign::Stretch),
-        "start" | "left" | "top" => Some(StackAlign::Start),
-        _ => None,
-    });
+    let align = stack_layout::cross_alignment(el);
     if let Some(al) = align {
         stack = stack.align(al);
     }
@@ -3811,7 +3816,7 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // blocks. `freeLayout: true` forces it on so absolute children behind conditionals
     // (e.g. an editor background layer) are honoured. Flow children (no x:/y:) keep
     // their auto-flow cursor position either way.
-    if child_absolute || prop_bool(el, "freeLayout") == Some(true) {
+    if layer.is_some() || child_absolute || prop_bool(el, "freeLayout") == Some(true) {
         stack = stack.free_layout(true);
     }
     // A non-start `align` fills the cross axis; a non-start `justify` fills the
@@ -3822,14 +3827,25 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // horizontal one would wrongly stretch to the full width): width is free
     // unless the parent is horizontal; height is free unless the parent is
     // vertical (a block parent — root/Rectangle — leaves both free).
-    let cross_fill = matches!(
-        align,
-        Some(StackAlign::Center) | Some(StackAlign::End) | Some(StackAlign::Stretch)
-    );
-    let main_fill = matches!(
-        justify,
-        Some(StackJustify::Center) | Some(StackJustify::End) | Some(StackJustify::SpaceBetween)
-    );
+    // Shorthand stacks hug their contents by default. The legacy align:
+    // spelling still opts into cross-axis fill, as does alignment: stretch.
+    let cross_fill = layer.is_none()
+        && match align {
+            Some(StackAlign::Stretch) => true,
+            Some(StackAlign::Center | StackAlign::End) => find_prop(el, "align").is_some(),
+            _ => false,
+        };
+    let has_spacer = layer.is_none()
+        && el.children.iter().any(|node| {
+            matches!(node, Node::Element(child) if child.name == "Spacer"
+                && find_prop(child, if horizontal { "width" } else { "height" }).is_none())
+        })
+        && !ctx.components.contains_key("Spacer");
+    let main_fill = has_spacer
+        || matches!(
+            justify,
+            Some(StackJustify::Center | StackJustify::End | StackJustify::SpaceBetween)
+        );
     let width_free = ctx.parent_horizontal != Some(true);
     let height_free = ctx.parent_horizontal != Some(false);
     let fill_w = (if horizontal { main_fill } else { cross_fill }) && width_free;
@@ -3884,7 +3900,7 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     let saved_orient = ctx.parent_horizontal;
     ctx.avail_w = (self_w_known.unwrap_or(ctx.avail_w) - pl - pr).max(0.0);
     ctx.avail_h = (self_h_known.unwrap_or(ctx.avail_h) - pt - pb).max(0.0);
-    ctx.parent_horizontal = Some(horizontal);
+    ctx.parent_horizontal = layer.is_none().then_some(horizontal);
 
     // Measure each child in isolation (fresh cursor per child), dropping the
     // trailing ROW_GAP so the box matches what mocida draws (spacing comes from
@@ -3900,8 +3916,8 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
     // popup's empty padding fall to the catcher but test inside-bounds → no close.
     let dismiss_sig =
         prop_string_value(ctx, el, "dismiss").and_then(|n| ctx.string_signal(&n).cloned());
-    let card_ptr: std::rc::Rc<std::cell::Cell<usize>> = std::rc::Rc::new(std::cell::Cell::new(0));
-    if let Some(sig) = &dismiss_sig {
+    let card_ptr = if let Some(sig) = &dismiss_sig {
+        let card_ptr = Rc::new(Cell::new(0usize));
         let cp = card_ptr.clone();
         let s = sig.clone();
         let catcher_ma = MouseArea::new()?.on(MouseAreaEvent::MouseDown, move |ev| {
@@ -3973,14 +3989,19 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
             .position(0.0, 0.0)
             .propagating_events(true);
         stack.add(catcher)?;
-    }
+        Some(card_ptr)
+    } else {
+        None
+    };
 
     for node in &el.children {
         let mut child_layout = Layout::root();
         if let Some(mut widget) = build_node(ctx, node, &mut child_layout)? {
             // Record the first child's widget so the dismiss catcher can bounds-test it.
-            if dismiss_sig.is_some() && card_ptr.get() == 0 {
-                card_ptr.set(widget.as_ptr() as usize);
+            if let Some(card) = &card_ptr {
+                if card.get() == 0 {
+                    card.set(widget.as_ptr() as usize);
+                }
             }
             // A child with its own `align` positions itself on the cross axis,
             // overriding the stack's `align` for that child.
@@ -3993,16 +4014,21 @@ fn build_stack(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
             if ml != 0.0 || mt != 0.0 || mr != 0.0 || mb != 0.0 {
                 widget = widget.margin(ml, mt, mr, mb);
             }
-            stack.add(widget)?;
             let cw = child_layout.content_width();
-            let ch = (child_layout.content_height() - layout::ROW_GAP).max(0.0);
-            if horizontal {
+            let ch = child_layout.placed_height();
+            if let Some(anchor) = layer {
+                let (placed, dx, dy) = stack_layout::place_layer(node, widget, anchor);
+                widget = placed;
+                content_w = content_w.max(cw + ml + mr + dx);
+                content_h = content_h.max(ch + mt + mb + dy);
+            } else if horizontal {
                 content_w += cw + ml + mr;
                 content_h = content_h.max(ch + mt + mb);
             } else {
                 content_h += ch + mt + mb;
                 content_w = content_w.max(cw + ml + mr);
             }
+            stack.add(widget)?;
             count += 1;
         }
     }
@@ -4122,8 +4148,7 @@ fn build_glass(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widge
         Some("horizontal")
     );
     let gap = style::f32_prop(el, "gap").unwrap_or(8.0);
-    let padding_env = build_reactive_env(&ctx.reactive);
-    let (pl, pt, pr, pb) = style::box_spacing_reactive(el, "padding", Some(&padding_env))
+    let (pl, pt, pr, pb) = stack_layout::spacing(el, "padding", Some(&ctx.reactive))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
     glass = glass.horizontal(horizontal).spacing(gap);
     if pl != 0.0 || pt != 0.0 || pr != 0.0 || pb != 0.0 {
@@ -4398,11 +4423,10 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     if let Some(c) = style::enum_member(el, "cursor") {
         text = text.cursor(cursor_from(&c));
     }
-    let padding_env = build_reactive_env(&ctx.reactive);
-    if let Some((l, t, r, b)) = style::box_spacing_reactive(el, "padding", Some(&padding_env)) {
+    if let Some((l, t, r, b)) = stack_layout::spacing(el, "padding", Some(&ctx.reactive)) {
         text = text.padding(l, t, r, b);
     }
-    if let Some((l, t, r, b)) = style::box_spacing_reactive(el, "margin", Some(&padding_env)) {
+    if let Some((l, t, r, b)) = stack_layout::spacing(el, "margin", Some(&ctx.reactive)) {
         text = text.margins(l, t, r, b);
     }
     let text_ptr = text.as_ptr();
@@ -4915,8 +4939,7 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
         tf = tf.border_width(bw);
     }
 
-    let padding_env = build_reactive_env(&ctx.reactive);
-    if let Some((l, t, _r, _b)) = style::box_spacing_reactive(el, "padding", Some(&padding_env)) {
+    if let Some((l, t, _r, _b)) = stack_layout::spacing(el, "padding", Some(&ctx.reactive)) {
         tf = tf.padding(l, t);
     }
 
@@ -5114,8 +5137,7 @@ fn build_textarea(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Wi
         let c = border_c.unwrap_or(Color::rgb(203, 213, 225));
         ta = ta.border(c, c, border_w.unwrap_or(1.0));
     }
-    let padding_env = build_reactive_env(&ctx.reactive);
-    if let Some((l, t, _r, _b)) = style::box_spacing_reactive(el, "padding", Some(&padding_env)) {
+    if let Some((l, t, _r, _b)) = stack_layout::spacing(el, "padding", Some(&ctx.reactive)) {
         ta = ta.padding(l, t);
     }
     if let Some(ls) = style::f32_prop(el, "lineSpacing") {
@@ -5836,8 +5858,43 @@ fn build_navbar(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     Ok(nb.into_widget_sized(w, h)?.position(x, y))
 }
 
+/// Opt-in bindings have one source of truth. Do not silently wire a read-only
+/// expression, a misspelled signal or a second writer into a native callback.
+fn control_binding(
+    ctx: &Ctx,
+    el: &Element,
+    prop: &str,
+) -> Result<Option<Rc<RefCell<Signal<i32>>>>> {
+    if find_prop(el, prop).is_none() {
+        return Ok(None);
+    }
+    if ["value", "checked", "onChange", "onClick"]
+        .iter()
+        .any(|name| find_prop(el, name).is_some())
+    {
+        return Err(BuildError::Unsupported(format!(
+            "{}: use {prop}: alone or value: with an explicit handler",
+            el.name
+        )));
+    }
+    int_signal_prop(ctx, el, prop).map(Some).ok_or_else(|| {
+        BuildError::Unsupported(format!(
+            "{}.{prop} requires the name of an integer or boolean signal",
+            el.name
+        ))
+    })
+}
+
 fn build_switch(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
-    let on = eval_bool_prop(ctx, el, "value")
+    let binding = if el.name == "Toggle" {
+        control_binding(ctx, el, "isOn")?
+    } else {
+        None
+    };
+    let on = binding
+        .as_ref()
+        .map(|sig| sig.borrow().get() != 0)
+        .or_else(|| eval_bool_prop(ctx, el, "value"))
         .or_else(|| eval_bool_prop(ctx, el, "checked"))
         .unwrap_or(false);
     let mut sw = Switch::new(on)?;
@@ -5872,19 +5929,30 @@ fn build_switch(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     if let Some(c) = style::enum_member(el, "cursor") {
         sw = sw.cursor(cursor_from(&c));
     }
-    if let Some(mut f) = handler_apply_closure(ctx, el, "onChange")
-        .or_else(|| handler_apply_closure(ctx, el, "onClick"))
-    {
-        sw = sw.on_change(move |_| f());
-    }
-
     let w = dim_prop(ctx, el, "width").unwrap_or(48.0);
     let h = dim_prop(ctx, el, "height").unwrap_or(28.0);
-    // Reactive `value: <signal expr>` tracks the signal.
     let sptr = sw.as_ptr();
-    subscribe_bool_prop(ctx, el, "value", move |b| unsafe {
-        mocida::sys::UISwitch_SetOn(sptr, b as i32);
-    });
+    if let Some(signal) = binding {
+        // Subscribe directly, without cloning the view environment or
+        // reinterpreting the expression for each tap.
+        let sub = signal.borrow_mut().subscribe(move |v| unsafe {
+            mocida::sys::UISwitch_SetOn(sptr, i32::from(v.get() != 0));
+        })?;
+        ctx.reactive._subs.push(sub);
+        sw = sw.on_change(move |on| {
+            set_int_if_changed(&signal, i32::from(on));
+        });
+    } else {
+        if let Some(mut f) = handler_apply_closure(ctx, el, "onChange")
+            .or_else(|| handler_apply_closure(ctx, el, "onClick"))
+        {
+            sw = sw.on_change(move |_| f());
+        }
+        // Preserve the existing one-way expression/handler semantics.
+        subscribe_bool_prop(ctx, el, "value", move |b| unsafe {
+            mocida::sys::UISwitch_SetOn(sptr, b as i32);
+        });
+    }
     let control = sw.into_widget_sized(w, h)?;
     control_with_caption(ctx, el, control, w, h, 14.0, layout)
 }
@@ -5897,20 +5965,32 @@ fn build_slider(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
     let max = style::f32_prop(el, "max").unwrap_or(100.0);
     // `value:` may be a literal OR a signal ident (`value: bg_blur`) — dim_prop
     // resolves both, so the knob opens at the live value and a rebuild preserves it.
-    let val = dim_prop(ctx, el, "value").unwrap_or(min);
+    let binding = control_binding(ctx, el, "bind")?;
+    let val = binding
+        .as_ref()
+        .map(|sig| sig.borrow().get() as f32)
+        .or_else(|| dim_prop(ctx, el, "value"))
+        .unwrap_or(min);
     let mut sl = Slider::new(min, max, val)?;
-    if let Some(signal) = int_signal_prop(ctx, el, "value") {
+    if let Some(signal) = binding.clone().or_else(|| int_signal_prop(ctx, el, "value")) {
         let slider = sl.as_ptr();
-        if let Ok(sub) = signal.borrow_mut().subscribe(move |value| {
+        let subscription = signal.borrow_mut().subscribe(move |value| {
             unsafe { mocida::sys::UISlider_SetValue(slider, value.get() as f32) };
-        }) {
-            ctx.reactive._subs.push(sub);
+        });
+        match subscription {
+            Ok(sub) => ctx.reactive._subs.push(sub),
+            Err(err) if binding.is_some() => return Err(err.into()),
+            Err(_) => {} // Preserve the legacy best-effort `value:` path.
         }
     }
 
     // Two-way binding: `onChange: { |v| bg_blur = v }` writes the dragged value
     // into the bound signal (int preferred, else string) so the host can read it.
-    if let Some(PropValue::Handler(h)) = find_prop(el, "onChange").map(|p| &p.value) {
+    if let Some(signal) = binding {
+        sl = sl.on_change(move |v| {
+            set_int_if_changed(&signal, v.round() as i32);
+        });
+    } else if let Some(PropValue::Handler(h)) = find_prop(el, "onChange").map(|p| &p.value) {
         let two_way = parse_str_actions(h).into_iter().find_map(|a| match a {
             StrAction::TwoWay { name } => Some(name),
             _ => None,
@@ -9294,10 +9374,7 @@ fn build_mouse_area(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<
     } else if let Some(bw) = style::f32_prop(el, "borderWidth") {
         stack = stack.border(Color::TRANSPARENT, bw);
     }
-    let padding_env = build_reactive_env(&ctx.reactive);
-    if let Some((pl, pt, pr, pb)) =
-        style::box_spacing_reactive(el, "padding", Some(&padding_env))
-    {
+    if let Some((pl, pt, pr, pb)) = stack_layout::spacing(el, "padding", Some(&ctx.reactive)) {
         stack = stack.padding(pl, pt, pr, pb);
     }
 
@@ -10409,9 +10486,11 @@ fn apply_anchor(widget: Widget, a: Anchor) -> Widget {
 /// window sizes / safe areas. `x:`/`y:` remain for dynamic freeLayout
 /// (orbit, drag ghosts); prefer anchors for corners and docks.
 fn finish_placed(ctx: &Ctx, el: &Element, widget: Widget) -> Widget {
-    let margin_env = build_reactive_env(&ctx.reactive);
+    if !el.props.iter().any(|p| p.name.starts_with("margin")) {
+        return apply_anchor(widget, style::anchor(el));
+    }
     let (mut ml, mut mt, mut mr, mut mb) =
-        style::box_spacing_reactive(el, "margin", Some(&margin_env))
+        stack_layout::spacing(el, "margin", Some(&ctx.reactive))
             .unwrap_or((0.0, 0.0, 0.0, 0.0));
     // dim_prop resolves `Window.width * …` expressions the static box
     // spacing path can miss.
