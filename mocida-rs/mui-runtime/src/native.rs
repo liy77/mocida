@@ -425,6 +425,19 @@ fn window_command(raw: &str) -> Option<i32> {
     })
 }
 
+/// A text assignment can copy other signals: `path = "${chosen}"`.
+fn fill_signals(text: &str, env: &Env) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let Some(end) = rest[at..].find('}') else { break };
+        out.push_str(&rest[..at]);
+        out.push_str(env.get(rest[at + 2..at + end].trim()).unwrap_or(""));
+        rest = &rest[at + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
 fn render_label(e: &Expr, env: &Env) -> String {
     render_display_expr(e, env, |_, _| {
         unreachable!("non-native labels fail preflight")
@@ -2054,7 +2067,7 @@ impl<'a> Form<'a> {
                     .ok_or("invalid numeric assignment")
             };
             let next = match action {
-                HandlerAction::SetStr { value, .. } => value,
+                HandlerAction::SetStr { value, .. } => fill_signals(&value, &self.env),
                 HandlerAction::AddAssignFrom { from, neg, .. } => {
                     let (a, b) = (read(&key)?, read(&from)?);
                     (if neg {
@@ -2486,6 +2499,9 @@ unsafe extern "C" fn on_poll(p: *mut c_void) -> i32 {
             redraw |= matches!(session.run_tick(), Ok(true)) && session.can_redraw();
         }
         if !session.reload {
+            redraw |= matches!(session.form.poll_videos(), Ok(true)) && session.can_redraw();
+        }
+        if !session.reload {
             if let Some(pipe) = &mut session.signal_pipe {
                 match pipe.request() {
                     Ok(Some(req)) => {
@@ -2697,7 +2713,7 @@ unsafe fn try_run_inner(
     view.onLayout = Some(on_layout);
     // A glass window on X11 repaints when the desktop behind it changes.
     let desktop_glass = cfg!(all(target_os = "linux", feature = "desktop-glass"));
-    if session.options.on_poll.is_some() || session.signal_pipe.is_some() || desktop_glass {
+    if session.options.on_poll.is_some() || session.signal_pipe.is_some() || desktop_glass || session.form.has_videos() {
         view.onPoll = Some(on_poll);
     }
     // SAFETY: every pointer refers to a stable allocation or a local kept

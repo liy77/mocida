@@ -7,6 +7,7 @@ using namespace mocida3d;
 struct UINative3D {
     std::unique_ptr<Backend> driver;
     UINative3DBackend backend{};
+    uint32_t mediaFrame = 0;
     float scale25D = 0;
     bool uploaded = false;
     uint32_t vertexCount = 0, indexCount = 0;
@@ -156,7 +157,7 @@ int UINative3D_SetMappedEffects(UINative3D* scene, const float *data, const floa
     lastError[0] = 0;
     if (!scene || !scene->driver || !scene->uploaded || !data || !material ||
         count != scene->vertexCount || opaque > scene->indexCount || opaque % 3 ||
-        !tree || !rows || rows>1048580 || data[3]<0 || data[3]>8) return fail("Invalid effects packet");
+        !tree || !rows || rows>1049060 || data[3]<0 || data[3]>8) return fail("Invalid effects packet");
     for (unsigned i=0;i<120;++i)
         if (!std::isfinite(data[i])) return fail("Invalid effects parameter");
     for (unsigned i=0;i<12*count;++i)
@@ -173,13 +174,22 @@ int UINative3D_SetMappedEffects(UINative3D* scene, const float *data, const floa
             return fail("Shadow map requires the first directional light");
         const float size=-data[116];
         if (!(size==256 || size==512 || size==1024 || size==2048) ||
-            rows!=4+uint32_t(size*size)/4 || data[117]!=0)
+            rows<4+uint32_t(size*size)/4 || data[117]!=0)
             return fail("Invalid shadow map dimensions");
         for (unsigned i=0;i<16;++i) if(!std::isfinite(tree[i])) return fail("Invalid shadow map basis");
         if (tree[12]<0 || tree[12]>.02f || tree[13]<0 || tree[13]>3 || std::floor(tree[13])!=tree[13] || tree[14]<0 || tree[14]>1)
             return fail("Invalid shadow map parameters");
-        for (uint32_t i=16;i<4*rows;++i)
-            if (!(tree[i]>=0 && tree[i]<=1)) return fail("Invalid shadow map depth");
+        // Optional city reflection proxies follow the packed depth samples.
+        const uint32_t start=4+uint32_t(size*size)/4;
+        if (tree[15]<0 || tree[15]>240 || tree[15]!=float(uint32_t(tree[15])) ||
+            rows!=start+2*uint32_t(tree[15])) return fail("Invalid reflection count");
+        for (uint32_t i=start;i<rows;i+=2) {
+            const float* box=tree+4*i;
+            for (unsigned j=0;j<8;++j)
+                if(!std::isfinite(box[j])) return fail("Invalid reflection proxy");
+            if(box[0]>box[4] || box[1]>box[5] || box[2]>box[6] ||
+               (box[7]!=0 && box[7]!=1)) return fail("Invalid reflection bounds");
+        }
     } else if (rows>196605 || (rows==1 && data[116]!=0) || (rows!=1 && (rows%3 || data[116]!=float(rows))) ||
         data[117]<0 || data[117]>255) return fail("Invalid shadow buffer");
     for (uint32_t i=0; !map && i+2<rows; i+=3) {
@@ -292,6 +302,10 @@ static bool project(float scale25D, const UINative3DCamera& c, uint32_t width, u
     return true;
 }
 
+void UINative3D_SetMediaFrame(UINative3D* scene, uint32_t frame) {
+    if (scene) scene->mediaFrame=frame;
+}
+
 int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
                       uint32_t width, uint32_t height, const uint8_t clear[4],
                       uint8_t* rgba, size_t outputBytes) {
@@ -299,6 +313,7 @@ int UINative3D_Render(UINative3D* scene, const UINative3DCamera* camera,
     if (!scene || !scene->driver || scene->window || !scene->uploaded || !camera || !clear || !rgba ||
         !validArea(width, height, outputBytes)) return fail("Missing mesh or invalid offscreen target");
     Frame frame{};
+    frame.mediaFrame=scene->mediaFrame;
     if (!project(scene->scale25D, *camera, width, height, clear, frame)) return 0;
     try {
         scene->driver->draw(frame, rgba);
@@ -322,6 +337,7 @@ UINative3DPresentResult UINative3D_Present(UINative3D* scene, const UINative3DCa
         return UI_NATIVE_3D_PRESENT_ERROR;
     }
     Frame frame{};
+    frame.mediaFrame=scene->mediaFrame;
     if (!project(scene->scale25D, *camera, width, height, clear, frame)) return UI_NATIVE_3D_PRESENT_ERROR;
     try {
         return scene->driver->present(frame) ? UI_NATIVE_3D_PRESENT_SUBMITTED : UI_NATIVE_3D_PRESENT_SKIPPED;

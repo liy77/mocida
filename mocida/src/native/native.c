@@ -145,6 +145,12 @@ int mocida_native_valid_tabs(const UINativeControl *c, const UINativeContainerIn
     }
     return 1;
 }
+/* Every Win32 player owns its window; the other hosts still keep one. */
+#ifdef MOCIDA_NATIVE_WIN32
+enum { MOCIDA_VIDEOS_MAX = 8 };
+#else
+enum { MOCIDA_VIDEOS_MAX = 1 };
+#endif
 static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                       const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
@@ -204,7 +210,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             (c->kind == UI_NATIVE_TEXT && ((c->value & ~7) || (c->value & 3) == 3)) ||
             (c->kind == UI_NATIVE_MOUSE_AREA && ((c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK) ||
                 (c->value != 0 && c->value != UI_NATIVE_MOUSE_COORDINATES))) ||
-            (video && (++videos > 1 || !c->assetPath ||
+            (video && (++videos > MOCIDA_VIDEOS_MAX || !c->assetPath ||
                 !*c->assetPath || !valid_utf8(c->assetPath) || (c->value & ~UI_NATIVE_VIDEO_MASK) ||
                 c->minimum < 0 || c->minimum > 512 || c->maximum < 0 || c->maximum > 1000 ||
                 c->imageFit < UI_NATIVE_FIT_CONTAIN || c->imageFit > UI_NATIVE_FIT_STRETCH)) ||

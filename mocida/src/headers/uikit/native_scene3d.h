@@ -113,6 +113,7 @@ int UINative3D_SetPostChain(UINative3D*, uint32_t count, const float* params, co
  * Submit opaque indices first, then sorted translucent triangle indices. */
 /* Extended stream adds four UV pairs for normal, metallic/roughness,
  * occlusion and emissive charts. Zero UV means absent. */
+void UINative3D_SetMediaFrame(UINative3D*, uint32_t frame);
 int UINative3D_SetMappedEffects(UINative3D*, const float data[120], const float* material,
     uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
 int UINative3D_SetEffects(UINative3D*, const float data[120], const float* material,

@@ -62,6 +62,7 @@ typedef struct NativeItem {
     MocidaRegionCache pane;
     HBRUSH brush;
     uint64_t brushRevision;
+    uint64_t underHash; /* composed pixels behind an editor at its last repaint */
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
     struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
@@ -739,8 +740,21 @@ static int font_matches(HFONT font, const wchar_t *expected) {
     return ok;
 }
 
+const wchar_t *UIWin32_TextFamily(void); /* canvas/win32.cpp */
+
 static HFONT control_font(NativeAssets *assets, int index, const UINativeControl *c, UINT dpi) {
-    const wchar_t *family = c->fontFamily ? mocida_win_family(assets, index) : L"Segoe UI";
+    /* Windows 11 ships Segoe UI Variable, the face current system apps use. */
+    static const wchar_t *system_family;
+    if (!system_family) {
+        const wchar_t *chosen = UIWin32_TextFamily();
+        system_family = chosen ? chosen : L"Segoe UI Variable Text";
+        HFONT probe = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                  DEFAULT_PITCH | FF_DONTCARE, system_family);
+        if (!probe || !font_matches(probe, system_family)) system_family = L"Segoe UI";
+        if (probe) DeleteObject(probe);
+    }
+    const wchar_t *family = c->fontFamily ? mocida_win_family(assets, index) : system_family;
     const int size = c->fontSize ? c->fontSize :
         (c->kind == UI_NATIVE_BUTTON ? UI_APPEARANCE_BUTTON_SIZE : UI_APPEARANCE_LABEL_SIZE);
     HFONT font = CreateFontW(-MulDiv(size, (int)dpi, 96), 0, 0, 0,
@@ -1010,6 +1024,58 @@ static HDC composed_snapshot(NativeHost *h, int repaint) {
     return h->under;
 }
 
+/* FNV-1a over the composed frame behind `child`; 0 when it cannot be read. */
+static uint64_t composed_under_hash(NativeHost *h, HWND child) {
+    RECT box;
+    POINT at = {0, 0};
+    if (!h->under || !GetClientRect(child, &box) || box.right < 1 || box.bottom < 1) return 0;
+    MapWindowPoints(child, h->items[0].hwnd, &at, 1);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = box.right;
+    info.bmiHeader.biHeight = -box.bottom;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(h->under, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    HDC mem = dib ? CreateCompatibleDC(h->under) : NULL;
+    uint64_t hash = 0;
+    if (mem && bits) {
+        HGDIOBJ old = SelectObject(mem, dib);
+        if (old && old != HGDI_ERROR && BitBlt(mem, 0, 0, box.right, box.bottom, h->under, at.x, at.y, SRCCOPY)) {
+            GdiFlush();
+            hash = 1469598103934665603ull;
+            const uint32_t *px = (const uint32_t *)bits;
+            for (int64_t i = 0, n = (int64_t)box.right * box.bottom; i < n; ++i) {
+                hash ^= px[i];
+                hash *= 1099511628211ull;
+            }
+            hash |= 1;
+        }
+        if (old && old != HGDI_ERROR) SelectObject(mem, old);
+    }
+    if (mem) DeleteDC(mem);
+    if (dib) DeleteObject(dib);
+    return hash;
+}
+
+/* After a composed frame, repaint editors whose background pixels changed:
+ * they crop the frame and are clipped out of it, so nothing else redraws them. */
+static void refresh_composed_editors(NativeHost *h) {
+    for (int i = 1; i < h->view->count; ++i) {
+        if (h->view->controls[i].kind != UI_NATIVE_INPUT) continue;
+        NativeItem *item = &h->items[i];
+        if (!item->hwnd || !IsWindowVisible(item->hwnd)) {
+            item->underHash = 0;
+            continue;
+        }
+        const uint64_t hash = composed_under_hash(h, item->hwnd);
+        if (!hash || hash == item->underHash) continue;
+        item->underHash = hash;
+        RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+    }
+}
+
 /* A borderless editor on a composed view shows the canvas pixels behind it,
  * so the authored field surface stays the only visible box. */
 static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) {
@@ -1055,7 +1121,7 @@ static int has_native_overlays(const NativeHost *h) {
     if (!composed_view(h)) return 0;
     for (int i = 1; i < h->view->count; ++i) {
         int kind = h->view->controls[i].kind;
-        if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_INPUT) return 1;
+        if (kind == UI_NATIVE_BUTTON || kind == UI_NATIVE_INPUT || kind == UI_NATIVE_VIDEO) return 1;
     }
     return 0;
 }
@@ -1243,6 +1309,18 @@ static void sync_modal(NativeHost *h) {
     }
 }
 
+/* The maximize caption glyph (U+E922 in Segoe Fluent Icons / MDL2 Assets)
+ * turns into the restore glyph (U+E923) while the window is maximized. */
+static const char *caption_text(HWND control, const char *text) {
+    if (text && !strcmp(text, "\xEE\xA4\xA2") && IsZoomed(GetAncestor(control, GA_ROOT)))
+        return "\xEE\xA4\xA3";
+    return text;
+}
+
+/* Composed views paint their own caption glyphs and need the window state. */
+static int window_maximized;
+int UINative_Win32Maximized(void) { return window_maximized; }
+
 static void sync_controls(NativeHost *h) {
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
@@ -1281,6 +1359,25 @@ static void sync_controls(NativeHost *h) {
                 SendMessageW(w, TCM_SETCURSEL, (WPARAM)c->value, 0);
             continue;
         }
+        if (c->kind == UI_NATIVE_VIDEO) {
+            // A composed player swaps its clip when the path signal changes.
+            const char *path = c->assetPath ? c->assetPath : "";
+            if (!item->lastText || strcmp(item->lastText, path) != 0) {
+                char *copy = (char *)malloc(strlen(path) + 1);
+                if (!copy) {
+                    h->failed = 1;
+                    break;
+                }
+                memcpy(copy, path, strlen(path) + 1);
+                if (item->lastText && !mocida_win_video_reload(w, c, IsWindowVisible(w))) {
+                    free(copy);
+                    continue;
+                }
+                free(item->lastText);
+                item->lastText = copy;
+            }
+            continue;
+        }
         if (c->kind == UI_NATIVE_PROGRESS) {
             if ((int)SendMessageW(w, PBM_GETPOS, 0, 0) != c->value) {
                 SendMessageW(w, PBM_SETPOS, (WPARAM)(INT_PTR)c->value, 0);
@@ -1290,6 +1387,7 @@ static void sync_controls(NativeHost *h) {
         }
         const char *text = c->kind == UI_NATIVE_FILE_DROP && (!c->text || !*c->text)
             ? "Drop files here" : c->text;
+        if (c->kind == UI_NATIVE_BUTTON) text = caption_text(w, text);
         if (c->kind == UI_NATIVE_BUTTON && !!IsWindowEnabled(w) == !!c->value)
             EnableWindow(w, !c->value);
         if (!sync_text(item, text, c->kind)) {
@@ -1331,7 +1429,8 @@ static int moving_frame_changed(const NativeHost *h) {
     return 0;
 }
 
-static void sync_composed_pointer(NativeHost *h) {
+/* Moves only the composed targets whose frame changed. */
+static void place_composed(NativeHost *h) {
     for (int i = 1; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         const RECT *placed = &h->items[i].placedBounds;
@@ -1343,6 +1442,10 @@ static void sync_composed_pointer(NativeHost *h) {
         if (c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_BUTTON)
             RedrawWindow(h->items[i].hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
     }
+}
+
+static void sync_composed_pointer(NativeHost *h) {
+    place_composed(h);
     HWND canvas = h->items[0].hwnd;
     InvalidateRect(canvas, NULL, FALSE);
     // Present now. A sustained stream of input otherwise starves WM_PAINT.
@@ -1780,12 +1883,28 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HSCROLL:
         dispatch(h, (HWND)lp, -1);
         return 0;
+    case WM_CONTEXTMENU:
+        /* Children pass an unhandled right click up here. */
+        if (h->ready && composed_view(h)) {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            char at[48];
+            if (pt.x == -1 && pt.y == -1) break;
+            ScreenToClient(window, &pt);
+            snprintf(at, sizeof(at), "%d,%d", MulDiv(pt.x, 96, h->dpi), MulDiv(pt.y, 96, h->dpi));
+            pointer_payload(&h->items[0], 13, at);
+            return 0;
+        }
+        break;
     case WM_TIMER:
         if (wp == 3 && h->surfaceAttached && !IsIconic(window) && !resize_surface(h)) h->failed = 1;
         if (wp == WATCH_TIMER && h->view->onPoll && !h->syncing) {
             int result = h->view->onPoll(h->view->userData);
             if (result == UI_NATIVE_SIGNAL_REDRAW ||
-                (result == UI_NATIVE_CANVAS_REDRAW && composed_view(h))) sync_controls(h);
+                (result == UI_NATIVE_CANVAS_REDRAW && composed_view(h))) {
+                sync_controls(h);
+                /* Background data moves targets too, not only the pointer. */
+                if (!h->failed && composed_view(h)) place_composed(h);
+            }
             else if (result) h->done = 1;
         }
         return 0;
@@ -1793,13 +1912,17 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
         break;
     case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) window_maximized = wp == SIZE_MAXIMIZED;
         /* A maximize or a drag delivers sizes in bursts; lay out once for the latest. */
         if (h->ready && wp != SIZE_MINIMIZED && !h->layoutPending)
             h->layoutPending = PostMessageW(window, WM_LAYOUT, 0, 0);
         return 0;
     case WM_LAYOUT:
         h->layoutPending = 0;
-        if (h->ready && !IsIconic(window)) layout(h);
+        if (h->ready && !IsIconic(window)) {
+            layout(h);
+            sync_controls(h);
+        }
         return 0;
     case WM_DPICHANGED: {
         UINT dpi = LOWORD(wp);
@@ -2114,6 +2237,41 @@ static void reconcile_material_hover(NativeHost *h) {
     mouse_notify(&h->items[index], 1u << UI_NATIVE_MOUSE_MOVE, pt);
 }
 
+static HWND running_video(int index) {
+    NativeHost *h = runningWindow ? (NativeHost *)GetWindowLongPtrW(runningWindow, GWLP_USERDATA) : NULL;
+    if (!h || !h->ready || index < 1 || index >= h->view->count ||
+        h->view->controls[index].kind != UI_NATIVE_VIDEO) return NULL;
+    return h->items[index].hwnd;
+}
+int UINative_Win32VideoControl(int index, int paused, int muted, int rate, int seek) {
+    HWND w = running_video(index);
+    return w && mocida_win_video_control(w, paused, muted, rate, seek);
+}
+int UINative_Win32VideoState(int index, double *state) {
+    HWND w = running_video(index);
+    return w && mocida_win_video_state(w, state);
+}
+
+/* Clickable text inside the composed surface, in logical window coordinates. */
+static int link_areas[128 * 4];
+static int link_count;
+void UINative_Win32LinkAreas(const int *areas, int count) {
+    if (count < 0 || !areas) count = 0;
+    if (count > 128) count = 128;
+    if (count) memcpy(link_areas, areas, (size_t)count * 4 * sizeof(int));
+    link_count = count;
+}
+static int over_link(NativeHost *h) {
+    POINT pt;
+    if (!GetCursorPos(&pt) || !ScreenToClient(h->window, &pt)) return 0;
+    const int x = MulDiv(pt.x, 96, h->dpi), y = MulDiv(pt.y, 96, h->dpi);
+    for (int i = 0; i < link_count; ++i) {
+        const int *r = link_areas + i * 4;
+        if (x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) return 1;
+    }
+    return 0;
+}
+
 static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                         UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
@@ -2141,7 +2299,20 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         }
     }
     switch (msg) {
-    case WM_NCHITTEST: return HTCLIENT;
+    case WM_NCHITTEST:
+        /* The composed surface covers the whole window: in a custom title bar it
+         * lets the empty strip through, so the host can drag the window. Buttons
+         * there are their own windows above the surface and keep their clicks. */
+        if (item->index == 1 && action == 1 && item->host->options.customTitlebar) {
+            POINT top = pt;
+            ScreenToClient(item->host->window, &top);
+            if (top.y < pixels(item->host, 32)) return HTTRANSPARENT;
+        }
+        return HTCLIENT;
+    case WM_SETCURSOR:
+        if (action != 1 || LOWORD(lp) != HTCLIENT) break;
+        SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(over_link(item->host) ? 32649 : 32512)));
+        return TRUE;
     case WM_LBUTTONDOWN:
         SetCapture(w);
         if (GetCapture() == w)
@@ -2238,17 +2409,30 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                 NativeHost *host = item->host;
                 for (int i = 1; i < host->view->count; ++i) {
                     int kind = host->view->controls[i].kind;
-                    if (kind != UI_NATIVE_BUTTON && kind != UI_NATIVE_INPUT) continue;
+                    if (kind != UI_NATIVE_BUTTON && kind != UI_NATIVE_INPUT && kind != UI_NATIVE_VIDEO) continue;
                     RECT r;
                     HWND child = host->items[i].hwnd;
                     if (!IsWindowVisible(child) || !GetWindowRect(child, &r)) continue;
                     MapWindowPoints(NULL, w, (POINT *)&r, 2);
+                    if (kind == UI_NATIVE_VIDEO) {
+                        /* A player draws itself; its rounded corners still show the canvas. */
+                        HRGN shape = CreateRectRgn(0, 0, 0, 0);
+                        if (shape && GetWindowRgn(child, shape) != ERROR) {
+                            OffsetRgn(shape, r.left, r.top);
+                            ExtSelectClipRgn(dc, shape, RGN_DIFF);
+                        } else {
+                            ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+                        }
+                        if (shape) DeleteObject(shape);
+                        continue;
+                    }
                     ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
                 }
                 HDC frame = item->index == 0 ? composed_snapshot(host, 1) : NULL;
-                if (frame)
+                if (frame) {
                     ok = BitBlt(dc, 0, 0, bounds.right, bounds.bottom, frame, 0, 0, SRCCOPY);
-                else
+                    refresh_composed_editors(host);
+                } else
                     ok = UIWin32Canvas_PaintScaledDC(item->canvas, dc, bounds.right, bounds.bottom,
                                                     item->host->dpi, canvas_frame, item);
             } else {
@@ -2263,9 +2447,10 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         // A periodic clock keeps painting time inside the frame budget. Never
         // postpone the next tick just because a mouse event caused a repaint.
         if (composed_view(item->host)) {
-            const int moving = item->host->view->controls[item->index].value != 0;
-            if (moving && !item->frameTimer)
-                item->frameTimer = SetTimer(w, 1, 16, NULL) != 0;
+            /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
+            const int moving = item->host->view->controls[item->index].value;
+            const int pace = moving == 2 ? 40 : 16;
+            if (moving && item->frameTimer != pace && SetTimer(w, 1, pace, NULL)) item->frameTimer = pace;
             if (!moving && item->frameTimer) {
                 KillTimer(w, 1);
                 item->frameTimer = 0;
@@ -2308,7 +2493,9 @@ static void pointer_payload(void *context, int kind, const char *text) {
     h->syncing = 1;
     if (h->view->onEvent(h->view->userData, item->index, kind, text)) h->done = 1;
     h->syncing = 0;
-    if (!h->done) sync_controls(h);
+    if (h->done) return;
+    sync_controls(h);
+    if (!h->failed && composed_view(h)) place_composed(h);
 }
 
 static LRESULT CALLBACK gesture_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,

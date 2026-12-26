@@ -17,6 +17,7 @@ desktop-glass = ["dep:windows"]
 [dependencies]
 serde_json = { version = "1", optional = true }
 png = "0.17.16"
+image-webp = "0.2.5"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 mocida = { path = "../mocida" }
 # The MUI parser + component AST live in the sibling mikasa repository.

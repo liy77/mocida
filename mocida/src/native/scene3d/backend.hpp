@@ -8,6 +8,7 @@
 namespace mocida3d {
 struct Frame {
     uint32_t width, height;
+    uint32_t mediaFrame=0;
     float clear[4];
     float rows[4][4];
 };
@@ -23,7 +24,7 @@ public:
     void uploaded() { ++generation; invalidate(); }
     bool matches(const Frame& frame, uint32_t samples) const {
         return lastSamples == samples && generation == renderedGeneration &&
-            last.width == frame.width && last.height == frame.height &&
+            last.mediaFrame == frame.mediaFrame && last.width == frame.width && last.height == frame.height &&
             !std::memcmp(last.clear, frame.clear, sizeof last.clear) &&
             !std::memcmp(last.rows, frame.rows, sizeof last.rows);
     }

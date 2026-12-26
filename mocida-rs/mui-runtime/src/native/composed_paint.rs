@@ -13,6 +13,10 @@ pub(in crate::native) struct Frame {
     pub(super) scale: f32,
     pub(super) pixels: Vec<u32>,
     pub(super) labels: Vec<Label>,
+    /// Moving pictures, drawn over the pixels each time the frame is painted.
+    sprites: Vec<Sprite>,
+    /// Clickable text and where it leads.
+    pub(super) links: Vec<(Rect, String)>,
     pub(super) masks: Vec<(Rect, f32)>,
     /// Liquid-glass contours drawn this frame, for glass over the desktop.
     pub(super) glass: Vec<Contour>,
@@ -20,6 +24,8 @@ pub(in crate::native) struct Frame {
     // Keep their tiles across frames, with the C cache validating all optics.
     metals: Vec<Cache>,
     metal_index: usize,
+    /// Counts frames, to tell which retained surfaces are still shown.
+    tick: u64,
     resolves: HashMap<usize, liquid::Resolved>,
     gradients: Vec<Gradient>,
     gradient_index: usize,
@@ -33,6 +39,10 @@ struct Retained {
     resolves: HashMap<usize, liquid::Resolved>,
     gradients: Vec<Gradient>,
 }
+#[cfg(windows)]
+extern "C" {
+    fn UINative_Win32Maximized() -> i32;
+}
 pub(super) struct Label {
     pub text: String,
     pub x: f32,
@@ -41,19 +51,40 @@ pub(super) struct Label {
     pub color: u32,
     pub bold: bool,
     pub layout: Option<(Rect, Rect, i32)>,
+    /// A styled paragraph with its link color; replaces `text`.
+    pub rich: Option<(Rc<rich::Rich>, u32)>,
 }
 impl Label {
     /// Draws at `s` painter pixels per logical pixel, offset by (-dx, -dy) painter pixels.
     fn draw(&self, p: &mut CanvasPainter<'_>, dx: f32, dy: f32, s: f32) -> bool {
-        let font = if self.bold {
+        if let (Some((rich, link)), Some((r, clip, _))) = (&self.rich, self.layout) {
+            let clip = [clip.x * s - dx, clip.y * s - dy, clip.w * s, clip.h * s];
+            let link = alpha(*link, (self.color >> 24) as f32 / 255.);
+            return rich.draw(p, r.x * s - dx, r.y * s - dy, s, clip, self.color.rotate_left(8), link.rotate_left(8));
+        }
+        // Private-use code points are icon font glyphs, as Windows apps use them.
+        let icon = !self.text.is_empty()
+            && self.text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+        let font = if icon {
+            "Segoe Fluent Icons"
+        } else if self.bold {
             "Segoe UI Semibold"
         } else {
-            "Segoe UI"
+            "Segoe UI Variable Text"
         };
         // A platform painter may refuse an empty string, which would fail the whole frame.
         if self.text.is_empty() {
             return true;
         }
+        // The maximize caption glyph turns into "restore" on a maximized window.
+        #[cfg(windows)]
+        let text = if self.text == "\u{E922}" && unsafe { UINative_Win32Maximized() } != 0 {
+            "\u{E923}"
+        } else {
+            self.text.as_str()
+        };
+        #[cfg(not(windows))]
+        let text = self.text.as_str();
         let color = self.color.rotate_left(8);
         if let Some((r, clip, align)) = self.layout {
             let bounds = [
@@ -66,11 +97,11 @@ impl Label {
                 clip.w * s,
                 clip.h * s,
             ];
-            if let Some(ok) = p.draw_text_box(&self.text, font, self.size * s, bounds, align, color) {
+            if let Some(ok) = p.draw_text_box(text, font, self.size * s, bounds, align, color) {
                 return ok;
             }
         }
-        p.draw_text(&self.text, font, self.size * s, self.x * s - dx, self.y * s - dy, color)
+        p.draw_text(text, font, self.size * s, self.x * s - dx, self.y * s - dy, color)
     }
     fn bounds(&self) -> Rect {
         match self.layout {
@@ -92,6 +123,94 @@ pub(super) struct Picture {
     /// Modified time and length of the decoded file, so a rewritten file is decoded again.
     pub(super) stamp: Option<(std::time::SystemTime, u64)>,
     pub(super) source_path: Option<std::path::PathBuf>,
+    reel: Option<std::sync::Arc<std::sync::Mutex<Reel>>>,
+}
+#[cfg(windows)]
+extern "C" {
+    fn UIWin32Canvas_DrawSprite(p: *const ffi::UICanvasPainter, pixels: *const u32, w: u32, h: u32, r: *const f32, clip: *const f32, opacity: f32) -> i32;
+}
+struct Sprite {
+    r: Rect,
+    clip: Rect,
+    picture: Rc<Picture>,
+    opacity: f32,
+}
+impl Sprite {
+    fn draw(&self, p: &mut CanvasPainter<'_>) -> bool {
+        #[cfg(windows)]
+        {
+            let (r, c) = ([self.r.x, self.r.y, self.r.w, self.r.h], [self.clip.x, self.clip.y, self.clip.w, self.clip.h]);
+            self.picture.with_frame(|pixels, w, h| unsafe {
+                UIWin32Canvas_DrawSprite(p.raw(), pixels.as_ptr(), w as u32, h as u32, r.as_ptr(), c.as_ptr(), self.opacity) != 0
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = p;
+            true
+        }
+    }
+}
+/// The frames of an animated picture, filled in by a decoding thread: pixels and milliseconds.
+#[derive(Default)]
+struct Reel {
+    frames: Vec<(Vec<u32>, u32)>,
+    done: bool,
+}
+/// Longest side kept for the frames of an animated picture.
+const REEL_SIDE: usize = 288;
+/// Longest side kept of a photo; larger ones only cost memory.
+const PHOTO_SIDE: u32 = 2048;
+#[cfg(windows)]
+fn read_system(path: &std::path::Path, pixels: bool) -> Option<(Vec<u32>, usize, usize)> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "C" {
+        fn UIWin32_ReadPicture(path: *const u16, limit: u32, w: *mut u32, h: *mut u32, pixels: *mut *mut u32) -> i32;
+        fn UIWin32_FreePicture(pixels: *mut u32);
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut w, mut h, mut data) = (0u32, 0u32, std::ptr::null_mut::<u32>());
+    unsafe {
+        let out = if pixels { &mut data as *mut _ } else { std::ptr::null_mut() };
+        if UIWin32_ReadPicture(wide.as_ptr(), PHOTO_SIDE, &mut w, &mut h, out) == 0 {
+            return None;
+        }
+        let copy = if data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data, w as usize * h as usize).to_vec() };
+        UIWin32_FreePicture(data);
+        Some((copy, w as usize, h as usize))
+    }
+}
+#[cfg(not(windows))]
+fn read_system(_: &std::path::Path, _: bool) -> Option<(Vec<u32>, usize, usize)> {
+    None
+}
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+/// Straight RGB(A) bytes to premultiplied ARGB, averaged down to `tw` by `th`.
+fn shrink(data: &[u8], channels: usize, w: usize, h: usize, tw: usize, th: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(tw * th);
+    for j in 0..th {
+        let (v0, v1) = (j * h / th, ((j + 1) * h).div_ceil(th).max(j * h / th + 1).min(h));
+        for i in 0..tw {
+            let (u0, u1) = (i * w / tw, ((i + 1) * w).div_ceil(tw).max(i * w / tw + 1).min(w));
+            let mut sum = [0u32; 4];
+            for v in v0..v1 {
+                for u in u0..u1 {
+                    let p = &data[(v * w + u) * channels..];
+                    let a = if channels == 4 { u32::from(p[3]) } else { 255 };
+                    sum[0] += a;
+                    for c in 0..3 {
+                        sum[c + 1] += u32::from(p[c]) * a / 255;
+                    }
+                }
+            }
+            let n = ((v1 - v0) * (u1 - u0)) as u32;
+            out.push(sum.iter().fold(0, |acc, s| acc << 8 | (s / n).min(255)));
+        }
+    }
+    out
 }
 /// Longest side a blurred picture is reduced to: blur hides the detail, and the
 /// smaller copy keeps a slider-driven radius within one frame.
@@ -157,6 +276,7 @@ impl Picture {
             blurred: RefCell::default(),
             stamp: None,
             source_path: None,
+            reel: None,
         });
         let mut cache = self.blurred.borrow_mut();
         if cache.len() >= 12 {
@@ -180,11 +300,24 @@ impl Picture {
             blurred: RefCell::default(),
             stamp: None,
             source_path: None,
+            reel: None,
         }
     }
     pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
         let name = path.display();
         let stamp = file_stamp(path);
+        let mut magic = [0u8; 12];
+        if std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
+            && &magic[..4] == b"RIFF"
+            && &magic[8..] == b"WEBP"
+        {
+            return Self::decode_webp(path);
+        }
+        if !magic.starts_with(b"\x89PNG") {
+            // JPEG and whatever else the system reads.
+            let (pixels, w, h) = read_system(path, true).ok_or_else(|| format!("unsupported picture: {}", path.display()))?;
+            return Ok(Self { stamp, source_path: Some(path.to_path_buf()), ..Self::from_pixels(pixels, w, h) });
+        }
         let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -219,7 +352,100 @@ impl Picture {
             blurred: RefCell::default(),
             stamp,
             source_path: Some(path.to_path_buf()),
+            reel: None,
         })
+    }
+    fn from_pixels(pixels: Vec<u32>, width: usize, height: usize) -> Self {
+        Self {
+            pixels,
+            width,
+            height,
+            scaled: RefCell::default(),
+            blurred: RefCell::default(),
+            stamp: None,
+            source_path: None,
+            reel: None,
+        }
+    }
+    pub(super) fn moves(&self) -> bool {
+        self.reel.is_some()
+    }
+    /// The frame an animated picture shows now; the first one while the rest is being decoded.
+    fn with_frame<T>(&self, use_it: impl FnOnce(&[u32], usize, usize) -> T) -> T {
+        if let Some(reel) = &self.reel {
+            if let Ok(reel) = reel.lock() {
+                let total: u64 = reel.frames.iter().map(|f| u64::from(f.1)).sum();
+                if reel.done && total > 0 {
+                    let mut at = clock_ms() % total;
+                    for (pixels, ms) in &reel.frames {
+                        if at < u64::from(*ms) {
+                            return use_it(pixels, self.width, self.height);
+                        }
+                        at -= u64::from(*ms);
+                    }
+                }
+            }
+        }
+        use_it(&self.pixels, self.width, self.height)
+    }
+    /// A WebP still or sticker. An animated one keeps its first frame and decodes the
+    /// others on a thread, at sticker size.
+    fn decode_webp(path: &std::path::Path) -> Result<Self, String> {
+        let bad = || format!("unsupported WebP: {}", path.display());
+        let bytes = std::fs::read(path).map_err(|_| bad())?;
+        let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
+        let (w, h) = d.dimensions();
+        let (w, h) = (w as usize, h as usize);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
+            return Err(bad());
+        }
+        let channels = if d.has_alpha() { 4 } else { 3 };
+        let mut data = vec![0; d.output_buffer_size().ok_or_else(bad)?];
+        let moving = d.is_animated() && d.num_frames() > 1;
+        let k = if moving { (REEL_SIDE as f32 / w.max(h) as f32).min(1.) } else { 1. };
+        let (tw, th) = (((w as f32 * k) as usize).max(1), ((h as f32 * k) as usize).max(1));
+        let mut reel = None;
+        let first = if moving {
+            let ms = d.read_frame(&mut data).map_err(|_| bad())?;
+            let first = shrink(&data, channels, w, h, tw, th);
+            let shared = std::sync::Arc::new(std::sync::Mutex::new(Reel::default()));
+            reel = Some(shared.clone());
+            let frames = d.num_frames().min(240);
+            let opening = first.clone();
+            std::thread::spawn(move || {
+                let mut all = vec![(opening, ms.max(20))];
+                for _ in 1..frames {
+                    let Ok(ms) = d.read_frame(&mut data) else { break };
+                    all.push((shrink(&data, channels, w, h, tw, th), ms.max(20)));
+                }
+                if let Ok(mut reel) = shared.lock() {
+                    *reel = Reel { frames: all, done: true };
+                }
+            });
+            first
+        } else {
+            d.read_image(&mut data).map_err(|_| bad())?;
+            shrink(&data, channels, w, h, tw, th)
+        };
+        Ok(Self { stamp: file_stamp(path), source_path: Some(path.to_path_buf()), reel, ..Self::from_pixels(first, tw, th) })
+    }
+    /// Width and height from the file header, without decoding it.
+    pub(super) fn measure(path: &std::path::Path) -> Option<(f32, f32)> {
+        use std::io::Read;
+        let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let mut head = [0u8; 24];
+        file.read_exact(&mut head).ok()?;
+        if head.starts_with(b"\x89PNG") {
+            let n = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as f32;
+            return Some((n(16), n(20)));
+        }
+        if !head.starts_with(b"RIFF") {
+            return read_system(path, false).map(|(_, w, h)| (w as f32, h as f32));
+        }
+        use std::io::Seek;
+        file.rewind().ok()?;
+        let (w, h) = image_webp::WebPDecoder::new(file).ok()?.dimensions();
+        Some((w as f32, h as f32))
     }
     pub(super) fn size(&self) -> (f32, f32) {
         (self.width as f32, self.height as f32)
@@ -333,6 +559,30 @@ impl Ink {
     }
 }
 impl Frame {
+    /// Text colour that reads over what is already painted under `r`: dark over a
+    /// light backdrop, light over a dark one.
+    pub(super) fn auto_ink(&self, r: Rect) -> u32 {
+        let s = self.scale;
+        let x0 = (r.x * s).max(0.) as usize;
+        let y0 = (r.y * s).max(0.) as usize;
+        let x1 = (((r.x + r.w) * s).max(0.) as usize).min(self.width);
+        let y1 = (((r.y + r.h) * s).max(0.) as usize).min(self.height);
+        let (mut sum, mut count) = (0u64, 0u64);
+        for y in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(2) {
+                if let Some(&p) = self.pixels.get(y * self.width + x) {
+                    let (red, green, blue) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
+                    sum += u64::from((54 * red + 183 * green + 19 * blue) >> 8);
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 && sum / count > 135 {
+            0xff15171b
+        } else {
+            0xfff6f9ff
+        }
+    }
     /// Starts a frame of `w` by `h` logical pixels backed at `scale` pixels each.
     pub(super) fn clear_scaled(&mut self, w: usize, h: usize, scale: f32, bg: u32) -> Result<(), String> {
         let scale = if scale.is_finite() { scale.clamp(1., 4.) } else { 1. };
@@ -356,11 +606,15 @@ impl Frame {
         self.scale = scale;
         self.pixels.resize(w * h, bg);
         self.pixels.fill(bg);
+        self.tick += 1;
+        self.forget_unseen();
         self.metal_index = 0;
         self.gradient_index = 0;
         self.masks.clear();
         self.glass.clear();
         self.labels.clear();
+        self.sprites.clear();
+        self.links.clear();
         Ok(())
     }
     pub(in crate::native) fn paint(&self, p: &mut CanvasPainter<'_>) -> bool {
@@ -370,7 +624,40 @@ impl Frame {
         } else {
             p.pixels(&self.pixels, w, h)
         };
-        backing && self.labels.iter().all(|l| l.draw(p, 0., 0., 1.))
+        backing
+            && self.sprites.iter().all(|s| s.draw(p))
+            && self.labels.iter().all(|l| l.draw(p, 0., 0., 1.))
+    }
+    pub(super) fn has_sprites(&self) -> bool {
+        !self.sprites.is_empty()
+    }
+    /// Shows a moving picture. It stays above the pixels until something is drawn over it.
+    pub(super) fn sprite(&mut self, r: Rect, clip: Rect, picture: &Rc<Picture>, opacity: f32) {
+        let mut clip = clip.intersection(r);
+        for &(m, _) in &self.masks {
+            clip = clip.intersection(self.logical(m));
+        }
+        if clip.w > 0. && clip.h > 0. && opacity > 0. {
+            self.sprites.push(Sprite { r, clip, picture: picture.clone(), opacity });
+        }
+    }
+    /// Draws the moving pictures under `cover` into the pixels, so what comes next lies above them.
+    pub(super) fn settle(&mut self, cover: Rect) {
+        let mut i = 0;
+        while i < self.sprites.len() {
+            let hit = self.sprites[i].clip.intersection(cover);
+            if hit.w > 0. && hit.h > 0. {
+                let s = self.sprites.remove(i);
+                let masks = std::mem::take(&mut self.masks);
+                s.picture.with_frame(|pixels, w, h| {
+                    let still = Picture::from_pixels(pixels.to_vec(), w, h);
+                    self.picture(s.r, s.clip, &still, s.opacity);
+                });
+                self.masks = masks;
+            } else {
+                i += 1;
+            }
+        }
     }
     /// A logical rect in backing pixels. Edges snap to whole pixels, so a rect
     /// on logical pixel edges stays crisp and keeps the solid fill path.
@@ -397,6 +684,8 @@ impl Frame {
         if cover.w <= 0. || cover.h <= 0. {
             return;
         }
+        self.settle(cover);
+        self.uncover_links(cover);
         let right = cover.x + cover.w;
         let bottom = cover.y + cover.h;
         self.labels.retain_mut(|l| {
@@ -425,6 +714,13 @@ impl Frame {
             };
             l.layout = Some((frame, best, align));
             true
+        });
+    }
+    /// Links under an opaque surface can no longer be clicked.
+    pub(super) fn uncover_links(&mut self, cover: Rect) {
+        self.links.retain(|(r, _)| {
+            let hit = r.intersection(cover);
+            hit.w <= 0. || hit.h <= 0.
         });
     }
     #[cfg(feature = "webgpu")]
@@ -471,14 +767,22 @@ impl Frame {
     /// `raster` for pure samplers, split into row bands across cores.
     pub(super) fn raster_par(&mut self, r: Rect, clip: Rect, sample: impl Fn(f32, f32, u32) -> u32 + Sync) {
         let (area, masked) = self.mask_clip(clip.intersection(r));
+        // Rounding outwards would leave a stray pixel of a shape that is fully clipped.
+        if area.w <= 0. || area.h <= 0. {
+            return;
+        }
         let width = self.width;
         let (i0, i1) = (area.x.floor().max(0.) as usize, ((area.x + area.w).ceil() as usize).min(width));
         let (j0, j1) = (area.y.floor().max(0.) as usize, ((area.y + area.h).ceil() as usize).min(self.height));
         if i1 <= i0 || j1 <= j0 {
             return;
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        if threads < 2 || (i1 - i0) * (j1 - j0) < 30_000 {
+        // Each thread needs enough pixels to pay for starting it.
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+            .min((i1 - i0) * (j1 - j0) / 4_000);
+        if threads < 2 {
             return self.raster(r, clip, sample);
         }
         let masks = &self.masks;
@@ -511,6 +815,9 @@ impl Frame {
     }
     fn raster(&mut self, r: Rect, clip: Rect, mut sample: impl FnMut(f32, f32, u32) -> u32) {
         let (area, masked) = self.mask_clip(clip.intersection(r));
+        if area.w <= 0. || area.h <= 0. {
+            return;
+        }
         for j in area.y.floor() as usize..((area.y + area.h).ceil() as usize).min(self.height) {
             for i in area.x.floor() as usize..((area.x + area.w).ceil() as usize).min(self.width) {
                 let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
@@ -545,6 +852,38 @@ impl Frame {
         self.blit_px(self.px(r), self.px(clip), data, w, h, opacity);
     }
     fn blit_px(&mut self, r: Rect, clip: Rect, data: &[u32], w: usize, h: usize, opacity: f32) {
+        // Unscaled pictures on whole pixels copy by row.
+        let (area, masked) = self.mask_clip(clip.intersection(r));
+        if !masked
+            && opacity >= 1.
+            && r.w == w as f32
+            && r.h == h as f32
+            && [r.x, r.y, area.x, area.y, area.w, area.h].iter().all(|v| v.fract() == 0.)
+        {
+            if area.w <= 0. || area.h <= 0. {
+                return;
+            }
+            let (x0, x1) = (area.x as usize, ((area.x + area.w) as usize).min(self.width));
+            let (y0, y1) = (area.y as usize, ((area.y + area.h) as usize).min(self.height));
+            let (dx, dy) = ((area.x - r.x) as usize, (area.y - r.y) as usize);
+            for j in y0..y1 {
+                let from = (j - y0 + dy) * w + dx;
+                let src = &data[from..from + x1.saturating_sub(x0)];
+                let dst = &mut self.pixels[j * self.width + x0..j * self.width + x0 + src.len()];
+                for (d, &px) in dst.iter_mut().zip(src) {
+                    let a = px >> 24;
+                    if a == 255 {
+                        *d = px;
+                    } else if a != 0 {
+                        let k = 255 - a;
+                        let under = *d;
+                        let channel = |s: u32| (((px >> s) & 255) + ((under >> s) & 255) * k / 255).min(255) << s;
+                        *d = 0xff000000 | channel(0) | channel(8) | channel(16);
+                    }
+                }
+            }
+            return;
+        }
         self.raster(r, clip, |x, y, dst| {
             let u = (((x - r.x) * w as f32 / r.w) as usize).min(w - 1);
             let v = (((y - r.y) * h as f32 / r.h) as usize).min(h - 1);
@@ -1190,7 +1529,7 @@ impl Patch {
         let mut patch = Patch { x: 0, y: 0, w: 64, h: 24, pixels: vec![0xff000000; 64 * 24], printed: false };
         let labels: Vec<Label> = [(12., false), (13., false), (13., true), (14., false), (14., true)]
             .iter()
-            .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, x: 2., y: 2., size, bold, color: 0xffffffff })
+            .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, rich: None, x: 2., y: 2., size, bold, color: 0xffffffff })
             .collect();
         patch.print(&labels, 1.);
     }
@@ -1308,6 +1647,7 @@ impl Frame {
         if r.w < 1. || r.h < 1. || r.intersection(clip).w == 0. || r.intersection(clip).h == 0. {
             return Ok(());
         }
+        self.settle(r.intersection(clip));
         let cover = r.intersection(clip);
         let light = pointer.filter(|&(x, y)| r.contains(x, y)).map(|(x, y)| ((x - r.x) / r.w, (y - r.y) / r.h));
         let k = self.scale;
@@ -1328,6 +1668,10 @@ impl Frame {
         let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as i32;
         let mut tint = color(el, "tint").unwrap_or(0);
         let mut opacity = ev.number(el, "tintOpacity", if material == 2 { 1. } else { 0.45 });
+        if tint != 0 {
+            let solid = ev.number(el, "solid", 0.).clamp(0., 100.) / 100.;
+            opacity += (1. - opacity).max(0.) * solid;
+        }
         if effect == "vibrancy-hud" {
             tint = mix(tint, 0xff11172a, 0.8);
             opacity += 0.25;
@@ -1552,6 +1896,7 @@ impl Frame {
             let (x, y) = (x + s.area.x, y + s.area.y);
             if s.clip.contains(x, y) && y + size <= s.clip.y + s.clip.h {
                 s.frame.labels.push(Label {
+                    rich: None,
                     text,
                     x,
                     y,

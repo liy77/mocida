@@ -110,7 +110,8 @@ enum {
     UI_NATIVE_VIDEO_AUTOPLAY = 1,
     UI_NATIVE_VIDEO_REPEAT = 2,
     UI_NATIVE_VIDEO_MUTED = 4,
-    UI_NATIVE_VIDEO_MASK = 7
+    UI_NATIVE_VIDEO_CONTROLS = 8, /* play, seek, speed and sound; hold for 2x */
+    UI_NATIVE_VIDEO_MASK = 15
 };
 /* 1 if the compiled desktop host has a native video path. Files/codecs and
  * their runtime plugins still need native asset verification. */

@@ -28,6 +28,24 @@ int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
                            unsigned char *out, size_t capacity);
 void UIWin32Canvas_Destroy(UIWin32Canvas *canvas);
 
+/* A wrapped paragraph with styled UTF-16 ranges, laid out once and drawn at any scale. */
+enum { UI_RICH_BOLD = 1, UI_RICH_ITALIC = 2, UI_RICH_STRIKE = 4, UI_RICH_MONO = 8, UI_RICH_LINK = 16 };
+typedef struct UIRichSpan {
+    uint32_t start, length, style;
+} UIRichSpan;
+typedef struct UIRichText UIRichText;
+int UIWin32_ReadPicture(const wchar_t *path, uint32_t limit, uint32_t *w, uint32_t *h, uint32_t **pixels);
+void UIWin32_FreePicture(uint32_t *pixels);
+UIRichText *UIRich_Create(const uint16_t *text, uint32_t length, const UIRichSpan *spans,
+                          uint32_t count, float size, float maxWidth);
+void UIRich_Destroy(UIRichText *rich);
+int UIRich_Metrics(UIRichText *rich, uint32_t length, float out[5]);
+int UIRich_Range(UIRichText *rich, uint32_t start, uint32_t length, float *out, int capacity);
+int UIRich_Draw(const UICanvasPainter *p, UIRichText *rich, float x, float y, float scale,
+                const float clip[4], uint32_t rgba, uint32_t link);
+int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, uint32_t w, uint32_t h,
+                             const float box[4], const float clip[4], float opacity);
+
 /* Render to the client area, e.g. between BeginPaint and EndPaint. The adapter
  * reuses the render target and brush, resizes on demand, and recreates on the
  * next frame after a device-loss result. Returns 0 on failure or empty area. */

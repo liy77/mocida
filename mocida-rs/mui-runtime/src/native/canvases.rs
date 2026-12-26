@@ -149,6 +149,9 @@ impl CanvasPainter<'_> {
                 .is_some_and(|f| f(self.0.context, points.as_ptr(), points.len(), color) != 0)
         }
     }
+    pub(super) fn raw(&self) -> *const ffi::UICanvasPainter {
+        self.0
+    }
     pub(super) fn draw_text_box(
         &mut self,
         line: &str,

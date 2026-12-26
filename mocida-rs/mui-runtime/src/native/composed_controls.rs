@@ -53,6 +53,9 @@ pub(super) fn capsule(el: &Element) -> bool {
 /// The knob's diameter and the distance from each end to its center at either extreme. The
 /// pointer math must use the same numbers as the drawing, or the knob runs away from it.
 pub(super) fn slider_geometry(el: &Element, r: Rect) -> (f32, f32) {
+    if el.name == "Waveform" {
+        return (0., 0.);
+    }
     if capsule(el) {
         let knob = (r.h - 6.).max(2.);
         (knob, 3. + knob * 0.5)
@@ -91,7 +94,7 @@ fn caption(
     } else {
         r.x
     };
-    frame.labels.push(Label {
+    frame.labels.push(Label { rich: None,
         text: text.to_owned(),
         x,
         y: r.y + (r.h - size * 1.28) * 0.5,
@@ -232,7 +235,7 @@ impl<'a> Interaction<'a> {
         if id != 0 && self.focus == id {
             let mut ring = Ink::flat(0, radius + 3.);
             ring.stroke = if item.focus == 0 {
-                0xcca2d5ff
+                ev.comfort.accent.map_or(0xcca2d5ff, |c| alpha(c, 0.8))
             } else {
                 item.focus
             };
@@ -244,13 +247,17 @@ impl<'a> Interaction<'a> {
         } else {
             0xfff6f9ff
         };
+        // Icon glyphs with no colour of their own take the one that reads on the backdrop.
+        let icon = !item.label.is_empty() && item.label.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+        let ink = if icon { frame.auto_ink(r) } else { ink };
         let text = alpha(color(el, "textColor").or_else(|| color(el, "color")).unwrap_or(ink), opacity);
         let accent = color(el, "fillColor")
             .or_else(|| color(el, "onColor"))
+            .or(ev.comfort.accent)
             .unwrap_or(0xff248bfa);
         let transparent = color(el, "trackColor")
             .or_else(|| color(el, "offColor"))
-            .unwrap_or(0x566b839e);
+            .unwrap_or(if ev.comfort.accent.is_some() { 0x33ffffff } else { 0x566b839e });
         let show = |f: &mut Frame, shape: paint::Contour, weight: f32| -> Result<(), String> {
             if painted && shape.r.w > 0. && shape.r.h > 0. {
                 f.liquid(&[shape], clip, el, ev, fx, weight * opacity)?;
@@ -267,12 +274,12 @@ impl<'a> Interaction<'a> {
                 fill(frame, r.inset(1.), clip, radius, alpha(0xffffffff, opacity * lit));
                 let y = r.y + (r.h - item.size * 1.28) * 0.5;
                 let lead = if flag(el, "checked") {
-                    frame.labels.push(Label {
+                    frame.labels.push(Label { rich: None,
                         text: "✓".into(),
                         x: r.x + 12.,
                         y,
                         size: item.size,
-                        color: alpha(color(el, "fillColor").unwrap_or(0xff8fd8ff), opacity),
+                        color: alpha(color(el, "fillColor").or(ev.comfort.accent).unwrap_or(0xff8fd8ff), opacity),
                         bold: true,
                         layout: Some((r, r.intersection(clip), 1)),
                     });
@@ -284,7 +291,7 @@ impl<'a> Interaction<'a> {
                 };
                 {
                     let area = Rect::new(lead, r.y, (r.x + r.w - lead - 10.).max(1.), r.h);
-                    frame.labels.push(Label {
+                    frame.labels.push(Label { rich: None,
                         text: item.label.clone(),
                         x: lead,
                         y,
@@ -462,25 +469,40 @@ impl<'a> Interaction<'a> {
                         fill(frame, active, clip, radius, 0x93011122);
                     }
                 }
+                // Any accent can be under the chosen label: its colour follows what is painted there.
+                let named = color(el, "textColor").or_else(|| color(el, "color")).is_some();
+                let tinted = color(el, "fillColor").or(ev.comfort.accent).is_some();
                 for (i, child) in item.children.iter().enumerate() {
-                    caption(
-                        frame,
-                        clip,
-                        &child.label,
-                        Rect::new(r.x + w * i as f32, r.y, w, r.h),
-                        item.size,
-                        if default_glass
-                            && !self.dark
-                            && !none
-                            && i == selected as usize
-                            && color(el, "color").is_none()
-                        {
-                            alpha(0xffffffff, opacity)
-                        } else {
-                            text
-                        },
-                        true,
-                    )
+                    let ink = if tinted && !named && !none && i == selected as usize {
+                        let on = Rect::new(r.x + w * i as f32, r.y, w, r.h).inset(3.);
+                        alpha(frame.auto_ink(on.intersection(clip)), opacity)
+                    } else if default_glass
+                        && !self.dark
+                        && !none
+                        && i == selected as usize
+                        && color(el, "color").is_none()
+                    {
+                        alpha(0xffffffff, opacity)
+                    } else {
+                        text
+                    };
+                    let cell = Rect::new(r.x + w * i as f32, r.y, w, r.h);
+                    // `icon:` on a Segment sits beside its label, the pair centred as one.
+                    let icon = style::string_prop(child.el, "icon").unwrap_or_default();
+                    if icon.is_empty() {
+                        caption(frame, clip, &child.label, cell, item.size, ink, true);
+                        continue;
+                    }
+                    let glyph = (item.size * 1.3).ceil();
+                    let gap = if child.label.is_empty() { 0. } else { 6. };
+                    let words = if child.label.is_empty() {
+                        0.
+                    } else {
+                        line_width(&child.label, item.size, true)
+                    };
+                    let left = cell.x + ((cell.w - glyph - gap - words) * 0.5).max(0.);
+                    caption(frame, clip, &icon, Rect::new(left, cell.y, glyph, cell.h), item.size * 1.15, ink, true);
+                    caption(frame, clip, &child.label, Rect::new(left + glyph + gap, cell.y, words, cell.h), item.size, ink, false);
                 }
             }
             _ => unreachable!(),

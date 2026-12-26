@@ -418,3 +418,65 @@ fn auto_ink_reads_against_what_is_behind() {
     assert_eq!(ink("#101828"), 0xff0b1326);
     set_auto_ink(None);
 }
+
+#[test]
+fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
+    let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ mut go = signal(0)
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+        Scroll(x: 0,y: 0,width: 300,height: 200,anchor: "bottom",focusItem: 5,focusTick: go){{ {rows} }}
+        Button("ir",x: 0,y: 250,width: 80,height: 30,onClick: {{ go += 1 }})
+    }}}}"#
+    ));
+    let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+    let mut f = form(&doc);
+    let end = at(&f);
+    assert_eq!(end, 600.);
+    let button = target(&f, 7);
+    f.event(button, 2, "10,10").unwrap();
+    f.event(button, 1, "10,10").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    f.refresh_composed().unwrap();
+    let midway = at(&f);
+    assert!(midway < end && midway > 80., "{midway}");
+    std::thread::sleep(std::time::Duration::from_millis(420));
+    f.refresh_composed().unwrap();
+    // Row 5 spans 160..200: centred in 200 points means 80 above.
+    assert_eq!(at(&f), 80.);
+    let button = target(&f, 7);
+    f.event(button, 2, "10,10").unwrap();
+    f.event(button, 1, "10,10").unwrap();
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,300").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    f.refresh_composed().unwrap();
+    assert_eq!(at(&f), 380.);
+}
+
+#[test]
+fn fill_width_follows_the_widest_child_of_a_hugging_column() {
+    let doc = mui_syntax::parse(
+        r#"view Test(){Stack(freeLayout: true,width: 600,height: 200,background: #141414){
+        HStack(width: 600,spacing: 0){ VStack(alignment: start,spacing: 0){
+            VStack(alignment: start,paddingLeft: 6,paddingRight: 6,fillWidth: true){
+                HStack(width: 100,height: 20,fillWidth: true){ Text("a") Spacer() Text("fim") }
+            }
+            Rectangle(width: 300,height: 20,fill: #FFFFFF)
+        } }
+    }}"#,
+    );
+    let f = form(&doc);
+    assert!(label(&f, "fim").0 > 250., "{:?}", label(&f, "fim"));
+}
+
+#[test]
+fn opacity_mixes_a_shape_with_what_is_behind_it() {
+    let src = r#"view Test(){Stack(freeLayout: true,width: 100,height: 100,background: #000000){
+        Rectangle(x: 0,y: 0,width: 100,height: 100,fill: #FFFFFF,opacity: 0.5)
+    }}"#;
+    let doc = mui_syntax::parse(src);
+    let f = form(&doc);
+    let grey = pixels(&f)[f.client_width as usize * 50 + 50] & 255;
+    assert!((120..136).contains(&grey), "{grey}");
+}

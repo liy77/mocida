@@ -251,6 +251,9 @@ impl<'a> Interaction<'a> {
         let Some(s) = shapes.first() else {
             return Ok(());
         };
+        for shape in shapes {
+            frame.settle(shape.r.intersection(clip));
+        }
         let active = shapes
             .iter()
             .find(|s| self.pointer.is_some_and(|(x, y)| s.r.contains(x, y)))

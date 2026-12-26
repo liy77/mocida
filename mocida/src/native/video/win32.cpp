@@ -9,14 +9,20 @@
 #include <mfidl.h>
 #include <mfmediaengine.h>
 #include <mfreadwrite.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cwchar>
+#include <cstdio>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
+#include <thread>
+#include <vector>
+#pragma comment(lib, "windowscodecs.lib")
 
 using Microsoft::WRL::ComPtr;
 
@@ -65,6 +71,7 @@ struct LocalMovie {
     std::wstring path;
     const wchar_t *extension = nullptr;
     const wchar_t *mime = nullptr;
+    bool sound = false; // no picture to decode
 };
 
 bool from_path(const char *utf8, LocalMovie& local) {
@@ -91,6 +98,18 @@ bool from_path(const char *utf8, LocalMovie& local) {
     } else if (_wcsicmp(ext, L".mov") == 0) {
         local.extension = L"mocida.mov";
         local.mime = L"video/quicktime";
+    } else if (_wcsicmp(ext, L".m4a") == 0) {
+        local.extension = L"mocida.m4a";
+        local.mime = L"audio/mp4";
+        local.sound = true;
+    } else if (_wcsicmp(ext, L".mp3") == 0) {
+        local.extension = L"mocida.mp3";
+        local.mime = L"audio/mpeg";
+        local.sound = true;
+    } else if (_wcsicmp(ext, L".wav") == 0) {
+        local.extension = L"mocida.wav";
+        local.mime = L"audio/wav";
+        local.sound = true;
     } else return false;
     WIN32_FILE_ATTRIBUTE_DATA meta{};
     return GetFileAttributesExW(local.path.c_str(), GetFileExInfoStandard, &meta) &&
@@ -113,6 +132,7 @@ HRESULT open_movie(const LocalMovie& file, IMFByteStream **out) {
 }
 
 bool decode_first_frame(const LocalMovie& movie) {
+    if (movie.sound) return true;
     ComPtr<IMFByteStream> bytes;
     ComPtr<IMFSourceReader> reader;
     ComPtr<IMFMediaType> type, decoded;
@@ -165,45 +185,647 @@ struct Notifications final : IMFMediaEngineNotify {
             return S_OK;
         }
         if (event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || event == MF_MEDIA_ENGINE_EVENT_LOADEDDATA ||
-            event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY || event == MF_MEDIA_ENGINE_EVENT_ERROR) {
+            event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY || event == MF_MEDIA_ENGINE_EVENT_SEEKED ||
+            event == MF_MEDIA_ENGINE_EVENT_ERROR) {
             if (HWND w = window.load()) PostMessageW(w, message, event, 0);
         }
         return S_OK;
     }
 };
 
+constexpr UINT_PTR hold_timer = 0x7102;
+
+// Liquid glass over a picture held in memory: the backdrop is blurred, bent at
+// the rim like a thick lens (colours spreading slightly) and lit from above.
+struct Picture {
+    int width, height;
+    DWORD *pixels;
+};
+
+double rounded_distance(double x, double y, double l, double t, double r, double b, double radius) {
+    const double qx = std::fabs(x - (l + r) / 2) - ((r - l) / 2 - radius);
+    const double qy = std::fabs(y - (t + b) / 2) - ((b - t) / 2 - radius);
+    const double ox = std::max(qx, 0.0), oy = std::max(qy, 0.0);
+    return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0) - radius;
+}
+
+void mix_pixel(Picture& out, int x, int y, double red, double green, double blue, double amount) {
+    if (x < 0 || y < 0 || x >= out.width || y >= out.height || amount <= 0) return;
+    DWORD& p = out.pixels[y * out.width + x];
+    const double keep = 1 - std::min(1.0, amount), take = 1 - keep;
+    const int r = int(((p >> 16) & 255) * keep + std::min(255.0, red) * take + 0.5);
+    const int g = int(((p >> 8) & 255) * keep + std::min(255.0, green) * take + 0.5);
+    const int b = int((p & 255) * keep + std::min(255.0, blue) * take + 0.5);
+    p = 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+// A plain translucent rounded shape, for the scrubber and the speed chip.
+void fill_round(Picture& out, double l, double t, double r, double b, double alpha) {
+    const double radius = std::min(r - l, b - t) / 2;
+    for (int y = int(t) - 1; y <= int(b) + 1; ++y)
+        for (int x = int(l) - 1; x <= int(r) + 1; ++x) {
+            const double cover = 0.5 - rounded_distance(x + 0.5, y + 0.5, l, t, r, b, radius);
+            if (cover > 0) mix_pixel(out, x, y, 255, 255, 255, alpha * std::min(1.0, cover));
+        }
+}
+
+void liquid_glass(Picture& out, double l, double t, double r, double b, double scale) {
+    const double radius = std::min(r - l, b - t) / 2;
+    const double band = std::min(radius, 20 * scale), push = 26 * scale;
+    const int margin = int(push * 1.2) + 4;
+    const int left = std::max(0, int(l) - margin), top = std::max(0, int(t) - margin);
+    const int right = std::min(out.width, int(r) + margin), bottom = std::min(out.height, int(b) + margin);
+    const int wide = right - left, tall = bottom - top;
+    if (wide < 2 || tall < 2) return;
+    std::vector<DWORD> sharp(size_t(wide) * tall), soft, pass;
+    for (int y = 0; y < tall; ++y)
+        std::memcpy(&sharp[size_t(y) * wide], out.pixels + (y + top) * out.width + left, size_t(wide) * 4);
+    soft = sharp;
+    pass = sharp;
+    const int reach = std::max(2, int(4 * scale));
+    auto blur = [&](const std::vector<DWORD>& from, std::vector<DWORD>& to, int count, int length, int step, int line) {
+        for (int i = 0; i < count; ++i) {
+            const size_t base = size_t(i) * line;
+            int sr = 0, sg = 0, sb = 0;
+            auto at = [&](int k) { return from[base + size_t(std::min(length - 1, std::max(0, k))) * step]; };
+            for (int k = -reach; k <= reach; ++k) {
+                const DWORD p = at(k);
+                sr += (p >> 16) & 255; sg += (p >> 8) & 255; sb += p & 255;
+            }
+            const int n = reach * 2 + 1;
+            for (int k = 0; k < length; ++k) {
+                to[base + size_t(k) * step] = ((sr / n) << 16) | ((sg / n) << 8) | (sb / n);
+                const DWORD gone = at(k - reach), next = at(k + reach + 1);
+                sr += int((next >> 16) & 255) - int((gone >> 16) & 255);
+                sg += int((next >> 8) & 255) - int((gone >> 8) & 255);
+                sb += int(next & 255) - int(gone & 255);
+            }
+        }
+    };
+    for (int twice = 0; twice < 2; ++twice) {
+        blur(soft, pass, tall, wide, 1, wide);
+        blur(pass, soft, wide, tall, wide, 1);
+    }
+    auto sample = [&](double x, double y, int shift, double frost) {
+        const int ix = std::min(wide - 1, std::max(0, int(x) - left));
+        const int iy = std::min(tall - 1, std::max(0, int(y) - top));
+        const size_t at = size_t(iy) * wide + ix;
+        return ((sharp[at] >> shift) & 255) * (1 - frost) + ((soft[at] >> shift) & 255) * frost;
+    };
+    auto distance = [&](double x, double y) { return rounded_distance(x, y, l, t, r, b, radius); };
+    const double shade = 10 * scale;
+    for (int y = int(t - shade); y < int(b + shade) + 1; ++y)
+        for (int x = int(l - shade); x < int(r + shade) + 1; ++x) {
+            const double px = x + 0.5, py = y + 0.5, d = distance(px, py);
+            if (d > 0.5) { // a soft shadow lifts the glass off the picture
+                if (d < shade) mix_pixel(out, x, y, 0, 0, 0, 0.26 * (1 - d / shade) * (1 - d / shade));
+                continue;
+            }
+            double nx = distance(px + 1, py) - distance(px - 1, py);
+            double ny = distance(px, py + 1) - distance(px, py - 1);
+            const double length = std::sqrt(nx * nx + ny * ny);
+            if (length > 0) { nx /= length; ny /= length; }
+            const double depth = std::max(0.0, -d);
+            const double edge = std::max(0.0, 1 - depth / band);
+            const double bend = edge * edge * push;
+            // Frosted in the middle, clear at the rim so the refraction shows.
+            const double frost = 1 - edge * 0.85;
+            double colour[3];
+            for (int c = 0; c < 3; ++c) {
+                const double spread = bend * (1.18 - 0.18 * c); // red bends most
+                colour[c] = sample(px - nx * spread, py - ny * spread, 16 - 8 * c, frost);
+            }
+            const double grey = 0.30 * colour[0] + 0.59 * colour[1] + 0.11 * colour[2];
+            const double facing = nx * -0.45 + ny * -0.89; // light from the upper left
+            const double rim = std::max(0.0, 1 - std::fabs(depth - 0.9 * scale) / (1.1 * scale));
+            const double light = 255 * (std::pow(edge, 4) * (0.42 * std::max(0.0, facing) + 0.26 * std::max(0.0, -facing))
+                                        + rim * (0.14 + 0.48 * std::fabs(facing))
+                                        + 0.07 * std::max(0.0, 1 - (py - t) / (b - t) * 1.8));
+            for (int c = 0; c < 3; ++c) {
+                const double vivid = std::min(255.0, std::max(0.0, grey + (colour[c] - grey) * 1.45));
+                // Smoked just enough for white symbols to read over bright frames.
+                colour[c] = vivid * (0.66 + 0.24 * edge) + light;
+            }
+            mix_pixel(out, x, y, colour[0], colour[1], colour[2], 0.5 - d);
+        }
+}
+
+// The last composed picture, ready to be copied to the window at any time.
+struct Surface {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previous = nullptr;
+    void *bits = nullptr;
+    LONG width = 0, height = 0;
+    void clear() {
+        if (dc && previous) SelectObject(dc, previous);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        dc = nullptr; bitmap = nullptr; previous = nullptr; bits = nullptr;
+        width = height = 0;
+    }
+    bool size(LONG w, LONG h) {
+        if (bits && w == width && h == height) return true;
+        clear();
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof info.bmiHeader;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        dc = CreateCompatibleDC(nullptr);
+        if (dc) bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bitmap || !bits) { clear(); return false; }
+        previous = SelectObject(dc, bitmap);
+        width = w; height = h;
+        return true;
+    }
+    ~Surface() { clear(); }
+};
+
 struct Player {
     MediaRuntime runtime; // outlives all COM objects below it
     ComPtr<Notifications> notify;
-    ComPtr<IMFByteStream> input;
+    ComPtr<IMFByteStream> input_bytes;
     ComPtr<IMFMediaEngineEx> engine;
-    bool autoplay = false, ready = false, started = false;
+    bool autoplay = false, started = false;
+    std::atomic<bool> ready{false};
     int fit = UI_NATIVE_FIT_CONTAIN, radius = 0;
     LONG clipWidth = 0, clipHeight = 0;
     UINT clipDpi = 0;
     void (*failure)(void *) = nullptr;
     void *data = nullptr;
+    bool paused = false, muted = false;
+    struct { bool set = false, paused = false, muted = false; int rate = 100; } wanted;
+    bool controls = false, pressed = false, held = false, seeking = false, resume = false;
+    double rate = 1.0;
+    bool volume_open = false, adjusting = false; // the volume slider over the speaker
+    HWND host = nullptr;
+    // Media Foundation ignores the origin of its target box, so the picture has a window of its
+    // own, already the right size and in the middle of the host.
+    HWND screen = nullptr;
+    ComPtr<IWICImagingFactory> imaging;
+    ComPtr<IWICBitmap> frame; // the current picture, at the size it is shown
+    LONG frameWidth = 0, frameHeight = 0;
+    bool drawn = true; // whether the last paint had the bar
+    ULONGLONG touched = 0; // last pointer activity; the bar fades out after it
+    // Pictures are composed and shown on their own thread, so a busy interface
+    // never holds the film back. `lock` guards everything above.
+    std::recursive_mutex lock;
+    std::thread worker;
+    std::atomic<bool> quit{false}, dirty{true};
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    Surface surface;
     ~Player() {
+        quit = true;
+        if (wake) SetEvent(wake);
+        if (worker.joinable()) worker.join();
+        if (wake) CloseHandle(wake);
+        frame.Reset();
+        imaging.Reset();
         if (notify) notify->window.store(nullptr);
         if (engine) engine->Shutdown();
+        if (screen) DestroyWindow(screen);
+    }
+    int scaled(int value) const {
+        const UINT dpi = GetDpiForWindow(host);
+        return MulDiv(value, dpi ? dpi : 96, 96);
+    }
+    // A short control is an audio bar: the strip is all there is.
+    bool audio_only() const {
+        RECT box{};
+        GetClientRect(host, &box);
+        return box.bottom < scaled(100);
+    }
+    // The floating capsule that holds the controls, in host coordinates.
+    RECT strip() const {
+        RECT box{};
+        GetClientRect(host, &box);
+        if (audio_only()) InflateRect(&box, -scaled(4), -scaled(4));
+        else box = {box.left + scaled(10), box.bottom - scaled(54), box.right - scaled(10), box.bottom - scaled(10)};
+        return box;
+    }
+    RECT seek_bar() const {
+        RECT box = strip();
+        box.left += scaled(164);
+        box.right -= scaled(152);
+        if (box.right < box.left + 1) box.right = box.left + 1;
+        return box;
+    }
+    // The speaker symbol's slice of the capsule.
+    RECT speaker() const {
+        RECT box = strip();
+        box.left = box.right - scaled(46);
+        return box;
+    }
+    // Where the volume is set: a capsule standing over the speaker, or, in an audio
+    // bar with no room above, the place of the timeline.
+    RECT volume_panel() const {
+        if (audio_only()) return seek_bar();
+        const RECT area = strip();
+        return {area.right - scaled(42), area.top - scaled(132), area.right - scaled(8), area.top - scaled(6)};
+    }
+    bool volume_area(int x, int y) const {
+        const RECT icon = speaker(), panel = volume_panel();
+        const POINT at{x, y};
+        if (PtInRect(&icon, at)) return true;
+        if (!volume_open) return false;
+        if (audio_only()) return x >= panel.left - scaled(10) && x < icon.right && y >= icon.top && y < icon.bottom;
+        return x >= panel.left - scaled(6) && x < panel.right + scaled(6) && y >= panel.top - scaled(6) && y < icon.top;
+    }
+    void set_volume(int x, int y) {
+        const RECT panel = volume_panel();
+        double level = audio_only()
+            ? double(x - panel.left) / std::max<LONG>(1, panel.right - panel.left)
+            : double(panel.bottom - scaled(12) - y) / std::max<LONG>(1, panel.bottom - panel.top - scaled(24));
+        level = std::min(1.0, std::max(0.0, level));
+        engine->SetVolume(level);
+        muted = level <= 0.001;
+        engine->SetMuted(muted);
+        present();
+    }
+    bool bar_shown() const {
+        return audio_only() || volume_open || adjusting || paused || seeking || held || GetTickCount64() - touched < 2500;
+    }
+    // Where the picture sits: its own shape, centred.
+    RECT picture() const {
+        RECT box{};
+        GetClientRect(host, &box);
+        DWORD across = 0, down = 0;
+        if (audio_only() || FAILED(engine->GetNativeVideoSize(&across, &down)) || !across || !down) return box;
+        const double shape = double(across) / down;
+        const LONG width = std::min<LONG>(box.right, LONG(box.bottom * shape + 0.5));
+        const LONG height = std::min<LONG>(box.bottom, LONG(box.right / shape + 0.5));
+        const LONG x = (box.right - width) / 2, y = (box.bottom - height) / 2;
+        return {x, y, x + width, y + height};
+    }
+    void transfer(Picture& out) {
+        const RECT place = picture();
+        const LONG width = place.right - place.left, height = place.bottom - place.top;
+        if (audio_only() || !ready || width < 1 || height < 1) return;
+        if (!imaging && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                                IID_PPV_ARGS(&imaging)))) return;
+        if (!frame || width != frameWidth || height != frameHeight) {
+            frame.Reset();
+            if (FAILED(imaging->CreateBitmap(width, height, GUID_WICPixelFormat32bppBGRA,
+                                             WICBitmapCacheOnLoad, &frame))) return;
+            frameWidth = width;
+            frameHeight = height;
+        }
+        const RECT whole = {0, 0, width, height};
+        const MFARGB black{0, 0, 0, 255};
+        // On failure the previous picture stays.
+        engine->TransferVideoFrame(frame.Get(), nullptr, &whole, &black);
+        for (LONG y = 0; y < height && y + place.top < out.height; ++y) {
+            const WICRect row = {0, int(y), int(std::min<LONG>(width, out.width - place.left)), 1};
+            frame->CopyPixels(&row, width * 4, UINT(row.Width * 4),
+                              reinterpret_cast<BYTE *>(out.pixels + (y + place.top) * out.width + place.left));
+        }
+    }
+    void compose(Picture& out, HDC dc) {
+        const bool tall = audio_only();
+        for (int y = 0; y < out.height; ++y) {
+            // Audio sits on a deep gradient the glass can bend; video on black.
+            const double v = double(y) / out.height;
+            for (int x = 0; x < out.width; ++x) {
+                const double u = double(x) / out.width;
+                out.pixels[y * out.width + x] = tall
+                    ? 0xff000000u | (int(10 + 30 * u) << 16) | (int(58 + 40 * (1 - v)) << 8) | int(72 + 60 * u * v)
+                    : 0xff000000u;
+            }
+        }
+        transfer(out);
+        const double scale = scaled(1000) / 1000.0;
+        const bool stopped = paused || engine->IsEnded();
+        const bool button = ready && !tall && stopped && !held;
+        const double cx = out.width / 2.0, cy = out.height / 2.0, round = 34 * scale;
+        if (button) {
+            liquid_glass(out, cx - round, cy - round, cx + round, cy + round, scale);
+            for (int y = int(cy - round); y < int(cy + round); ++y)
+                for (int x = int(cx - round); x < int(cx + round); ++x) {
+                    // Play triangle: (-0.24,-0.36) (-0.24,0.36) (0.40,0) in radii.
+                    const double tx = (x + 0.5 - cx) / round, ty = std::fabs(y + 0.5 - cy) / round;
+                    const double inside = std::min(tx + 0.24, -0.4903 * (tx - 0.40) - 0.8716 * ty) * round;
+                    mix_pixel(out, x, y, 255, 255, 255, std::min(1.0, std::max(0.0, inside + 0.5)) * 0.96);
+                }
+        }
+        drawn = ready && bar_shown();
+        if (!drawn) return;
+        const RECT area = strip();
+        liquid_glass(out, area.left, area.top, area.right, area.bottom, scale);
+
+        const double total = duration(), now = std::min(total, std::max(0.0, engine->GetCurrentTime()));
+        const double middle = (area.top + area.bottom) / 2.0;
+        const RECT line = seek_bar();
+        const double from = line.left, to = line.right;
+        const double at = from + (total ? (to - from) * (now / total) : 0);
+        const double thick = scaled(seeking ? 8 : 5) / 2.0;
+        const double level = muted ? 0.0 : std::min(1.0, std::max(0.0, engine->GetVolume()));
+        if (tall && volume_open) {
+            const double mark = from + (to - from) * level;
+            fill_round(out, from, middle - scaled(3), to, middle + scaled(3), 0.30);
+            if (mark - from > 1) fill_round(out, from, middle - scaled(3), mark, middle + scaled(3), 0.96);
+            fill_round(out, mark - scaled(7), middle - scaled(7), mark + scaled(7), middle + scaled(7), 1.0);
+        } else {
+            fill_round(out, from, middle - thick, to, middle + thick, 0.30);
+            if (at - from > 1) fill_round(out, from, middle - thick, at, middle + thick, 0.96);
+            if (seeking) fill_round(out, at - scaled(7), middle - scaled(7), at + scaled(7), middle + scaled(7), 1.0);
+        }
+        if (!tall && volume_open) {
+            const RECT panel = volume_panel();
+            liquid_glass(out, panel.left, panel.top, panel.right, panel.bottom, scale);
+            const double centre = (panel.left + panel.right) / 2.0;
+            const double low = panel.bottom - scaled(12), high = panel.top + scaled(12);
+            const double mark = low - (low - high) * level;
+            fill_round(out, centre - scaled(3), high, centre + scaled(3), low, 0.30);
+            if (low - mark > 1) fill_round(out, centre - scaled(3), mark, centre + scaled(3), low, 0.96);
+            fill_round(out, centre - scaled(7), mark - scaled(7), centre + scaled(7), mark + scaled(7), 1.0);
+        }
+        const double speed = held ? 2.0 : rate;
+        fill_round(out, area.right - scaled(92), middle - scaled(11), area.right - scaled(52),
+                   middle + scaled(11), held ? 0.34 : 0.14);
+
+        GdiFlush();
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        HFONT symbols = CreateFontW(-scaled(17), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                    DEFAULT_PITCH, L"Segoe Fluent Icons");
+        HFONT text = CreateFontW(-scaled(11), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                 DEFAULT_PITCH, L"Segoe UI Variable Text");
+        const UINT centred = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+        auto put = [&](const wchar_t *value, int left, int right) {
+            RECT cell = {area.left + left, area.top, area.left + right, area.bottom};
+            DrawTextW(dc, value, -1, &cell, centred);
+        };
+        const int width = area.right - area.left;
+        HGDIOBJ font = SelectObject(dc, symbols);
+        put(L"\xED3C", scaled(10), scaled(44));
+        put(stopped ? L"\xE768" : L"\xE769", scaled(44), scaled(78));
+        put(L"\xED3D", scaled(78), scaled(112));
+        put(muted || level <= 0.001 ? L"\xE74F" : level < 0.34 ? L"\xE993" : level < 0.67 ? L"\xE994" : L"\xE995",
+            width - scaled(46), width - scaled(10));
+        SelectObject(dc, text);
+        wchar_t value[32];
+        swprintf(value, 32, L"%d:%02d", int(now) / 60, int(now) % 60);
+        put(value, scaled(112), scaled(158));
+        const int rest = int(total - now + 0.5);
+        swprintf(value, 32, L"-%d:%02d", rest / 60, rest % 60);
+        put(value, width - scaled(146), width - scaled(96));
+        put(speed == 1.0 ? L"1x" : speed == 1.5 ? L"1.5x" : L"2x", width - scaled(92), width - scaled(52));
+        SelectObject(dc, font);
+        DeleteObject(symbols);
+        DeleteObject(text);
+        GdiFlush();
+    }
+    void present() {
+        dirty = true;
+        if (wake) SetEvent(wake);
+    }
+    void jump(double seconds) {
+        const double total = duration();
+        if (!total) return;
+        engine->SetCurrentTime(std::min(total, std::max(0.0, engine->GetCurrentTime() + seconds)));
+        refresh();
+    }
+    double duration() const {
+        const double value = engine->GetDuration();
+        return std::isfinite(value) && value > 0 ? value : 0;
+    }
+    void seek_to(int x) {
+        const RECT bar = seek_bar();
+        const double total = duration();
+        if (!total) return;
+        const double at = std::min(1.0, std::max(0.0, double(x - bar.left) / (bar.right - bar.left)));
+        engine->SetCurrentTime(at * total);
+        present();
+    }
+    void toggle() {
+        if (paused || engine->IsEnded()) {
+            if (engine->IsEnded()) engine->SetCurrentTime(0);
+            paused = FAILED(engine->Play());
+        } else {
+            engine->Pause();
+            paused = true;
+        }
+        refresh();
+    }
+    // Applies what the view asked for, also to a clip that was just swapped in.
+    void follow() {
+        if (!wanted.set || !engine) return;
+        if (wanted.paused) {
+            engine->Pause();
+            paused = true;
+        } else if (ready || started) {
+            if (engine->IsEnded()) engine->SetCurrentTime(0);
+            paused = FAILED(engine->Play());
+            started = true;
+        } else paused = false;
+        muted = wanted.muted;
+        engine->SetMuted(muted);
+        rate = wanted.rate / 100.0;
+        set_rate(rate);
+        refresh();
+    }
+    void set_rate(double value) {
+        engine->SetDefaultPlaybackRate(value);
+        engine->SetPlaybackRate(value);
+    }
+    void refresh() {
+        present();
+    }
+    void release_press() {
+        KillTimer(host, hold_timer);
+        if (held) {
+            held = false;
+            set_rate(rate);
+            if (resume) { engine->Pause(); paused = true; }
+            refresh();
+        }
+        pressed = seeking = adjusting = false;
+    }
+    void paint(HDC target) {
+        RECT box{};
+        GetClientRect(host, &box);
+        if (box.right < 1 || box.bottom < 1) return;
+        if (surface.width != box.right || surface.height != box.bottom) present();
+        if (surface.bits) BitBlt(target, 0, 0, box.right, box.bottom, surface.dc, 0, 0, SRCCOPY);
+        else FillRect(target, &box, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    }
+    void start() {
+        if (controls && !worker.joinable()) worker = std::thread([this] { run(); });
+    }
+    // One step of the worker; returns how long it may sleep, in milliseconds.
+    int step(ULONGLONG& shown) {
+        std::lock_guard<std::recursive_mutex> guard(lock);
+        if (!ready) return 15;
+        if (!IsWindowVisible(host)) {
+            if (started && !paused) { engine->Pause(); paused = true; }
+            return 100;
+        }
+        if (engine->IsEnded() && !paused) { paused = true; dirty = true; }
+        LONGLONG stamp = 0;
+        const bool sound = audio_only();
+        const bool fresh = engine->OnVideoStreamTick(&stamp) == S_OK;
+        const ULONGLONG now = GetTickCount64();
+        const bool due = sound && !paused && now - shown >= 33;
+        if (!dirty.exchange(false) && !fresh && !due && drawn == bar_shown()) return paused ? 30 : 4;
+        RECT box{};
+        GetClientRect(host, &box);
+        if (box.right < 1 || box.bottom < 1 || !surface.size(box.right, box.bottom)) return 30;
+        Picture out{int(box.right), int(box.bottom), static_cast<DWORD *>(surface.bits)};
+        compose(out, surface.dc);
+        shown = now;
+        if (HDC target = GetDC(host)) {
+            BitBlt(target, 0, 0, box.right, box.bottom, surface.dc, 0, 0, SRCCOPY);
+            GdiFlush();
+            ReleaseDC(host, target);
+        }
+        return 4;
+    }
+    void run() {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        // Ordinary waits round up to 15 ms, which makes a 60 Hz film stutter.
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
+        ULONGLONG shown = 0;
+        while (!quit) {
+            const int pause = step(shown);
+            LARGE_INTEGER due;
+            due.QuadPart = -10000LL * pause;
+            HANDLE both[2] = {wake, timer};
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+                WaitForMultipleObjects(2, both, FALSE, 200);
+            else WaitForSingleObject(wake, pause);
+        }
+        if (timer) CloseHandle(timer);
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    // Returns true when the message belonged to the controls.
+    bool input(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result) {
+        const int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        result = 0;
+        switch (msg) {
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+            result = TRUE;
+            return true;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK: {
+            if (!ready) return true;
+            const RECT area = strip(), bar_line = seek_bar();
+            const POINT point{x, y};
+            SetCapture(host);
+            const bool shown = bar_shown();
+            touched = GetTickCount64();
+            const RECT icon = speaker();
+            if (volume_open && volume_area(x, y) && !PtInRect(&icon, point)) {
+                adjusting = true;
+                set_volume(x, y);
+                return true;
+            }
+            if (PtInRect(&area, point)) {
+                // A hidden bar only comes back; it does not act on the same click.
+                if (!shown) { refresh(); return true; }
+                const int at = x - area.left, width = area.right - area.left;
+                if (at < scaled(44)) { jump(-10); return true; }
+                if (at < scaled(78)) { toggle(); return true; }
+                if (at < scaled(112)) { jump(30); return true; }
+                if (at > width - scaled(46)) {
+                    muted = !muted;
+                    engine->SetMuted(muted);
+                    refresh();
+                    return true;
+                }
+                if (at > width - scaled(94)) {
+                    rate = rate == 1.0 ? 1.5 : rate == 1.5 ? 2.0 : 1.0;
+                    set_rate(rate);
+                    refresh();
+                    return true;
+                }
+                if (x >= bar_line.left - scaled(8) && x <= bar_line.right + scaled(8)) {
+                    seeking = true;
+                    seek_to(x);
+                    return true;
+                }
+            }
+            pressed = true;
+            SetTimer(host, hold_timer, 350, nullptr);
+            return true;
+        }
+        case WM_MOUSEMOVE: {
+            const bool shown = bar_shown();
+            touched = GetTickCount64();
+            TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, host, 0};
+            TrackMouseEvent(&track);
+            const bool over = ready && shown && !seeking && !held && volume_area(x, y);
+            if (adjusting) set_volume(x, y);
+            else if (seeking) seek_to(x);
+            else if (over != volume_open) { volume_open = over; present(); }
+            else if (!shown) present();
+            return true;
+        }
+        case WM_MOUSELEAVE:
+            if (!adjusting && volume_open) { volume_open = false; present(); }
+            return true;
+        case WM_LBUTTONUP: {
+            const bool tap = pressed && !held;
+            release_press();
+            if (GetCapture() == host) ReleaseCapture();
+            if (tap) toggle();
+            return true;
+        }
+        case WM_CAPTURECHANGED:
+            release_press();
+            return true;
+        case WM_TIMER:
+            if (wp == hold_timer) {
+                KillTimer(host, hold_timer);
+                if (pressed) {
+                    held = true;
+                    resume = paused;
+                    set_rate(2.0);
+                    if (paused) paused = FAILED(engine->Play());
+                    refresh();
+                }
+                return true;
+            }
+            return false;
+        }
+        return false;
     }
     bool open(HWND w, const UINativeControl& ctrl, bool visible) {
         LocalMovie clip;
         if (!runtime || !from_path(ctrl.assetPath, clip) || !decode_first_frame(clip)) return false;
-        if (FAILED(open_movie(clip, &input))) return false;
+        if (FAILED(open_movie(clip, &input_bytes))) return false;
+        host = w;
+        controls = !!(ctrl.value & UI_NATIVE_VIDEO_CONTROLS);
+        if (controls) touched = GetTickCount64();
         notify.Attach(new(std::nothrow) Notifications(w));
         if (!notify) return false;
+        if (!controls) {
+            SetWindowLongPtrW(w, GWL_STYLE, GetWindowLongPtrW(w, GWL_STYLE) | WS_CLIPCHILDREN);
+            screen = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", L"", WS_CHILD | WS_DISABLED, 0, 0, 1, 1, w,
+                                     nullptr, GetModuleHandleW(nullptr), nullptr);
+            if (!screen) return false;
+        }
         ComPtr<IMFAttributes> attrs;
         ComPtr<IMFMediaEngineClassFactory> factory;
         ComPtr<IMFMediaEngine> base;
+        // With controls the pictures are taken in memory, so the glass can bend them.
         if (FAILED(api().attrs(&attrs, 2)) ||
             FAILED(attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify.Get())) ||
-            FAILED(attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT_PTR>(w))) ||
+            FAILED(controls
+                       ? attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM)
+                       : attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT_PTR>(screen))) ||
             FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(&factory))) ||
             FAILED(factory->CreateInstance(MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS, attrs.Get(), &base)) ||
             FAILED(base.As(&engine))) return false;
-        autoplay = visible && (ctrl.value & UI_NATIVE_VIDEO_AUTOPLAY);
+        // A player with controls is opened on request, so it starts right away.
+        autoplay = visible && (controls || (ctrl.value & UI_NATIVE_VIDEO_AUTOPLAY));
+        paused = !autoplay;
+        muted = !!(ctrl.value & UI_NATIVE_VIDEO_MUTED);
         fit = ctrl.imageFit;
         radius = ctrl.minimum;
         if (FAILED(engine->SetVolume(ctrl.maximum / 1000.0)) ||
@@ -213,7 +835,7 @@ struct Player {
         // The extension is an origin hint, not an external URL.
         BSTR origin = SysAllocString(clip.extension);
         if (!origin) return false;
-        const HRESULT hr = engine->SetSourceFromByteStream(input.Get(), origin);
+        const HRESULT hr = engine->SetSourceFromByteStream(input_bytes.Get(), origin);
         SysFreeString(origin);
         return SUCCEEDED(hr);
     }
@@ -233,11 +855,16 @@ struct Player {
                 }
             }
         }
+        if (controls) {
+            refresh();
+            return;
+        }
+        const LONG width_box = box.right, height_box = box.bottom;
         DWORD nativeWidth = 0, nativeHeight = 0;
         if (FAILED(engine->GetVideoAspectRatio(&nativeWidth, &nativeHeight)) || !nativeWidth || !nativeHeight)
             return;
         MFVideoNormalizedRect source = {0, 0, 1, 1};
-        const double src = double(nativeWidth) / nativeHeight, dst = double(width) / height;
+        const double src = double(nativeWidth) / nativeHeight, dst = double(width_box) / height_box;
         if (fit == UI_NATIVE_FIT_COVER) {
             if (src > dst) {
                 source.left = float((1 - dst / src) / 2);
@@ -248,20 +875,23 @@ struct Player {
             }
         } else if (fit == UI_NATIVE_FIT_CONTAIN) {
             if (src > dst) {
-                const LONG inner = std::max<LONG>(1, static_cast<LONG>(width / src + 0.5));
-                box.top = (height - inner) / 2;
+                const LONG inner = std::max<LONG>(1, static_cast<LONG>(width_box / src + 0.5));
+                box.top = (height_box - inner) / 2;
                 box.bottom = box.top + inner;
             } else {
-                const LONG inner = std::max<LONG>(1, static_cast<LONG>(height * src + 0.5));
-                box.left = (width - inner) / 2;
+                const LONG inner = std::max<LONG>(1, static_cast<LONG>(height_box * src + 0.5));
+                box.left = (width_box - inner) / 2;
                 box.right = box.left + inner;
             }
         }
         const MFARGB black{0,0,0,255};
-        engine->UpdateVideoStream(&source, &box, &black);
+        const RECT whole{0, 0, box.right - box.left, box.bottom - box.top};
+        SetWindowPos(screen, nullptr, box.left, box.top, whole.right, whole.bottom,
+                     SWP_NOZORDER | SWP_NOACTIVATE | (ready ? SWP_SHOWWINDOW : 0));
+        engine->UpdateVideoStream(&source, &whole, &black);
     }
     void play_if_ready(HWND w) {
-        if (autoplay && !started && IsWindowVisible(w) && !IsIconic(GetAncestor(w, GA_ROOT))) {
+        if (autoplay && !started && !(wanted.set && wanted.paused) && IsWindowVisible(w) && !IsIconic(GetAncestor(w, GA_ROOT))) {
             started = SUCCEEDED(engine->Play());
             if (!started && failure) failure(data);
         }
@@ -270,11 +900,49 @@ struct Player {
 
 LRESULT CALLBACK video_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR token, DWORD_PTR raw) {
     auto& player = *reinterpret_cast<Player *>(raw);
+    if (player.controls && player.engine) {
+        LRESULT result = 0;
+        {
+            std::lock_guard<std::recursive_mutex> guard(player.lock);
+            if (player.input(msg, wp, lp, result)) return result;
+        }
+        if (msg == WM_NCHITTEST) return HTCLIENT;
+        if (msg == WM_PAINT) {
+            PAINTSTRUCT paint{};
+            HDC dc = BeginPaint(w, &paint);
+            {
+                std::lock_guard<std::recursive_mutex> guard(player.lock);
+                player.paint(dc);
+            }
+            EndPaint(w, &paint);
+            player.play_if_ready(w);
+            return 0;
+        }
+    }
     switch (msg) {
     case WM_ERASEBKGND:
         return 1;
     case WM_NCHITTEST:
-        return HTTRANSPARENT;
+        // A clip without autoplay is a player with controls and takes the pointer; others stay click-through.
+        return player.autoplay ? HTTRANSPARENT : HTCLIENT;
+    case WM_LBUTTONUP:
+        if (player.ready && player.engine) {
+            RECT box{};
+            GetClientRect(w, &box);
+            const int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+            // The bottom-right corner toggles sound; anywhere else toggles play.
+            if (x > box.right - 44 && y > box.bottom - 44) {
+                player.muted = !player.muted;
+                player.engine->SetMuted(player.muted);
+            } else if (player.paused) {
+                player.paused = FAILED(player.engine->Play());
+            } else {
+                player.engine->Pause();
+                player.paused = true;
+            }
+            InvalidateRect(w, nullptr, FALSE);
+        }
+        return 0;
     case WM_SIZE:
     case WM_DPICHANGED_AFTERPARENT:
         player.resize(w);
@@ -282,8 +950,24 @@ LRESULT CALLBACK video_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR tok
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(w, &paint);
-        if (!player.ready) FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        else player.engine->UpdateVideoStream(nullptr, nullptr, nullptr);
+        FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        if (player.ready) player.engine->UpdateVideoStream(nullptr, nullptr, nullptr);
+        if (player.ready && !player.autoplay && !player.wanted.set) {
+            RECT box{};
+            HDC own = dc;
+            HDC dc = GetDC(player.screen); // over the picture
+            GetClientRect(player.screen, &box);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            RECT sound = {box.right - 40, box.bottom - 32, box.right - 8, box.bottom - 8};
+            DrawTextW(dc, player.muted ? L"\xD83D\xDD07" : L"\xD83D\xDD0A", -1, &sound, DT_RIGHT | DT_SINGLELINE);
+            if (player.paused) {
+                RECT play = {box.right / 2 - 30, box.bottom / 2 - 20, box.right / 2 + 30, box.bottom / 2 + 20};
+                DrawTextW(dc, L"\x25B6", -1, &play, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            ReleaseDC(player.screen, dc);
+            (void)own;
+        }
         EndPaint(w, &paint);
         player.play_if_ready(w);
         return 0;
@@ -301,6 +985,7 @@ LRESULT CALLBACK video_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR tok
         return 0;
     case WM_NCDESTROY:
         RemoveWindowSubclass(w, video_proc, token);
+        player.screen = nullptr; // went with its parent
         delete &player;
         break;
     }
@@ -326,12 +1011,72 @@ extern "C" int mocida_win_video_attach(HWND w, const UINativeControl *c, int vis
         player->data = data;
         if (!player->open(w, *c, visible) ||
             !SetWindowSubclass(w, video_proc, subclass, reinterpret_cast<DWORD_PTR>(player.get()))) return 0;
+        player->host = w;
         player->resize(w);
+        player->start();
         player.release();
         return 1;
     } catch (...) {
         return 0;
     }
+}
+
+// Swaps the clip of an attached player. On failure the window keeps its old clip.
+extern "C" int mocida_win_video_reload(HWND w, const UINativeControl *c, int visible) {
+    DWORD_PTR context = 0;
+    if (!c || !GetWindowSubclass(w, video_proc, subclass, &context)) return 0;
+    try {
+        auto fresh = std::make_unique<Player>();
+        auto& old = *reinterpret_cast<Player *>(context);
+        fresh->failure = old.failure;
+        fresh->data = old.data;
+        fresh->wanted = old.wanted;
+        if (!fresh->open(w, *c, visible)) return 0;
+        fresh->follow();
+        SetWindowSubclass(w, video_proc, subclass, reinterpret_cast<DWORD_PTR>(fresh.get()));
+        delete &old;
+        fresh->resize(w);
+        fresh->start();
+        fresh.release();
+        InvalidateRect(w, nullptr, FALSE);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" int mocida_win_video_control(HWND w, int paused, int muted, int rate, int seek) {
+    DWORD_PTR context = 0;
+    if (!GetWindowSubclass(w, video_proc, subclass, &context)) return 0;
+    auto& player = *reinterpret_cast<Player *>(context);
+    std::lock_guard<std::recursive_mutex> guard(player.lock);
+    auto& wanted = player.wanted;
+    if (!wanted.set || wanted.paused != !!paused || wanted.muted != !!muted || wanted.rate != rate) {
+        wanted.set = true;
+        wanted.paused = !!paused;
+        wanted.muted = !!muted;
+        wanted.rate = std::min(400, std::max(25, rate));
+        player.follow();
+    }
+    const double total = player.duration();
+    if (seek >= 0 && total > 0) {
+        player.engine->SetCurrentTime(total * std::min(1000, seek) / 1000.0);
+        player.refresh();
+    }
+    return 1;
+}
+
+extern "C" int mocida_win_video_state(HWND w, double state[4]) {
+    DWORD_PTR context = 0;
+    if (!state || !GetWindowSubclass(w, video_proc, subclass, &context)) return 0;
+    auto& player = *reinterpret_cast<Player *>(context);
+    std::lock_guard<std::recursive_mutex> guard(player.lock);
+    const double now = player.engine->GetCurrentTime();
+    state[0] = player.ready ? 1 : 0;
+    state[1] = std::isfinite(now) ? now : 0;
+    state[2] = player.duration();
+    state[3] = player.engine->IsEnded() ? 1 : 0;
+    return 1;
 }
 
 extern "C" int mocida_win_video_observe(HWND w, int *ready, double *time) {

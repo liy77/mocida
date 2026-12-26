@@ -21,6 +21,11 @@ if(MOCIDA_NATIVE_D3D12)
     file(READ "${shader}" HLSL_SOURCE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/effects.hlsl")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/effects.hlsl" EFFECTS_SOURCE)
+    # Keep each raw string below MSVC's 16 KiB token limit. Adjacent
+    # literals concatenate at compile time, preserving HLSL line numbers.
+    string(REPLACE "\n" [=[
+
+)shader" R"shader(]=] EFFECTS_SOURCE "${EFFECTS_SOURCE}")
     configure_file(mesh_source.h.in mesh_source.h @ONLY)
     target_sources(mocida_native_scene3d PRIVATE d3d12.cpp)
     target_compile_definitions(mocida_native_scene3d PRIVATE MOCIDA_HAS_D3D12=1)

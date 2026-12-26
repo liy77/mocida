@@ -147,10 +147,11 @@ class Direct3D final : public Backend {
         D3D12_DESCRIPTOR_RANGE image{};
         image.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         image.NumDescriptors = 1;
-        D3D12_ROOT_PARAMETER bindings[5]{};
+        D3D12_ROOT_PARAMETER bindings[6]{};
         bindings[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         bindings[0].Constants.Num32BitValues = 16;
-        bindings[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+        // Pixel reflections reconstruct the eye from the current view on camera replay.
+        bindings[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         bindings[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         bindings[1].DescriptorTable = {1, &image};
         bindings[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -171,7 +172,11 @@ class Direct3D final : public Backend {
         bindings[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         bindings[4].Descriptor.ShaderRegister = 2;
         bindings[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        desc.NumParameters = 5;
+        bindings[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        bindings[5].Constants.ShaderRegister=2;
+        bindings[5].Constants.Num32BitValues=1;
+        bindings[5].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        desc.NumParameters = 6;
         desc.pParameters = bindings;
         desc.NumStaticSamplers = 1;
         desc.pStaticSamplers = &sampler;
@@ -214,6 +219,7 @@ class Direct3D final : public Backend {
         state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         state.RasterizerState.MultisampleEnable = sampleCount > 1;
+        state.BlendState.AlphaToCoverageEnable = sampleCount>1 && materials && !transparent && !custom;
         state.RasterizerState.DepthClipEnable = TRUE;
         state.DepthStencilState.DepthEnable = TRUE;
         state.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -550,6 +556,7 @@ class Direct3D final : public Backend {
         ID3D12DescriptorHeap* heaps[] = {samples.Get()};
         commands->SetDescriptorHeaps(1, heaps);
         commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
+        commands->SetGraphicsRoot32BitConstant(5,frame.mediaFrame,0);
         commands->SetGraphicsRootDescriptorTable(1, samples->GetGPUDescriptorHandleForHeapStart());
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->IASetVertexBuffers(0, 1, &vertices);

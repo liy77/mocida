@@ -14,6 +14,10 @@ mod versailles_providers;
 #[path = "C:\\Users\\hcsbr\\Versailles\\windows\\host\\demo.rs"]
 mod versailles_demo;
 
+#[cfg(windows)]
+#[path = "shell.rs"]
+mod shell;
+
 const USAGE: &str = "usage: mui-native [--native-probe] <file.mui>";
 
 fn main() -> ExitCode {
@@ -107,7 +111,10 @@ fn run() -> Result<(), String> {
     let is_versailles = path
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().contains("versailles"));
+        .is_some_and(|n| {
+            let n = n.to_ascii_lowercase();
+            n.contains("versailles") || n.contains("moonfall")
+        });
     #[cfg(all(windows, not(mui_native_plain)))]
     let mut voice_host = versailles_voice::VoiceHost::default();
     #[cfg(all(windows, not(mui_native_plain)))]
@@ -130,9 +137,19 @@ fn run() -> Result<(), String> {
     let mut hosts = |_: &mut native::SignalBridge<'_>| {};
     let mut sidecar = if probe { None } else { sidecar::Sidecar::load(&path) };
     let has_sidecar = sidecar.is_some();
+    #[cfg(windows)]
+    if sidecar.as_ref().is_some_and(|s| s.tray().is_some()) {
+        if !shell::claim(&path, &cfg.title) {
+            return Ok(());
+        }
+    }
     let mut tick_fn = |b: &mut native::SignalBridge<'_>| {
         hosts(b);
         if let Some(s) = sidecar.as_mut() {
+            #[cfg(windows)]
+            if let Some(tip) = s.tray() {
+                shell::attach(&cfg.title, tip, &path.with_file_name("assets").join("icons").join("app.ico"));
+            }
             s.tick(b);
         }
     };
@@ -167,6 +184,9 @@ fn run() -> Result<(), String> {
 /// Background commands next to the UI. `<stem>.sidecar` holds lines like
 /// `go_wa: mikasa run --services wa_qr.mika` or `go_wall(wall_src, wall_blur): ...`.
 /// `go_wa!: ...` also starts the command once at launch.
+/// `sel@(sel, wa_slot): ...` is resident: it starts at launch and stays up; every
+/// change of the signal or an input writes `name=value` lines for all of them,
+/// then an empty line, to its stdin (no new process, so answers are immediate).
 /// A change of the signal starts the command (replacing a previous run) in the UI
 /// folder with `MUI_DATA` set to its `.data` folder and each listed input as
 /// `MUI_<NAME>`. Its stdout lines `SET name value` become signal updates.
@@ -175,10 +195,11 @@ fn run() -> Result<(), String> {
 mod sidecar {
     use mui_runtime::native::SignalBridge;
     use std::collections::BTreeMap;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::time::{Duration, Instant};
 
     struct Job {
         signal: String,
@@ -186,12 +207,17 @@ mod sidecar {
         program: String,
         args: Vec<String>,
         autostart: bool,
+        resident: bool,
         seen: Option<String>,
         run: u64,
         child: Option<Child>,
+        stdin: Option<ChildStdin>,
+        failures: u32,
+        retry_at: Option<Instant>,
     }
 
-    type Line = (usize, u64, String, String);
+    /// Signals (or notifications, with an empty name) one job set together.
+    type Line = (usize, u64, Vec<(String, String)>);
 
     pub struct Sidecar {
         dir: PathBuf,
@@ -200,6 +226,7 @@ mod sidecar {
         rx: Receiver<Line>,
         save: Vec<String>,
         store: PathBuf,
+        tray: Option<String>,
         restored: bool,
         saved: BTreeMap<String, String>,
     }
@@ -243,6 +270,7 @@ mod sidecar {
             let dir = plain.unwrap_or(dir);
             let mut jobs = Vec::new();
             let mut save = Vec::new();
+            let mut tray = None;
             for line in text.lines().map(str::trim) {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
@@ -251,10 +279,22 @@ mod sidecar {
                     continue;
                 };
                 let head = head.trim();
+                if head == "tray" {
+                    tray = Some(command.trim().to_owned());
+                    continue;
+                }
                 if head == "save" {
                     save.extend(command.split(',').map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()));
                     continue;
                 }
+                let (head, resident) = match head.split_once('(') {
+                    Some((name, rest)) if name.trim_end().ends_with('@') => {
+                        (format!("{}({rest}", name.trim_end().trim_end_matches('@')), true)
+                    }
+                    None if head.ends_with('@') => (head.trim_end_matches('@').to_owned(), true),
+                    _ => (head.to_owned(), false),
+                };
+                let head = head.as_str();
                 let (head, autostart) = match head.split_once('(') {
                     Some((name, rest)) if name.trim_end().ends_with('!') => {
                         (format!("{}({rest}", name.trim_end().trim_end_matches('!')), true)
@@ -283,18 +323,26 @@ mod sidecar {
                     program,
                     args: words.collect(),
                     autostart,
+                    resident,
                     seen: None,
                     run: 0,
                     child: None,
+                    stdin: None,
+                    failures: 0,
+                    retry_at: None,
                 });
             }
-            if jobs.is_empty() && save.is_empty() {
+            if jobs.is_empty() && save.is_empty() && tray.is_none() {
                 return None;
             }
             let stem = ui.file_stem().and_then(|s| s.to_str()).unwrap_or("ui");
             let store = dir.join(".data").join(format!("{stem}.saved"));
             let (tx, rx) = channel();
-            Some(Self { dir, jobs, tx, rx, save, store, restored: false, saved: BTreeMap::new() })
+            Some(Self { dir, jobs, tx, rx, save, store, tray, restored: false, saved: BTreeMap::new() })
+        }
+
+        pub fn tray(&self) -> Option<&str> {
+            self.tray.as_deref()
         }
 
         /// Seeds the saved signals once, before any job sees its first value.
@@ -338,6 +386,10 @@ mod sidecar {
                 self.restore(b);
             }
             for (index, job) in self.jobs.iter_mut().enumerate() {
+                if job.resident {
+                    feed(&self.dir, &self.tx, index, job, b);
+                    continue;
+                }
                 let now = b.get(&job.signal).unwrap_or("").to_owned();
                 // The first value is the baseline; only later changes start a run,
                 // unless the line is marked `name!` to run once at launch too.
@@ -347,12 +399,31 @@ mod sidecar {
                 };
                 job.seen = Some(now);
                 if changed {
+                    job.failures = 0;
+                    job.retry_at = None;
+                    start(&self.dir, &self.tx, index, job, b);
+                } else if job.autostart && revive_due(job) {
                     start(&self.dir, &self.tx, index, job, b);
                 }
             }
-            while let Ok((index, run, name, value)) = self.rx.try_recv() {
-                if self.jobs[index].run == run {
-                    b.set(&name, value);
+            while let Ok((index, run, lines)) = self.rx.try_recv() {
+                if self.jobs[index].run != run {
+                    continue;
+                }
+                for (name, value) in lines {
+                    if name.is_empty() {
+                        // A notification, silenced by the app's own `notify` switches.
+                        let off = |n: &str| b.get(n) == Some("0");
+                        if !off("notify") && !off("notify_wa") {
+                            #[cfg(windows)]
+                            {
+                                let (title, body) = value.split_once('\t').unwrap_or((value.as_str(), ""));
+                                super::shell::notify(title, body);
+                            }
+                        }
+                    } else {
+                        b.set(&name, value);
+                    }
                 }
             }
             if !self.save.is_empty() {
@@ -369,7 +440,56 @@ mod sidecar {
         }
     }
 
+    /// Resident jobs: (re)start when not running, then send the inputs whenever they change.
+    fn feed(dir: &Path, tx: &Sender<Line>, index: usize, job: &mut Job, b: &SignalBridge<'_>) {
+        let names = std::iter::once(&job.signal).chain(job.inputs.iter().filter(|i| **i != job.signal));
+        let mut now = String::new();
+        for name in names {
+            now.push_str(name);
+            now.push('=');
+            now.push_str(&escape(b.get(name).unwrap_or("")));
+            now.push('\n');
+        }
+        now.push('\n');
+        let exited = match job.child.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(None)),
+            None => true,
+        };
+        if job.seen.as_deref() == Some(now.as_str()) {
+            return;
+        }
+        // A job that died is started again on the next change, never in a loop.
+        if exited {
+            start(dir, tx, index, job, b);
+        }
+        let sent = job.stdin.as_mut().is_some_and(|s| s.write_all(now.as_bytes()).and_then(|_| s.flush()).is_ok());
+        if sent {
+            job.seen = Some(now);
+        } else {
+            stop(job);
+        }
+    }
+
+    /// A `name!` job is a service the app depends on (a chat connection): when it
+    /// dies with an error it is started again, waiting longer after each failure.
+    fn revive_due(job: &mut Job) -> bool {
+        if let Some(Ok(Some(status))) = job.child.as_mut().map(|child| child.try_wait()) {
+            job.child = None;
+            if !status.success() {
+                let wait = 2u64 << job.failures.min(5);
+                job.failures += 1;
+                job.retry_at = Some(Instant::now() + Duration::from_secs(wait));
+            }
+        }
+        let due = job.retry_at.is_some_and(|at| Instant::now() >= at);
+        if due {
+            job.retry_at = None;
+        }
+        due
+    }
+
     fn stop(job: &mut Job) {
+        job.stdin = None;
         if let Some(mut child) = job.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -390,7 +510,7 @@ mod sidecar {
             .current_dir(dir)
             .env("MUI_DATA", &data)
             .env("MUI_SIGNAL", &job.signal)
-            .stdin(Stdio::null())
+            .stdin(if job.resident { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(log);
         for input in &job.inputs {
@@ -411,15 +531,49 @@ mod sidecar {
         };
         #[cfg(windows)]
         reaper::adopt(&child);
+        job.stdin = child.stdin.take();
         if let Some(out) = child.stdout.take() {
             let (tx, run) = (tx.clone(), job.run);
             std::thread::spawn(move || {
+                // Between `BEGIN` and `COMMIT` the lines are held and applied in one frame, so a
+                // screen never shows half of an answer; `DROP` (or a new `BEGIN`) forgets them.
+                let mut held: Option<Vec<(String, String)>> = None;
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let Some(rest) = line.strip_prefix("SET ") else {
+                    match line.trim_end() {
+                        "BEGIN" => {
+                            held = Some(Vec::new());
+                            continue;
+                        }
+                        "DROP" => {
+                            held = None;
+                            continue;
+                        }
+                        "COMMIT" => {
+                            if held.take().is_some_and(|lines| tx.send((index, run, lines)).is_err()) {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    // `COPY text` puts the text on the clipboard; U+2028 stands for a line break.
+                    #[cfg(windows)]
+                    if let Some(text) = line.strip_prefix("COPY ") {
+                        super::shell::copy(&text.replace('\u{2028}', "\r\n"));
+                        continue;
+                    }
+                    // An empty signal name carries a notification.
+                    let (name, value) = if let Some(note) = line.strip_prefix("NOTIFY ") {
+                        ("", note)
+                    } else if let Some(rest) = line.strip_prefix("SET ") {
+                        rest.split_once(' ').unwrap_or((rest, ""))
+                    } else {
                         continue;
                     };
-                    let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
-                    if tx.send((index, run, name.to_owned(), value.trim_end().to_owned())).is_err() {
+                    let pair = (name.to_owned(), value.trim_end().to_owned());
+                    if let Some(lines) = held.as_mut() {
+                        lines.push(pair);
+                    } else if tx.send((index, run, vec![pair])).is_err() {
                         break;
                     }
                 }

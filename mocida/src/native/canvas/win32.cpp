@@ -1,15 +1,148 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <uikit/native_canvas_win32.h>
 
 #include <d2d1.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
+#include <appmodel.h>
+#include <string>
+#include <wincodec.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <vector>
+#pragma comment(lib, "windowscodecs.lib")
 
 using Microsoft::WRL::ComPtr;
+
+/* A colour emoji font chosen by the app. "package://<family name>/<path>" names a file of an
+ * installed Store package, so an app can follow the emoji of another one without a copy. */
+static std::wstring emojiPath;
+static bool emojiChanged = false;
+
+static std::wstring package_file(const std::wstring &uri) {
+    const std::wstring rest = uri.substr(10);
+    const size_t cut = rest.find(L'/');
+    if (cut == std::wstring::npos) return L"";
+    const std::wstring family = rest.substr(0, cut);
+    UINT32 count = 0, chars = 0;
+    if (GetPackagesByPackageFamily(family.c_str(), &count, nullptr, &chars, nullptr) != ERROR_INSUFFICIENT_BUFFER ||
+        !count) return L"";
+    std::vector<PWSTR> names(count);
+    std::vector<wchar_t> text(chars);
+    if (GetPackagesByPackageFamily(family.c_str(), &count, names.data(), &chars, text.data()) != ERROR_SUCCESS)
+        return L"";
+    wchar_t root[MAX_PATH * 2];
+    UINT32 length = _countof(root);
+    if (GetPackagePathByFullName(names[0], &length, root) != ERROR_SUCCESS) return L"";
+    std::wstring out = std::wstring(root) + rest.substr(cut);
+    for (wchar_t &c : out) if (c == L'/') c = L'\\';
+    return out;
+}
+
+/* The face the app chose for its text, loaded from a file. Empty: the system one. */
+static std::wstring textFamily;
+static ComPtr<IDWriteFontCollection> textFonts;
+
+static bool load_family(IDWriteFactory *write, const wchar_t *path, ComPtr<IDWriteFontCollection> &out,
+                        std::wstring &out_name) {
+    ComPtr<IDWriteFactory5> five;
+    ComPtr<IDWriteFontSetBuilder1> set;
+    ComPtr<IDWriteFontFile> file;
+    ComPtr<IDWriteFontSet> fonts;
+    ComPtr<IDWriteFontCollection1> collection;
+    ComPtr<IDWriteFontFamily> family;
+    ComPtr<IDWriteLocalizedStrings> names;
+    wchar_t name[128];
+    if (!write || FAILED(write->QueryInterface(five.GetAddressOf())) ||
+        FAILED(five->CreateFontFileReference(path, nullptr, file.GetAddressOf())) ||
+        FAILED(five->CreateFontSetBuilder(set.GetAddressOf())) || FAILED(set->AddFontFile(file.Get())) ||
+        FAILED(set->CreateFontSet(fonts.GetAddressOf())) ||
+        FAILED(five->CreateFontCollectionFromFontSet(fonts.Get(), collection.GetAddressOf())) ||
+        collection->GetFontFamilyCount() == 0 ||
+        FAILED(static_cast<IDWriteFontCollection *>(collection.Get())->GetFontFamily(0, family.GetAddressOf())) ||
+        FAILED(family->GetFamilyNames(names.GetAddressOf())) ||
+        FAILED(names->GetString(0, name, _countof(name)))) return false;
+    out = collection;
+    out_name = name;
+    return true;
+}
+
+/* The system fallback with that font in front of it for emoji. Null keeps the system one. */
+static IDWriteFontFallback *emoji_fallback(IDWriteFactory *write) {
+    static ComPtr<IDWriteFontFallback> ready;
+    if (!emojiChanged) return ready.Get();
+    emojiChanged = false;
+    ready.Reset();
+    if (emojiPath.empty() || !write) return nullptr;
+    ComPtr<IDWriteFactory5> five;
+    ComPtr<IDWriteFontCollection> collection;
+    ComPtr<IDWriteFontFallbackBuilder> builder;
+    ComPtr<IDWriteFontFallback> system;
+    std::wstring name;
+    if (FAILED(write->QueryInterface(five.GetAddressOf())) ||
+        !load_family(write, emojiPath.c_str(), collection, name) ||
+        FAILED(five->CreateFontFallbackBuilder(builder.GetAddressOf())) ||
+        FAILED(five->GetSystemFontFallback(system.GetAddressOf()))) return nullptr;
+    static const DWRITE_UNICODE_RANGE ranges[] = {
+        {0x200D, 0x200D}, {0x20E3, 0x20E3}, {0x203C, 0x203C}, {0x2049, 0x2049}, {0x2139, 0x2139},
+        {0x2194, 0x21AA}, {0x231A, 0x23FF}, {0x25AA, 0x25FE}, {0x2600, 0x27BF}, {0x2934, 0x2935},
+        {0x2B05, 0x2B55}, {0x3030, 0x3030}, {0x303D, 0x303D}, {0x3297, 0x3299}, {0xFE0F, 0xFE0F},
+        {0x1F000, 0x1FAFF}, {0xE0020, 0xE007F}};
+    const wchar_t *family_names[] = {name.c_str()};
+    if (FAILED(builder->AddMapping(ranges, _countof(ranges), family_names, 1, collection.Get())) ||
+        FAILED(builder->AddMappings(system.Get())) ||
+        FAILED(builder->CreateFontFallback(ready.GetAddressOf()))) ready.Reset();
+    return ready.Get();
+}
+
+static void with_emoji(IDWriteFactory *write, IDWriteTextFormat *format) {
+    IDWriteFontFallback *fallback = emoji_fallback(write);
+    ComPtr<IDWriteTextFormat1> one;
+    if (fallback && SUCCEEDED(format->QueryInterface(one.GetAddressOf()))) one->SetFontFallback(fallback);
+}
+
+/* Returns 0 when the file is not there; the system emoji stay then. */
+extern "C" int UIWin32_SetEmojiFont(const char *path) {
+    wchar_t wide[1024];
+    if (!path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, _countof(wide))) return 0;
+    std::wstring next = wide;
+    if (next.rfind(L"package://", 0) == 0) next = package_file(next);
+    if (next.empty() || GetFileAttributesW(next.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (next != emojiPath) {
+        emojiPath = next;
+        emojiChanged = true;
+    }
+    return 1;
+}
+
+/* The text face of the whole view, also for the native editors (GDI). */
+extern "C" int UIWin32_SetTextFont(const char *path) {
+    wchar_t wide[1024];
+    ComPtr<IDWriteFactory> write;
+    if (!path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, _countof(wide)) ||
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown **>(write.GetAddressOf()))) ||
+        !load_family(write.Get(), wide, textFonts, textFamily)) return 0;
+    AddFontResourceExW(wide, FR_PRIVATE, nullptr);
+    return 1;
+}
+extern "C" const wchar_t *UIWin32_TextFamily(void) { return textFamily.empty() ? nullptr : textFamily.c_str(); }
+
+/* Creates a format in the app's face where the system one was asked for. */
+static HRESULT text_format(IDWriteFactory *write, const wchar_t *family, float size, IDWriteTextFormat **out) {
+    const bool heavy = wcscmp(family, L"Segoe UI Semibold") == 0;
+    const bool own = !textFamily.empty() && (heavy || wcscmp(family, L"Segoe UI Variable Text") == 0 ||
+                                             wcscmp(family, L"Segoe UI") == 0);
+    return write->CreateTextFormat(own ? textFamily.c_str() : family, own ? textFonts.Get() : nullptr,
+                                   own && heavy ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                                   DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", out);
+}
 
 struct CanvasFrame {
     ID2D1Factory *factory;
@@ -127,10 +260,9 @@ static int drawTextBox(void *context, const char *text, const char *family,
     if (!chars) return 0;
     if (!*s.format || *s.fontSize != size || wcscmp(s.font, font) != 0) {
         ComPtr<IDWriteTextFormat> format;
-        if (FAILED(s.write->CreateTextFormat(font, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"",
-                format.GetAddressOf()))) return 0;
+        if (FAILED(text_format(s.write, font, size, format.GetAddressOf()))) return 0;
         if (FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return 0;
+        with_emoji(s.write, format.Get());
         *s.format = format;
         *s.fontSize = size;
         std::memcpy(s.font, font, size_t(chars) * sizeof(wchar_t));
@@ -216,6 +348,199 @@ int UIWin32Canvas_DrawIcon(const UICanvasPainter *p, const uint32_t *pixels,
            blit(p->context, pixels, w, h, x, y, dw, dh, true);
 }
 
+/* Any picture Windows can read (JPEG, GIF, HEIC, ...), upright and premultiplied, its longest
+ * side at most `limit`. With no `pixels` only the size is read. The caller frees with free(). */
+static HRESULT read_picture(const wchar_t *path, uint32_t limit, uint32_t *w, uint32_t *h, uint32_t **pixels) {
+    ComPtr<IWICImagingFactory> make;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&make));
+    if (SUCCEEDED(hr)) hr = make->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    UINT fw = 0, fh = 0;
+    if (SUCCEEDED(hr)) hr = frame->GetSize(&fw, &fh);
+    if (FAILED(hr)) return hr;
+    if (!fw || !fh) return E_FAIL;
+    /* Cameras store the picture sideways and say so in EXIF. */
+    WICBitmapTransformOptions turn = WICBitmapTransformRotate0;
+    ComPtr<IWICMetadataQueryReader> meta;
+    if (SUCCEEDED(frame->GetMetadataQueryReader(&meta))) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(meta->GetMetadataByName(L"/app1/ifd/{ushort=274}", &v)) && v.vt == VT_UI2) {
+            if (v.uiVal == 3) turn = WICBitmapTransformRotate180;
+            if (v.uiVal == 6) turn = WICBitmapTransformRotate90;
+            if (v.uiVal == 8) turn = WICBitmapTransformRotate270;
+        }
+        PropVariantClear(&v);
+    }
+    const bool sideways = turn == WICBitmapTransformRotate90 || turn == WICBitmapTransformRotate270;
+    const double k = std::min(1.0, double(limit) / std::max(fw, fh));
+    const UINT sw = std::max(1u, UINT(fw * k + 0.5)), sh = std::max(1u, UINT(fh * k + 0.5));
+    *w = sideways ? sh : sw;
+    *h = sideways ? sw : sh;
+    if (!pixels) return S_OK;
+    ComPtr<IWICBitmapSource> now = frame;
+    if (sw != fw || sh != fh) {
+        ComPtr<IWICBitmapScaler> scaler;
+        if (FAILED(hr = make->CreateBitmapScaler(&scaler)) ||
+            FAILED(hr = scaler->Initialize(now.Get(), sw, sh, WICBitmapInterpolationModeFant))) return hr;
+        now = scaler;
+    }
+    ComPtr<IWICFormatConverter> convert;
+    if (FAILED(hr = make->CreateFormatConverter(&convert)) ||
+        FAILED(hr = convert->Initialize(now.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                        nullptr, 0, WICBitmapPaletteTypeCustom))) return hr;
+    now = convert;
+    if (turn != WICBitmapTransformRotate0) {
+        ComPtr<IWICBitmap> whole; /* the rotator reads out of order */
+        ComPtr<IWICBitmapFlipRotator> rotate;
+        if (FAILED(hr = make->CreateBitmapFromSource(now.Get(), WICBitmapCacheOnLoad, &whole)) ||
+            FAILED(hr = make->CreateBitmapFlipRotator(&rotate)) ||
+            FAILED(hr = rotate->Initialize(whole.Get(), turn))) return hr;
+        now = rotate;
+    }
+    const size_t bytes = size_t(*w) * *h * 4;
+    auto *out = static_cast<uint32_t *>(malloc(bytes));
+    if (!out) return E_OUTOFMEMORY;
+    hr = now->CopyPixels(nullptr, *w * 4, UINT(bytes), reinterpret_cast<BYTE *>(out));
+    if (FAILED(hr)) {
+        free(out);
+        return hr;
+    }
+    *pixels = out;
+    return S_OK;
+}
+
+int UIWin32_ReadPicture(const wchar_t *path, uint32_t limit, uint32_t *w, uint32_t *h, uint32_t **pixels) {
+    if (!path || !limit || limit > 8192 || !w || !h) return 0;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const HRESULT hr = read_picture(path, limit, w, h, pixels);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return SUCCEEDED(hr);
+}
+void UIWin32_FreePicture(uint32_t *pixels) { free(pixels); }
+
+/* ---- Rich text: one wrapped paragraph with styled ranges, measured by DirectWrite. ---- */
+struct UIRichText {
+    ComPtr<IDWriteTextLayout> layout;
+    std::vector<UIRichSpan> spans;
+};
+
+UIRichText *UIRich_Create(const uint16_t *text, uint32_t length, const UIRichSpan *spans,
+                          uint32_t count, float size, float maxWidth) {
+    static ComPtr<IDWriteFactory> write;
+    if (!text || !length || length > 65535 || !(size > 0 && size <= 512) || !(maxWidth >= 1)) return nullptr;
+    if (!write && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown **>(write.GetAddressOf())))) return nullptr;
+    ComPtr<IDWriteTextFormat> format;
+    if (FAILED(text_format(write.Get(), L"Segoe UI Variable Text", size, format.GetAddressOf()))) return nullptr;
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    with_emoji(write.Get(), format.Get());
+    /* Emoji fall back to a taller font; equal lines keep the paragraph even. */
+    format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, std::ceil(size * 1.36f), std::ceil(size * 1.06f));
+    auto *rich = new (std::nothrow) UIRichText;
+    if (!rich) return nullptr;
+    if (FAILED(write->CreateTextLayout(reinterpret_cast<const wchar_t *>(text), length, format.Get(),
+            maxWidth, 100000.f, rich->layout.GetAddressOf()))) {
+        delete rich;
+        return nullptr;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const DWRITE_TEXT_RANGE range = {spans[i].start, spans[i].length};
+        const uint32_t style = spans[i].style;
+        if (style & UI_RICH_BOLD) rich->layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
+        if (style & UI_RICH_ITALIC) rich->layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+        if (style & UI_RICH_STRIKE) rich->layout->SetStrikethrough(TRUE, range);
+        if (style & UI_RICH_MONO) {
+            ComPtr<IDWriteFontCollection> installed;
+            if (SUCCEEDED(write->GetSystemFontCollection(installed.GetAddressOf())))
+                rich->layout->SetFontCollection(installed.Get(), range);
+            rich->layout->SetFontFamilyName(L"Cascadia Mono", range);
+        }
+        try {
+            rich->spans.push_back(spans[i]);
+        } catch (const std::bad_alloc &) {
+            delete rich;
+            return nullptr;
+        }
+    }
+    return rich;
+}
+
+void UIRich_Destroy(UIRichText *rich) { delete rich; }
+
+/* out: width, height, and the end of the last line (x, top, height). */
+int UIRich_Metrics(UIRichText *rich, uint32_t length, float out[5]) {
+    DWRITE_TEXT_METRICS all;
+    DWRITE_HIT_TEST_METRICS last;
+    if (!rich || FAILED(rich->layout->GetMetrics(&all))) return 0;
+    out[0] = all.width;
+    out[1] = all.height;
+    if (FAILED(rich->layout->HitTestTextPosition(length ? length - 1 : 0, TRUE, &out[2], &out[3], &last))) return 0;
+    out[4] = last.height;
+    return 1;
+}
+
+/* Boxes (x, y, w, h) covering a range, one per line. Returns how many were written. */
+int UIRich_Range(UIRichText *rich, uint32_t start, uint32_t length, float *out, int capacity) {
+    DWRITE_HIT_TEST_METRICS found[16];
+    UINT32 count = 0;
+    if (!rich || FAILED(rich->layout->HitTestTextRange(start, length, 0, 0, found, 16, &count))) return 0;
+    int n = 0;
+    for (UINT32 i = 0; i < count && i < 16 && n < capacity; ++i, ++n) {
+        out[n * 4] = found[i].left;
+        out[n * 4 + 1] = found[i].top;
+        out[n * 4 + 2] = found[i].width;
+        out[n * 4 + 3] = found[i].height;
+    }
+    return n;
+}
+
+int UIRich_Draw(const UICanvasPainter *p, UIRichText *rich, float x, float y, float scale,
+                const float clip[4], uint32_t rgba, uint32_t link) {
+    if (!p || p->ops != &operations || !p->context || !rich) return 0;
+    if (!(clip[2] > 0 && clip[3] > 0)) return 1;
+    auto &s = *static_cast<CanvasFrame *>(p->context);
+    ComPtr<ID2D1SolidColorBrush> linked;
+    for (const auto &span : rich->spans) {
+        if (!(span.style & UI_RICH_LINK)) continue;
+        if (!linked && FAILED(s.target->CreateSolidColorBrush(color(link), linked.GetAddressOf()))) return 0;
+        rich->layout->SetDrawingEffect(linked.Get(), {span.start, span.length});
+    }
+    s.brush->SetColor(color(rgba));
+    D2D1_MATRIX_3X2_F before;
+    s.target->GetTransform(&before);
+    s.target->PushAxisAlignedClip(D2D1::RectF(clip[0], clip[1], clip[0] + clip[2], clip[1] + clip[3]),
+                                  D2D1_ANTIALIAS_MODE_ALIASED);
+    s.target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(x, y) *
+                           *D2D1::Matrix3x2F::ReinterpretBaseType(&before));
+    s.target->DrawTextLayout(D2D1::Point2F(0, 0), rich->layout.Get(), s.brush,
+                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    s.target->SetTransform(before);
+    s.target->PopAxisAlignedClip();
+    /* The brush belongs to this target only. */
+    if (linked) rich->layout->SetDrawingEffect(nullptr, {0, UINT32_MAX});
+    return 1;
+}
+
+/* A moving picture (premultiplied ARGB) above the frame's pixels and below its text. */
+int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, uint32_t w, uint32_t h,
+                             const float box[4], const float clip[4], float opacity) {
+    if (!p || p->ops != &operations || !p->context || !pixels || !w || !h) return 0;
+    if (!(clip[2] > 0 && clip[3] > 0 && box[2] > 0 && box[3] > 0)) return 1;
+    auto &s = *static_cast<CanvasFrame *>(p->context);
+    ComPtr<ID2D1Bitmap> bitmap;
+    const auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props, bitmap.GetAddressOf()))) return 0;
+    s.target->PushAxisAlignedClip(D2D1::RectF(clip[0], clip[1], clip[0] + clip[2], clip[1] + clip[3]),
+                                  D2D1_ANTIALIAS_MODE_ALIASED);
+    s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(box[0], box[1], box[0] + box[2], box[1] + box[3]), opacity);
+    s.target->PopAxisAlignedClip();
+    return 1;
+}
+
 static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
                     ComPtr<ID2D1SolidColorBrush> &brush,
                     UICanvasPaint paint, void *context) {
@@ -230,6 +555,7 @@ static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
                          &c->fontSize};
     UICanvasPainter painter = {extent.width, extent.height, &frame, &operations};
     target->BeginDraw();
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     c->inFrame = true;
     const int painted = paint(&painter, context);
     c->inFrame = false;

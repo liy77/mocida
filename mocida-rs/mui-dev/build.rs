@@ -13,6 +13,10 @@ fn main() {
     // Use themed system controls, not the legacy Common Controls v5 skin.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        // Declares Windows 10/11, which layered child windows (glass over video) need.
+        let compat = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("windows-compat.manifest");
+        println!("cargo:rerun-if-changed={}", compat.display());
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", compat.display());
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
 

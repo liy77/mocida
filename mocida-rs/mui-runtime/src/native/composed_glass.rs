@@ -47,11 +47,28 @@ pub(super) struct Resolved {
     source: Vec<u32>,
     result: Vec<u32>,
     facets: Vec<Facet>,
+    /// Frame that last showed this surface, so surfaces gone from view make room.
+    used: u64,
+}
+/// Surfaces kept across frames, and the memory they may take together.
+const KEPT: usize = 192;
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
+impl Resolved {
+    fn bytes(&self) -> usize {
+        self.source.len() * 8 + self.facets.len() * std::mem::size_of::<Facet>()
+    }
 }
 // Keep the original Rune-derived studio environment in a retained tile.
 // Deform reflected coordinates per pixel. Pointer motion does not rebuild
 // the expensive noise field or trigger another upload of static geometry.
 impl Frame {
+    /// Drops retained surfaces that have not been shown for a while.
+    pub(super) fn forget_unseen(&mut self) {
+        if self.resolves.len() > KEPT / 2 || self.tick % 256 == 0 {
+            let tick = self.tick;
+            self.resolves.retain(|_, v| tick.saturating_sub(v.used) < 30);
+        }
+    }
     fn studio(&mut self, area: Rect, el: &Element, ev: &Eval) -> Result<(Cache, bool), String> {
         let alloy = match ev.text(el, "metalPreset").to_ascii_lowercase().as_str() {
             "gold" => 1,
@@ -222,6 +239,8 @@ impl Frame {
             .clamp(0., 1.)
             * (tint >> 24) as f32
             / 255.;
+        let solid = if tinted { ev.number(el, "solid", 0.).clamp(0., 100.) / 100. } else { 0. };
+        let amount = amount + (1. - amount) * solid;
         let refraction = ev.number(el, "refraction", 0.86).clamp(0., 1.5) * presence;
         let spec = ev.number(el, "specular", 1.).clamp(0., 2.);
         let rim = ev.number(el, "rimWidth", 1.1).clamp(0., 6.);
@@ -282,20 +301,17 @@ impl Frame {
         crate::native::composed::profile("glass-print", t0);
         let id = motion::key(el);
         let patch = Rect::new(frost.x as f32, frost.y as f32, frost.w as f32, frost.h as f32);
+        // Everything the surface can paint lies inside the patch, so its result is a
+        // function of the patch, the inputs and the masks that cut it (scroll areas).
         let cacheable = cursor.is_none()
-            && self.mask_clip(patch) == (patch, false)
+            && patch.w > 0.
             && press == 0.
             && frost.pixels.len() as f32 <= 220_000. * k * k
             && self.width <= 65535
             && self.height <= 65535
             && (self.resolves.contains_key(&id)
-                || (self.resolves.len() < 80
-                    && self
-                        .resolves
-                        .values()
-                        .map(|v| v.source.len() * 8 + v.facets.len() * std::mem::size_of::<Facet>())
-                        .sum::<usize>()
-                        < 24 * 1024 * 1024));
+                || (self.resolves.len() < KEPT
+                    && self.resolves.values().map(Resolved::bytes).sum::<usize>() < KEPT_BYTES));
         let pending = if cacheable {
             let mut inputs = vec![
                 rgb,
@@ -319,7 +335,12 @@ impl Frame {
             for s in shapes {
                 inputs.extend([s.r.x, s.r.y, s.r.w, s.r.h, s.radius].map(f32::to_bits));
             }
-            if let Some(saved) = self.resolves.get(&id) {
+            for (m, radius) in &self.masks {
+                inputs.extend([m.x, m.y, m.w, m.h, *radius].map(f32::to_bits));
+            }
+            let tick = self.tick;
+            if let Some(saved) = self.resolves.get_mut(&id) {
+                saved.used = tick;
                 if saved.inputs == inputs && saved.source == frost.pixels {
                     // Borrow the stored copy independently while writing the frame.
                     for (j, row) in saved.result.chunks_exact(frost.w).enumerate() {
@@ -506,6 +527,7 @@ impl Frame {
                     source,
                     result,
                     facets,
+                    used: self.tick,
                 },
             );
         }

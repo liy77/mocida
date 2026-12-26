@@ -114,7 +114,7 @@ impl Assets {
         }
     }
 
-    fn store(&mut self, s: &str) -> Result<*const c_char, String> {
+    pub(super) fn store(&mut self, s: &str) -> Result<*const c_char, String> {
         let s = CString::new(s).map_err(|_| "NUL in asset")?;
         let ptr = s.as_ptr();
         self.strings.push(s);
@@ -248,13 +248,13 @@ impl Assets {
         index: usize,
     ) -> Result<(), String> {
         only(el, &["width", "height", "src", "source", "fillMode", "autoplay",
-            "repeat", "loop", "muted", "volume", "radius"])?;
+            "repeat", "loop", "muted", "controls", "volume", "radius"])?;
         if self.video_path.is_some() {
             return Err("native forms support one Video".into());
         }
         let src = value(el, &["source", "src"], el.positional.as_ref().map(literal).transpose()?)?
             .ok_or("missing video source")?;
-        Self::supported(&src, &["mp4", "m4v", "mov", "webm", "mkv", "ogv"])?;
+        Self::supported(&src, &["mp4", "m4v", "mov", "webm", "mkv", "ogv", "m4a", "mp3", "wav"])?;
         c.imageFit = match style::enum_member(el, "fillMode").as_deref() {
             None if find_prop(el, "fillMode").is_none() => ffi::UI_NATIVE_FIT_CONTAIN,
             Some("fit") => ffi::UI_NATIVE_FIT_CONTAIN,
@@ -278,6 +278,7 @@ impl Assets {
             (boolean("autoplay")?, ffi::UI_NATIVE_VIDEO_AUTOPLAY),
             (boolean("repeat")? || boolean("loop")?, ffi::UI_NATIVE_VIDEO_REPEAT),
             (boolean("muted")?, ffi::UI_NATIVE_VIDEO_MUTED),
+            (boolean("controls")?, ffi::UI_NATIVE_VIDEO_CONTROLS),
         ] {
             if enabled { c.value |= flag.0 as i32; }
         }
