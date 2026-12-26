@@ -1748,11 +1748,15 @@ static LRESULT CALLBACK scroll_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
 
 static void pointer_payload(void *context, int kind, const char *text);
 
+static int incoming_paste(HWND owner);
+static int incoming_drop(HDROP drop);
+
 static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                    UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
     NativeHost *h = item->host;
     const int kind = h->view->controls[item->index].kind;
+    if (msg == WM_PASTE && (kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA) && incoming_paste(w)) return 0;
     if (msg == WM_SETFOCUS) scroll_focus(item);
     if (composed_view(h) && !(h->view->flags & UI_NATIVE_PROBE) &&
         (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
@@ -1870,6 +1874,10 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!h) return DefWindowProcW(window, msg, wp, lp);
     switch (msg) {
+    case WM_DROPFILES:
+        incoming_drop((HDROP)wp);
+        DragFinish((HDROP)wp);
+        return 0;
     case WM_COMMAND:
         if (lp) dispatch(h, (HWND)lp, HIWORD(wp));
         else if (LOWORD(wp) == IDCANCEL) h->done = 1;
@@ -3113,6 +3121,30 @@ static char pick_path[32768];
 static wchar_t pick_label[256];
 static wchar_t pick_pattern[512];
 static HWND pick_owner;
+static int pick_many;
+
+/* Several paths travel in one string, apart by '|', which no Windows name may
+ * hold. A path that does not fit whole is left out. */
+static int join_path(char *all, size_t capacity, const wchar_t *wide) {
+    const size_t used = strlen(all);
+    const size_t gap = used ? 1 : 0;
+    if (used + gap + 1 >= capacity) return 0;
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, all + used + gap,
+                            (int)(capacity - used - gap), NULL, NULL) <= 0) {
+        all[used] = 0;
+        return 0;
+    }
+    if (gap) all[used] = '|';
+    return 1;
+}
+
+static int pick_item(IShellItem *item) {
+    PWSTR wide = NULL;
+    if (FAILED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &wide))) return 0;
+    const int kept = join_path(pick_path, sizeof(pick_path), wide);
+    CoTaskMemFree(wide);
+    return kept;
+}
 
 static DWORD WINAPI pick_thread(LPVOID unused) {
     (void)unused;
@@ -3127,17 +3159,19 @@ static DWORD WINAPI pick_thread(LPVOID unused) {
             }
             FILEOPENDIALOGOPTIONS options = 0;
             d->lpVtbl->GetOptions(d, &options);
-            d->lpVtbl->SetOptions(d, options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
-            IShellItem *item = NULL;
-            if (SUCCEEDED(d->lpVtbl->Show(d, pick_owner)) && SUCCEEDED(d->lpVtbl->GetResult(d, &item))) {
-                PWSTR wide = NULL;
-                if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &wide))) {
-                    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, pick_path,
-                                            (int)sizeof(pick_path), NULL, NULL) > 0)
-                        result = 2;
-                    CoTaskMemFree(wide);
+            d->lpVtbl->SetOptions(d, options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
+                                         (pick_many ? FOS_ALLOWMULTISELECT : 0));
+            IShellItemArray *all = NULL;
+            if (SUCCEEDED(d->lpVtbl->Show(d, pick_owner)) && SUCCEEDED(d->lpVtbl->GetResults(d, &all))) {
+                DWORD count = 0;
+                all->lpVtbl->GetCount(all, &count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem *item = NULL;
+                    if (FAILED(all->lpVtbl->GetItemAt(all, i, &item))) continue;
+                    if (pick_item(item)) result = 2;
+                    item->lpVtbl->Release(item);
                 }
-                item->lpVtbl->Release(item);
+                all->lpVtbl->Release(all);
             }
             d->lpVtbl->Release(d);
         }
@@ -3148,8 +3182,11 @@ static DWORD WINAPI pick_thread(LPVOID unused) {
     return 0;
 }
 
-int UINative_OpenFileBegin(const char *filter) {
+int UINative_OpenFileBegin(const char *filter) { return UINative_OpenFilesBegin(filter, 0); }
+
+int UINative_OpenFilesBegin(const char *filter, int32_t many) {
     if (InterlockedCompareExchange(&pick_state, 1, 0) != 0) return 0;
+    pick_many = many != 0;
     pick_label[0] = pick_pattern[0] = 0;
     pick_path[0] = 0;
     if (filter && *filter) {
@@ -3183,4 +3220,87 @@ int UINative_OpenFilePoll(char *out, int32_t capacity) {
     }
     InterlockedExchange(&pick_state, 0);
     return result;
+}
+
+/* Files that reach the window without a dialog: dropped on it, or pasted into a
+ * text field. UI thread only; the view takes them on its next poll. */
+static char incoming_files[32768];
+static int accept_files;
+
+static int incoming_add(const wchar_t *path) {
+    return win_drive_path(path) && join_path(incoming_files, sizeof(incoming_files), path);
+}
+
+static int incoming_drop(HDROP drop) {
+    int kept = 0;
+    const UINT count = DragQueryFileW(drop, UINT_MAX, NULL, 0);
+    for (UINT i = 0; i < count && i < MOCIDA_FILE_DROP_LIMIT; ++i) {
+        const UINT length = DragQueryFileW(drop, i, NULL, 0);
+        wchar_t *wide = length && length < MOCIDA_FILE_DROP_MAX_BYTES
+            ? (wchar_t *)calloc((size_t)length + 1, sizeof(*wide)) : NULL;
+        if (wide && DragQueryFileW(drop, i, wide, length + 1) == length) kept += incoming_add(wide);
+        free(wide);
+    }
+    if (kept) UINative_RequestPoll();
+    return kept;
+}
+
+/* A copied picture (a screenshot, say) has no file yet: it becomes a .bmp in the
+ * temporary folder. */
+static int incoming_picture(HANDLE dib) {
+    const SIZE_T size = GlobalSize(dib);
+    const BITMAPINFOHEADER *head = size > sizeof(*head) ? (const BITMAPINFOHEADER *)GlobalLock(dib) : NULL;
+    if (!head) return 0;
+    int kept = 0;
+    SIZE_T colors = head->biClrUsed;
+    if (!colors && head->biBitCount <= 8) colors = (SIZE_T)1 << head->biBitCount;
+    SIZE_T bits = head->biSize + colors * sizeof(RGBQUAD);
+    if (head->biCompression == BI_BITFIELDS && head->biSize == sizeof(*head)) bits += 3 * sizeof(DWORD);
+    wchar_t folder[MAX_PATH], path[MAX_PATH + 48];
+    const DWORD n = GetTempPathW(MAX_PATH, folder);
+    if (head->biSize >= sizeof(*head) && bits < size && size < 0x7fffff00 && n && n < MAX_PATH) {
+        wsprintfW(path, L"%sColado-%u-%u.bmp", folder, (unsigned)GetCurrentProcessId(), (unsigned)GetTickCount());
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file != INVALID_HANDLE_VALUE) {
+            BITMAPFILEHEADER lead = {0};
+            lead.bfType = 0x4d42;
+            lead.bfSize = (DWORD)(sizeof(lead) + size);
+            lead.bfOffBits = (DWORD)(sizeof(lead) + bits);
+            DWORD a = 0, b = 0;
+            const int whole = WriteFile(file, &lead, sizeof(lead), &a, NULL) &&
+                WriteFile(file, head, (DWORD)size, &b, NULL) && a == sizeof(lead) && b == size;
+            CloseHandle(file);
+            if (whole) kept = incoming_add(path);
+            if (!kept) DeleteFileW(path);
+        }
+    }
+    GlobalUnlock(dib);
+    if (kept) UINative_RequestPoll();
+    return kept;
+}
+
+/* 1 when the clipboard held files or a picture and they went to the view. */
+static int incoming_paste(HWND owner) {
+    if (!accept_files) return 0;
+    const int files = IsClipboardFormatAvailable(CF_HDROP);
+    if (!files && (IsClipboardFormatAvailable(CF_UNICODETEXT) || !IsClipboardFormatAvailable(CF_DIB))) return 0;
+    if (!OpenClipboard(owner)) return 0;
+    HANDLE data = GetClipboardData(files ? CF_HDROP : CF_DIB);
+    const int kept = data ? (files ? incoming_drop((HDROP)data) : incoming_picture(data)) : 0;
+    CloseClipboard();
+    return kept > 0;
+}
+
+void UINative_AcceptFiles(int32_t on) {
+    accept_files = on != 0;
+    if (runningWindow) DragAcceptFiles(runningWindow, on != 0);
+}
+
+int UINative_TakeIncomingFiles(char *out, int32_t capacity) {
+    const size_t n = strlen(incoming_files);
+    if (!n) return 0;
+    const int fits = out && capacity > 0 && n < (size_t)capacity;
+    if (fits) memcpy(out, incoming_files, n + 1);
+    incoming_files[0] = 0;
+    return fits;
 }

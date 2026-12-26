@@ -67,6 +67,20 @@ int UINative_OpenFilePoll(char *out, int32_t capacity) {
     (void)capacity;
     return -1;
 }
+
+int UINative_OpenFilesBegin(const char *filter, int32_t many) {
+    (void)filter;
+    (void)many;
+    return 0;
+}
+
+void UINative_AcceptFiles(int32_t on) { (void)on; }
+
+int UINative_TakeIncomingFiles(char *out, int32_t capacity) {
+    (void)out;
+    (void)capacity;
+    return 0;
+}
 #endif
 
 #if !defined(MOCIDA_NATIVE_WIN32) && !defined(MOCIDA_NATIVE_APPKIT) && !defined(MOCIDA_NATIVE_GTK)
