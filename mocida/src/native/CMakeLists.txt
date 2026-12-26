@@ -19,7 +19,7 @@ if(WIN32 AND MOCIDA_NATIVE_UI AND NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
 endif()
 # The theme token facade is pure C and required by WindowConfig defaults
 # in the SDL-free Rust launcher. Keep it in the same standalone archive.
-add_library(mocida_native STATIC ../uikit/theme.c)
+add_library(mocida_native STATIC ../uikit/theme.c screen.c)
 mocida_add_native_ui(mocida_native "${CMAKE_CURRENT_SOURCE_DIR}")
 
 option(MOCIDA_BUILD_TESTS "Build native control tests" OFF)
