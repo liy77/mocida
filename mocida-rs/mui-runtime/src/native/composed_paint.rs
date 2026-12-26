@@ -50,6 +50,10 @@ impl Label {
         } else {
             "Segoe UI"
         };
+        // A platform painter may refuse an empty string, which would fail the whole frame.
+        if self.text.is_empty() {
+            return true;
+        }
         let color = self.color.rotate_left(8);
         if let Some((r, clip, align)) = self.layout {
             let bounds = [
