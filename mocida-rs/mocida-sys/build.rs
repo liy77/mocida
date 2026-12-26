@@ -173,20 +173,17 @@ fn main() {
     if !is_web && !native_only {
         if let Some(lib_dir) = &lib_dir {
             let sdl_subdir = lib_dir.join("SDL");
-            // Register both candidate SDL3 import-lib paths as rerun triggers so
-            // that when a `--shared` mocida rebuild *drops a new* SDL3.lib next to
-            // (or under SDL/) the install, this build script re-runs and emits the
-            // link below. Without this, a build that first ran when SDL3.lib was
-            // absent caches "no SDL3" forever (none of the other triggers change),
-            // and the consuming binary fails to link SDL_GetPerformanceCounter.
             let sdl3_direct = lib_dir.join("SDL3.lib");
             let sdl3_nested = sdl_subdir.join("SDL3.lib");
-            // Only Windows has SDL3.lib; cargo treats a missing rerun-if-changed
-            // path as always changed, which reran this script (and rebuilt every
-            // dependent crate) on each build elsewhere.
+            // A missing input invalidates every Cargo build. Watch the
+            // parent for new import libraries on single-layout installs.
             if target.contains("windows") {
-                println!("cargo:rerun-if-changed={}", sdl3_direct.display());
-                println!("cargo:rerun-if-changed={}", sdl3_nested.display());
+                if sdl3_direct.is_file() && sdl3_nested.is_file() {
+                    println!("cargo:rerun-if-changed={}", sdl3_direct.display());
+                    println!("cargo:rerun-if-changed={}", sdl3_nested.display());
+                } else {
+                    println!("cargo:rerun-if-changed={}", lib_dir.display());
+                }
             }
             if sdl3_nested.exists()
                 || sdl_subdir.join("libSDL3.so").exists()
@@ -640,34 +637,37 @@ fn resolve_dir(env_name: &str, installer_subdir: &str) -> Option<PathBuf> {
     None
 }
 
-/// Read a single value from `HKCU\Environment` via PowerShell. We
-/// avoid linking against the Windows API directly so the build
-/// script stays portable to non-Windows hosts.
+/// Read the current user SDK setting without launching a shell per directory.
 #[cfg(target_os = "windows")]
 fn read_hkcu_env(name: &str) -> Option<PathBuf> {
-    use std::process::Command;
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "[Environment]::GetEnvironmentVariable('{}', 'User')",
-                name.replace('\'', "''")
-            ),
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+
+    let key: Vec<_> = "Environment\0".encode_utf16().collect();
+    let value: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let mut buffer = vec![0u16; 32768];
+    let mut bytes = (buffer.len() * 2) as u32;
+    // SAFETY: both input strings are NUL terminated. The output slice stays
+    // allocated and writable for the full byte count throughout RegGetValueW.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 || bytes <= 2 {
         return None;
     }
-    let s = String::from_utf8(out.stdout).ok()?;
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
-    }
+    let path = OsString::from_wide(&buffer[..bytes as usize / 2 - 1]);
+    Some(PathBuf::from(path))
 }
 
 /// Minimal stand-ins for SDL/Win32 symbols referenced by the public

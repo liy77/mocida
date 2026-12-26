@@ -27,3 +27,6 @@ bindgen = "0.71"
 
 [lib]
 name = "mocida_sys"
+
+[target.'cfg(windows)'.build-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry"] }
