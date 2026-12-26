@@ -42,7 +42,7 @@ void mocida_capture_bind_window(GtkWidget *window) {
 }
 
 int UINative_WindowSeeThrough(int32_t on) {
-    seeThrough = on != 0;
+    seeThrough = on;
     if (!captureWindow) return 0;
     if (!seeThrough && hiding) {
         gtk_widget_set_opacity(captureWindow, 1.0);

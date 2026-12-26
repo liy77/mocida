@@ -400,7 +400,8 @@ int UINative_WindowContentRect(UINativeRect *rect);
  * requests before it runs coalesce. Nothing happens without an onPoll view. */
 void UINative_RequestPoll(void);
 /* Per-pixel alpha for a see-through overlay. The window keeps its pixels until
- * the next paint; 0 restores an opaque window. GTK and AppKit. */
+ * the next paint; 0 restores an opaque window. 1 is dark glass and
+ * 2 light glass, the ground used where no compositor runs. GTK and AppKit. */
 int UINative_WindowSeeThrough(int32_t on);
 /* Wayland desktop capture used by Liquid Glass. Follow starts the portal
  * ScreenCast (PipeWire), or on WSLg the Windows desktop behind the window,
