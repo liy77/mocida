@@ -15,8 +15,11 @@ static int         g_active_is_custom = 0;
 // the default SDL_SetCursor path is event-driven and updates only
 // on the next mouseMoved:). On non-Apple builds the weak symbol
 // resolves to NULL and the call is skipped.
+#ifndef _MSC_VER
 __attribute__((weak)) void ui_cursor__hook_apply_done(UICursor kind);
-__attribute__((weak)) void ui_cursor__hook_apply_done(UICursor kind) { (void)kind; }
+__attribute__((weak))
+#endif
+void ui_cursor__hook_apply_done(UICursor kind) { (void)kind; }
 
 static SDL_SystemCursor MapToSDL(UICursor kind) {
     switch (kind) {

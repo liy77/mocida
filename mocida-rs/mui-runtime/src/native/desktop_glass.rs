@@ -260,7 +260,7 @@ pub(super) fn soft_blur(src: &[u32], w: usize, h: usize, radius: usize) -> Vec<[
         .iter()
         .map(|&p| [((p >> 16) & 0xff) as f32, ((p >> 8) & 0xff) as f32, (p & 0xff) as f32])
         .collect();
-    let mut b = a.clone();
+    let mut b = vec![[0.0; 3]; a.len()];
     let r = radius.max(1);
     let pass = |from: &[[f32; 3]], to: &mut [[f32; 3]], len: usize, lines: usize, step: usize, stride: usize| {
         let inv = 1. / (2 * r + 1) as f32;
@@ -296,14 +296,20 @@ pub fn paint(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32)
     let pixels = layer;
     let (wu, hu) = (w as usize, h as usize);
     thread_local! {
-        static BLURRED: std::cell::RefCell<(u64, usize, Vec<[f32; 3]>)> = const { std::cell::RefCell::new((u64::MAX, 0, Vec::new())) };
+        static BLURRED: std::cell::RefCell<Option<((u64, usize, usize, usize), std::rc::Rc<Vec<[f32; 3]>>)>> = const { std::cell::RefCell::new(None) };
     }
     let blurred = BLURRED.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.0 != back.generation || cache.1 != wu * hu {
-            *cache = (back.generation, wu * hu, soft_blur(&back.pixels, wu, hu, (2.5 * scale).round() as usize));
+        let radius = ((2.5 * scale).round() as usize).max(1);
+        let key = (back.generation, wu, hu, radius);
+        if let Some((old, pixels)) = cache.as_ref() {
+            if *old == key {
+                return std::rc::Rc::clone(pixels);
+            }
         }
-        cache.2.clone()
+        let pixels = std::rc::Rc::new(soft_blur(&back.pixels, wu, hu, radius));
+        *cache = Some((key, std::rc::Rc::clone(&pixels)));
+        pixels
     });
     let sample = |x: f32, y: f32| -> [f32; 3] {
         let x = x.clamp(0., (w - 1) as f32);

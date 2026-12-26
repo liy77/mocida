@@ -49,6 +49,13 @@ SDL_GPUTexture* UIGpuMesh_MotionTexture(const UIGpuMeshPass* pass);
 /* Scene-only spatial upscaler: 0 native, 1 FSR 1 Quality, 2 FSR 1 Balanced. */
 int UIGpuMesh_FsrAvailable(void);
 void UIGpuMesh_SetFsrMode(int mode);
+/* On the render thread, supply up to 240 world primitives, each eight floats:
+ * min XYZ, max XYZ, positive material tag, shape (0 box, 1 ellipsoid).
+ * Zero count clears. Invalid input returns zero and retains the previous scene. */
+int UIGpuMesh_SetRayScene(const float *items, int count);
+void UIGpuMesh_SetRayTracing(int enabled);
+/* Frame time in seconds, positions and walking plane in centimetres. */
+void UIGpuMesh_WaterStep(const void *scene, int pulse, int grounded, float x, float z, float floorY, float time);
 const char* UIGpuMesh_Status(const UIGpuMeshPass* pass);
 
 /** Push WorldEnvironment / probe / fog / decal / GI into the GPU post stack. */
@@ -92,6 +99,14 @@ void UIGpuMesh_AtlasMapUV(UIGpuMeshPass* pass, int slot,
 int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
                                uint32_t* outRgba, int w, int h,
                                const float* verts, int vertCount,
+                               float farZ, const float frame[12]);
+
+/** Like RasterScreenTris, with a sorted translucent suffix after opaqueVerts.
+ *  Translucent vertices carry opacity in the reserved negative roughness/UV
+ *  encoding used by Scene3D. The old entry point remains opaque-only. */
+int UIGpuMesh_RasterScreenTrisAlpha(UIGpuMeshPass* pass,
+                               uint32_t* outRgba, int w, int h,
+                               const float* verts, int vertCount, int opaqueVerts,
                                float farZ, const float frame[12]);
 
 /**

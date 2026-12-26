@@ -5,6 +5,7 @@
 #endif
 #define COBJMACROS
 #include <windows.h>
+#include "native_win32_layout.h"
 #include <commctrl.h>
 #include <oleacc.h>
 #include <stdio.h>
@@ -161,6 +162,7 @@ static int on_poll(void *p) {
     CHECK(t, GetWindowRect(t->window, &bounds));
     CHECK(t, SetWindowPos(t->window, NULL, 0, 0, (int)(bounds.right - bounds.left) + dip(t, 40),
                           (int)(bounds.bottom - bounds.top) + dip(t, 12), SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER));
+    flush_native_layout(t->window);
     CHECK(t, t->layouts >= 2);
     SendMessageW(button, BM_CLICK, 0, 0);
     CHECK(t, t->events[BUTTON] == 1);

@@ -723,10 +723,10 @@ impl Scene {
                     count,
                 ));
                 if texture.is_some() || extra {
-                    if mesh.obj_uv.len() != count * 2 {
+                    if mesh.uv.len() != count * 2 {
                         return Err("mesh map needs TEXCOORD_0".into());
                     }
-                    uv.extend(mesh.obj_uv);
+                    uv.extend(mesh.uv);
                 }
                 let emissive_missing = mesh.emissive_map.is_none();
                 for (slot, map) in [

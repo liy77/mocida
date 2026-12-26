@@ -5,7 +5,12 @@ layout(location=1) in vec2 vUV;
 layout(location=0) out vec4 outColor;
 layout(location=1) out float outDepth;
 void main() {
-  vec3 tex = texture(albedoAtlas, vUV).rgb;
+  // The CPU packs translucent opacity into a negative atlas V, preserving
+  // the fractional atlas coordinate without changing the vertex ABI.
+  float packed = -vUV.y - 1.0;
+  float alpha = vUV.y < 0.0 ? clamp(floor(packed) / 255.0, 0.0, 1.0) : 1.0;
+  vec2 uv = vec2(vUV.x, vUV.y < 0.0 ? fract(packed) * 2.0 : vUV.y);
+  vec3 tex = texture(albedoAtlas, uv).rgb;
   float texLuma = dot(tex, vec3(0.299, 0.587, 0.114));
   /* Micro-contrast for photo albedos only — skip on white atlas (flat plaster). */
   if (texLuma < 0.97) {
@@ -22,6 +27,6 @@ void main() {
     c = (c - vec3(0.5)) * 1.02 + vec3(0.5);
   }
   c = clamp(c, 0.0, 1.0);
-  outColor = vec4(c, 1.0);
+  outColor = vec4(c, alpha);
   outDepth = gl_FragCoord.z;
 }

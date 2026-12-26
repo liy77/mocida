@@ -12,7 +12,7 @@ static inline float UIMaterial_GlassEdgeBand(float width, float height) {
 }
 
 static inline float UIMaterial_GlassEdgeShift(float depth, float band, float amount) {
-    if (band <= 0.0f) return 0.0f;
+    if (band <= 0.0f || depth >= band || amount <= 0.0f) return 0.0f;
     const float edge = UIMaterial_Unit(1.0f - depth / band);
     return band * 0.40f * UIMaterial_Unit(amount) * edge * edge * (3.0f - 2.0f * edge);
 }

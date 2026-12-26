@@ -20,13 +20,35 @@
 // On non-Apple the C side sees these symbols as NULL and skips the
 // NSMenu/NSMenuItem bookkeeping. On Apple the .mm provides real
 // implementations; the C code never calls into ObjC directly.
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_attach_nsmenu)(UIMenuBar* m);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_attach_nsmenu(UIMenuBar* m);
+#endif
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_attach_nsitem)(UIMenuBarItem* it,
+                                                      UIMenuBar* parent);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_attach_nsitem(UIMenuBarItem* it,
                                                       UIMenuBar* parent);
+#endif
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_attach_nssubmenu)(UIMenuBar* parent,
+                                                         UIMenuBar* sub);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_attach_nssubmenu(UIMenuBar* parent,
                                                          UIMenuBar* sub);
+#endif
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_install_root)(UIMenuBar* root);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_install_root(UIMenuBar* root);
+#endif
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_uninstall_root)(void);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_uninstall_root(void);
+#endif
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -206,8 +228,13 @@ void ui_menu_bar_set(UIMenuBar* root) {
 // The callback and its user pointer live in the .mm (it owns the
 // NSMenuItem → UIMenuBarItem bridge via associated objects). On non-Apple
 // the .mm is absent, so the weak forwarder is a no-op.
+#ifdef _MSC_VER
+static void (*ui_menu_bar__hook_set_callback)(
+    ui_menu_bar_item_callback_t cb, void* user);
+#else
 __attribute__((weak)) void ui_menu_bar__hook_set_callback(
     ui_menu_bar_item_callback_t cb, void* user);
+#endif
 
 static ui_menu_bar_item_callback_t g_item_cb   = NULL;
 static void*                       g_item_user = NULL;

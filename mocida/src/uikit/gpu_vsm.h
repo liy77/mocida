@@ -22,7 +22,8 @@ static inline void MeshPoseWorld(const UIMeshPose* pose, uint32_t idx, float* x,
 }
 
 typedef struct {
-    const UIMesh3D* meshes;
+    const UIScene3D* source;
+    const UIMesh3D* (*meshAt)(const UIScene3D*, int);
     const UIMeshPose* poses;
     int count;
     float projection[6];
@@ -30,6 +31,6 @@ typedef struct {
 
 bool UIGpuMesh_VsmEnabled(const UIGpuMeshPass* pass);
 int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
-                          const float* verts, int vertCount, float farZ,
+                          const float* verts, int vertCount, int opaqueVerts, float farZ,
                           const float frame[12], const UIGpuShadowScene* scene);
 #endif

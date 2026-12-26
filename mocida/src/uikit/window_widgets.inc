@@ -89,7 +89,7 @@ static void DrawConicGradientRect(SDL_Renderer* r, SDL_FRect box,
     const float cy = box.y + box.h * 0.5f;
     const float rx = box.w * 0.5f;
     const float ry = box.h * 0.5f;
-    const int n = 36;
+    enum { n = 36 };
     SDL_Vertex v[38];
     int idx[n * 3];
     v[0].position = (SDL_FPoint){ cx, cy };

@@ -134,26 +134,30 @@ static inline uint32_t UIMetal_Sample(const UIMetalState* c,UIMetalNoiseCache* c
     const float ry=2.f*z2*(-.1197122073f*tx+.9928086359f*ty);
     const float rz=2.f*z2-1.f;
     const float up=-ry,e=up+.1f,skyHeight=fmaxf(e,0.f);
-    const float sky=.2f+.6f*expf(-3.2f*skyHeight)+.45f*expf(-24.f*skyHeight);
-    const float key=2.4f*UIMetalSmooth(.8f,.95f,(-.3f*rx-.82f*ry+.5f*rz)*.993857f);
-    const float strip=UIMetalGauss(rx-.6f,.075f)*UIMetalSmooth(-.05f,.2f,e)*(1.f-UIMetalSmooth(.55f,.9f,up))*1.7f;
-    const float fill=UIMetalGauss(rx+.72f,.045f)*UIMetalSmooth(0.f,.25f,e)*(1.f-UIMetalSmooth(.4f,.8f,up))*.55f;
-    const float lights=(key+strip+fill)*c->contrast;
     const float floorRamp=UIMetalSmooth(.05f,1.f,-e);
     const float pool=.16f*UIMetalGauss(rx+.25f,.35f)*UIMetalSmooth(.25f,.9f,-e);
     const float ground=(.014f+.3f*floorRamp*floorRamp+pool+.05f*UIMetalGauss(e+.06f,.04f))/(c->contrast*c->contrast);
     const float horizon=UIMetalSmooth(-.014f,.014f,e);
-    const float above=sky*UIMetalMix(1.f,.82f,UIMetalClamp(c->contrast-1.f,0.f,1.f))+lights;
+    // Below the transition the sky contribution is exactly zero.
+    float above=0.f;
+    if (horizon>0.f) {
+        const float sky=.2f+.6f*expf(-3.2f*skyHeight)+.45f*expf(-24.f*skyHeight);
+        const float key=2.4f*UIMetalSmooth(.8f,.95f,(-.3f*rx-.82f*ry+.5f*rz)*.993857f);
+        const float strip=UIMetalGauss(rx-.6f,.075f)*UIMetalSmooth(-.05f,.2f,e)*(1.f-UIMetalSmooth(.55f,.9f,up))*1.7f;
+        const float fill=UIMetalGauss(rx+.72f,.045f)*UIMetalSmooth(0.f,.25f,e)*(1.f-UIMetalSmooth(.4f,.8f,up))*.55f;
+        const float lights=(key+strip+fill)*c->contrast;
+        above=sky*UIMetalMix(1.f,.82f,UIMetalClamp(c->contrast-1.f,0.f,1.f))+lights;
+    }
     const float cz=1.f-nz,cz2=cz*cz,fresnel=cz2*cz2*cz;
     const float phase=1.6f*cz+.35f*h;
-    const float filmStrength=c->iridescence*UIMetalClamp(
+    const float filmStrength=c->iridescence==0.f?0.f:c->iridescence*UIMetalClamp(
         UIMetalSmooth(.04f,.45f,cz)+sqrtf(dx*dx+dy*dy)*k*.8f,0.f,1.f);
     const float skyTint[]={.97f,.99f,1.03f},floorTint[]={1.04f,1.f,.95f};
     const float filmShift[]={0.f,.33f,.67f};
     uint32_t rgb=0;
     for(unsigned channel=0; channel<3; ++channel) {
         const float env=UIMetalMix(ground*floorTint[channel],above*skyTint[channel],horizon)*c->light[channel];
-        const float film=.5f+.5f*cosf(6.2831853f*(phase+filmShift[channel]));
+        const float film=filmStrength==0.f?0.f:.5f+.5f*cosf(6.2831853f*(phase+filmShift[channel]));
         float response=UIMetalMix(c->tint[channel],1.f,fresnel)*UIMetalMix(1.f,.55f+.9f*film,filmStrength)*env;
         if(response>.78f) response=.78f+.22f*(1.f-expf(-(response-.78f)/.22f));
         rgb=(rgb<<8)|UIMetalSRGB(response);

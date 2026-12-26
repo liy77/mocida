@@ -109,7 +109,7 @@ void UIGpu_ShutdownDefault(void) {
     }
 }
 
-/* ---- GPU mesh pass (SPIR-V depth pipeline; soft present until composite) ---- */
+/* ---- GPU mesh pass (SPIR-V / DXIL depth pipeline; soft present until composite) ---- */
 
 /* Keep room textures in small cells and reserve contiguous space for
    close-up material maps. Texture resolution is opt-in per mesh. */
@@ -124,12 +124,14 @@ struct UIGpuMeshPass {
     SDL_GPUShader* vert;
     SDL_GPUShader* frag;
     SDL_GPUGraphicsPipeline* pipeline;
+    SDL_GPUGraphicsPipeline* opaqueDepth;
+    SDL_GPUGraphicsPipeline* alphaPipeline;
     SDL_GPUTexture* colorTex;
     SDL_GPUTexture* msaaTex;
     SDL_GPUTexture* motionTex;
     SDL_GPUTexture* motionMsaaTex;
     SDL_GPUTexture* depthLinTex; /* R16F linear/hw depth for post SSAO/DOF */
-    SDL_GPUTexture* depthLinMsaaTex;
+    SDL_GPUTexture* depthLinMsaaTex; /* multisample depth-color attachment */
     SDL_GPUTexture* gbufNormalTex; /* RGBA8 packed world normal + metallic */
     SDL_GPUTexture* gbufNormalMsaaTex;
     SDL_GPUTextureFormat depthFmt;
@@ -152,6 +154,7 @@ struct UIGpuMeshPass {
     struct UIGpuVsm* vsm;
     SDL_GPUGraphicsPipeline* fsrEasu;
     SDL_GPUGraphicsPipeline* fsrRcas;
+    SDL_GPUGraphicsPipeline* sceneFxaa;
     SDL_GPUGraphicsPipeline* postFx;
     SDL_GPUGraphicsPipeline* bloomExtract;
     SDL_GPUGraphicsPipeline* bloomBlur;
@@ -190,6 +193,30 @@ struct UIGpuRT {
 };
 
 static UIGpuMeshPass* g_meshPass = NULL;
+
+/* Keep the opaque G-buffer and depth intact while blending the color target. */
+static SDL_GPUGraphicsPipeline* UIGpuMesh_CreateAlphaPipeline(
+        SDL_GPUDevice* dev, SDL_GPUGraphicsPipelineCreateInfo* info,
+        SDL_GPUColorTargetDescription* targets) {
+    SDL_GPUColorTargetDescription copy[4];
+    SDL_memcpy(copy, targets, sizeof(copy));
+    SDL_GPUColorTargetBlendState* blend = &copy[0].blend_state;
+    blend->enable_blend = true;
+    blend->src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    blend->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    blend->color_blend_op = SDL_GPU_BLENDOP_ADD;
+    blend->src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    blend->dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    blend->alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    for (Uint32 i = 1; i < info->target_info.num_color_targets; ++i) {
+        copy[i].blend_state.enable_color_write_mask = true;
+        copy[i].blend_state.color_write_mask = 0;
+    }
+    SDL_GPUGraphicsPipelineCreateInfo alpha = *info;
+    alpha.target_info.color_target_descriptions = copy;
+    alpha.depth_stencil_state.enable_depth_write = false;
+    return SDL_CreateGPUGraphicsPipeline(dev, &alpha);
+}
 static int g_sceneFsrMode;
 static UIGpuPostFx g_postFx;
 static UIGpuRT g_gpuRTs[UI_GPU_RT_MAX];
@@ -214,7 +241,11 @@ static void* UIGpuMesh_LoadFile(const char* path, size_t* outSize) {
     return buf;
 }
 
-static SDL_GPUShader* UIGpuMesh_LoadSpirv(SDL_GPUDevice* dev, const char* path,
+static bool UIGpuMesh_UsesDxil(SDL_GPUDevice* dev) {
+    return (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_DXIL) != 0;
+}
+
+static SDL_GPUShader* UIGpuMesh_LoadShader(SDL_GPUDevice* dev, const char* path,
                                           SDL_GPUShaderStage stage,
                                           Uint32 numSamplers, Uint32 numUbo) {
     size_t codeSize = 0;
@@ -228,7 +259,7 @@ static SDL_GPUShader* UIGpuMesh_LoadSpirv(SDL_GPUDevice* dev, const char* path,
     info.code = (const Uint8*)code;
     info.code_size = codeSize;
     info.entrypoint = "main";
-    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.format = UIGpuMesh_UsesDxil(dev) ? SDL_GPU_SHADERFORMAT_DXIL : SDL_GPU_SHADERFORMAT_SPIRV;
     info.stage = stage;
     info.num_samplers = numSamplers;
     info.num_uniform_buffers = numUbo;
@@ -241,17 +272,17 @@ static SDL_GPUShader* UIGpuMesh_LoadSpirv(SDL_GPUDevice* dev, const char* path,
     return sh;
 }
 
-static const char* UIGpuMesh_FindShader(const char* name) {
+static const char* UIGpuMesh_FindShader(SDL_GPUDevice* dev, const char* name) {
     static char path[512];
-    const char* roots[] = {
-        "assets/shaders",
-        "../assets/shaders",
-        "../../assets/shaders",
-        "C:/Users/hcsbr/Documents/mocida/mocida/assets/shaders",
-        NULL
-    };
-    for (int i = 0; roots[i]; i++) {
-        snprintf(path, sizeof(path), "%s/%s", roots[i], name);
+    const char* roots[] = {SDL_getenv("MOCIDA_SHADER_DIR"), "assets/shaders",
+                           "../assets/shaders", "../../assets/shaders"};
+    const char* ext = UIGpuMesh_UsesDxil(dev) ? ".dxil" : ".spv";
+    const char* dot = SDL_strrchr(name, '.');
+    int stem = dot ? (int)(dot - name) : (int)SDL_strlen(name);
+    for (size_t i = 0; i < SDL_arraysize(roots); i++) {
+        if (!roots[i] || !*roots[i]) continue;
+        int n = snprintf(path, sizeof(path), "%s/%.*s%s", roots[i], stem, name, ext);
+        if (n < 0 || (size_t)n >= sizeof(path)) continue;
         SDL_IOStream* io = SDL_IOFromFile(path, "rb");
         if (io) { SDL_CloseIO(io); return path; }
     }
@@ -263,9 +294,9 @@ static const char* UIGpuMesh_FindShader(const char* name) {
 static SDL_GPUGraphicsPipeline* UIGpuMesh_CreatePostPipeline(
         SDL_GPUDevice* dev, SDL_GPUShader* vertex, const char* shader,
         SDL_GPUTextureFormat format, int numSamplers) {
-    const char* file = UIGpuMesh_FindShader(shader);
+    const char* file = UIGpuMesh_FindShader(dev, shader);
     if (!file) return NULL;
-    SDL_GPUShader* fragment = UIGpuMesh_LoadSpirv(dev, file, SDL_GPU_SHADERSTAGE_FRAGMENT,
+    SDL_GPUShader* fragment = UIGpuMesh_LoadShader(dev, file, SDL_GPU_SHADERSTAGE_FRAGMENT,
                                                  numSamplers > 0 ? numSamplers : 1, 1);
     if (!fragment) return NULL;
     SDL_GPUColorTargetDescription target = {0};
@@ -280,6 +311,18 @@ static SDL_GPUGraphicsPipeline* UIGpuMesh_CreatePostPipeline(
     SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(dev, &info);
     SDL_ReleaseGPUShader(dev, fragment);
     return pipeline;
+}
+
+static SDL_GPUSampleCount UIGpuMesh_RequestedSamples(const char* mode, int reverseDepth) {
+    if (!mode) return reverseDepth ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+    if (!SDL_strcasecmp(mode, "auto")) {
+        const char* quality = SDL_getenv("MOCIDA_RENDER_QUALITY");
+        const int tier = quality ? SDL_atoi(quality) : 2;
+        return tier >= 3 ? SDL_GPU_SAMPLECOUNT_4 :
+               tier == 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+    }
+    if (!SDL_strcmp(mode, "1") || !SDL_strcmp(mode, "4")) return SDL_GPU_SAMPLECOUNT_4;
+    return !SDL_strcmp(mode, "2") ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
 }
 
 UIGpuMeshPass* UIGpuMesh_Ensure(void) {
@@ -299,42 +342,42 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
         snprintf(p->status, sizeof(p->status), "null device");
         return p;
     }
-    if (!(SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_SPIRV)) {
-        snprintf(p->status, sizeof(p->status), "%s (no SPIR-V)",
+    if (!(SDL_GetGPUShaderFormats(dev) & (SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL))) {
+        snprintf(p->status, sizeof(p->status), "%s (no SPIR-V/DXIL)",
                  UIGpu_DriverName(p->gpu));
         return p;
     }
 
     const bool motionSupported = SDL_GPUTextureSupportsFormat(dev, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
         SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    const bool materialShaders = UIGpuMesh_FindShader("mesh_material.vert.spv") &&
-                                 UIGpuMesh_FindShader("mesh_material.frag.spv");
+    const bool materialShaders = UIGpuMesh_FindShader(dev, "mesh_material.vert.spv") &&
+                                 UIGpuMesh_FindShader(dev, "mesh_material.frag.spv");
     p->materialPipeline = motionSupported && materialShaders;
     p->depthFmt = SDL_GPUTextureSupportsFormat(dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
         SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
         ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D16_UNORM;
     p->reverseDepth = p->materialPipeline && p->depthFmt == SDL_GPU_TEXTUREFORMAT_D32_FLOAT
-        && UIGpuMesh_FindShader("mesh_material_revz.vert.spv")
-        && UIGpuMesh_FindShader("mesh_material_revz.frag.spv");
-    const char* vertPath = UIGpuMesh_FindShader(p->reverseDepth ? "mesh_material_revz.vert.spv"
+        && UIGpuMesh_FindShader(dev, "mesh_material_revz.vert.spv")
+        && UIGpuMesh_FindShader(dev, "mesh_material_revz.frag.spv");
+    const char* vertPath = UIGpuMesh_FindShader(dev, p->reverseDepth ? "mesh_material_revz.vert.spv"
         : p->materialPipeline ? "mesh_material.vert.spv" : "mesh.vert.spv");
     if (!vertPath) {
-        snprintf(p->status, sizeof(p->status), "SPIR-V files missing");
+        snprintf(p->status, sizeof(p->status), "shader files missing");
         return p;
     }
     char vCopy[512], fCopy[512];
     snprintf(vCopy, sizeof(vCopy), "%s", vertPath);
-    const char* fragPath = UIGpuMesh_FindShader(p->reverseDepth ? "mesh_material_revz.frag.spv"
+    const char* fragPath = UIGpuMesh_FindShader(dev, p->reverseDepth ? "mesh_material_revz.frag.spv"
         : p->materialPipeline ? "mesh_material.frag.spv" : "mesh.frag.spv");
     if (!fragPath) {
-        snprintf(p->status, sizeof(p->status), "SPIR-V files missing");
+        snprintf(p->status, sizeof(p->status), "shader files missing");
         return p;
     }
     snprintf(fCopy, sizeof(fCopy), "%s", fragPath);
 
     /* Clip-space verts already — no UBO. Frag samples albedo atlas. */
-    p->vert = UIGpuMesh_LoadSpirv(dev, vCopy, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    p->frag = UIGpuMesh_LoadSpirv(dev, fCopy, SDL_GPU_SHADERSTAGE_FRAGMENT,
+    p->vert = UIGpuMesh_LoadShader(dev, vCopy, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+    p->frag = UIGpuMesh_LoadShader(dev, fCopy, SDL_GPU_SHADERSTAGE_FRAGMENT,
                                   p->materialPipeline ? 5 : 1, p->materialPipeline ? 1 : 0);
     if (!p->vert || !p->frag) {
         snprintf(p->status, sizeof(p->status), "shader create failed");
@@ -470,14 +513,9 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
     pci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     pci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     pci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-    const char* postVertex = UIGpuMesh_FindShader("fullscreen.vert.spv");
-    if (!postVertex) postVertex = UIGpuMesh_FindShader("fsr1_fullscreen.vert.spv");
-    // MOCIDA_MSAA=1 historically meant "enable 4x"; retain that spelling.
-    const char* aa = SDL_getenv("MOCIDA_MSAA");
-    int requestedSamples = p->reverseDepth ? 2 : 1;
-    if (aa && SDL_strcmp(aa, "0") == 0) requestedSamples = 1;
-    if (aa && SDL_strcmp(aa, "2") == 0) requestedSamples = 2;
-    if (aa && (SDL_strcmp(aa, "4") == 0 || SDL_strcmp(aa, "1") == 0)) requestedSamples = 4;
+    const char* postVertex = UIGpuMesh_FindShader(dev, "fullscreen.vert.spv");
+    if (!postVertex) postVertex = UIGpuMesh_FindShader(dev, "fsr1_fullscreen.vert.spv");
+    const char* wantMsaa = SDL_getenv("MOCIDA_MSAA");
     pci.depth_stencil_state.enable_depth_test = true;
     pci.depth_stencil_state.enable_depth_write = true;
     pci.depth_stencil_state.compare_op = p->reverseDepth ? SDL_GPU_COMPAREOP_GREATER_OR_EQUAL
@@ -496,34 +534,30 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
     pci.target_info.has_depth_stencil_target = true;
     pci.target_info.depth_stencil_format = p->depthFmt;
 
-    /* The degraded material layout predates MSAA; do not request samples
-       for attachments that are not represented by its pipeline layout. */
-    const bool degradedMaterial = p->materialPipeline && (!p->gbufReady || !p->depthLinReady);
-    if (degradedMaterial && requestedSamples > 1) {
-        UI_WARN(UI_CAT_RENDER, "Scene AA: incomplete material MRT support; limiting to 1x");
+    // Every attachment must support the same sample count, including linear depth.
+    p->samples = p->materialPipeline && (!p->gbufReady || !p->depthLinReady) ? SDL_GPU_SAMPLECOUNT_1 : UIGpuMesh_RequestedSamples(wantMsaa, p->reverseDepth);
+    for (;;) {
+        bool supported = SDL_GPUTextureSupportsSampleCount(dev, p->depthFmt, p->samples);
+        for (Uint32 i = 0; supported && i < pci.target_info.num_color_targets; ++i) {
+            supported = SDL_GPUTextureSupportsSampleCount(dev, ctd[i].format, p->samples);
+        }
+        if (supported || p->samples == SDL_GPU_SAMPLECOUNT_1) {
+            pci.multisample_state.sample_count = p->samples;
+            p->pipeline = SDL_CreateGPUGraphicsPipeline(dev, &pci);
+        }
+        if (p->pipeline || p->samples == SDL_GPU_SAMPLECOUNT_1) break;
+        p->samples = p->samples == SDL_GPU_SAMPLECOUNT_4 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
     }
-    for (int count = degradedMaterial ? 1 : requestedSamples; count > 0; count /= 2) {
-        const SDL_GPUSampleCount candidate = count == 4 ? SDL_GPU_SAMPLECOUNT_4
-            : count == 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
-        bool supported = count == 1 ||
-            SDL_GPUTextureSupportsSampleCount(dev, p->depthFmt, candidate);
-        for (Uint32 target = 0; supported && count > 1 &&
-                target < pci.target_info.num_color_targets; ++target) {
-            supported = SDL_GPUTextureSupportsSampleCount(dev, ctd[target].format, candidate);
-        }
-        if (!supported) continue;
-        pci.multisample_state.sample_count = candidate;
-        p->pipeline = SDL_CreateGPUGraphicsPipeline(dev, &pci);
-        if (p->pipeline) {
-            p->samples = candidate;
-            UI_INFO(UI_CAT_RENDER, "Scene AA: %s requested %dx, using %dx",
-                UIGpu_DriverName(p->gpu), requestedSamples, count);
-            break;
-        }
+    if (p->pipeline) {
+        p->alphaPipeline = UIGpuMesh_CreateAlphaPipeline(dev, &pci, ctd);
+        if (!p->alphaPipeline) UI_WARN(UI_CAT_RENDER, "UIGpuMesh: alpha pipeline unavailable: %s", SDL_GetError());
     }
     if (postVertex && p->pipeline) {
-        SDL_GPUShader* vertex = UIGpuMesh_LoadSpirv(dev, postVertex, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+        SDL_GPUShader* vertex = UIGpuMesh_LoadShader(dev, postVertex, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
         if (vertex) {
+            if (wantMsaa && SDL_strcmp(wantMsaa, "0")) {
+                p->sceneFxaa = UIGpuMesh_CreatePostPipeline(dev, vertex, "scene_fxaa.frag.spv", p->colorFmt, 1);
+            }
             p->fsrEasu = UIGpuMesh_CreatePostPipeline(dev, vertex, "fsr1_easu.frag.spv", p->colorFmt, 1);
             p->fsrRcas = UIGpuMesh_CreatePostPipeline(dev, vertex, "fsr1_rcas.frag.spv", p->colorFmt, 1);
             p->postFx = UIGpuMesh_CreatePostPipeline(dev, vertex, "post_fx.frag.spv", p->colorFmt, 5);
@@ -534,9 +568,46 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
             p->postReady = p->postFx && p->depthLinReady ? 1 : 0;
             SDL_ReleaseGPUShader(dev, vertex);
         }
-        UI_INFO(UI_CAT_RENDER, "Scene FSR 1: %s; post-FX: %s",
+        UI_INFO(UI_CAT_RENDER, "Scene AA: %s; FSR 1: %s; post-FX: %s",
+                p->samples == SDL_GPU_SAMPLECOUNT_4 ? "MSAA 4x"
+                    : p->samples == SDL_GPU_SAMPLECOUNT_2 ? "MSAA 2x" : p->sceneFxaa ? "FXAA" : "single sample",
                 p->fsrEasu && p->fsrRcas ? "ready" : "unavailable",
                 p->postReady ? "SSAO/SSR/bloom/DOF/tonemap" : "unavailable");
+    }
+    // Opt in for the built-in opaque material. Coverage must match the
+    // fragment program, so custom shaders must supply their own depth variant.
+    const char* prepass = SDL_getenv("MOCIDA_DEPTH_PREPASS");
+    if (p->pipeline && p->materialPipeline && prepass && !SDL_strcmp(prepass, "1")) {
+        const char* file = UIGpuMesh_FindShader(dev, "mesh_opaque_depth.frag.spv");
+        SDL_GPUShader* depth = file ? UIGpuMesh_LoadShader(dev, file, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0) : NULL;
+        if (depth) {
+            SDL_GPUGraphicsPipelineCreateInfo z = pci;
+            SDL_GPUColorTargetDescription masked[SDL_arraysize(ctd)];
+            for (Uint32 i = 0; i < z.target_info.num_color_targets; ++i) {
+                masked[i] = ctd[i];
+                masked[i].blend_state.enable_color_write_mask = true;
+                masked[i].blend_state.color_write_mask = 0;
+            }
+            z.target_info.color_target_descriptions = masked;
+            z.fragment_shader = depth;
+            p->opaqueDepth = SDL_CreateGPUGraphicsPipeline(dev, &z);
+            if (p->opaqueDepth) {
+                SDL_GPUGraphicsPipelineCreateInfo shaded = pci;
+                shaded.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+                shaded.depth_stencil_state.enable_depth_write = false;
+                SDL_GPUGraphicsPipeline* equal = SDL_CreateGPUGraphicsPipeline(dev, &shaded);
+                if (equal) {
+                    SDL_ReleaseGPUGraphicsPipeline(dev, p->pipeline);
+                    p->pipeline = equal;
+                } else {
+                    SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
+                    p->opaqueDepth = NULL;
+                }
+            }
+            SDL_ReleaseGPUShader(dev, depth);
+        }
+        if (p->opaqueDepth) UI_INFO(UI_CAT_RENDER, "Depth prepass: opaque material");
+        else UI_WARN(UI_CAT_RENDER, "No compatible depth pipeline, using single pass");
     }
     if (!p->pipeline) {
         snprintf(p->status, sizeof(p->status), "pipeline failed: %s",
@@ -556,8 +627,8 @@ UIGpuMeshPass* UIGpuMesh_Ensure(void) {
         UIGpuGI_ProbeUpload(p);
         UIGpuGI_DecalSetTexture(p, NULL, 0, 0);
     }
-    snprintf(p->status, sizeof(p->status), "%s SPIR-V %s%s",
-             UIGpu_DriverName(p->gpu),
+    snprintf(p->status, sizeof(p->status), "%s %s %s%s",
+             UIGpu_DriverName(p->gpu), UIGpuMesh_UsesDxil(dev) ? "DXIL" : "SPIR-V",
              p->materialPipeline ? "material" : "albedo",
              p->postReady ? "+post" : "");
     UI_INFO(UI_CAT_RENDER, "UIGpuMesh: %s", p->status);
@@ -577,6 +648,29 @@ int UIGpuMesh_FsrAvailable(void) {
     if (soft && soft[0] == '1') return 0;
     UIGpuMeshPass* pass = UIGpuMesh_Ensure();
     return pass && pass->ready && pass->fsrEasu && pass->fsrRcas;
+}
+
+#include "ray_scene.inc"
+
+
+
+static float waterImpacts[16];
+void UIGpuMesh_WaterStep(const void *scene, int pulse, int grounded,
+                         float x, float z, float floorY, float time) {
+    static const void *previous;
+    static int last, onFloor;
+    static unsigned cursor;
+    if (previous != scene || !scene || fabsf(floorY - rayData[2]) > 14.f) {
+        memset(waterImpacts, 0, sizeof(waterImpacts));
+        previous = scene;
+    } else if (grounded && (!onFloor || last != pulse)) {
+        float *p = waterImpacts + (cursor++ & 3)*4;
+        p[0] = x; p[1] = z; p[2] = time; p[3] = onFloor ? 1.f : 1.55f;
+    }
+    rayData[1] = time;
+    rayData[2] = floorY;
+    last = pulse;
+    onFloor = grounded;
 }
 
 void UIGpuMesh_SetFsrMode(int mode) {
@@ -874,6 +968,9 @@ static int UIGpuMesh_EnsureTargets(UIGpuMeshPass* p, int w, int h, int rw, int r
             }
         }
     }
+    if (rw == w && rh == h && p->sceneFxaa && p->samples == SDL_GPU_SAMPLECOUNT_1) {
+        p->fsrIntermediate = SDL_CreateGPUTexture(dev, &cti);
+    }
     if (rw != w || rh != h) {
         SDL_GPUTextureCreateInfo post = cti;
         post.width = (Uint32)w;
@@ -1106,15 +1203,8 @@ SDL_GPUSampler* UIGpuMesh_Sampler(UIGpuMeshPass* pass) {
     return pass ? pass->sampler : NULL;
 }
 
-int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
-                               uint32_t* outRgba, int w, int h,
-                               const float* verts, int vertCount,
-                               float farZ, const float frame[12]) {
-    return UIGpuMesh_RasterScene(pass, outRgba, w, h, verts, vertCount, farZ, frame, NULL);
-}
-
 int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
-                          const float* verts, int vertCount, float farZ,
+                          const float* verts, int vertCount, int opaqueVerts, float farZ,
                           const float frame[12], const UIGpuShadowScene* scene) {
     if (!pass || !pass->ready || !outRgba || w < 2 || h < 2)
         return 0;
@@ -1133,10 +1223,13 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
         for (int i = 0; i < 3; ++i) memcpy(diag + i * stride, tmp + i * 8, sizeof(float) * 8);
         verts = diag;
         vertCount = 3;
+        opaqueVerts = 3;
         farZ = 100.0f;
     }
     if (!verts || vertCount < 3) return 0;
     if (vertCount % 3 != 0) return 0;
+    if (opaqueVerts < 0 || opaqueVerts > vertCount || opaqueVerts % 3) return 0;
+    if (opaqueVerts < vertCount && !pass->alphaPipeline) return 0;
     float zMax = 1.0f;
     for (int i = 0; i < vertCount; i++) {
         float z = verts[i * stride + 2];
@@ -1276,7 +1369,8 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
             colorTargets++;
         }
         _Static_assert(sizeof(VsmUniforms) == 22 * 16, "VSM std140 layout");
-        float ubo[36 + sizeof(VsmUniforms) / sizeof(float)];
+        enum { rayOffset = 36 + sizeof(VsmUniforms) / sizeof(float) };
+        float ubo[rayOffset + RAY_FLOATS + 16];
         SDL_zero(ubo);
         memcpy(ubo, frame, 12 * sizeof(float));
         UIGpuGI* gi = UIGpuGI_State();
@@ -1305,6 +1399,8 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
             ubo[26] = -vsm.light[3];
             memcpy(ubo + 36, &vsm, sizeof(vsm));
         }
+        RayWrite(ubo + rayOffset);
+        memcpy(ubo + rayOffset + RAY_FLOATS, waterImpacts, sizeof(waterImpacts));
         SDL_PushGPUFragmentUniformData(cmd, 0, ubo, sizeof(ubo));
     } else if (pass->depthLinReady && pass->depthLinTex) {
         targets[1] = linearDepth;
@@ -1359,7 +1455,17 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
         const char* m3 = SDL_getenv("MOCIDA_GPU_MESH");
         if (m3 && m3[0] == '3' && drawN > 3) drawN = 3;
     }
-    SDL_DrawGPUPrimitives(rp, drawN, 1, 0, 0);
+    Uint32 opaqueN = SDL_min(drawN, (Uint32)opaqueVerts);
+    if (pass->opaqueDepth && opaqueN) {
+        SDL_BindGPUGraphicsPipeline(rp, pass->opaqueDepth);
+        SDL_DrawGPUPrimitives(rp, opaqueN, 1, 0, 0);
+        SDL_BindGPUGraphicsPipeline(rp, pass->pipeline);
+    }
+    if (opaqueN) SDL_DrawGPUPrimitives(rp, opaqueN, 1, 0, 0);
+    if (drawN > opaqueN) {
+        SDL_BindGPUGraphicsPipeline(rp, pass->alphaPipeline);
+        SDL_DrawGPUPrimitives(rp, drawN - opaqueN, 1, opaqueN, 0);
+    }
     SDL_EndGPURenderPass(rp);
 
     SDL_GPUTexture* finished = pass->colorTex;
@@ -1383,6 +1489,12 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
             UI_INFO(UI_CAT_RENDER, "FSR 1 EASU + RCAS: %dx%d -> %dx%d", rw, rh, w, h);
             reportedMode = g_sceneFsrMode;
         }
+    }
+    // After RCAS its intermediate is free for the display-resolution FXAA pass.
+    if (pass->sceneFxaa && pass->fsrIntermediate && (useFsr || pass->samples == SDL_GPU_SAMPLECOUNT_1)) {
+        const float screen[4] = { 1.0f / w, 1.0f / h, 0.0f, 0.0f };
+        if (UIGpuMesh_PostPass(cmd, finished, pass->fsrIntermediate, pass->sceneFxaa, pass->sampler, screen))
+            finished = pass->fsrIntermediate;
     }
     SDL_GPUCopyPass* dl = SDL_BeginGPUCopyPass(cmd);
     if (!dl) { SDL_CancelGPUCommandBuffer(cmd); return 0; }
@@ -1411,7 +1523,7 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
     }
     SDL_ReleaseGPUFence(dev, fence);
 
-    void* pixels = SDL_MapGPUTransferBuffer(dev, pass->download, false);
+    void* pixels = SDL_MapGPUTransferBuffer(dev, pass->download, true);
     if (!pixels) return 0;
     /* Soft PackRGBA8 is R in low byte; GPU R8G8B8A8 download matches on LE.
        If a driver returns BGRA, swap here — detected via MOCIDA_GPU_BGRA=1. */
@@ -1432,6 +1544,21 @@ int UIGpuMesh_RasterScene(UIGpuMeshPass* pass, uint32_t* outRgba, int w, int h,
     SDL_UnmapGPUTransferBuffer(dev, pass->download);
     pass->motionReady = pass->materialPipeline;
     return 1;
+}
+
+int UIGpuMesh_RasterScreenTrisAlpha(UIGpuMeshPass* pass,
+                               uint32_t* outRgba, int w, int h,
+                               const float* verts, int vertCount, int opaqueVerts,
+                               float farZ, const float frame[12]) {
+    return UIGpuMesh_RasterScene(pass, outRgba, w, h, verts, vertCount, opaqueVerts, farZ, frame, NULL);
+}
+
+int UIGpuMesh_RasterScreenTris(UIGpuMeshPass* pass,
+                               uint32_t* outRgba, int w, int h,
+                               const float* verts, int vertCount,
+                               float farZ, const float frame[12]) {
+    return UIGpuMesh_RasterScreenTrisAlpha(pass, outRgba, w, h, verts, vertCount,
+                                          vertCount, farZ, frame);
 }
 
 UIGpuRT* UIGpuRT_Acquire(const char* id, int w, int h) {
@@ -1501,16 +1628,23 @@ int UIGpuMesh_RasterShadowDepth(UIGpuMeshPass* pass, int size,
 int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     if (!fragSpvPath || !fragSpvPath[0] || !g_meshPass || !g_meshPass->ready) return 0;
     UIGpuMeshPass* p = g_meshPass;
-    /* Reload only the complete material layout; never replace live targets. */
     if (!p->materialPipeline || !p->gbufReady || !p->depthLinReady) return 0;
     SDL_GPUDevice* dev = (SDL_GPUDevice*)UIGpu_Device(p->gpu);
     if (!dev) return 0;
-    SDL_GPUShader* frag = UIGpuMesh_LoadSpirv(dev, fragSpvPath, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
+    char dxilPath[1024];
+    const char* ext = SDL_strrchr(fragSpvPath, '.');
+    if (UIGpuMesh_UsesDxil(dev) && ext && !SDL_strcasecmp(ext, ".spv")) {
+        int len = snprintf(dxilPath, sizeof(dxilPath), "%.*s.dxil", (int)(ext - fragSpvPath), fragSpvPath);
+        if (len < 0 || (size_t)len >= sizeof(dxilPath)) return 0;
+        fragSpvPath = dxilPath;
+    }
+    SDL_GPUShader* frag = UIGpuMesh_LoadShader(dev, fragSpvPath, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
     if (!frag) return 0;
     /* Rebuild graphics pipeline with the new fragment shader. */
     SDL_GPUGraphicsPipeline* oldPipe = p->pipeline;
     SDL_GPUShader* oldFrag = p->frag;
-    /* Reuse every live attachment, including its sample count. */
+    p->frag = frag;
+    /* Recreate via Ensure by cloning create path: release old pipeline after new succeeds. */
     SDL_GPUColorTargetDescription ctd[4];
     SDL_zero(ctd);
     ctd[0].format = p->colorFmt;
@@ -1548,7 +1682,7 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     SDL_GPUGraphicsPipelineCreateInfo pci;
     SDL_zero(pci);
     pci.vertex_shader = p->vert;
-    pci.fragment_shader = frag;
+    pci.fragment_shader = p->frag;
     pci.vertex_input_state.vertex_buffer_descriptions = &vbd;
     pci.vertex_input_state.num_vertex_buffers = 1;
     pci.vertex_input_state.vertex_attributes = attrs;
@@ -1570,10 +1704,24 @@ int UIGpuMesh_ReloadMaterialFrag(const char* fragSpvPath) {
     if (!pipe) {
         UI_WARN(UI_CAT_RENDER, "ReloadMaterialFrag pipeline failed: %s", SDL_GetError());
         SDL_ReleaseGPUShader(dev, frag);
+        p->frag = oldFrag;
         return 0;
     }
+    SDL_GPUGraphicsPipeline* alphaPipe = UIGpuMesh_CreateAlphaPipeline(dev, &pci, ctd);
+    if (!alphaPipe) {
+        SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
+        SDL_ReleaseGPUShader(dev, frag);
+        p->frag = oldFrag;
+        return 0;
+    }
+    if (p->opaqueDepth) {
+        // A replacement fragment shader can discard or modify depth.
+        SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
+        p->opaqueDepth = NULL;
+    }
     p->pipeline = pipe;
-    p->frag = frag;
+    if (p->alphaPipeline) SDL_ReleaseGPUGraphicsPipeline(dev, p->alphaPipeline);
+    p->alphaPipeline = alphaPipe;
     if (oldPipe) SDL_ReleaseGPUGraphicsPipeline(dev, oldPipe);
     if (oldFrag) SDL_ReleaseGPUShader(dev, oldFrag);
     UI_INFO(UI_CAT_RENDER, "Material frag hot-reload: %s", fragSpvPath);
@@ -1587,7 +1735,9 @@ void UIGpuMesh_Shutdown(void) {
     g_meshPass = NULL;
     SDL_GPUDevice* dev = p->gpu ? (SDL_GPUDevice*)UIGpu_Device(p->gpu) : NULL;
     if (dev) {
+        if (p->opaqueDepth) SDL_ReleaseGPUGraphicsPipeline(dev, p->opaqueDepth);
         if (p->pipeline) SDL_ReleaseGPUGraphicsPipeline(dev, p->pipeline);
+        if (p->alphaPipeline) SDL_ReleaseGPUGraphicsPipeline(dev, p->alphaPipeline);
         if (p->vert) SDL_ReleaseGPUShader(dev, p->vert);
         if (p->frag) SDL_ReleaseGPUShader(dev, p->frag);
         if (p->colorTex) SDL_ReleaseGPUTexture(dev, p->colorTex);
@@ -1612,6 +1762,7 @@ void UIGpuMesh_Shutdown(void) {
         if (p->shadowTex) SDL_ReleaseGPUTexture(dev, p->shadowTex);
         if (p->fsrEasu) SDL_ReleaseGPUGraphicsPipeline(dev, p->fsrEasu);
         if (p->fsrRcas) SDL_ReleaseGPUGraphicsPipeline(dev, p->fsrRcas);
+        if (p->sceneFxaa) SDL_ReleaseGPUGraphicsPipeline(dev, p->sceneFxaa);
         if (p->postFx) SDL_ReleaseGPUGraphicsPipeline(dev, p->postFx);
         if (p->bloomExtract) SDL_ReleaseGPUGraphicsPipeline(dev, p->bloomExtract);
         if (p->bloomBlur) SDL_ReleaseGPUGraphicsPipeline(dev, p->bloomBlur);

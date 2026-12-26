@@ -14,15 +14,19 @@
 /**
  * Font styles for text rendering. Bitmask — combine flags with `|`.
  *
+ * ~~~c
  *     UIText_SetFontStyle(label, Bold | Italic);
+ * ~~~
  *
  * The bit values intentionally mirror SDL_ttf's TTF_STYLE_* constants
  * so the renderer can pass them through directly:
  *
+ * ~~~text
  *     Bold          == TTF_STYLE_BOLD
  *     Italic        == TTF_STYLE_ITALIC
  *     Underscore    == TTF_STYLE_UNDERLINE   (alias: Underline)
  *     Strikethrough == TTF_STYLE_STRIKETHROUGH
+ * ~~~
  *
  * Applies to: UIText, UIButton (via the label), UITextField, UITextArea.
  */

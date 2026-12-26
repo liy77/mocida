@@ -17,7 +17,12 @@ typedef struct UIArenaChunk {
     /* Flexible array - the bump region starts immediately after the
        bookkeeping. Aligned to max_align_t so the first allocation always
        lands on a valid boundary regardless of the requested alignment. */
-    _Alignas(max_align_t) unsigned char data[]; /**< Aligned bump-allocation region. */
+    #ifdef _MSC_VER
+    __declspec(align(16))
+#else
+    _Alignas(max_align_t)
+#endif
+    unsigned char data[]; /**< Aligned bump-allocation region. */
 } UIArenaChunk;
 
 /**

@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
+#include "native_win32_layout.h"
 #include <oleacc.h>
 #include <oleauto.h>
 #include <stdio.h>
@@ -132,6 +133,7 @@ static int poll(void *context) {
     int previous = t->layouts;
     CHECK(t, SetWindowPos(t->window, NULL, 0, 0, window.right - window.left + 96,
                           window.bottom - window.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    flush_native_layout(t->window);
     CHECK(t, t->layouts > previous && geometry(group, buttons) && selected(buttons, 0));
     CHECK(t, t->events == 4);
     return 1;

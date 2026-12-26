@@ -1,4 +1,6 @@
+#include <limits.h>
 #include "canvas_internal.h"
+#include "font_internal.h"
 #include <uikit/window.h>
 #include <uikit/color.h>
 #include <uikit/font.h>
@@ -92,6 +94,7 @@ static void TextCacheClear(UICanvas* c) {
 void UICanvas_Destroy(UICanvas* canvas) {
     if (!canvas) return;
     TextCacheClear(canvas);
+    if (canvas->pixelLayer) SDL_DestroyTexture(canvas->pixelLayer);
     free(canvas->texts);
     free(canvas->states);
     free(canvas->path);
@@ -305,6 +308,7 @@ typedef struct {
     char* path;
     float size;
     TTF_Font* font;
+    UIFontFallbacks fallbacks;
 } CanvasFontCacheEntry;
 
 static CanvasFontCacheEntry* s_fontCache = NULL;
@@ -316,7 +320,7 @@ static int s_fontCacheCap = 0;
 
 void UICanvas_ClearFontCache(void) {
     for (int i = 0; i < s_fontCacheCount; i++) {
-        if (s_fontCache[i].font) TTF_CloseFont(s_fontCache[i].font);
+        UIFont_CloseStack(s_fontCache[i].font, &s_fontCache[i].fallbacks);
         free(s_fontCache[i].path);
         s_fontCache[i].font = NULL;
         s_fontCache[i].path = NULL;
@@ -337,20 +341,15 @@ static TTF_Font* CanvasGetFont(const char* family, float size) {
         }
     }
     if (!TTF_WasInit() && !TTF_Init()) return NULL;
-    TTF_Font* font = TTF_OpenFont(path, size);
+    UIFontFallbacks fallbacks;
+    TTF_Font* font = UIFont_OpenStack(path, size, &fallbacks);
     if (!font) return NULL;
 #ifdef _WIN32
-    {
-        TTF_Font* fb = TTF_OpenFont("C:\\Windows\\Fonts\\seguisym.ttf", size);
-        if (fb) {
-            TTF_SetFontHinting(fb, TTF_HINTING_LIGHT);
-            TTF_AddFallbackFont(font, fb);
-        }
-    }
+    UIFont_AppendFallback(font, size, "C:\\Windows\\Fonts\\seguisym.ttf", &fallbacks);
 #endif
     if (s_fontCacheCount >= CANVAS_FONT_CACHE_MAX) {
         /* Evict oldest slot (index 0); shift the rest down. */
-        if (s_fontCache[0].font) TTF_CloseFont(s_fontCache[0].font);
+        UIFont_CloseStack(s_fontCache[0].font, &s_fontCache[0].fallbacks);
         free(s_fontCache[0].path);
         memmove(s_fontCache, s_fontCache + 1,
                 (size_t)(s_fontCacheCount - 1) * sizeof(*s_fontCache));
@@ -361,15 +360,16 @@ static TTF_Font* CanvasGetFont(const char* family, float size) {
         if (nc > CANVAS_FONT_CACHE_MAX) nc = CANVAS_FONT_CACHE_MAX;
         CanvasFontCacheEntry* grown =
             (CanvasFontCacheEntry*)realloc(s_fontCache, (size_t)nc * sizeof(*s_fontCache));
-        if (!grown) { TTF_CloseFont(font); return NULL; }
+        if (!grown) { UIFont_CloseStack(font, &fallbacks); return NULL; }
         s_fontCache = grown;
         s_fontCacheCap = nc;
     }
     char* dup = strdup(path);
-    if (!dup) { TTF_CloseFont(font); return NULL; }
+    if (!dup) { UIFont_CloseStack(font, &fallbacks); return NULL; }
     s_fontCache[s_fontCacheCount].path = dup;
     s_fontCache[s_fontCacheCount].size = size;
     s_fontCache[s_fontCacheCount].font = font;
+    s_fontCache[s_fontCacheCount].fallbacks = fallbacks;
     s_fontCacheCount++;
     return font;
 }
@@ -664,6 +664,31 @@ UICanvas* UICanvas_StrokeCircle(UICanvas* canvas, float x, float y, float radius
     return canvas;
 }
 
+void UICanvas_DrawRgba(UICanvas* canvas, const unsigned char* pixels, int width, int height) {
+    if (!canvas || !pixels || width <= 0 || height <= 0 || width > INT_MAX / 4) return;
+    SDL_Renderer* renderer = UICanvas_GetRenderer(canvas);
+    if (!renderer) return;
+    SDL_Texture* layer = canvas->pixelLayer;
+    if (layer && (layer->w != width || layer->h != height)) {
+        SDL_DestroyTexture(layer);
+        canvas->pixelLayer = layer = NULL;
+    }
+    if (!layer) {
+        canvas->pixelLayer = layer = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                                       SDL_TEXTUREACCESS_STREAMING, width, height);
+        if (!layer) return;
+        SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(layer, SDL_SCALEMODE_LINEAR);
+    }
+    if (!SDL_UpdateTexture(layer, NULL, pixels, width * 4)) return;
+    float x, y;
+    TransformPoint(canvas, 0, 0, &x, &y);
+    const float scale = MatrixScale(canvas);
+    SDL_FRect dst = { x, y, canvas->width * scale, canvas->height * scale };
+    SDL_SetTextureAlphaModFloat(layer, SDL_clamp(Alpha(canvas), 0.0f, 1.0f));
+    SDL_RenderTexture(renderer, layer, NULL, &dst);
+}
+
 UICanvas* UICanvas_DrawImage(UICanvas* canvas, UIImage* image, float x, float y, float w, float h) {
     if (!canvas || !image) return canvas;
     SDL_Renderer* r = UICanvas_GetRenderer(canvas);
@@ -883,7 +908,7 @@ static void PushSub(UICanvas* c, int* subs, int start) {
 /* Flatten the recorded (already screen-space) path into c->pts, split into
  * subpaths: subpath s spans [c->subs[s], c->subs[s+1]). `closedMask` bit s is
  * set when subpath s ended with ClosePath. Returns the subpath count. */
-static int FlattenPath(UICanvas* c, unsigned* closedMask) {
+static int CanvasFlattenPath(UICanvas* c, unsigned* closedMask) {
     int n = 0, subs = 0, subStart = 0;
     float curX = 0, curY = 0, startX = 0, startY = 0;
     *closedMask = 0;
@@ -955,7 +980,7 @@ static int FlattenPath(UICanvas* c, unsigned* closedMask) {
 UICanvas* UICanvas_Stroke(UICanvas* canvas) {
     if (!canvas || canvas->pathCount == 0 || !UICanvas_GetRenderer(canvas)) return canvas;
     unsigned closed = 0;
-    const int subs = FlattenPath(canvas, &closed);
+    const int subs = CanvasFlattenPath(canvas, &closed);
     const SDL_FColor fc = FColorOf(CurState(canvas)->strokeColor, Alpha(canvas));
     const float width = CurState(canvas)->lineWidth * MatrixScale(canvas);
     for (int s = 0; s < subs; s++) {
@@ -969,7 +994,7 @@ UICanvas* UICanvas_Stroke(UICanvas* canvas) {
 UICanvas* UICanvas_Fill(UICanvas* canvas) {
     if (!canvas || canvas->pathCount == 0 || !UICanvas_GetRenderer(canvas)) return canvas;
     unsigned closed = 0;
-    const int subs = FlattenPath(canvas, &closed);
+    const int subs = CanvasFlattenPath(canvas, &closed);
     const SDL_FColor fc = FColorOf(CurState(canvas)->fillColor, Alpha(canvas));
     for (int s = 0; s < subs; s++) {
         const int a = canvas->subs[s];

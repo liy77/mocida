@@ -36,10 +36,10 @@ static UIGpuVsm* VsmCreate(SDL_GPUDevice* dev, SDL_GPUTextureFormat depthFmt) {
     UIGpuVsm* v = calloc(1, sizeof(*v));
     if (!v) return NULL;
     v->tile = mode[0] == '2' ? 768 : 512;
-    const char* path = UIGpuMesh_FindShader("sun_vsm.vert.spv");
-    SDL_GPUShader* vs = path ? UIGpuMesh_LoadSpirv(dev, path, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1) : NULL;
-    path = UIGpuMesh_FindShader("sun_vsm.frag.spv");
-    SDL_GPUShader* fs = path ? UIGpuMesh_LoadSpirv(dev, path, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0) : NULL;
+    const char* path = UIGpuMesh_FindShader(dev, "sun_vsm.vert.spv");
+    SDL_GPUShader* vs = path ? UIGpuMesh_LoadShader(dev, path, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1) : NULL;
+    path = UIGpuMesh_FindShader(dev, "sun_vsm.frag.spv");
+    SDL_GPUShader* fs = path ? UIGpuMesh_LoadShader(dev, path, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0) : NULL;
     if (vs && fs) {
         SDL_GPUVertexBufferDescription vb = { .pitch = 3 * sizeof(float) };
         SDL_GPUVertexAttribute attr = { .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3 };
@@ -110,7 +110,7 @@ static bool VsmUpload(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, UIGpuVsm* v
     *drawCount = 0;
     uint64_t bytes = 0;
     for (int i = 0; i < scene->count; ++i) {
-        bytes += (uint64_t)VsmCasterCount(&scene->meshes[i]) * 3 * sizeof(float);
+        bytes += (uint64_t)VsmCasterCount(scene->meshAt(scene->source, i)) * 3 * sizeof(float);
     }
     if (!bytes) return true;
     if (bytes > UINT32_MAX) return false;
@@ -134,7 +134,7 @@ static bool VsmUpload(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, UIGpuVsm* v
     if (!dst) return false;
     Uint32 n = 0;
     for (int i = 0; i < scene->count; ++i) {
-        const UIMesh3D* m = &scene->meshes[i];
+        const UIMesh3D* m = scene->meshAt(scene->source, i);
         const int count = VsmCasterCount(m);
         if (!count) continue;
         VsmDraw* draw = &v->draws[*drawCount];
