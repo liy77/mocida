@@ -5,7 +5,7 @@ use super::*;
 mod flow;
 use flow::{Current, Facet};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(in crate::native::composed) struct Contour {
     pub r: Rect,
     pub radius: f32,
@@ -54,6 +54,9 @@ pub(super) struct Resolved {
 const KEPT: usize = 192;
 const KEPT_BYTES: usize = 64 * 1024 * 1024;
 impl Resolved {
+    pub(super) fn seen(&mut self, tick: u64) {
+        self.used = tick;
+    }
     fn bytes(&self) -> usize {
         self.source.len() * 8 + self.facets.len() * std::mem::size_of::<Facet>()
     }
@@ -61,6 +64,44 @@ impl Resolved {
 // Keep the original Rune-derived studio environment in a retained tile.
 // Deform reflected coordinates per pixel. Pointer motion does not rebuild
 // the expensive noise field or trigger another upload of static geometry.
+/// Everything that decides how a surface looks over given pixels. Rects are in backing pixels.
+#[derive(PartialEq)]
+pub(super) struct Optics {
+    id: usize,
+    shapes: Vec<Contour>,
+    clip: Rect,
+    area: Rect,
+    bounds: Rect,
+    /// What the blur reads, before its halo.
+    inner: Rect,
+    opacity: f32,
+    clear: f32,
+    metal: Option<(i32, f32, f32)>,
+    /// Drives the reflection on metal; at rest for glass.
+    motion: motion::Response,
+    cursor: Option<(f32, f32)>,
+    light: f32,
+    press: f32,
+    spacing: f32,
+    blur: f32,
+    rgb: u32,
+    amount: f32,
+    refraction: f32,
+    spec: f32,
+    rim: f32,
+    sat: f32,
+    dispersion: f32,
+    noise: f32,
+    reflect: f32,
+    ripple: f32,
+    iris: f32,
+    band: f32,
+}
+impl Optics {
+    pub(super) fn id(&self) -> usize {
+        self.id
+    }
+}
 impl Frame {
     /// Drops retained surfaces that have not been shown for a while.
     pub(super) fn forget_unseen(&mut self) {
@@ -69,7 +110,8 @@ impl Frame {
             self.resolves.retain(|_, v| tick.saturating_sub(v.used) < 30);
         }
     }
-    fn studio(&mut self, area: Rect, el: &Element, ev: &Eval) -> Result<(Cache, bool), String> {
+    /// The metal a surface reflects: its alloy, and the size of the retained environment.
+    fn alloy(area: Rect, el: &Element, ev: &Eval) -> (i32, f32, f32) {
         let alloy = match ev.text(el, "metalPreset").to_ascii_lowercase().as_str() {
             "gold" => 1,
             "gunmetal" => 2,
@@ -89,6 +131,9 @@ impl Frame {
                 ev.number(el, "height", area.h).round().clamp(1., 32767.),
             )
         };
+        (alloy, w, h)
+    }
+    fn studio(&mut self, (alloy, w, h): (i32, f32, f32)) -> Result<(Cache, bool), String> {
         let c = ffi::UINativeControl {
             kind: ffi::UI_NATIVE_MATERIAL_REGION.0 as i32,
             value: 2,
@@ -252,33 +297,12 @@ impl Frame {
         let cursor = motion.cursor;
         let light = ev.number(el, "lightStrength", 1.).clamp(0., 1.) * motion.hover;
         let press = motion.press;
-        let environment = if metal {
-            Some(self.studio(area, el, ev)?)
-        } else {
-            None
-        };
-        let reflection = environment.as_ref().map(|(c, _)| {
-            let (w, h) = (c.width as usize, c.height as usize);
-            // The owning cache stays alive until rasterization finishes.
-            let map = unsafe { std::slice::from_raw_parts(c.pixels, w * h) };
-            (map, w, h)
-        });
         let reflect = motion.metal * ev.number(el, "metalness", 0.91).clamp(0., 1.);
         let ripple = ev.number(el, "flow", 0.85).clamp(0., 2.);
         let iris = ev.number(el, "iridescence", 0.16).clamp(0., 1.);
-        let current =
-            reflection.map(|tex| Current::new(tex, area, bounds, motion, light, ripple, iris));
-        let mut facets = Vec::new();
-        // Keep light on moving metal in the dynamic pass.
-        let cursor = if metal { None } else { cursor };
-        let size = area.w.min(area.h);
-        let (tx, ty) = cursor.unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
-        let (ux, uy) = ((tx - area.x) / area.w - 0.5, (ty - area.y) / area.h - 0.5);
-        let (tilt_x, tilt_y) = (ux * light * 0.55, uy * light * 0.46);
         let band = (ev.number(el, "bevel", 14.).clamp(1., 48.) * k)
             .min(area.w.min(area.h) * 0.42)
             .max(0.5);
-        let swell = press * (size * 0.058).min(2.5 * k);
         // Only pixels under the silhouette read the blur kernel. A shadow
         // outside it needs the original destination but no additional halo.
         // Including a neighbour's reflection here invalidates every tile.
@@ -293,13 +317,90 @@ impl Frame {
         } else {
             bounds
         };
+        let reads = Patch::reach(self, inner, blur);
+        let occludes = !metal && flag(el, "occlude");
+        let cover = self.logical(area.intersection(clip));
+        if occludes {
+            self.settle(cover);
+        }
+        let behind = if occludes { self.behind(reads) } else { Vec::new() };
+        let slot = self.metal_index;
+        self.metal_index += usize::from(metal && slot < 32);
+        let optics = Optics {
+            id: motion::key(el),
+            shapes: shapes.to_vec(),
+            clip,
+            area,
+            bounds,
+            inner,
+            opacity,
+            clear,
+            metal: metal.then(|| Self::alloy(area, el, ev)),
+            motion: if metal { motion } else { motion::Response::default() },
+            // Light on moving metal belongs to its reflection.
+            cursor: if metal { None } else { cursor },
+            light,
+            press,
+            spacing,
+            blur,
+            rgb,
+            amount,
+            refraction,
+            spec,
+            rim,
+            sat,
+            dispersion,
+            noise,
+            reflect,
+            ripple,
+            iris,
+            band,
+        };
+        let act = Act::Liquid { optics: Box::new(optics), behind: behind.clone(), slot };
+        let (x, y) = (reads.x.min(bounds.x), reads.y.min(bounds.y));
+        let reads = Rect::new(
+            x,
+            y,
+            (reads.x + reads.w).max(bounds.x + bounds.w) - x,
+            (reads.y + reads.h).max(bounds.y + bounds.h) - y,
+        );
+        let answer = self.emit(act, bounds, Some(reads))?;
+        if self.printed(&behind, answer) {
+            self.occlude(cover);
+        }
+        Ok(())
+    }
+    /// Draws a surface; says whether the labels behind it were printed into what it shows.
+    pub(super) fn liquid_run(&mut self, optics: &Optics, behind: &[Label]) -> Result<bool, String> {
+        let &Optics {
+            id, clip, area, bounds, inner, opacity, clear, motion, cursor, light, press, spacing, blur, rgb, amount,
+            refraction, spec, rim, sat, dispersion, noise, reflect, ripple, iris, band, ..
+        } = optics;
+        let shapes = &optics.shapes[..];
+        let metal = optics.metal.is_some();
+        let k = self.scale;
+        let environment = match optics.metal {
+            Some(alloy) => Some(self.studio(alloy)?),
+            None => None,
+        };
+        let reflection = environment.as_ref().map(|(c, _)| {
+            let (w, h) = (c.width as usize, c.height as usize);
+            // The owning cache stays alive until rasterization finishes.
+            let map = unsafe { std::slice::from_raw_parts(c.pixels, w * h) };
+            (map, w, h)
+        });
+        let current =
+            reflection.map(|tex| Current::new(tex, area, bounds, motion, light, ripple, iris));
+        let mut facets = Vec::new();
+        let size = area.w.min(area.h);
+        let (tx, ty) = cursor.unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
+        let (ux, uy) = ((tx - area.x) / area.w - 0.5, (ty - area.y) / area.h - 0.5);
+        let (tilt_x, tilt_y) = (ux * light * 0.55, uy * light * 0.46);
+        let swell = press * (size * 0.058).min(2.5 * k);
         let t0 = std::time::Instant::now();
         let mut frost = Patch::capture(self, inner, blur);
-        if !metal && flag(el, "occlude") && frost.print(&self.labels, k) {
-            self.occlude(self.logical(area.intersection(clip)));
-        }
+        let printed = frost.print(behind, k);
         crate::native::composed::profile("glass-print", t0);
-        let id = motion::key(el);
         let patch = Rect::new(frost.x as f32, frost.y as f32, frost.w as f32, frost.h as f32);
         // Everything the surface can paint lies inside the patch, so its result is a
         // function of the patch, the inputs and the masks that cut it (scroll areas).
@@ -353,7 +454,7 @@ impl Frame {
                     if let Some((cache, true)) = environment {
                         self.metals[self.metal_index - 1] = cache;
                     }
-                    return Ok(());
+                    return Ok(printed);
                 }
             }
             Some((inputs, frost.pixels.clone()))
@@ -534,6 +635,6 @@ impl Frame {
         if let Some((cache, true)) = environment {
             self.metals[self.metal_index - 1] = cache;
         }
-        Ok(())
+        Ok(printed)
     }
 }

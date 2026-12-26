@@ -189,7 +189,8 @@ fn run() -> Result<(), String> {
 /// then an empty line, to its stdin (no new process, so answers are immediate).
 /// A change of the signal starts the command (replacing a previous run) in the UI
 /// folder with `MUI_DATA` set to its `.data` folder and each listed input as
-/// `MUI_<NAME>`. Its stdout lines `SET name value` become signal updates.
+/// `MUI_<NAME>`. Its stdout lines `SET name value` become signal updates;
+/// `SWAP name old new` is a `SET` that only counts while the signal still is `old`.
 /// `save: theme, wall_path, t_*` keeps those signals (a trailing `*` matches a
 /// prefix) in `.data/<stem>.saved`, restored at launch before any job runs.
 mod sidecar {
@@ -198,6 +199,7 @@ mod sidecar {
     use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::time::{Duration, Instant};
 
@@ -219,6 +221,24 @@ mod sidecar {
     /// Signals (or notifications, with an empty name) one job set together.
     type Line = (usize, u64, Vec<(String, String)>);
 
+    /// Stands where a signal's name would be; no signal has a space in its name.
+    const SWAP: &str = "SWAP ";
+
+    /// A wake-up is already on its way to the window.
+    static WAKING: AtomicBool = AtomicBool::new(false);
+
+    /// Hands what a job set to the window and wakes it, so an answer shows in the
+    /// next frame instead of waiting for the poll timer. False once the window is gone.
+    fn deliver(tx: &Sender<Line>, line: Line) -> bool {
+        if tx.send(line).is_err() {
+            return false;
+        }
+        if !WAKING.swap(true, Ordering::AcqRel) {
+            mui_runtime::native::request_poll();
+        }
+        true
+    }
+
     pub struct Sidecar {
         dir: PathBuf,
         jobs: Vec<Job>,
@@ -229,6 +249,8 @@ mod sidecar {
         tray: Option<String>,
         restored: bool,
         saved: BTreeMap<String, String>,
+        /// The signals `save` matches, and how many signals there were when they were listed.
+        kept: (usize, Vec<String>),
     }
 
     fn wanted(patterns: &[String], name: &str) -> bool {
@@ -338,7 +360,7 @@ mod sidecar {
             let stem = ui.file_stem().and_then(|s| s.to_str()).unwrap_or("ui");
             let store = dir.join(".data").join(format!("{stem}.saved"));
             let (tx, rx) = channel();
-            Some(Self { dir, jobs, tx, rx, save, store, tray, restored: false, saved: BTreeMap::new() })
+            Some(Self { dir, jobs, tx, rx, save, store, tray, restored: false, saved: BTreeMap::new(), kept: (0, Vec::new()) })
         }
 
         pub fn tray(&self) -> Option<&str> {
@@ -363,16 +385,21 @@ mod sidecar {
         }
 
         fn persist(&mut self, b: &SignalBridge<'_>) {
-            let mut now = BTreeMap::new();
-            for name in b.names() {
-                if wanted(&self.save, &name) {
-                    let value = b.get(&name).unwrap_or("").to_owned();
-                    now.insert(name, value);
-                }
+            // Runs after every event: only the saved signals are looked at, and only
+            // a change copies them.
+            if self.kept.0 != b.count() {
+                let mut names = b.names();
+                self.kept.0 = names.len();
+                names.retain(|n| wanted(&self.save, n));
+                self.kept.1 = names;
             }
-            if now == self.saved {
+            let same = self.kept.1.len() == self.saved.len()
+                && self.kept.1.iter().all(|n| self.saved.get(n).map(String::as_str) == Some(b.get(n).unwrap_or("")));
+            if same {
                 return;
             }
+            let now: BTreeMap<String, String> =
+                self.kept.1.iter().map(|n| (n.clone(), b.get(n).unwrap_or("").to_owned())).collect();
             let text: String = now.iter().map(|(k, v)| format!("{k}={}\n", escape(v))).collect();
             let _ = std::fs::create_dir_all(self.dir.join(".data"));
             let tmp = self.store.with_extension("saved.tmp");
@@ -385,19 +412,23 @@ mod sidecar {
             if !self.restored {
                 self.restore(b);
             }
+            // Cleared before reading: a line that comes later asks for a tick of its own.
+            WAKING.store(false, Ordering::Release);
             for (index, job) in self.jobs.iter_mut().enumerate() {
                 if job.resident {
                     feed(&self.dir, &self.tx, index, job, b);
                     continue;
                 }
-                let now = b.get(&job.signal).unwrap_or("").to_owned();
+                let now = b.get(&job.signal).unwrap_or("");
                 // The first value is the baseline; only later changes start a run,
                 // unless the line is marked `name!` to run once at launch too.
                 let changed = match &job.seen {
-                    Some(seen) => *seen != now,
+                    Some(seen) => seen != now,
                     None => job.autostart,
                 };
-                job.seen = Some(now);
+                if job.seen.as_deref() != Some(now) {
+                    job.seen = Some(now.to_owned());
+                }
                 if changed {
                     job.failures = 0;
                     job.retry_at = None;
@@ -419,6 +450,13 @@ mod sidecar {
                             {
                                 let (title, body) = value.split_once('\t').unwrap_or((value.as_str(), ""));
                                 super::shell::notify(title, body);
+                            }
+                        }
+                    } else if name == SWAP {
+                        let mut words = value.splitn(3, ' ');
+                        if let (Some(name), Some(old), Some(new)) = (words.next(), words.next(), words.next()) {
+                            if b.get(name) == Some(old) {
+                                b.set(name, new.to_owned());
                             }
                         }
                     } else {
@@ -451,13 +489,13 @@ mod sidecar {
             now.push('\n');
         }
         now.push('\n');
+        if job.seen.as_deref() == Some(now.as_str()) {
+            return;
+        }
         let exited = match job.child.as_mut() {
             Some(child) => !matches!(child.try_wait(), Ok(None)),
             None => true,
         };
-        if job.seen.as_deref() == Some(now.as_str()) {
-            return;
-        }
         // A job that died is started again on the next change, never in a loop.
         if exited {
             start(dir, tx, index, job, b);
@@ -549,7 +587,7 @@ mod sidecar {
                             continue;
                         }
                         "COMMIT" => {
-                            if held.take().is_some_and(|lines| tx.send((index, run, lines)).is_err()) {
+                            if held.take().is_some_and(|lines| !deliver(&tx, (index, run, lines))) {
                                 break;
                             }
                             continue;
@@ -567,13 +605,17 @@ mod sidecar {
                         ("", note)
                     } else if let Some(rest) = line.strip_prefix("SET ") {
                         rest.split_once(' ').unwrap_or((rest, ""))
+                    } else if line.starts_with("SWAP ") {
+                        // `SWAP name old new` sets a signal only while it still is `old`, so a
+                        // job never undoes what was picked while it worked.
+                        (SWAP, &line[5..])
                     } else {
                         continue;
                     };
                     let pair = (name.to_owned(), value.trim_end().to_owned());
                     if let Some(lines) = held.as_mut() {
                         lines.push(pair);
-                    } else if tx.send((index, run, vec![pair])).is_err() {
+                    } else if !deliver(&tx, (index, run, vec![pair])) {
                         break;
                     }
                 }

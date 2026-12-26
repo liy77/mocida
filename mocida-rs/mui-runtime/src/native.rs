@@ -213,16 +213,18 @@ pub fn compiled_backend() -> &'static str {
 enum Binding {
     None,
     Number(String),
-    Input(String, Option<HandlerAction>),
+    Input(String, Vec<HandlerAction>),
     FileDrop(String),
     Gesture(Box<gestures::Gesture>),
     Click(HandlerAction),
     Actions(Vec<HandlerAction>),
     /// `Button(pickFile: "sig", pickFilter: "Images|*.png;*.jpg", onClick: {...})`: the
-    /// chosen path lands in `sig`, then the click actions run.
+    /// chosen path lands in `sig`, then the click actions run. With `pickMany: true` several
+    /// files may be chosen; their paths come together, apart by `|`.
     Pick {
         signal: String,
         filter: CString,
+        many: bool,
         then: Vec<HandlerAction>,
     },
     /// `App.minimize()` / `App.maximize()` / `App.close()` from a custom title bar.
@@ -267,6 +269,10 @@ struct Form<'a> {
     refresh_pending: bool,
     /// Signal and follow-up actions of the open file picker, if one is open.
     picking: Option<(String, Vec<HandlerAction>)>,
+    /// `TextField(filesSignal: "sig", onFiles: {...})`: files dropped on the window, or files
+    /// and pictures pasted into a text field, land in `sig` like picked ones. One per window.
+    incoming: Option<(String, Vec<HandlerAction>)>,
+    accepting: bool,
     canvases: Vec<canvases::Entry>,
     has_tree: bool,
     env: Env,
@@ -548,6 +554,8 @@ impl<'a> Form<'a> {
             batching: false,
             refresh_pending: false,
             picking: None,
+            incoming: None,
+            accepting: false,
             canvases: Vec::new(),
             has_tree: false,
             env: defaults,
@@ -1075,22 +1083,8 @@ impl<'a> Form<'a> {
         if find_prop(el, "pickFile").is_none() {
             return Ok(click);
         }
-        let literal = |prop| match find_prop(el, prop).map(|p| &p.value) {
-            Some(PropValue::Expr(expr))
-                if matches!(&expr.kind,
-                    ExprKind::Literal(Literal::Str(s))
-                        if s.parts.iter().all(|p| matches!(p, StrPart::Lit(_)))) =>
-            {
-                Ok(Some(render_label(expr, &self.env)))
-            }
-            Some(_) => Err(format!("{prop} must be a literal string")),
-            None => Ok(None),
-        };
-        let signal = literal("pickFile")?.unwrap_or_default();
-        if self.integers.contains(&signal) || self.env.get(&signal).is_none() {
-            return Err("pickFile must name a string signal".into());
-        }
-        let filter = CString::new(literal("pickFilter")?.unwrap_or_default())
+        let signal = self.named_signal(el, "pickFile")?;
+        let filter = CString::new(self.literal_prop(el, "pickFilter")?.unwrap_or_default())
             .map_err(|_| "invalid pickFilter")?;
         let then = match click {
             Binding::None => Vec::new(),
@@ -1101,12 +1095,53 @@ impl<'a> Form<'a> {
         Ok(Binding::Pick {
             signal,
             filter,
+            many: composed::flag(el, "pickMany"),
             then,
         })
     }
 
+    fn literal_prop(&self, el: &Element, prop: &str) -> Result<Option<String>, String> {
+        match find_prop(el, prop).map(|p| &p.value) {
+            Some(PropValue::Expr(expr))
+                if matches!(&expr.kind,
+                    ExprKind::Literal(Literal::Str(s))
+                        if s.parts.iter().all(|p| matches!(p, StrPart::Lit(_)))) =>
+            {
+                Ok(Some(render_label(expr, &self.env)))
+            }
+            Some(_) => Err(format!("{prop} must be a literal string")),
+            None => Ok(None),
+        }
+    }
+
+    /// The string signal a property names, written as a literal.
+    fn named_signal(&self, el: &Element, prop: &str) -> Result<String, String> {
+        let signal = self.literal_prop(el, prop)?.unwrap_or_default();
+        if self.integers.contains(&signal) || self.env.get(&signal).is_none() {
+            return Err(format!("{prop} must name a string signal"));
+        }
+        Ok(signal)
+    }
+
+    fn incoming_files(&self, el: &Element) -> Result<Option<(String, Vec<HandlerAction>)>, String> {
+        if find_prop(el, "filesSignal").is_none() {
+            return Ok(None);
+        }
+        let signal = self.named_signal(el, "filesSignal")?;
+        let then = match self.handler_actions(el, "onFiles")? {
+            Binding::None => Vec::new(),
+            Binding::Click(a) => vec![a],
+            Binding::Actions(actions) => actions,
+            _ => return Err("onFiles runs plain assignments".into()),
+        };
+        Ok(Some((signal, then)))
+    }
+
     fn click_actions(&self, el: &Element) -> Result<Binding, String> {
-        let key = Self::action_key(el);
+        self.handler_actions(el, Self::action_key(el))
+    }
+
+    fn handler_actions(&self, el: &Element, key: &str) -> Result<Binding, String> {
         let Some(prop) = find_prop(el, key) else {
             return Ok(Binding::None);
         };
@@ -1174,20 +1209,6 @@ impl<'a> Form<'a> {
         }
     }
 
-    fn integer_action(&self, el: &Element, key: &str) -> Result<HandlerAction, String> {
-        let h = handler(el, key)?;
-        match h.action() {
-            Some(a @ (HandlerAction::SetInt { .. } | HandlerAction::AddAssign { .. }))
-                if h.params.is_empty() && self.integers.contains(a.name()) =>
-            {
-                Ok(a)
-            }
-            _ => Err(format!(
-                "{key} needs an integer signal increment or assignment"
-            )),
-        }
-    }
-
     fn input_binding(
         &self,
         el: &Element,
@@ -1197,9 +1218,14 @@ impl<'a> Form<'a> {
     ) -> Result<Binding, String> {
         let action = if find_prop(el, key).is_some() {
             c.maximum = 1;
-            Some(self.integer_action(el, key)?)
+            // The same statements a button's click takes.
+            match self.handler_actions(el, key)? {
+                Binding::Click(a) => vec![a],
+                Binding::Actions(actions) => actions,
+                _ => return Err(format!("{key} runs plain assignments")),
+            }
         } else {
-            None
+            Vec::new()
         };
         Ok(Binding::Input(name.to_owned(), action))
     }
@@ -1924,8 +1950,8 @@ impl<'a> Form<'a> {
             Binding::Progress(..) => return Err("read-only progress does not emit events"),
             Binding::None | Binding::Check { action: None, .. } => return Ok(()),
             Binding::Input(n, _) if value == 0 => (n.clone(), text.to_owned()),
-            Binding::Input(_, None) => return Err("unexpected input action"),
-            Binding::Input(_, Some(_)) if value != 1 => return Err("invalid input action"),
+            Binding::Input(_, a) if a.is_empty() => return Err("unexpected input action"),
+            Binding::Input(..) if value != 1 => return Err("invalid input action"),
             Binding::FileDrop(n) => {
                 if value != 1
                     || text.is_empty()
@@ -1989,21 +2015,20 @@ impl<'a> Form<'a> {
                 }
                 return Ok(());
             }
-            Binding::Pick { signal, filter, then } => {
+            Binding::Pick { signal, filter, many, then } => {
                 if self.picking.is_none()
                     // SAFETY: the filter outlives the call, which copies it.
-                    && unsafe { ffi::UINative_OpenFileBegin(filter.as_ptr()) } == 1
+                    && unsafe { ffi::UINative_OpenFilesBegin(filter.as_ptr(), i32::from(*many)) } == 1
                 {
                     self.picking = Some((signal.clone(), then.clone()));
                 }
                 return Ok(());
             }
-            Binding::Actions(actions) => {
+            Binding::Actions(actions) | Binding::Input(_, actions) => {
                 let actions = actions.clone();
                 return self.apply_actions(actions);
             }
-            Binding::Input(_, Some(a))
-            | Binding::Click(a)
+            Binding::Click(a)
             | Binding::Check {
                 action: Some(a), ..
             } => {
@@ -2086,6 +2111,19 @@ impl<'a> Form<'a> {
 
     /// Delivers the file picker's choice; true when it changed signals.
     fn poll_pick(&mut self) -> Result<bool, &'static str> {
+        if let Some((signal, then)) = &self.incoming {
+            if !self.accepting {
+                // SAFETY: runs on the window's own thread.
+                unsafe { ffi::UINative_AcceptFiles(1) };
+                self.accepting = true;
+            }
+            let mut out = vec![0u8; 32768];
+            // SAFETY: out is writable for its full length.
+            if unsafe { ffi::UINative_TakeIncomingFiles(out.as_mut_ptr().cast(), out.len() as i32) } == 1 {
+                let (signal, then) = (signal.clone(), then.clone());
+                return self.deliver_files(signal, then, &out);
+            }
+        }
         if self.picking.is_none() {
             return Ok(false);
         }
@@ -2099,7 +2137,12 @@ impl<'a> Form<'a> {
         if state != 1 {
             return Ok(false);
         }
-        let path = CStr::from_bytes_until_nul(&out)
+        self.deliver_files(signal, then, &out)
+    }
+
+    /// Sets `signal` to the paths in `out` and runs what follows, as one change.
+    fn deliver_files(&mut self, signal: String, then: Vec<HandlerAction>, out: &[u8]) -> Result<bool, &'static str> {
+        let path = CStr::from_bytes_until_nul(out)
             .ok()
             .and_then(|c| c.to_str().ok())
             .ok_or("invalid picked path")?
@@ -2215,6 +2258,13 @@ impl<'a> Form<'a> {
     }
 }
 
+/// Asks the running window for a poll (and so for `on_tick`) now, from any thread.
+/// Without a window, or without a poll callback, it does nothing.
+pub fn request_poll() {
+    // SAFETY: every backend accepts the call from any thread at any time.
+    unsafe { ffi::UINative_RequestPoll() }
+}
+
 /// Live signal access for native desktop hosts during `on_tick`.
 pub struct SignalBridge<'a> {
     env: &'a mut Env,
@@ -2244,6 +2294,11 @@ impl SignalBridge<'_> {
 
     pub fn set_i32(&mut self, name: &str, value: i32) {
         self.set(name, value.to_string());
+    }
+
+    /// How many signals there are.
+    pub fn count(&self) -> usize {
+        self.env.vars.len()
     }
 
     /// Every signal name, for hosts that save or mirror the whole state.

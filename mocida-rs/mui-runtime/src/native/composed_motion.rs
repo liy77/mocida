@@ -50,7 +50,7 @@ pub(super) struct Feedback {
     down: bool,
     phase: f32,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Wave {
     pub x: f32,
     pub y: f32,
@@ -58,7 +58,7 @@ pub(super) struct Wave {
     pub energy: f32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Response {
     pub trail: [Wave; 4],
     pub current: f32,

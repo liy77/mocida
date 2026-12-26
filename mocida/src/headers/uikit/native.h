@@ -356,6 +356,15 @@ int UINative_OpenFileBegin(const char *filter);
 /* Result of the picker opened by UINative_OpenFileBegin: 1 copies the chosen UTF-8
  * path into out, 0 while it is still open, -1 when cancelled, failed or none is open. */
 int UINative_OpenFilePoll(char *out, int32_t capacity);
+/* Same picker; with `many` several files may be chosen and their paths arrive in
+ * one string, apart by '|'. */
+int UINative_OpenFilesBegin(const char *filter, int32_t many);
+/* UI thread only. Lets files be dropped anywhere on the running window, and files
+ * or a picture be pasted into its text fields. Windows only; elsewhere a no-op. */
+void UINative_AcceptFiles(int32_t on);
+/* 1 copies the paths dropped or pasted since the last call into out, apart by '|';
+ * 0 when there are none or they do not fit. */
+int UINative_TakeIncomingFiles(char *out, int32_t capacity);
 
 /* Desktop window control for the view running on this thread, for tray and
  * overlay apps. UI thread only (onEvent, onPoll). Rectangles are desktop

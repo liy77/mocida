@@ -657,19 +657,18 @@ struct ReadbackCache {
     HGDIOBJ old = nullptr;
     void *pixels = nullptr;
     int w = 0, h = 0;
-    ~ReadbackCache() {
-        if (canvas) UIWin32Canvas_Destroy(canvas);
-        if (old && dc) SelectObject(dc, old);
-        if (bmp) DeleteObject(bmp);
-        if (dc) DeleteDC(dc);
-    }
 };
 
 int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
                            unsigned char *out, size_t capacity) {
     if (!paint || !out || w <= 0 || h <= 0 || w > 8192 || h > 8192 ||
         capacity < size_t(w) * h * 4) return 0;
-    thread_local ReadbackCache cache;
+    /* Kept until the process ends: a thread_local destructor runs under the loader lock,
+     * where releasing Direct2D waits forever for its own threads. */
+    thread_local ReadbackCache *kept = nullptr;
+    if (!kept) kept = new (std::nothrow) ReadbackCache;
+    if (!kept) return 0;
+    ReadbackCache &cache = *kept;
     if (!cache.dc) {
         cache.dc = CreateCompatibleDC(nullptr);
         if (!cache.dc) return 0;
