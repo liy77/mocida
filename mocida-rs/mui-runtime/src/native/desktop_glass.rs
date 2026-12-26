@@ -141,6 +141,7 @@ pub fn regions() -> Vec<Region> {
 }
 
 /// What is behind the window, in its client pixels (0x00RRGGBB).
+#[derive(Clone)]
 pub struct Backdrop {
     pub pixels: Vec<u32>,
     pub width: i32,

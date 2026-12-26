@@ -140,6 +140,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static HOOKS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static NOTIFY: Mutex<Option<fn()>> = Mutex::new(None);
 static FAILED: AtomicIsize = AtomicIsize::new(0);
+/// The last picture built, for a call that arrives while one is being built.
+static LAST: Mutex<Option<Backdrop>> = Mutex::new(None);
 
 fn notify() {
     if let Some(f) = NOTIFY.lock().ok().and_then(|n| *n) {
@@ -228,7 +230,8 @@ pub fn stop() {
     if !RUNNING.swap(false, Ordering::SeqCst) {
         return;
     }
-    if let Ok(mut state) = STATE.lock() {
+    // try_lock: see `backdrop`. A state left behind is replaced by the next `follow`.
+    if let Ok(mut state) = STATE.try_lock() {
         *state = None;
     }
     unhook();
@@ -450,7 +453,11 @@ pub fn backdrop() -> Option<Backdrop> {
     if !RUNNING.load(Ordering::SeqCst) {
         return None;
     }
-    let mut guard = STATE.lock().ok()?;
+    // Starting or closing a capture is a COM call that pumps messages, so the window procedure
+    // can get here again on the same thread: waiting for the lock would deadlock it on itself.
+    let Ok(mut guard) = STATE.try_lock() else {
+        return LAST.lock().ok()?.clone();
+    };
     let state = guard.as_mut()?;
     let mut rect = RECT::default();
     unsafe { GetWindowRect(state.window, &mut rect) };
@@ -499,7 +506,11 @@ pub fn backdrop() -> Option<Backdrop> {
             }
         }
     }
-    any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.load(Ordering::Relaxed) })
+    let back = any.then_some(Backdrop { pixels, width: w, height: h, generation: GENERATION.load(Ordering::Relaxed) });
+    if let Ok(mut last) = LAST.lock() {
+        last.clone_from(&back);
+    }
+    back
 }
 
 /// One-shot capture of the live desktop at screen rectangle `(x, y, w, h)` before a transient
