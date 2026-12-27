@@ -407,10 +407,10 @@ static void pod_choice_rect(Pod *p, uint32_t w, uint32_t h) {
     pod_raw(p, &b, 40);
     pod_end(p, at);
 }
-static void pod_choice_frac(Pod *p) {
+static void pod_choice_frac(Pod *p, uint32_t usual, uint32_t least, uint32_t most) {
     uint32_t at = pod_begin(p, 19);
     struct { uint32_t type, flags, csize, ctype, n, d, minn, mind, maxn, maxd; } b = {
-        1, 0, 8, SPA_TYPE_Fraction, 30, 1, 0, 1, 144, 1};
+        1, 0, 8, SPA_TYPE_Fraction, usual, 1, least, 1, most, 1};
     pod_raw(p, &b, 40);
     pod_end(p, at);
 }
@@ -431,7 +431,9 @@ static struct spa_pod *build_enum_format(uint8_t *buf, uint32_t cap, uint32_t *o
     pod_prop(&p, SPA_FORMAT_VIDEO_size);
     pod_choice_rect(&p, 1920, 1080);
     pod_prop(&p, 0x20004); /* framerate */
-    pod_choice_frac(&p);
+    pod_choice_frac(&p, 30, 0, 144);
+    pod_prop(&p, 0x20005); /* at most this many pictures a second */
+    pod_choice_frac(&p, 30, 1, 30);
     pod_end(&p, at);
     *outSize = p.size;
     return (struct spa_pod *)buf;
@@ -476,8 +478,8 @@ static void parse_format(const struct spa_pod *param, int *format, int *w, int *
             *w = (int)wh[0];
             *h = (int)wh[1];
         }
-        uint32_t step = (8 + val->size + 7u) & ~7u;
-        p += step;
+        /* The key and its flags, then the value and its padding. */
+        p += 8 + ((8 + val->size + 7u) & ~7u);
     }
 }
 
@@ -542,6 +544,8 @@ static void on_process(void *data) {
     int w = videoW, h = videoH, format = videoFormat ? videoFormat : SPA_VIDEO_FORMAT_BGRx;
     int stride = d->chunk && d->chunk->stride ? d->chunk->stride : w * pixel_stride(format);
     uint32_t offset = d->chunk ? d->chunk->offset : 0;
+    /* Without a size there is only news about the pointer. */
+    if (d->chunk && !d->chunk->size) src = NULL;
     if (src && w > 0 && h > 0 && w <= 8192 && h <= 8192 && stride >= w * pixel_stride(format)) {
         uint32_t *pixels = malloc((size_t)w * (size_t)h * sizeof(uint32_t));
         if (pixels) {
