@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include <uikit/native.h>
+#include <gtk/gtk.h>
 
 #include <dlfcn.h>
 #include <stdint.h>
@@ -399,8 +400,8 @@ static unsigned long keysym_of(const char *key) {
     return 0;
 }
 
-static int x11_chord(const char *combo, int down_only) {
-    (void)down_only;
+/* Presses and lets go of keys together; `only` 1 just presses them, 2 just lets go. */
+static int x11_chord(const char *combo, int only) {
     if (!x11_load() || !x11.key || !x11.keycode || !combo) return 0;
     char buf[128];
     snprintf(buf, sizeof buf, "%s", combo);
@@ -413,8 +414,8 @@ static int x11_chord(const char *combo, int down_only) {
         if (!code) return 0;
         codes[n++] = code;
     }
-    for (int i = 0; i < n; i++) x11.key(x11.display, codes[i], 1, 0);
-    for (int i = n - 1; i >= 0; i--) x11.key(x11.display, codes[i], 0, 0);
+    for (int i = 0; i < n && only != 2; i++) x11.key(x11.display, codes[i], 1, 0);
+    for (int i = n - 1; i >= 0 && only != 1; i--) x11.key(x11.display, codes[i], 0, 0);
     if (x11.flush) x11.flush(x11.display);
     return n > 0;
 }
@@ -546,116 +547,375 @@ static int x11_wheel(int32_t dx, int32_t dy) {
 
 /* ---- AT-SPI ---- */
 
-typedef struct AtspiRect { int x, y, width, height; } AtspiRect;
-typedef void AtspiAccessible;
-
-static struct {
-    void *lib;
-    int ready;
-    int (*init)(void);
-    AtspiAccessible *(*desktop)(int);
-    int (*child_count)(AtspiAccessible *, void *);
-    AtspiAccessible *(*child)(AtspiAccessible *, int, void *);
-    char *(*name)(AtspiAccessible *, void *);
-    unsigned (*pid)(AtspiAccessible *, void *);
-    int (*role)(AtspiAccessible *, void *);
-    AtspiRect *(*extents)(AtspiAccessible *, int, void *);
-    int (*grab)(AtspiAccessible *, void *);
-    void (*unref)(void *);
-    void (*free_rect)(void *);
-} spi;
-
-static int spi_load(void) {
-    if (spi.ready) return spi.desktop != NULL;
-    spi.ready = 1;
-    spi.lib = dlopen("libatspi.so.0", RTLD_NOW);
-    if (!spi.lib) return 0;
-    spi.init = dlsym(spi.lib, "atspi_init");
-    spi.desktop = dlsym(spi.lib, "atspi_get_desktop");
-    spi.child_count = dlsym(spi.lib, "atspi_accessible_get_child_count");
-    spi.child = dlsym(spi.lib, "atspi_accessible_get_child_at_index");
-    spi.name = dlsym(spi.lib, "atspi_accessible_get_name");
-    spi.pid = dlsym(spi.lib, "atspi_accessible_get_process_id");
-    spi.role = dlsym(spi.lib, "atspi_accessible_get_role");
-    spi.extents = dlsym(spi.lib, "atspi_component_get_extents");
-    spi.grab = dlsym(spi.lib, "atspi_component_grab_focus");
-    spi.unref = dlsym(spi.lib, "g_object_unref");
-    if (!spi.unref) {
-        void *gobject = dlopen("libgobject-2.0.so.0", RTLD_NOW);
-        if (gobject) spi.unref = dlsym(gobject, "g_object_unref");
-    }
-    void *glib = dlopen("libglib-2.0.so.0", RTLD_NOW);
-    if (glib) spi.free_rect = dlsym(glib, "g_free");
-    if (!spi.init || !spi.desktop || !spi.child_count || !spi.child || !spi.name) return 0;
-    return spi.init() <= 1;
-}
+/* The windows as the accessibility bus tells them, over a connection of our own: any thread may
+ * ask, and all questions of a round are out at once, so that one slow program costs its own time
+ * and not everybody's. */
 
 #define SPI_MAX 128
-static AtspiAccessible *spiWindows[SPI_MAX];
-static int spiCount;
+/* Far above the ids the X server gives out. */
+#define SPI_MARK ((intptr_t)1 << 40)
+#define ACCESSIBLE "org.a11y.atspi.Accessible"
+enum { SPI_WAIT = 300 };
 
-static void spi_clear(void) {
-    for (int i = 0; i < spiCount; i++) if (spi.unref && spiWindows[i]) spi.unref(spiWindows[i]);
-    spiCount = 0;
+typedef struct { char *name, *path; intptr_t id; } SpiWindow;
+/* Under `listLock`, as is the list of windows further down. */
+static GRecMutex listLock;
+static SpiWindow spiWindows[SPI_MAX];
+static int spiCount;
+static intptr_t spiActive;
+
+/* Some programs, browsers among them, tell when a window of theirs comes to the front but do not
+ * keep it in the window's state: what they said last is kept here. */
+static GMutex frontLock;
+static char *frontName, *frontPath;
+
+/* On the connection's own thread. */
+static GDBusMessage *spi_hears(GDBusConnection *bus, GDBusMessage *message, gboolean incoming, gpointer data) {
+    (void)bus; (void)data;
+    if (!incoming || g_dbus_message_get_message_type(message) != G_DBUS_MESSAGE_TYPE_SIGNAL) return message;
+    const char *interface = g_dbus_message_get_interface(message), *member = g_dbus_message_get_member(message);
+    const char *name = g_dbus_message_get_sender(message), *path = g_dbus_message_get_path(message);
+    if (!interface || !member || !name || !path) return message;
+    int came = -1;
+    if (!strcmp(interface, "org.a11y.atspi.Event.Window")) came = !strcmp(member, "Activate") ? 1 : !strcmp(member, "Deactivate") ? 0 : -1;
+    if (!strcmp(interface, "org.a11y.atspi.Event.Object") && !strcmp(member, "StateChanged")) {
+        GVariant *body = g_dbus_message_get_body(message);
+        const char *state = "";
+        gint32 on = 0;
+        if (body && g_str_has_prefix(g_variant_get_type_string(body), "(si")) {
+            g_variant_get_child(body, 0, "&s", &state);
+            g_variant_get_child(body, 1, "i", &on);
+        }
+        if (!strcmp(state, "active")) came = on != 0;
+    }
+    if (came < 0) return message;
+    g_mutex_lock(&frontLock);
+    const int same = frontName && !strcmp(frontName, name) && !strcmp(frontPath, path);
+    if (came ? !same : same) {
+        g_free(frontName);
+        g_free(frontPath);
+        frontName = came ? g_strdup(name) : NULL;
+        frontPath = came ? g_strdup(path) : NULL;
+    }
+    g_mutex_unlock(&frontLock);
+    return message;
 }
 
-static int spi_is_window(int role) {
+static void spi_listen(GDBusConnection *bus) {
+    static const char *const rules[] = {
+        "type='signal',interface='org.a11y.atspi.Event.Window',member='Activate'",
+        "type='signal',interface='org.a11y.atspi.Event.Window',member='Deactivate'",
+        "type='signal',interface='org.a11y.atspi.Event.Object',member='StateChanged',arg0='active'"};
+    static const char *const events[] = {"window:activate", "window:deactivate", "object:state-changed:active"};
+    g_dbus_connection_add_filter(bus, spi_hears, NULL, NULL);
+    for (int i = 0; i < 3; i++) {
+        g_dbus_connection_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch",
+            g_variant_new("(s)", rules[i]), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+        /* Programs only tell what somebody signed up for. */
+        g_dbus_connection_call(bus, "org.a11y.atspi.Registry", "/org/a11y/atspi/registry", "org.a11y.atspi.Registry", "RegisterEvent",
+            g_variant_new("(sass)", events[i], NULL, ""), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+    }
+}
+
+static GDBusConnection *spi_bus(void) {
+    static GDBusConnection *bus;
+    static gint64 failed;
+    if (bus && !g_dbus_connection_is_closed(bus)) return bus;
+    g_clear_object(&bus);
+    if (failed && g_get_monotonic_time() - failed < 3 * G_USEC_PER_SEC) return NULL;
+    GDBusConnection *session = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    GVariant *told = session ? g_dbus_connection_call_sync(session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", NULL,
+        G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL) : NULL;
+    if (told) {
+        const char *address = NULL;
+        g_variant_get(told, "(&s)", &address);
+        bus = g_dbus_connection_new_for_address_sync(address,
+            G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, NULL);
+        if (bus) {
+            g_dbus_connection_set_exit_on_close(bus, FALSE);
+            spi_listen(bus);
+        }
+        g_variant_unref(told);
+    }
+    if (session) g_object_unref(session);
+    failed = bus ? 0 : g_get_monotonic_time();
+    return bus;
+}
+
+/* A question whose answer lands in `slot`, NULL when none came. */
+typedef struct { GVariant **slot; int *left; } SpiQuestion;
+
+static void spi_answered(GObject *bus, GAsyncResult *result, gpointer data) {
+    SpiQuestion *question = data;
+    *question->slot = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
+    --*question->left;
+    g_free(question);
+}
+
+static void spi_ask(GDBusConnection *bus, int *left, GVariant **slot, const char *name, const char *path, const char *interface,
+                    const char *method, GVariant *with, const char *answer) {
+    SpiQuestion *question = g_new(SpiQuestion, 1);
+    *question = (SpiQuestion){slot, left};
+    *slot = NULL;
+    ++*left;
+    g_dbus_connection_call(bus, name, path, interface, method, with, G_VARIANT_TYPE(answer), G_DBUS_CALL_FLAGS_NO_AUTO_START, SPI_WAIT,
+        NULL, spi_answered, question);
+}
+
+/* Every question answers or times out, so this ends. */
+static void spi_round(GMainContext *turn, int *left) {
+    while (*left > 0) g_main_context_iteration(turn, TRUE);
+}
+
+/* The same for a window as long as it lives: its program and its place in that program's bus. */
+static intptr_t spi_name(const char *path, unsigned pid) {
+    uint32_t hash = 5381u ^ pid;
+    for (const char *p = path; p && *p; p++) hash = hash * 33u ^ (unsigned char)*p;
+    return SPI_MARK | (intptr_t)hash;
+}
+
+static int spi_is_window(uint32_t role) {
     return role == 16 || role == 19 || role == 23 || role == 69;
 }
 
-static int32_t spi_list(UINativeForeignWindow *out, int32_t capacity) {
-    if (!spi_load()) return 0;
-    spi_clear();
-    AtspiAccessible *desktop = spi.desktop(0);
-    if (!desktop) return 0;
-    int apps = spi.child_count(desktop, NULL);
-    int32_t written = 0;
-    uint32_t own = (uint32_t)getpid();
-    for (int i = 0; i < apps && spiCount < SPI_MAX; i++) {
-        AtspiAccessible *app = spi.child(desktop, i, NULL);
-        if (!app) continue;
-        unsigned pid = spi.pid ? spi.pid(app, NULL) : 0;
-        int kids = spi.child_count(app, NULL);
-        for (int j = 0; j < kids && spiCount < SPI_MAX; j++) {
-            AtspiAccessible *win = spi.child(app, j, NULL);
-            if (!win) continue;
-            int role = spi.role ? spi.role(win, NULL) : 0;
-            char *title = spi.name(win, NULL);
-            if (!spi_is_window(role) || !title || !title[0] || pid == own) {
-                if (title && spi.free_rect) spi.free_rect(title);
-                if (spi.unref) spi.unref(win);
-                continue;
-            }
-            spiWindows[spiCount] = win;
-            int index = spiCount++;
-            if (out && written < capacity) {
-                UINativeForeignWindow *slot = &out[written];
-                memset(slot, 0, sizeof *slot);
-                slot->id = 0x40000000 + index;
-                slot->pid = pid;
-                snprintf(slot->title, sizeof slot->title, "%s", title);
-                program_of(pid, slot->program, sizeof slot->program);
-                if (spi.extents) {
-                    AtspiRect *r = spi.extents(win, 0, NULL);
-                    if (r) {
-                        slot->x = r->x; slot->y = r->y; slot->width = r->width; slot->height = r->height;
-                        if (spi.free_rect) spi.free_rect(r);
-                    }
-                }
-            }
-            if (title && spi.free_rect) spi.free_rect(title);
-            written++;
-        }
-        if (spi.unref) spi.unref(app);
-    }
-    if (spi.unref) spi.unref(desktop);
-    return written > capacity ? capacity : written;
+static void spi_forget(SpiWindow *w) {
+    g_free(w->name);
+    g_free(w->path);
+    *w = (SpiWindow){0};
 }
 
-static AtspiAccessible *spi_find(intptr_t id) {
-    int index = (int)(id - 0x40000000);
-    if (index < 0 || index >= spiCount) return NULL;
-    return spiWindows[index];
+typedef struct {
+    char *name, *path;
+    unsigned pid;
+    GVariant *role, *title, *states, *extents;
+} SpiFound;
+
+static int32_t spi_list(UINativeForeignWindow *out, int32_t capacity) {
+    static GHashTable *pids; /* a name on the bus is given out only once */
+    GDBusConnection *bus = spi_bus();
+    if (!bus) return 0;
+    if (!pids) pids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GMainContext *turn = g_main_context_new();
+    g_main_context_push_thread_default(turn);
+    int left = 0;
+    GVariant *root = NULL;
+    spi_ask(bus, &left, &root, "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", ACCESSIBLE, "GetChildren", NULL, "(a(so))");
+    spi_round(turn, &left);
+    GVariant *apps = root ? g_variant_get_child_value(root, 0) : NULL;
+    const gsize count = apps ? g_variant_n_children(apps) : 0;
+    GVariant **kids = g_new0(GVariant *, count + 1), **owners = g_new0(GVariant *, count + 1);
+    for (gsize i = 0; i < count; i++) {
+        const char *name, *path;
+        g_variant_get_child(apps, i, "(&s&o)", &name, &path);
+        if (!g_hash_table_contains(pids, name))
+            spi_ask(bus, &left, &owners[i], "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "GetConnectionUnixProcessID", g_variant_new("(s)", name), "(u)");
+    }
+    spi_round(turn, &left);
+    const unsigned own = (unsigned)getpid();
+    for (gsize i = 0; i < count; i++) {
+        const char *name, *path;
+        g_variant_get_child(apps, i, "(&s&o)", &name, &path);
+        if (owners[i]) {
+            guint32 pid = 0;
+            g_variant_get(owners[i], "(u)", &pid);
+            g_hash_table_insert(pids, g_strdup(name), GUINT_TO_POINTER(pid));
+            g_variant_unref(owners[i]);
+        }
+        /* This program would have to answer itself, on the thread that may be the one asking. */
+        if (GPOINTER_TO_UINT(g_hash_table_lookup(pids, name)) != own)
+            spi_ask(bus, &left, &kids[i], name, path, ACCESSIBLE, "GetChildren", NULL, "(a(so))");
+    }
+    spi_round(turn, &left);
+
+    SpiFound *found = g_new0(SpiFound, SPI_MAX);
+    int windows = 0;
+    for (gsize i = 0; i < count; i++) {
+        const char *name, *path;
+        g_variant_get_child(apps, i, "(&s&o)", &name, &path);
+        const unsigned pid = GPOINTER_TO_UINT(g_hash_table_lookup(pids, name));
+        GVariant *list = kids[i] ? g_variant_get_child_value(kids[i], 0) : NULL;
+        const gsize many = list ? g_variant_n_children(list) : 0;
+        for (gsize j = 0; j < many && windows < SPI_MAX; j++) {
+            SpiFound *f = &found[windows++];
+            g_variant_get_child(list, j, "(so)", &f->name, &f->path);
+            f->pid = pid;
+            spi_ask(bus, &left, &f->role, f->name, f->path, ACCESSIBLE, "GetRole", NULL, "(u)");
+            spi_ask(bus, &left, &f->title, f->name, f->path, "org.freedesktop.DBus.Properties", "Get",
+                g_variant_new("(ss)", ACCESSIBLE, "Name"), "(v)");
+            spi_ask(bus, &left, &f->states, f->name, f->path, ACCESSIBLE, "GetState", NULL, "(au)");
+            spi_ask(bus, &left, &f->extents, f->name, f->path, "org.a11y.atspi.Component", "GetExtents", g_variant_new("(u)", 0), "((iiii))");
+        }
+        if (list) g_variant_unref(list);
+        if (kids[i]) g_variant_unref(kids[i]);
+    }
+    spi_round(turn, &left);
+
+    for (int i = 0; i < spiCount; i++) spi_forget(&spiWindows[i]);
+    spiCount = 0;
+    spiActive = 0;
+    int32_t written = 0;
+    for (int i = 0; i < windows; i++) {
+        SpiFound *f = &found[i];
+        guint32 role = 0, states = 0;
+        if (f->role) g_variant_get(f->role, "(u)", &role);
+        if (f->states) {
+            GVariant *words = g_variant_get_child_value(f->states, 0);
+            if (g_variant_n_children(words) > 0) g_variant_get_child(words, 0, "u", &states);
+            g_variant_unref(words);
+        }
+        GVariant *box = f->title ? g_variant_get_child_value(f->title, 0) : NULL, *title = box ? g_variant_get_variant(box) : NULL;
+        const char *text = title && g_variant_is_of_type(title, G_VARIANT_TYPE_STRING) ? g_variant_get_string(title, NULL) : "";
+        if (spi_is_window(role) && text[0]) {
+            const intptr_t id = spi_name(f->path, f->pid);
+            spiWindows[spiCount++] = (SpiWindow){g_steal_pointer(&f->name), g_steal_pointer(&f->path), id};
+            if (!spiActive && states >> 1 & 1) spiActive = id;
+            if (out && written < capacity) {
+                UINativeForeignWindow *slot = &out[written++];
+                memset(slot, 0, sizeof *slot);
+                slot->id = id;
+                slot->pid = f->pid;
+                snprintf(slot->title, sizeof slot->title, "%s", text);
+                program_of(f->pid, slot->program, sizeof slot->program);
+                gint32 x = 0, y = 0, w = 0, h = 0;
+                if (f->extents) g_variant_get(f->extents, "((iiii))", &x, &y, &w, &h);
+                slot->x = x; slot->y = y; slot->width = w; slot->height = h;
+            }
+        }
+        if (title) g_variant_unref(title);
+        if (box) g_variant_unref(box);
+        g_free(f->name);
+        g_free(f->path);
+        GVariant *answers[] = {f->role, f->title, f->states, f->extents};
+        for (int k = 0; k < 4; k++) if (answers[k]) g_variant_unref(answers[k]);
+    }
+    g_mutex_lock(&frontLock);
+    for (int i = 0; i < spiCount && !spiActive && frontName; i++)
+        if (!strcmp(spiWindows[i].name, frontName) && !strcmp(spiWindows[i].path, frontPath)) spiActive = spiWindows[i].id;
+    g_mutex_unlock(&frontLock);
+    g_free(found);
+    g_free(kids);
+    g_free(owners);
+    if (apps) g_variant_unref(apps);
+    if (root) g_variant_unref(root);
+    g_main_context_pop_thread_default(turn);
+    g_main_context_unref(turn);
+    return written;
+}
+
+/* Asks the window itself to take the focus. */
+static int spi_grab(intptr_t id) {
+    char *name = NULL, *path = NULL;
+    g_rec_mutex_lock(&listLock);
+    GDBusConnection *bus = spi_bus();
+    if (bus) g_object_ref(bus);
+    for (int i = 0; i < spiCount; i++) if (spiWindows[i].id == id) { name = g_strdup(spiWindows[i].name); path = g_strdup(spiWindows[i].path); break; }
+    g_rec_mutex_unlock(&listLock);
+    gboolean took = FALSE;
+    GVariant *answer = bus && name ? g_dbus_connection_call_sync(bus, name, path, "org.a11y.atspi.Component", "GrabFocus", NULL,
+        G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL) : NULL;
+    if (answer) { g_variant_get(answer, "(b)", &took); g_variant_unref(answer); }
+    if (bus) g_object_unref(bus);
+    g_free(name);
+    g_free(path);
+    return took;
+}
+
+static int spi_id(intptr_t id) { return (id & SPI_MARK) == SPI_MARK; }
+
+/* ---- Wayland ---- */
+
+int mocida_portal_uses(uint32_t device);
+int mocida_portal_area(UINativeRect *place);
+int mocida_portal_motion(int32_t x, int32_t y);
+int mocida_portal_button(int32_t button, int32_t down);
+int mocida_portal_wheel(int32_t across, int32_t down);
+int mocida_portal_key(unsigned long symbol, int32_t down);
+void mocida_portal_flush(void);
+int mocida_wayland_desktop(void);
+enum { KEYBOARD = 1, POINTER = 2 };
+
+static unsigned long symbol_of(const char *key) {
+    unsigned long symbol = keysym_of(key);
+    return symbol || !x11_load() || !x11.keysym ? symbol : x11.keysym(key);
+}
+
+/* The desktop mixes up keys that come all at once: a letter would arrive before its Ctrl. */
+static void portal_stroke(unsigned long symbol, int down) {
+    mocida_portal_key(symbol, down);
+    mocida_portal_flush();
+    usleep(6000);
+}
+
+static int portal_chord(const char *combo, int only) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", combo ? combo : "");
+    unsigned long keys[8];
+    int n = 0;
+    for (char *tok = strtok(buf, "+"); tok && n < 8; tok = strtok(NULL, "+")) if (!(keys[n++] = symbol_of(tok))) return 0;
+    for (int i = 0; i < n && only != 2; i++) portal_stroke(keys[i], 1);
+    for (int i = n - 1; i >= 0 && only != 1; i--) portal_stroke(keys[i], 0);
+    return n > 0;
+}
+
+/* The clipboard belongs to the interface's thread. */
+typedef struct { const char *text; char *before; GMutex lock; GCond done; int ready; } Paste;
+
+static gboolean swap_clipboard(gpointer data) {
+    Paste *paste = data;
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    paste->before = gtk_clipboard_wait_for_text(clipboard);
+    gtk_clipboard_set_text(clipboard, paste->text, -1);
+    g_mutex_lock(&paste->lock);
+    paste->ready = 1;
+    g_cond_signal(&paste->done);
+    g_mutex_unlock(&paste->lock);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean restore_clipboard(gpointer before) {
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), before, -1);
+    g_free(before);
+    return G_SOURCE_REMOVE;
+}
+
+/* Characters the keyboard has are typed; a text with others (accents behind a dead key, other
+ * scripts, emoji) is pasted, and what was in the clipboard comes back. */
+static int portal_type(const char *text) {
+    if (!text) return 0;
+    int known = 1;
+    for (const unsigned char *p = (const unsigned char *)text; *p && known;) {
+        unsigned long symbol = next_keysym(&p);
+        if (!symbol) return 0;
+        known = x11_load() && x11.keycode ? x11.keycode(x11.display, symbol) != 0 : symbol < 0x80 || symbol > 0xff00;
+    }
+    if (known) {
+        for (const unsigned char *p = (const unsigned char *)text; *p;) {
+            unsigned long symbol = next_keysym(&p);
+            /* The desktop adds Shift by itself where a character needs it, and mixes up keys that
+             * come all at once. */
+            mocida_portal_key(symbol, 1);
+            mocida_portal_flush();
+            usleep(3000);
+            mocida_portal_key(symbol, 0);
+            mocida_portal_flush();
+            usleep(3000);
+        }
+        mocida_portal_flush();
+        return 1;
+    }
+    Paste paste = {.text = text};
+    g_mutex_init(&paste.lock);
+    g_cond_init(&paste.done);
+    g_mutex_lock(&paste.lock);
+    g_idle_add(swap_clipboard, &paste);
+    while (!paste.ready) g_cond_wait(&paste.done, &paste.lock);
+    g_mutex_unlock(&paste.lock);
+    usleep(80000);
+    int ok = portal_chord("ctrl+v", 0);
+    if (paste.before) g_timeout_add(600, restore_clipboard, paste.before);
+    usleep(120000);
+    return ok;
 }
 
 /* ---- public ---- */
@@ -663,27 +923,80 @@ static AtspiAccessible *spi_find(intptr_t id) {
 static UINativeForeignWindow cache[256];
 static int32_t cacheCount;
 
-static int32_t refresh(void) {
+/* Under `listLock`. */
+static int32_t list_windows(void) {
     cacheCount = 0;
     if (mocida_wsl_session()) cacheCount = wsl_list(cache, 256);
     if (cacheCount <= 0) cacheCount = x11_list(cache, 256);
+    if (mocida_wayland_desktop() && !mocida_wsl_session()) {
+        /* The X server only knows the windows that go through it. */
+        UINativeForeignWindow found[SPI_MAX];
+        UINativeRect screen = {0, 0, 0, 0};
+        if (!mocida_portal_area(&screen) && x11_load()) {
+            int (*width)(void *, int) = dlsym(x11.lib, "XDisplayWidth"), (*height)(void *, int) = dlsym(x11.lib, "XDisplayHeight");
+            if (width && height) { screen.width = width(x11.display, 0); screen.height = height(x11.display, 0); }
+        }
+        int32_t old = cacheCount < 0 ? 0 : cacheCount, n = spi_list(found, SPI_MAX), front = -1;
+        for (int32_t i = 0; i < n && cacheCount < 256; i++) {
+            int same = 0;
+            for (int32_t j = 0; j < old; j++) same |= cache[j].pid == found[i].pid && !strcmp(cache[j].title, found[i].title);
+            if (same) continue;
+            if (found[i].id == spiActive) front = cacheCount;
+            /* Nobody tells where it is: anywhere on the screen. */
+            found[i].x = screen.x; found[i].y = screen.y; found[i].width = screen.width; found[i].height = screen.height;
+            cache[cacheCount++] = found[i];
+        }
+        if (front > 0) {
+            UINativeForeignWindow top = cache[front];
+            memmove(cache + 1, cache, (size_t)front * sizeof *cache);
+            cache[0] = top;
+        }
+    }
     if (cacheCount <= 0) cacheCount = spi_list(cache, 256);
     if (cacheCount < 0) cacheCount = 0;
     return cacheCount;
 }
 
+/* Several threads want to know at the same time: who waited takes the list just made. */
+static int32_t refresh(void) {
+    static gint64 made;
+    const gint64 asked = g_get_monotonic_time();
+    g_rec_mutex_lock(&listLock);
+    if (made <= asked) {
+        const gint64 began = g_get_monotonic_time();
+        list_windows();
+        made = began;
+    }
+    const int32_t count = cacheCount;
+    g_rec_mutex_unlock(&listLock);
+    return count;
+}
+
+static intptr_t active_now(void) {
+    g_rec_mutex_lock(&listLock);
+    const intptr_t id = spiActive;
+    g_rec_mutex_unlock(&listLock);
+    return id;
+}
+
 int32_t UINative_ForeignList(UINativeForeignWindow *out, int32_t capacity) {
+    g_rec_mutex_lock(&listLock);
     int32_t n = refresh();
-    if (!out || capacity <= 0) return n;
-    if (n > capacity) n = capacity;
-    memcpy(out, cache, (size_t)n * sizeof *out);
+    if (out && capacity > 0) {
+        if (n > capacity) n = capacity;
+        memcpy(out, cache, (size_t)n * sizeof *out);
+    }
+    g_rec_mutex_unlock(&listLock);
     return n;
 }
 
-static UINativeForeignWindow *cached(intptr_t id) {
+static int cached(intptr_t id, UINativeForeignWindow *out) {
+    int known = 0;
+    g_rec_mutex_lock(&listLock);
     if (cacheCount <= 0) refresh();
-    for (int32_t i = 0; i < cacheCount; i++) if (cache[i].id == id) return &cache[i];
-    return NULL;
+    for (int32_t i = 0; i < cacheCount && !known; i++) if (cache[i].id == id) { *out = cache[i]; known = 1; }
+    g_rec_mutex_unlock(&listLock);
+    return known;
 }
 
 intptr_t UINative_ForeignForeground(void) {
@@ -692,18 +1005,78 @@ intptr_t UINative_ForeignForeground(void) {
         if (id) return id;
     }
     intptr_t id = x11_foreground();
-    if (id) return id;
+    if (id && !mocida_wayland_desktop()) return id;
+    g_rec_mutex_lock(&listLock);
     refresh();
-    return cacheCount > 0 ? cache[0].id : 0;
+    const intptr_t active = spiActive, first = cacheCount > 0 ? cache[0].id : 0;
+    g_rec_mutex_unlock(&listLock);
+    /* The X server may keep the last window of its own that was in front. */
+    if (mocida_wayland_desktop() && active) return active;
+    return id ? id : first;
+}
+
+/* A Wayland compositor only lets the person choose the window in front. KWin runs a script; the
+ * others are asked as the person would, going through the windows one by one. */
+static int wayland_activate(intptr_t id) {
+    refresh();
+    if (active_now() == id) return 1;
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    UINativeForeignWindow known, *window = &known;
+    if (!cached(id, window)) return 0;
+    if (desktop && strstr(desktop, "KDE")) {
+        char path[] = "/tmp/mocida-front-XXXXXX";
+        int fd = mkstemp(path);
+        if (fd >= 0) {
+            dprintf(fd, "const all = workspace.windowList ? workspace.windowList() : workspace.clientList();\n"
+                        "for (const w of all) if (w.pid === %u && w.normalWindow) { if (workspace.windowList) workspace.activeWindow = w; else workspace.activeClient = w; break; }\n", window->pid);
+            close(fd);
+            GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+            GVariant *ret = bus ? g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                g_variant_new("(ss)", path, path), G_VARIANT_TYPE("(i)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL) : NULL;
+            if (ret) {
+                g_variant_unref(ret);
+                ret = g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start", NULL, NULL,
+                    G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
+                if (ret) g_variant_unref(ret);
+                usleep(150000);
+                ret = g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                    g_variant_new("(s)", path), NULL, G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
+                if (ret) g_variant_unref(ret);
+            }
+            if (bus) g_object_unref(bus);
+            unlink(path);
+            refresh();
+            if (active_now() == id) return 1;
+        }
+    }
+    if (!mocida_portal_uses(KEYBOARD)) return 0;
+    /* The switch happens when Alt is let go, and puts that window first in the desktop's order.
+     * So the n-th try goes n windows back: to the next one that was not in front yet. */
+    const int windows = refresh();
+    for (int n = 1; n <= windows && n <= 12 && active_now() != id; n++) {
+        portal_stroke(0xffe9, 1);
+        for (int i = 0; i < n; i++) {
+            portal_stroke(0xff1b, 1);
+            portal_stroke(0xff1b, 0);
+        }
+        mocida_portal_key(0xffe9, 0);
+        mocida_portal_flush();
+        for (int i = 0; i < 6 && active_now() != id; i++) {
+            usleep(30000);
+            refresh();
+        }
+    }
+    return active_now() == id;
 }
 
 int UINative_ForeignActivate(intptr_t id) {
     if (id == 0) return 0;
     if (mocida_wsl_session() && wsl_simple_id(9, id)) return 1;
-    if (x11_activate(id)) return 1;
-    AtspiAccessible *win = spi_find(id);
-    if (!win) { refresh(); win = spi_find(id); }
-    return win && spi.grab && spi.grab(win, NULL);
+    if (!spi_id(id) && x11_activate(id)) return 1;
+    if (mocida_wayland_desktop() && !mocida_wsl_session()) return wayland_activate(id);
+    if (spi_grab(id)) return 1;
+    refresh();
+    return spi_grab(id);
 }
 
 static int x11_close(intptr_t id) {
@@ -732,9 +1105,9 @@ int UINative_ForeignFrame(intptr_t id, UINativeRect *frame) {
     if (!frame || id == 0) return 0;
     if (mocida_wsl_session() && wsl_frame(id, frame)) return 1;
     if (x11_bounds((unsigned long)id, frame)) return 1;
-    UINativeForeignWindow *slot = cached(id);
-    if (!slot || slot->width < 1 || slot->height < 1) return 0;
-    *frame = (UINativeRect){slot->x, slot->y, slot->width, slot->height};
+    UINativeForeignWindow slot;
+    if (!cached(id, &slot) || slot.width < 1 || slot.height < 1) return 0;
+    *frame = (UINativeRect){slot.x, slot.y, slot.width, slot.height};
     return 1;
 }
 
@@ -746,17 +1119,17 @@ int UINative_ForeignTitle(intptr_t id, char *out, int32_t capacity) {
         x11_text((unsigned long)id, out, (size_t)capacity);
         if (out[0]) return 1;
     }
-    UINativeForeignWindow *slot = cached(id);
-    if (slot) {
-        snprintf(out, (size_t)capacity, "%s", slot->title);
+    UINativeForeignWindow slot;
+    if (cached(id, &slot)) {
+        snprintf(out, (size_t)capacity, "%s", slot.title);
         return out[0] != 0;
     }
     return 0;
 }
 
 uint32_t UINative_ForeignPid(intptr_t id) {
-    UINativeForeignWindow *slot = cached(id);
-    if (slot) return slot->pid;
+    UINativeForeignWindow slot;
+    if (cached(id, &slot)) return slot.pid;
     if (!mocida_wsl_session() && x11_load()) return x11_pid((unsigned long)id);
     return 0;
 }
@@ -764,28 +1137,31 @@ uint32_t UINative_ForeignPid(intptr_t id) {
 int UINative_ForeignProgram(uint32_t pid, char *out, int32_t capacity) {
     if (!out || capacity < 1) return 0;
     out[0] = 0;
+    g_rec_mutex_lock(&listLock);
     if (cacheCount <= 0) refresh();
-    for (int32_t i = 0; i < cacheCount; i++) {
-        if (cache[i].pid == pid && cache[i].program[0]) {
-            snprintf(out, (size_t)capacity, "%s", cache[i].program);
-            return 1;
-        }
-    }
+    for (int32_t i = 0; i < cacheCount && !out[0]; i++)
+        if (cache[i].pid == pid) snprintf(out, (size_t)capacity, "%s", cache[i].program);
+    g_rec_mutex_unlock(&listLock);
+    if (out[0]) return 1;
     program_of(pid, out, (size_t)capacity);
     return out[0] != 0;
 }
 
 intptr_t UINative_ForeignAt(int32_t x, int32_t y) {
+    intptr_t under = 0;
+    g_rec_mutex_lock(&listLock);
     int32_t n = refresh();
-    for (int32_t i = 0; i < n; i++) {
-        UINativeForeignWindow *w = &cache[i];
-        if (x >= w->x && y >= w->y && x < w->x + w->width && y < w->y + w->height) return w->id;
+    for (int32_t i = 0; i < n && !under; i++) {
+        const UINativeForeignWindow *w = &cache[i];
+        if (x >= w->x && y >= w->y && x < w->x + w->width && y < w->y + w->height) under = w->id;
     }
-    return 0;
+    g_rec_mutex_unlock(&listLock);
+    return under;
 }
 
 int UINative_PointerMove(int32_t x, int32_t y) {
     if (mocida_wsl_session() && wsl_pair(12, x, y)) return 1;
+    if (mocida_portal_uses(POINTER)) return mocida_portal_motion(x, y);
     if (x11_load() && x11.motion) {
         int ok = x11.motion(x11.display, -1, x, y, 0);
         if (x11.flush) x11.flush(x11.display);
@@ -796,6 +1172,18 @@ int UINative_PointerMove(int32_t x, int32_t y) {
 
 int UINative_PointerClick(int32_t button, int32_t count) {
     if (mocida_wsl_session() && wsl_pair(13, button, count)) return 1;
+    if (mocida_portal_uses(POINTER)) {
+        int ok = 1;
+        for (int i = 0; i < (count < 1 ? 1 : count); i++) {
+            if (i) usleep(60000);
+            ok = mocida_portal_button(button, 1);
+            mocida_portal_flush();
+            usleep(18000);
+            ok = mocida_portal_button(button, 0) && ok;
+            mocida_portal_flush();
+        }
+        return ok;
+    }
     if (!x11_load() || !x11.button) return 0;
     unsigned b = button == 3 ? 3 : button == 2 ? 2 : 1;
     if (count < 1) count = 1;
@@ -809,6 +1197,7 @@ int UINative_PointerClick(int32_t button, int32_t count) {
 
 int UINative_PointerButton(int32_t button, int32_t down) {
     if (mocida_wsl_session() && wsl_pair(17, button, down)) return 1;
+    if (mocida_portal_uses(POINTER)) return mocida_portal_button(button, down);
     if (!x11_load() || !x11.button) return 0;
     unsigned b = button == 3 ? 3 : button == 2 ? 2 : 1;
     int ok = x11.button(x11.display, b, down != 0, 0);
@@ -824,15 +1213,29 @@ int UINative_Wheel(int32_t dx, int32_t dy) {
         if (dx && ndx == 0) ndx = dx > 0 ? 120 : -120;
         if (wsl_pair(14, ndx, ndy)) return 1;
     }
+    if (mocida_portal_uses(POINTER)) {
+        int down = (abs(dy) + 50) / 100, across = (abs(dx) + 50) / 100;
+        if (dy && !down) down = 1;
+        if (dx && !across) across = 1;
+        return mocida_portal_wheel(dx < 0 ? -across : across, dy < 0 ? -down : down);
+    }
     return x11_wheel(dx, dy);
 }
 
 int UINative_Key(const char *combo) {
     if (mocida_wsl_session() && wsl_text(15, combo)) return 1;
+    if (mocida_portal_uses(KEYBOARD)) return portal_chord(combo, 0);
     return x11_chord(combo, 0);
+}
+
+/* Keeps keys down until it is called again with 0. */
+int UINative_KeyHold(const char *combo, int32_t down) {
+    if (mocida_portal_uses(KEYBOARD)) return portal_chord(combo, down ? 1 : 2);
+    return x11_chord(combo, down ? 1 : 2);
 }
 
 int UINative_Type(const char *text) {
     if (mocida_wsl_session() && wsl_text(16, text)) return 1;
+    if (mocida_portal_uses(KEYBOARD)) return portal_type(text);
     return x11_type(text);
 }

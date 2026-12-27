@@ -26,10 +26,40 @@
 
 static GtkWidget *captureWindow;
 static int seeThrough;
-static int hiding;
+/* The glass window is on the screen, so it is in the pictures too. */
+static volatile int shown;
+/* The window waits unseen for one picture of what is under it. */
+static volatile int hiding;
+static volatile gint64 hidSince;
 static guint hideTimer;
+static gboolean reveal_window(gpointer data);
+/* Until when a picture may still show the window where it was: pictures come late, and the
+ * compositor animates a window that goes away. */
+static volatile gint64 leavesUntil;
+static UINativeRect left;
+
+static volatile int followOn;
+static int wanted; /* the desktop is to be followed as soon as the window shows */
+static void start_following(void);
+
+static void window_leaves(int ms);
+
+static void on_shown(GtkWidget *window, gpointer on) {
+    (void)window;
+    shown = GPOINTER_TO_INT(on);
+    if (!shown) window_leaves(400);
+    if (shown && wanted) {
+        wanted = 0;
+        start_following();
+    }
+}
 
 void mocida_capture_bind_window(GtkWidget *window) {
+    if (window && window != captureWindow) {
+        shown = gtk_widget_get_mapped(window);
+        g_signal_connect(window, "map", G_CALLBACK(on_shown), GINT_TO_POINTER(1));
+        g_signal_connect(window, "unmap", G_CALLBACK(on_shown), GINT_TO_POINTER(0));
+    }
     captureWindow = window;
     if (!window) {
         seeThrough = 0;
@@ -222,6 +252,7 @@ static uint64_t shotGen;
 static uint32_t *behind;
 static int behindW, behindH;
 static int winX, winY, winW, winH;
+
 static int needBehind = 1;
 /* The WSLg helper composites the windows under the glass window, so that
  * picture is already the desktop behind it and must replace the old one. */
@@ -231,6 +262,10 @@ static void (*notify)(void);
 static int overlaps(int x, int y, int w, int h) {
     return winW > 0 && winH > 0 && x < winX + winW && y < winY + winH && x + w > winX && y + h > winY;
 }
+
+/* Somebody follows the screen closely, such as a game: twice the pictures, and closing the glass
+ * does not end them. */
+static volatile int quick;
 
 static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
     pthread_mutex_lock(&shotLock);
@@ -249,22 +284,38 @@ static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
         needBehind = 1;
     }
     if (behind) {
-        if (hiding || !seeThrough || shotIsBehind) {
+        const gint64 now = g_get_monotonic_time();
+        const int leaving = now < leavesUntil;
+        /* Two frames after it was hidden the window is out of the pictures. */
+        const int unseen = hiding && now - hidSince > 50000;
+        if (unseen || (!shown && !leaving) || !seeThrough || shotIsBehind) {
             memcpy(behind, pixels, (size_t)w * (size_t)h * sizeof(uint32_t));
             needBehind = 0;
+            if (unseen) g_idle_add(reveal_window, NULL);
         } else {
             /* Keep the desktop that was under the window; refresh the rest. */
             for (int y = 0; y < h; ++y) {
                 int sy = oy + y;
+                const int apart = sy < winY || sy >= winY + winH;
+                if (apart && (!leaving || sy < left.y || sy >= left.y + left.height)) {
+                    memcpy(behind + (size_t)y * (size_t)w, pixels + (size_t)y * (size_t)w, (size_t)w * sizeof(uint32_t));
+                    continue;
+                }
                 for (int x = 0; x < w; ++x) {
                     int sx = ox + x;
                     if (sx >= winX && sy >= winY && sx < winX + winW && sy < winY + winH) continue;
+                    if (leaving && sx >= left.x && sy >= left.y && sx < left.x + left.width && sy < left.y + left.height) continue;
                     behind[y * w + x] = pixels[y * w + x];
                 }
             }
         }
     }
     pthread_mutex_unlock(&shotLock);
+    /* Who follows the screen closely counts the pictures; the glass may take its time then. */
+    static gint64 told;
+    const gint64 at = g_get_monotonic_time();
+    if (quick && !needBehind && at - told < 120000) return;
+    told = at;
     if (notify) notify();
     UINative_RequestPoll();
 }
@@ -370,10 +421,10 @@ static void pod_choice_rect(Pod *p, uint32_t w, uint32_t h) {
     pod_raw(p, &b, 40);
     pod_end(p, at);
 }
-static void pod_choice_frac(Pod *p) {
+static void pod_choice_frac(Pod *p, uint32_t usual, uint32_t least, uint32_t most) {
     uint32_t at = pod_begin(p, 19);
     struct { uint32_t type, flags, csize, ctype, n, d, minn, mind, maxn, maxd; } b = {
-        1, 0, 8, SPA_TYPE_Fraction, 30, 1, 0, 1, 144, 1};
+        1, 0, 8, SPA_TYPE_Fraction, usual, 1, least, 1, most, 1};
     pod_raw(p, &b, 40);
     pod_end(p, at);
 }
@@ -394,7 +445,9 @@ static struct spa_pod *build_enum_format(uint8_t *buf, uint32_t cap, uint32_t *o
     pod_prop(&p, SPA_FORMAT_VIDEO_size);
     pod_choice_rect(&p, 1920, 1080);
     pod_prop(&p, 0x20004); /* framerate */
-    pod_choice_frac(&p);
+    pod_choice_frac(&p, 30, 0, 144);
+    pod_prop(&p, 0x20005); /* at most this many pictures a second */
+    pod_choice_frac(&p, quick ? 60 : 30, 1, quick ? 60 : 30);
     pod_end(&p, at);
     *outSize = p.size;
     return (struct spa_pod *)buf;
@@ -439,8 +492,8 @@ static void parse_format(const struct spa_pod *param, int *format, int *w, int *
             *w = (int)wh[0];
             *h = (int)wh[1];
         }
-        uint32_t step = (8 + val->size + 7u) & ~7u;
-        p += step;
+        /* The key and its flags, then the value and its padding. */
+        p += 8 + ((8 + val->size + 7u) & ~7u);
     }
 }
 
@@ -450,6 +503,8 @@ static void *pwLoop, *pwContext, *pwCore, *pwStream;
 static struct spa_hook pwHook;
 static int videoFormat, videoW, videoH;
 static int streamX, streamY;
+/* The size of the monitor in the units windows are placed in; frames can have more pixels. */
+static int streamW, streamH;
 static volatile int streamLive;
 
 static void on_param(void *data, uint32_t id, const struct spa_pod *param) {
@@ -459,6 +514,28 @@ static void on_param(void *data, uint32_t id, const struct spa_pod *param) {
     uint8_t buf[256];
     const struct spa_pod *params[1] = {build_buffers(buf, sizeof buf)};
     pw.stream_update_params(pwStream, params, 1);
+}
+
+/* The mean of the pixels each new one covers. */
+static uint32_t *shrink(const uint32_t *from, int w, int h, int nw, int nh) {
+    if (nw > 8192 || nh > 8192) return NULL;
+    uint32_t *out = malloc((size_t)nw * (size_t)nh * 4);
+    if (!out) return NULL;
+    for (int y = 0; y < nh; ++y) {
+        int y0 = (int)((int64_t)y * h / nh), y1 = (int)((int64_t)(y + 1) * h / nh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < nw; ++x) {
+            int x0 = (int)((int64_t)x * w / nw), x1 = (int)((int64_t)(x + 1) * w / nw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int sy = y0; sy < y1; ++sy) for (int sx = x0; sx < x1; ++sx, ++n) {
+                uint32_t p = from[(size_t)sy * (size_t)w + (size_t)sx];
+                r += p >> 16 & 255; g += p >> 8 & 255; b += p & 255;
+            }
+            out[(size_t)y * (size_t)nw + (size_t)x] = 0xff000000u | (r / n) << 16 | (g / n) << 8 | b / n;
+        }
+    }
+    return out;
 }
 
 static void on_process(void *data) {
@@ -481,13 +558,22 @@ static void on_process(void *data) {
     int w = videoW, h = videoH, format = videoFormat ? videoFormat : SPA_VIDEO_FORMAT_BGRx;
     int stride = d->chunk && d->chunk->stride ? d->chunk->stride : w * pixel_stride(format);
     uint32_t offset = d->chunk ? d->chunk->offset : 0;
+    /* Without a size there is only news about the pointer. */
+    if (d->chunk && !d->chunk->size) src = NULL;
     if (src && w > 0 && h > 0 && w <= 8192 && h <= 8192 && stride >= w * pixel_stride(format)) {
         uint32_t *pixels = malloc((size_t)w * (size_t)h * sizeof(uint32_t));
         if (pixels) {
             int bpp = pixel_stride(format);
+            int direct = format == SPA_VIDEO_FORMAT_BGRx || format == SPA_VIDEO_FORMAT_BGRA;
             for (int y = 0; y < h; ++y) {
                 const unsigned char *row = src + offset + (size_t)y * (size_t)stride;
-                for (int x = 0; x < w; ++x) pixels[y * w + x] = pack_pixel(row + x * bpp, format);
+                uint32_t *to = pixels + (size_t)y * (size_t)w;
+                if (direct) for (int x = 0; x < w; ++x) { uint32_t v; memcpy(&v, row + x * 4, 4); to[x] = v | 0xff000000u; }
+                else for (int x = 0; x < w; ++x) to[x] = pack_pixel(row + x * bpp, format);
+            }
+            if (streamW > 0 && streamH > 0 && (streamW != w || streamH != h)) {
+                uint32_t *fit = shrink(pixels, w, h, streamW, streamH);
+                if (fit) { free(pixels); pixels = fit; w = streamW; h = streamH; }
             }
             publish_shot(pixels, w, h, streamX, streamY);
             streamLive = 1;
@@ -552,171 +638,21 @@ static int stream_start(int fd, uint32_t node) {
 
 /* ---- portal ---- */
 
-static GDBusConnection *bus;
-static char *sessionPath;
-static volatile int portalBusy, portalReady, followOn;
-static pthread_t portalThread;
-static int portalThreadOn;
+static volatile int portalBusy;
+static pthread_mutex_t followLock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int portalThreadOn;
 
-static char *sender_token(GDBusConnection *connection) {
-    const char *name = g_dbus_connection_get_unique_name(connection);
-    if (!name) return NULL;
-    if (name[0] == ':') name++;
-    char *out = g_strdup(name);
-    for (char *p = out; *p; ++p) if (*p == '.') *p = '_';
-    return out;
-}
-
-typedef struct { GMainLoop *loop; guint32 response; GVariant *results; } Reply;
-
-static void on_response(GDBusConnection *c, const gchar *sender, const gchar *path, const gchar *iface,
-                        const gchar *signal, GVariant *params, gpointer data) {
-    (void)c; (void)sender; (void)path; (void)iface; (void)signal;
-    Reply *reply = data;
-    guint32 response = 2;
-    GVariant *results = NULL;
-    g_variant_get(params, "(u@a{sv})", &response, &results);
-    reply->response = response;
-    reply->results = results;
-    g_main_loop_quit(reply->loop);
-}
-
-static int portal_call(const char *method, GVariant *args, char **handleOut) {
-    GError *err = NULL;
-    GVariant *ret = g_dbus_connection_call_sync(bus, "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast", method, args,
-        G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 120000, NULL, &err);
-    if (!ret) {
-        if (err) g_error_free(err);
-        return 0;
-    }
-    const char *handle = NULL;
-    g_variant_get(ret, "(&o)", &handle);
-    if (handleOut) *handleOut = g_strdup(handle);
-    g_variant_unref(ret);
-    return 1;
-}
-
-static int wait_request(const char *handle, GVariant **results) {
-    Reply reply = {g_main_loop_new(NULL, FALSE), 2, NULL};
-    guint sub = g_dbus_connection_signal_subscribe(bus, "org.freedesktop.portal.Desktop",
-        "org.freedesktop.portal.Request", "Response", handle, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
-        on_response, &reply, NULL);
-    g_main_loop_run(reply.loop);
-    g_dbus_connection_signal_unsubscribe(bus, sub);
-    g_main_loop_unref(reply.loop);
-    if (reply.response != 0 || !reply.results) {
-        if (reply.results) g_variant_unref(reply.results);
-        return 0;
-    }
-    *results = reply.results;
-    return 1;
-}
-
-static int read_stream(GVariant *results, uint32_t *node) {
-    GVariant *streams = g_variant_lookup_value(results, "streams", G_VARIANT_TYPE("a(ua{sv})"));
-    if (!streams || g_variant_n_children(streams) < 1) {
-        if (streams) g_variant_unref(streams);
-        return 0;
-    }
-    GVariant *one = g_variant_get_child_value(streams, 0);
-    GVariant *props = NULL;
-    g_variant_get(one, "(u@a{sv})", node, &props);
-    if (props) {
-        GVariant *pos = g_variant_lookup_value(props, "position", G_VARIANT_TYPE("(ii)"));
-        GVariant *size = g_variant_lookup_value(props, "size", G_VARIANT_TYPE("(ii)"));
-        if (pos) {
-            gint32 x = 0, y = 0;
-            g_variant_get(pos, "(ii)", &x, &y);
-            streamX = x;
-            streamY = y;
-            g_variant_unref(pos);
-        }
-        if (size) g_variant_unref(size);
-        g_variant_unref(props);
-    }
-    g_variant_unref(one);
-    g_variant_unref(streams);
-    return 1;
-}
+int mocida_wayland_desktop(void);
+int mocida_portal_screen(uint32_t *stream, UINativeRect *place);
+void mocida_portal_close(void);
 
 static int portal_open(void) {
-    GError *err = NULL;
-    bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
-    if (!bus) { if (err) g_error_free(err); return 0; }
-    char *sender = sender_token(bus);
-    if (!sender) return 0;
-    char token[64], sessionToken[64], path[256];
-    snprintf(token, sizeof token, "mocida%u", (unsigned)getpid());
-    snprintf(sessionToken, sizeof sessionToken, "mocidas%u", (unsigned)getpid());
-    snprintf(path, sizeof path, "/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
-
-    GVariantBuilder opts;
-    g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&opts, "{sv}", "handle_token", g_variant_new_string(token));
-    g_variant_builder_add(&opts, "{sv}", "session_handle_token", g_variant_new_string(sessionToken));
-    char *handle = NULL;
-    if (!portal_call("CreateSession", g_variant_new("(a{sv})", &opts), &handle)) { g_free(sender); return 0; }
-    GVariant *results = NULL;
-    int ok = wait_request(handle, &results);
-    g_free(handle);
-    if (!ok) { g_free(sender); return 0; }
-    const char *session = NULL;
-    if (!g_variant_lookup(results, "session_handle", "&s", &session) || !session) {
-        g_variant_unref(results);
-        g_free(sender);
-        return 0;
-    }
-    sessionPath = g_strdup(session);
-    g_variant_unref(results);
-
-    snprintf(token, sizeof token, "mocidasel%u", (unsigned)getpid());
-    snprintf(path, sizeof path, "/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
-    g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&opts, "{sv}", "handle_token", g_variant_new_string(token));
-    g_variant_builder_add(&opts, "{sv}", "types", g_variant_new_uint32(1));
-    g_variant_builder_add(&opts, "{sv}", "multiple", g_variant_new_boolean(FALSE));
-    g_variant_builder_add(&opts, "{sv}", "cursor_mode", g_variant_new_uint32(1));
-    g_variant_builder_add(&opts, "{sv}", "persist_mode", g_variant_new_uint32(2));
-    handle = NULL;
-    ok = portal_call("SelectSources", g_variant_new("(oa{sv})", sessionPath, &opts), &handle);
-    if (ok) {
-        results = NULL;
-        ok = wait_request(handle, &results);
-        if (results) g_variant_unref(results);
-    }
-    g_free(handle);
-    if (!ok) { g_free(sender); return 0; }
-
-    snprintf(token, sizeof token, "mocidago%u", (unsigned)getpid());
-    g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&opts, "{sv}", "handle_token", g_variant_new_string(token));
-    handle = NULL;
-    ok = portal_call("Start", g_variant_new("(osa{sv})", sessionPath, "", &opts), &handle);
-    uint32_t node = PW_ID_ANY;
-    if (ok) {
-        results = NULL;
-        ok = wait_request(handle, &results) && read_stream(results, &node);
-        if (results) g_variant_unref(results);
-    }
-    g_free(handle);
-    if (!ok) { g_free(sender); return 0; }
-
-    GVariantBuilder remote;
-    g_variant_builder_init(&remote, G_VARIANT_TYPE("a{sv}"));
-    GUnixFDList *fds = NULL;
-    GVariant *ret = g_dbus_connection_call_with_unix_fd_list_sync(bus, "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
-        g_variant_new("(oa{sv})", sessionPath, &remote), G_VARIANT_TYPE("(h)"),
-        G_DBUS_CALL_FLAGS_NONE, 15000, NULL, &fds, NULL, &err);
-    g_free(sender);
-    if (!ret) { if (err) g_error_free(err); if (fds) g_object_unref(fds); return 0; }
-    gint32 index = -1;
-    g_variant_get(ret, "(h)", &index);
-    g_variant_unref(ret);
-    int fd = fds ? g_unix_fd_list_get(fds, index, &err) : -1;
-    if (fds) g_object_unref(fds);
-    if (fd < 0) { if (err) g_error_free(err); return 0; }
+    uint32_t node = 0;
+    UINativeRect place = {0, 0, 0, 0};
+    int fd = mocida_portal_screen(&node, &place);
+    if (fd < 0) return 0;
+    streamX = place.x; streamY = place.y;
+    streamW = place.width; streamH = place.height;
     return stream_start(fd, node);
 }
 
@@ -753,40 +689,6 @@ static int grim_once(void) {
     snprintf(cmd, sizeof cmd, "grim -t png '%s' >/dev/null 2>&1", tmpl);
     int ok = system(cmd) == 0 && load_pixbuf(tmpl, 0, 0);
     unlink(tmpl);
-    return ok;
-}
-
-static int screenshot_portal(void) {
-    if (!bus) {
-        GError *err = NULL;
-        bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
-        if (!bus) { if (err) g_error_free(err); return 0; }
-    }
-    GVariantBuilder opts;
-    g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&opts, "{sv}", "interactive", g_variant_new_boolean(FALSE));
-    g_variant_builder_add(&opts, "{sv}", "modal", g_variant_new_boolean(FALSE));
-    GError *err = NULL;
-    GVariant *ret = g_dbus_connection_call_sync(bus, "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot", "Screenshot",
-        g_variant_new("(sa{sv})", "", &opts), G_VARIANT_TYPE("(o)"),
-        G_DBUS_CALL_FLAGS_NONE, 15000, NULL, &err);
-    if (!ret) { if (err) g_error_free(err); return 0; }
-    const char *handle = NULL;
-    g_variant_get(ret, "(&o)", &handle);
-    char *owned = g_strdup(handle);
-    g_variant_unref(ret);
-    GVariant *results = NULL;
-    int ok = wait_request(owned, &results);
-    g_free(owned);
-    if (!ok) return 0;
-    const char *uri = NULL;
-    ok = g_variant_lookup(results, "uri", "&s", &uri) && uri;
-    char *file = ok ? g_filename_from_uri(uri, NULL, NULL) : NULL;
-    g_variant_unref(results);
-    if (!file) return 0;
-    ok = load_pixbuf(file, 0, 0);
-    g_free(file);
     return ok;
 }
 
@@ -976,7 +878,10 @@ int mocida_wsl_window_move(const UINativeRect *frame) {
     return good && ok;
 }
 
+int mocida_portal_pressed(void);
+
 int UINative_HotkeyPressed(void) {
+    if (mocida_portal_pressed()) return 1;
     if (!mocida_wsl_session() || !wsl_start()) return 0;
     pthread_mutex_lock(&wslLock);
     int32_t cmd = 19, hit = 0;
@@ -1073,54 +978,76 @@ static void *portal_main(void *arg) {
     (void)arg;
     portalBusy = 1;
     if (mocida_wsl_session() && wsl_start()) {
-        portalReady = 1;
         portalBusy = 0;
         while (followOn) {
             wsl_capture_once();
             g_usleep(hiding ? 10000 : 40000);
         }
+        portalThreadOn = 0;
         return NULL;
     }
-    if (!portal_open()) {
-        /* The stream needs the desktop's permission. Until a frame arrives, a
-         * compositor grab or the screenshot portal still gives the glass a picture. */
-        if (!grim_once()) screenshot_portal();
-    }
-    portalReady = 1;
+    /* Without the portal wlroots compositors still give a picture. The person's no is respected:
+     * nothing else is tried. */
+    int grim = !portal_open() && grim_once();
+    pthread_mutex_lock(&followLock);
     portalBusy = 0;
-    while (followOn && !streamLive) {
-        if (!grim_once()) screenshot_portal();
-        for (int i = 0; i < 8 && followOn && !streamLive; ++i) g_usleep(50000);
+    if (!followOn) {
+        /* Nobody waited for the answer. */
+        stream_stop();
+        mocida_portal_close();
     }
+    pthread_mutex_unlock(&followLock);
+    while (followOn && grim && !streamLive) {
+        for (int i = 0; i < 8 && followOn; ++i) g_usleep(50000);
+        if (followOn) grim_once();
+    }
+    pthread_mutex_lock(&followLock);
+    portalThreadOn = 0;
+    pthread_mutex_unlock(&followLock);
     return NULL;
 }
 
-void UINative_DesktopFollow(void) {
-    const char *wayland = getenv("WAYLAND_DISPLAY");
-    const char *backend = getenv("GDK_BACKEND");
-    if (!wayland || !*wayland || (backend && strcmp(backend, "x11") == 0)) return;
+/* The thread that asks for the screen, and starts it. */
+static void start_following(void) {
+    pthread_mutex_lock(&followLock);
+    if (!followOn && !behind) needBehind = 1;
     followOn = 1;
-    needBehind = 1;
-    if (!portalThreadOn) {
-        portalThreadOn = 1;
-        pthread_create(&portalThread, NULL, portal_main, NULL);
+    if (!portalThreadOn && !streamLive) {
+        pthread_t thread;
+        portalThreadOn = portalBusy = 1;
+        if (pthread_create(&thread, NULL, portal_main, NULL) == 0) pthread_detach(thread);
+        else portalThreadOn = portalBusy = 0;
     }
+    pthread_mutex_unlock(&followLock);
+}
+
+void UINative_DesktopFollow(void) {
+    /* Also for a window shown through XWayland: the rest of the desktop is still Wayland's. */
+    if (!mocida_wayland_desktop() || followOn) return;
+    /* The person is not asked for the screen by a window that is not there yet. */
+    if (captureWindow && !shown && !mocida_wsl_session()) { wanted = 1; return; }
+    start_following();
+}
+
+void UINative_ScreenFollow(void) {
+    if (mocida_wayland_desktop() && !followOn) start_following();
 }
 
 void UINative_DesktopStop(void) {
+    wanted = 0;
+    if (quick) return;
+    pthread_mutex_lock(&followLock);
     followOn = 0;
-    if (portalThreadOn) {
-        pthread_join(portalThread, NULL);
-        portalThreadOn = 0;
+    int asking = portalBusy;
+    pthread_mutex_unlock(&followLock);
+    if (mocida_wsl_session()) {
+        while (portalThreadOn) g_usleep(5000);
+        wsl_stop();
     }
-    stream_stop();
-    if (sessionPath && bus) {
-        g_dbus_connection_call(bus, "org.freedesktop.portal.Desktop", sessionPath,
-            "org.freedesktop.portal.Session", "Close", NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL, NULL);
+    if (!asking) {
+        stream_stop();
+        mocida_portal_close();
     }
-    g_free(sessionPath);
-    sessionPath = NULL;
-    wsl_stop();
     pthread_mutex_lock(&shotLock);
     free(shot); shot = NULL;
     free(behind); behind = NULL;
@@ -1130,18 +1057,74 @@ void UINative_DesktopStop(void) {
 
 void UINative_DesktopNotify(void (*cb)(void)) { notify = cb; }
 
+/* The place the window has now stays out of the pictures for a while. */
+static void window_leaves(int ms) {
+    pthread_mutex_lock(&shotLock);
+    int x = winX, y = winY, right = winX + winW, bottom = winY + winH;
+    const gint64 now = g_get_monotonic_time();
+    if (now < leavesUntil) {
+        if (left.x < x) x = left.x;
+        if (left.y < y) y = left.y;
+        if (left.x + left.width > right) right = left.x + left.width;
+        if (left.y + left.height > bottom) bottom = left.y + left.height;
+    }
+    left = (UINativeRect){x, y, right - x, bottom - y};
+    if (now + ms * 1000 > leavesUntil) leavesUntil = now + ms * 1000;
+    pthread_mutex_unlock(&shotLock);
+}
+
 void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height) {
-    int moved = x != winX || y != winY || width != winW || height != winH;
+    if (x == winX && y == winY && width == winW && height == winH) return;
+    /* What is under the new place is known already: only the old place was missing, and that is
+     * kept from before the window came. */
+    window_leaves(400);
     winX = x; winY = y; winW = width; winH = height;
-    if (moved) needBehind = 1;
+}
+
+/* What is on the screen, without the glass window: 0xffRRGGBB in desktop coordinates, 0xff000000
+ * outside of it. 0 while there is no picture; DesktopFollow starts getting them. */
+int UINative_ScreenCopy(int32_t x, int32_t y, int32_t width, int32_t height, uint32_t *pixels) {
+    if (!pixels || width <= 0 || height <= 0) return 0;
+    pthread_mutex_lock(&shotLock);
+    int ok = behind && behindW > 0 && behindH > 0;
+    for (int row = 0; ok && row < height; ++row) {
+        int sy = y + row - shotY;
+        uint32_t *to = pixels + (size_t)row * (size_t)width;
+        for (int i = 0; i < width; ++i) {
+            int sx = x + i - shotX;
+            to[i] = sy >= 0 && sy < behindH && sx >= 0 && sx < behindW ? behind[(size_t)sy * (size_t)behindW + (size_t)sx] : 0xff000000u;
+        }
+    }
+    pthread_mutex_unlock(&shotLock);
+    return ok;
+}
+
+/* Counts the pictures that came. */
+uint64_t UINative_ScreenCount(void) { return shotGen; }
+
+void UINative_ScreenQuick(int32_t on) {
+    if (!mocida_wayland_desktop() || !quick == !on) return;
+    quick = on != 0;
+    pthread_mutex_lock(&followLock);
+    const int asking = portalBusy, following = followOn;
+    if (!asking) followOn = 0;
+    pthread_mutex_unlock(&followLock);
+    if (!asking && following) stream_stop();
+    if (on || wanted) start_following();
+    else UINative_DesktopStop();
 }
 
 int UINative_DesktopNeedBehind(void) { return seeThrough && needBehind; }
 
 static gboolean reveal_window(gpointer data) {
-    (void)data;
+    /* The timer passes itself; a picture that came passes nothing. */
+    if (!data && hideTimer) g_source_remove(hideTimer);
     hideTimer = 0;
+    if (!hiding) return G_SOURCE_REMOVE;
+    window_leaves(100);
     hiding = 0;
+    /* Without a picture in that time it is not asked for again: the glass has its plain colour. */
+    if (data) needBehind = 0;
     if (captureWindow) gtk_widget_set_opacity(captureWindow, 1.0);
     UINative_RequestPoll();
     return G_SOURCE_REMOVE;
@@ -1150,13 +1133,16 @@ static gboolean reveal_window(gpointer data) {
 void UINative_DesktopPump(void) {
     /* WSLg capture already leaves this window out. Hiding it would only blink. */
     if (mocida_wsl_session()) return;
-    if (!captureWindow || !seeThrough || !needBehind || hiding) return;
+    if (!captureWindow || !shown || !seeThrough || !needBehind || hiding) return;
+    /* While the person decides about the screen the window stays visible. */
+    if (!streamLive && !portalThreadOn) return;
     /* One compositor frame with the glass window invisible, so the monitor
      * picture is the desktop behind it rather than the glass itself. */
+    hidSince = g_get_monotonic_time();
     hiding = 1;
     gtk_widget_set_opacity(captureWindow, 0.0);
     if (hideTimer) g_source_remove(hideTimer);
-    hideTimer = g_timeout_add(160, reveal_window, NULL);
+    hideTimer = g_timeout_add(500, reveal_window, &hideTimer);
 }
 
 int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,

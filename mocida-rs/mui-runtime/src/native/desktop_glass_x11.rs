@@ -445,14 +445,20 @@ fn read_into(
         destroy(image);
         return false;
     }
-    let colour = img.red_mask | img.green_mask | img.blue_mask;
+    // A pixmap has no visual, and the server tells no channels for it.
+    let (red, green, blue) = match (img.red_mask, img.green_mask, img.blue_mask) {
+        (0, 0, 0) if img.depth == 16 => (0xf800, 0x7e0, 0x1f),
+        (0, 0, 0) => (0xff_0000, 0xff00, 0xff),
+        told => told,
+    };
+    let colour = red | green | blue;
     let ch = Channels {
-        shifts: [channel(img.red_mask), channel(img.green_mask), channel(img.blue_mask)],
+        shifts: [channel(red), channel(green), channel(blue)],
         alpha: (blend && img.depth == 32).then(|| channel(!colour & 0xffff_ffff)),
     };
     let fast = img.bits_per_pixel == 32 && !img.data.is_null() && img.bytes_per_line >= part.w * 4;
     let little = img.byte_order == 0;
-    let standard = img.red_mask == 0xff_0000 && img.green_mask == 0xff00 && img.blue_mask == 0xff;
+    let standard = (red, green, blue) == (0xff_0000, 0xff00, 0xff);
     for row in 0..part.h {
         let ty = part.y - target.y + row;
         if ty < 0 || ty >= target.h {

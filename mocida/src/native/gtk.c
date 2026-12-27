@@ -43,6 +43,8 @@ int mocida_wsl_window_frame(UINativeRect *frame);
 int mocida_wsl_window_move(const UINativeRect *frame);
 int mocida_wsl_cursor(int32_t *x, int32_t *y);
 int mocida_x11_cursor(int32_t *x, int32_t *y);
+int mocida_wayland_desktop(void);
+int mocida_portal_pointer(int32_t *x, int32_t *y);
 typedef struct {
     MocidaRegionCache tile;
     UIMaterialPointer light;
@@ -65,6 +67,8 @@ typedef struct {
     int index;
     MocidaPointer pointer;
     int x, y, w, h;
+    GtkCssProvider *ink; /* a text field's own colour */
+    uint32_t inkColor;
 } GtkSlot;
 
 struct NativeGtk {
@@ -694,6 +698,22 @@ static void apply_skin(const NativeGtk *host, GtkWidget *widget) {
                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
+/* A text field with a colour of its own: its text and its caret, over the theme's. */
+static void apply_input_ink(GtkSlot *slot, const UINativeControl *c) {
+    const uint32_t ink = slot->host->highContrast ? 0 : c->textColor;
+    if (!GTK_IS_ENTRY(slot->widget) || ink == slot->inkColor) return;
+    slot->inkColor = ink;
+    if (!slot->ink) {
+        slot->ink = gtk_css_provider_new();
+        gtk_style_context_add_provider(gtk_widget_get_style_context(slot->widget),
+            GTK_STYLE_PROVIDER(slot->ink), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        g_object_unref(slot->ink);
+    }
+    char css[80] = "";
+    if (ink) g_snprintf(css, sizeof(css), "entry { color:#%06x; caret-color:#%06x; }", ink & 0xffffffu, ink & 0xffffffu);
+    gtk_css_provider_load_from_data(slot->ink, css, -1, NULL);
+}
+
 static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     GtkWidget *w = slot->caption ? slot->caption : slot->widget;
     if (GTK_IS_BUTTON(w)) {
@@ -874,6 +894,7 @@ static void sync_controls(NativeGtk *host) {
             if (gtk_progress_bar_get_fraction(progress) != fraction)
                 gtk_progress_bar_set_fraction(progress, fraction);
         }
+        if (c->kind == UI_NATIVE_INPUT) apply_input_ink(slot, c);
         /* Text pointers may reference a buffer updated in place. Keep a copy
          * so unrelated callbacks don't discard unbound input or move its caret. */
         const char *s = label_text(c);
@@ -1183,9 +1204,21 @@ static gboolean attach_surface(NativeGtk *host, GtkWidget *overlay) {
 }
 #endif
 
+static gboolean closeHides;
+static NativeGtk *runningHost;
+
+void UINative_CloseHides(int32_t on) { closeHides = on != 0; }
+
+void UINative_Quit(void) {
+    if (runningHost) request_close(runningHost);
+}
+
 static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data) {
-    (void)window;
     (void)event;
+    if (closeHides) {
+        gtk_widget_hide(window);
+        return TRUE;
+    }
     request_close(data);
     return TRUE; /* Dispose the GPU surface before destroying the GTK tree. */
 }
@@ -1193,6 +1226,7 @@ static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data)
 static void window_destroyed(GtkWidget *window, gpointer data) {
     if (runningWindow == window) runningWindow = NULL;
     NativeGtk *host = data;
+    if (runningHost == host) runningHost = NULL;
     host->window = NULL;
     request_close(host);
 }
@@ -2084,6 +2118,25 @@ int UINative_WindowSetStyle(uint32_t flags) {
     return 1;
 }
 
+#ifdef GDK_WINDOWING_X11
+/* A window that shows again is a new one to some window managers: they look for a place for it
+ * themselves, and leave it behind when its last use was long ago. */
+static gboolean place_again(gpointer data) {
+    (void)data;
+    if (runningWindow && placedKnown && gtk_widget_get_mapped(runningWindow))
+        gtk_window_move(GTK_WINDOW(runningWindow), placedFrame.x, placedFrame.y);
+    return G_SOURCE_REMOVE;
+}
+
+static guint32 used_now(void) {
+    GdkWindow *surface = gtk_widget_get_window(runningWindow);
+    if (!surface || !GDK_IS_X11_WINDOW(surface)) return GDK_CURRENT_TIME;
+    const guint32 now = gdk_x11_get_server_time(surface);
+    gdk_x11_window_set_user_time(surface, now);
+    return now;
+}
+#endif
+
 int UINative_WindowShow(int32_t visible, int32_t activate) {
     if (!runningWindow) return 0;
     GtkWindow *window = GTK_WINDOW(runningWindow);
@@ -2093,8 +2146,18 @@ int UINative_WindowShow(int32_t visible, int32_t activate) {
     }
     gtk_window_set_focus_on_map(window, activate != 0);
     gtk_window_set_accept_focus(window, TRUE);
-    if (activate) gtk_window_present(window);
-    else gtk_widget_show(runningWindow);
+    const gboolean again = !gtk_widget_get_visible(runningWindow);
+    if (!activate) gtk_widget_show(runningWindow);
+#ifdef GDK_WINDOWING_X11
+    else gtk_window_present_with_time(window, used_now());
+    if (again && placedKnown && !wayland_display(gtk_widget_get_display(runningWindow))) {
+        place_again(NULL);
+        g_timeout_add(30, place_again, NULL);
+    }
+#else
+    else gtk_window_present(window);
+    (void)again;
+#endif
     return 1;
 }
 
@@ -2114,6 +2177,7 @@ int UINative_CursorPosition(int32_t *x, int32_t *y) {
     if (!pointer) return 0;
     gint px = 0, py = 0;
     gdk_device_get_position(pointer, NULL, &px, &py);
+    if (mocida_wayland_desktop() && !mocida_wsl_session() && mocida_portal_pointer(x, y)) return 1;
     /* Wayland does not give a client the global pointer. XWayland and the
      * WSLg host still know where it is, in the same coordinates as the monitors. */
     if (wayland_display(display) && px == 0 && py == 0) {
@@ -2229,13 +2293,14 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         hints.max_height = maxHeight ? maxHeight : 32767;
         gtk_window_set_geometry_hints(GTK_WINDOW(host.window), NULL, &hints, GDK_HINT_MAX_SIZE);
     }
-    if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
+    g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
     g_signal_connect(host.window, "draw", G_CALLBACK(draw_window_glass), NULL);
     static WindowShape windowShape;
     free_shape(&windowShape);
     g_signal_connect_after(host.window, "draw", G_CALLBACK(draw_window_shape), &windowShape);
     runningWindow = host.window;
+    runningHost = &host;
     mocida_capture_bind_window(host.window);
 
     /* The overlay keeps fixed control requisitions out of the top-level

@@ -113,7 +113,24 @@ pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
             back.width = width;
             back.height = height;
         }
+        make_legible(&mut back.pixels, light);
         paint(pixels, &back, &regions(), scale);
+        return;
+    }
+    // No picture of the desktop (yet): a plain fill under the text instead of a hole.
+    let base: [f32; 3] = if light { [238., 240., 246.] } else { [26., 28., 36.] };
+    for (idx, pixel) in pixels.iter_mut().enumerate() {
+        let px = (idx as i32 % width) as f32 + 0.5;
+        let py = (idx as i32 / width) as f32 + 0.5;
+        let cx = (px - wf * 0.5).abs() - (wf * 0.5 - inset - rad);
+        let cy = (py - hf * 0.5).abs() - (hf * 0.5 - inset - rad);
+        let mask = (0.5 - (cx.max(0.).hypot(cy.max(0.)) + cx.max(cy).min(0.) - rad)).clamp(0., 1.);
+        if mask <= 0. {
+            continue;
+        }
+        let over = (*pixel >> 24) as f32 / 255.;
+        let mix = |shift: u32, c: f32| ((((*pixel >> shift) & 0xff) as f32 + c * (mask - over).max(0.)).round() as u32).min(255) << shift;
+        *pixel = ((mask * 255.).round() as u32) << 24 | mix(16, base[0]) | mix(8, base[1]) | mix(0, base[2]);
     }
 }
 
@@ -171,6 +188,28 @@ pub fn behind_is_light() -> Option<bool> {
         _ => {}
     }
     Some(BEHIND_LIGHT.load(Ordering::Relaxed))
+}
+
+/// Holds back the parts of the desktop that are as light (or as dark) as the text over them:
+/// one ink has to read over a picture that is dark at one end and white at the other.
+pub fn make_legible(pixels: &mut [u32], dark_ink: bool) {
+    for p in pixels {
+        let [_, r, g, b] = p.to_be_bytes().map(|c| c as f32);
+        let light = 0.299 * r + 0.587 * g + 0.114 * b;
+        let (toward, much) = if dark_ink {
+            if light >= 165. {
+                continue;
+            }
+            (255., 1. - (255. - (165. - (165. - light) * 0.2)) / (255. - light))
+        } else {
+            if light <= 96. {
+                continue;
+            }
+            (0., 1. - (96. + (light - 96.) * 0.2) / light)
+        };
+        let c = |v: f32| (v + (toward - v) * much).round().clamp(0., 255.) as u32;
+        *p = (*p & 0xff00_0000) | c(r) << 16 | c(g) << 8 | c(b);
+    }
 }
 
 /// Draws Liquid Glass inside any signed-distance shape `sdf(x, y) <= 0` (in physical pixels,
