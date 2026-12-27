@@ -6,6 +6,8 @@ use super::*;
 mod liquid;
 #[path = "composed_crew.rs"]
 mod crew;
+#[path = "composed_loading.rs"]
+pub(super) mod loading;
 pub(super) use liquid::Contour;
 #[path = "composed_damage.rs"]
 mod damage;
@@ -20,6 +22,8 @@ pub(in crate::native) struct Frame {
     pub(super) labels: Vec<Label>,
     /// Moving pictures, drawn over the pixels each time the frame is painted.
     sprites: Vec<Sprite>,
+    /// Moving pictures that this frame holds in its pixels, below other things.
+    sunk: Vec<Rc<Picture>>,
     /// Clickable text and where it leads.
     pub(super) links: Vec<(Rect, String)>,
     pub(super) masks: Vec<(Rect, f32)>,
@@ -146,10 +150,43 @@ pub(super) struct Picture {
     blurred: RefCell<Vec<(usize, Rc<Picture>)>>,
     tints: RefCell<Vec<(u32, Rc<Picture>)>>,
     solid: std::cell::OnceCell<bool>,
+    /// The file holds more pixels than were kept: about twice the size it was first shown at.
+    reduced: bool,
+    /// The frame that last drew it.
+    pub(super) drawn: std::cell::Cell<u64>,
+    /// The step of an animated picture that was last painted.
+    step: std::cell::Cell<usize>,
     /// Modified time and length of the decoded file, so a rewritten file is decoded again.
     pub(super) stamp: Option<(std::time::SystemTime, u64)>,
     pub(super) source_path: Option<std::path::PathBuf>,
     reel: Option<std::sync::Arc<std::sync::Mutex<Reel>>>,
+}
+/// What a file holds, before it belongs to the drawing thread.
+struct Loaded {
+    pixels: Vec<u32>,
+    width: usize,
+    height: usize,
+    stamp: Option<(std::time::SystemTime, u64)>,
+    path: Option<std::path::PathBuf>,
+    reel: Option<std::sync::Arc<std::sync::Mutex<Reel>>>,
+    solid: Option<bool>,
+    reduced: bool,
+}
+impl From<Loaded> for Picture {
+    fn from(file: Loaded) -> Self {
+        let solid = std::cell::OnceCell::new();
+        if let Some(known) = file.solid {
+            let _ = solid.set(known);
+        }
+        Self {
+            solid,
+            reduced: file.reduced,
+            stamp: file.stamp,
+            source_path: file.path,
+            reel: file.reel,
+            ..Self::from_pixels(file.pixels, file.width, file.height)
+        }
+    }
 }
 #[cfg(windows)]
 extern "C" {
@@ -178,10 +215,87 @@ impl Sprite {
     }
 }
 /// The frames of an animated picture, filled in by a decoding thread: pixels and milliseconds.
+/// It plays what is there while the rest is on its way.
 #[derive(Default)]
 struct Reel {
     frames: Vec<(Vec<u32>, u32)>,
+    total: u64,
     done: bool,
+    /// The clock at its first frame.
+    from: Option<u64>,
+}
+impl Reel {
+    fn add(&mut self, pixels: Vec<u32>, ms: u32) {
+        self.frames.push((pixels, ms));
+        self.total += u64::from(ms);
+    }
+    /// The frame to show at `now`.
+    fn step(&mut self, now: u64) -> usize {
+        let from = *self.from.get_or_insert(now);
+        let mut at = now.saturating_sub(from);
+        if self.total == 0 {
+            return 0;
+        }
+        if self.done {
+            at %= self.total;
+        } else if at >= self.total {
+            // Ahead of the decoder: hold the last one, and go on from it.
+            self.from = Some(now.saturating_sub(self.total - 1));
+            return self.frames.len() - 1;
+        }
+        for (i, (_, ms)) in self.frames.iter().enumerate() {
+            if at < u64::from(*ms) {
+                return i;
+            }
+            at -= u64::from(*ms);
+        }
+        self.frames.len() - 1
+    }
+}
+/// Holds back the decoding of moving pictures: a screen full of them must not take every core.
+fn turn() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static GATES: [std::sync::Mutex<()>; 2] = [std::sync::Mutex::new(()), std::sync::Mutex::new(())];
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    GATES[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % GATES.len()].lock().ok()
+}
+/// Longest side kept for the frames of a clip, and its longest play.
+const FILM_SIDE: u32 = 256;
+const FILM_MS: u32 = 12_000;
+/// The shortest step of a clip: about 20 a second.
+const FILM_STEP: u32 = 45;
+/// Whether the first bytes are those of an MP4 clip.
+fn is_film(head: &[u8]) -> bool {
+    head.len() >= 8 && &head[4..8] == b"ftyp"
+}
+/// Hands each picture of a clip (pixels, width, height, when it starts in ms) to `each` until that
+/// gives false. False when there was none.
+#[cfg(windows)]
+fn read_film(path: &std::path::Path, mut each: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    type Each = unsafe extern "C" fn(*mut c_void, *const u32, u32, u32, u32) -> i32;
+    extern "C" {
+        fn UIWin32_ReadFilm(path: *const u16, side: u32, each: Each, user: *mut c_void) -> i32;
+    }
+    unsafe extern "C" fn one<F: FnMut(&[u32], usize, usize, u32) -> bool>(
+        user: *mut c_void,
+        pixels: *const u32,
+        w: u32,
+        h: u32,
+        at: u32,
+    ) -> i32 {
+        let each = &mut *user.cast::<F>();
+        i32::from(each(std::slice::from_raw_parts(pixels, w as usize * h as usize), w as usize, h as usize, at))
+    }
+    fn trampoline<F: FnMut(&[u32], usize, usize, u32) -> bool>(_: &F) -> Each {
+        one::<F>
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let call = trampoline(&each);
+    unsafe { UIWin32_ReadFilm(wide.as_ptr(), FILM_SIDE, call, std::ptr::addr_of_mut!(each).cast()) > 0 }
+}
+#[cfg(not(windows))]
+fn read_film(_: &std::path::Path, _: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
+    false
 }
 /// Longest side kept for the frames of an animated picture.
 const REEL_SIDE: usize = 288;
@@ -272,6 +386,147 @@ pub(super) fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTim
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
+impl Loaded {
+    fn new(pixels: Vec<u32>, width: usize, height: usize, path: &std::path::Path) -> Self {
+        Self { pixels, width, height, stamp: file_stamp(path), path: Some(path.to_path_buf()), reel: None, solid: None, reduced: false }
+    }
+    fn read(path: &std::path::Path) -> Result<Self, String> {
+        let name = path.display();
+        let stamp = file_stamp(path);
+        let mut magic = [0u8; 12];
+        if std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
+            && &magic[..4] == b"RIFF"
+            && &magic[8..] == b"WEBP"
+        {
+            return Self::decode_webp(path);
+        }
+        if is_film(&magic) {
+            return Self::film(path);
+        }
+        if !magic.starts_with(b"\x89PNG") {
+            // JPEG and whatever else the system reads.
+            let (pixels, w, h) = read_system(path, true).ok_or_else(|| format!("unsupported picture: {}", path.display()))?;
+            return Ok(Self { stamp, ..Self::new(pixels, w, h, path) });
+        }
+        let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().map_err(|_| format!("unsupported PNG: {name}"))?;
+        let (w, h) = (reader.info().width as usize, reader.info().height as usize);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
+            return Err(format!("empty or oversized PNG: {name}"));
+        }
+        let mut data = vec![0; reader.output_buffer_size()];
+        let out = reader.next_frame(&mut data).map_err(|_| format!("unsupported PNG: {name}"))?;
+        let channels = out.color_type.samples();
+        let pixels = data[..out.buffer_size()]
+            .chunks_exact(channels)
+            .take(w * h)
+            .map(|p| {
+                let (r, g, b, a) = match *p {
+                    [v] => (v, v, v, 255),
+                    [v, a] => (v, v, v, a),
+                    [r, g, b] => (r, g, b, 255),
+                    [r, g, b, a, ..] => (r, g, b, a),
+                    _ => (0, 0, 0, 0),
+                };
+                let pre = |c: u8| (u32::from(c) * u32::from(a) + 127) / 255;
+                u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
+            })
+            .collect();
+        Ok(Self { stamp, ..Self::new(pixels, w, h, path) })
+    }
+    /// A short clip, played without sound and over again.
+    fn film(path: &std::path::Path) -> Result<Self, String> {
+        let mut first = None;
+        read_film(path, |pixels, w, h, _| {
+            first = Some((pixels.to_vec(), w, h));
+            false
+        });
+        let (pixels, w, h) = first.ok_or_else(|| format!("unsupported clip: {}", path.display()))?;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Reel::default()));
+        let (reel, file) = (shared.clone(), path.to_path_buf());
+        std::thread::spawn(move || {
+            let _turn = turn();
+            let mut held: Option<(Vec<u32>, u32)> = None;
+            let mut last = FILM_STEP;
+            read_film(&file, |pixels, fw, fh, at| {
+                if (fw, fh) != (w, h) || at > FILM_MS {
+                    return false;
+                }
+                if let Some((before, from)) = &mut held {
+                    let ms = at.saturating_sub(*from);
+                    if ms < FILM_STEP {
+                        return true;
+                    }
+                    last = ms;
+                    let done = std::mem::replace(before, pixels.to_vec());
+                    *from = at;
+                    let Ok(mut reel) = shared.lock() else { return false };
+                    reel.add(done, ms);
+                } else {
+                    held = Some((pixels.to_vec(), at));
+                }
+                // Nobody shows it any more.
+                std::sync::Arc::strong_count(&shared) > 1
+            });
+            if let Ok(mut reel) = shared.lock() {
+                if let Some((end, _)) = held {
+                    reel.add(end, last.min(200));
+                }
+                reel.done = true;
+            }
+        });
+        Ok(Self { reel: Some(reel), ..Self::new(pixels, w, h, path) })
+    }
+    /// A WebP still or sticker. An animated one keeps its first frame and decodes the
+    /// others on a thread, at sticker size.
+    fn decode_webp(path: &std::path::Path) -> Result<Self, String> {
+        let bad = || format!("unsupported WebP: {}", path.display());
+        let bytes = std::fs::read(path).map_err(|_| bad())?;
+        let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
+        let (w, h) = d.dimensions();
+        let (w, h) = (w as usize, h as usize);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
+            return Err(bad());
+        }
+        let channels = if d.has_alpha() { 4 } else { 3 };
+        let mut data = vec![0; d.output_buffer_size().ok_or_else(bad)?];
+        let moving = d.is_animated() && d.num_frames() > 1;
+        let k = if moving { (REEL_SIDE as f32 / w.max(h) as f32).min(1.) } else { 1. };
+        let (tw, th) = (((w as f32 * k) as usize).max(1), ((h as f32 * k) as usize).max(1));
+        let mut reel = None;
+        let first = if moving {
+            let ms = d.read_frame(&mut data).map_err(|_| bad())?;
+            let first = shrink(&data, channels, w, h, tw, th);
+            let mut start = Reel::default();
+            start.add(first.clone(), ms.max(20));
+            let shared = std::sync::Arc::new(std::sync::Mutex::new(start));
+            reel = Some(shared.clone());
+            let frames = d.num_frames().min(240);
+            std::thread::spawn(move || {
+                let _turn = turn();
+                for _ in 1..frames {
+                    if std::sync::Arc::strong_count(&shared) < 2 {
+                        return;
+                    }
+                    let Ok(ms) = d.read_frame(&mut data) else { break };
+                    let next = shrink(&data, channels, w, h, tw, th);
+                    let Ok(mut reel) = shared.lock() else { return };
+                    reel.add(next, ms.max(20));
+                }
+                if let Ok(mut reel) = shared.lock() {
+                    reel.done = true;
+                }
+            });
+            first
+        } else {
+            d.read_image(&mut data).map_err(|_| bad())?;
+            shrink(&data, channels, w, h, tw, th)
+        };
+        Ok(Self { reel, ..Self::new(first, tw, th, path) })
+    }
+}
 impl Picture {
     /// The picture reduced to at most BLUR_SIDE and box-blurred three times by
     /// `radius` pixels of that copy (close to a Gaussian). Keeps the last 12 radii.
@@ -302,6 +557,9 @@ impl Picture {
             blurred: RefCell::default(),
             tints: RefCell::default(),
             solid: std::cell::OnceCell::new(),
+            reduced: false,
+            drawn: std::cell::Cell::new(0),
+            step: std::cell::Cell::new(0),
             stamp: None,
             source_path: None,
             reel: None,
@@ -331,6 +589,9 @@ impl Picture {
             blurred: RefCell::default(),
             tints: RefCell::default(),
             solid: std::cell::OnceCell::new(),
+            reduced: false,
+            drawn: std::cell::Cell::new(0),
+            step: std::cell::Cell::new(0),
             stamp: None,
             source_path: None,
             reel: None,
@@ -343,58 +604,22 @@ impl Picture {
         pic
     }
     pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
-        let name = path.display();
-        let stamp = file_stamp(path);
-        let mut magic = [0u8; 12];
-        if std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
-            && &magic[..4] == b"RIFF"
-            && &magic[8..] == b"WEBP"
-        {
-            return Self::decode_webp(path);
-        }
-        if !magic.starts_with(b"\x89PNG") {
-            // JPEG and whatever else the system reads.
-            let (pixels, w, h) = read_system(path, true).ok_or_else(|| format!("unsupported picture: {}", path.display()))?;
-            return Ok(Self { stamp, source_path: Some(path.to_path_buf()), ..Self::from_pixels(pixels, w, h) });
-        }
-        let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
-        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().map_err(|_| format!("unsupported PNG: {name}"))?;
-        let (w, h) = (reader.info().width as usize, reader.info().height as usize);
-        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
-            return Err(format!("empty or oversized PNG: {name}"));
-        }
-        let mut data = vec![0; reader.output_buffer_size()];
-        let out = reader.next_frame(&mut data).map_err(|_| format!("unsupported PNG: {name}"))?;
-        let channels = out.color_type.samples();
-        let pixels = data[..out.buffer_size()]
-            .chunks_exact(channels)
-            .take(w * h)
-            .map(|p| {
-                let (r, g, b, a) = match *p {
-                    [v] => (v, v, v, 255),
-                    [v, a] => (v, v, v, a),
-                    [r, g, b] => (r, g, b, 255),
-                    [r, g, b, a, ..] => (r, g, b, a),
-                    _ => (0, 0, 0, 0),
-                };
-                let pre = |c: u8| (u32::from(c) * u32::from(a) + 127) / 255;
-                u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
-            })
-            .collect();
-        Ok(Self {
-            pixels,
-            width: w,
-            height: h,
-            scaled: RefCell::default(),
-            blurred: RefCell::default(),
-            tints: RefCell::default(),
-            solid: std::cell::OnceCell::new(),
-            stamp,
-            source_path: Some(path.to_path_buf()),
-            reel: None,
-        })
+        Loaded::read(path).map(Self::from)
+    }
+    /// About how much memory it holds.
+    pub(super) fn bytes(&self) -> usize {
+        let reel = self.reel.as_ref().and_then(|r| r.lock().ok().map(|r| r.frames.len())).unwrap_or(0);
+        let copies: usize = self.scaled.borrow().values().map(|p| p.len()).sum();
+        (self.pixels.len() * (1 + reel) + copies) * 4
+    }
+    /// Whether the file has a better copy for a place of this many pixels.
+    pub(super) fn too_small(&self, (w, h): (usize, usize)) -> bool {
+        self.reduced && (w > self.width || h > self.height)
+    }
+    /// Whether an animated picture should show another frame than the one last painted.
+    fn due(&self) -> bool {
+        let Some(reel) = &self.reel else { return false };
+        reel.lock().is_ok_and(|mut reel| reel.step(clock_ms()) != self.step.get())
     }
     fn from_pixels(pixels: Vec<u32>, width: usize, height: usize) -> Self {
         Self {
@@ -405,6 +630,9 @@ impl Picture {
             blurred: RefCell::default(),
             tints: RefCell::default(),
             solid: std::cell::OnceCell::new(),
+            reduced: false,
+            drawn: std::cell::Cell::new(0),
+            step: std::cell::Cell::new(0),
             stamp: None,
             source_path: None,
             reel: None,
@@ -420,61 +648,15 @@ impl Picture {
     /// The frame an animated picture shows now; the first one while the rest is being decoded.
     fn with_frame<T>(&self, use_it: impl FnOnce(&[u32], usize, usize) -> T) -> T {
         if let Some(reel) = &self.reel {
-            if let Ok(reel) = reel.lock() {
-                let total: u64 = reel.frames.iter().map(|f| u64::from(f.1)).sum();
-                if reel.done && total > 0 {
-                    let mut at = clock_ms() % total;
-                    for (pixels, ms) in &reel.frames {
-                        if at < u64::from(*ms) {
-                            return use_it(pixels, self.width, self.height);
-                        }
-                        at -= u64::from(*ms);
-                    }
+            if let Ok(mut reel) = reel.lock() {
+                let step = reel.step(clock_ms());
+                if let Some((pixels, _)) = reel.frames.get(step) {
+                    self.step.set(step);
+                    return use_it(pixels, self.width, self.height);
                 }
             }
         }
         use_it(&self.pixels, self.width, self.height)
-    }
-    /// A WebP still or sticker. An animated one keeps its first frame and decodes the
-    /// others on a thread, at sticker size.
-    fn decode_webp(path: &std::path::Path) -> Result<Self, String> {
-        let bad = || format!("unsupported WebP: {}", path.display());
-        let bytes = std::fs::read(path).map_err(|_| bad())?;
-        let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
-        let (w, h) = d.dimensions();
-        let (w, h) = (w as usize, h as usize);
-        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
-            return Err(bad());
-        }
-        let channels = if d.has_alpha() { 4 } else { 3 };
-        let mut data = vec![0; d.output_buffer_size().ok_or_else(bad)?];
-        let moving = d.is_animated() && d.num_frames() > 1;
-        let k = if moving { (REEL_SIDE as f32 / w.max(h) as f32).min(1.) } else { 1. };
-        let (tw, th) = (((w as f32 * k) as usize).max(1), ((h as f32 * k) as usize).max(1));
-        let mut reel = None;
-        let first = if moving {
-            let ms = d.read_frame(&mut data).map_err(|_| bad())?;
-            let first = shrink(&data, channels, w, h, tw, th);
-            let shared = std::sync::Arc::new(std::sync::Mutex::new(Reel::default()));
-            reel = Some(shared.clone());
-            let frames = d.num_frames().min(240);
-            let opening = first.clone();
-            std::thread::spawn(move || {
-                let mut all = vec![(opening, ms.max(20))];
-                for _ in 1..frames {
-                    let Ok(ms) = d.read_frame(&mut data) else { break };
-                    all.push((shrink(&data, channels, w, h, tw, th), ms.max(20)));
-                }
-                if let Ok(mut reel) = shared.lock() {
-                    *reel = Reel { frames: all, done: true };
-                }
-            });
-            first
-        } else {
-            d.read_image(&mut data).map_err(|_| bad())?;
-            shrink(&data, channels, w, h, tw, th)
-        };
-        Ok(Self { stamp: file_stamp(path), source_path: Some(path.to_path_buf()), reel, ..Self::from_pixels(first, tw, th) })
     }
     /// Width and height from the file header, without decoding it.
     pub(super) fn measure(path: &std::path::Path) -> Option<(f32, f32)> {
@@ -502,27 +684,7 @@ impl Picture {
         if let Some(hit) = self.scaled.borrow().get(&(w, h)) {
             return hit.clone();
         }
-        let (sw, sh) = (self.width, self.height);
-        let mut out = Vec::with_capacity(w * h);
-        for j in 0..h {
-            let v0 = j * sh / h;
-            let v1 = ((j + 1) * sh).div_ceil(h).clamp(v0 + 1, sh);
-            for i in 0..w {
-                let u0 = i * sw / w;
-                let u1 = ((i + 1) * sw).div_ceil(w).clamp(u0 + 1, sw);
-                let mut sum = [0u32; 4];
-                for v in v0..v1 {
-                    for &px in &self.pixels[v * sw + u0..v * sw + u1] {
-                        for (k, s) in sum.iter_mut().enumerate() {
-                            *s += (px >> (k * 8)) & 255;
-                        }
-                    }
-                }
-                let n = ((v1 - v0) * (u1 - u0)) as u32;
-                out.push((0..4).fold(0, |acc, k| acc | ((sum[k] + n / 2) / n) << (k * 8)));
-            }
-        }
-        let out = Rc::new(out);
+        let out = Rc::new(reduce(&self.pixels, self.width, self.height, w, h));
         let mut cache = self.scaled.borrow_mut();
         if cache.len() >= 8 {
             cache.clear();
@@ -530,6 +692,29 @@ impl Picture {
         cache.insert((w, h), out.clone());
         out
     }
+}
+/// Averages every source pixel under each target pixel.
+fn reduce(pixels: &[u32], sw: usize, sh: usize, w: usize, h: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(w * h);
+    for j in 0..h {
+        let v0 = j * sh / h;
+        let v1 = ((j + 1) * sh).div_ceil(h).clamp(v0 + 1, sh);
+        for i in 0..w {
+            let u0 = i * sw / w;
+            let u1 = ((i + 1) * sw).div_ceil(w).clamp(u0 + 1, sw);
+            let mut sum = [0u32; 4];
+            for v in v0..v1 {
+                for &px in &pixels[v * sw + u0..v * sw + u1] {
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += (px >> (k * 8)) & 255;
+                    }
+                }
+            }
+            let n = ((v1 - v0) * (u1 - u0)) as u32;
+            out.push((0..4).fold(0, |acc, k| acc | ((sum[k] + n / 2) / n) << (k * 8)));
+        }
+    }
+    out
 }
 pub(super) fn alpha(c: u32, k: f32) -> u32 {
     c & 0xffffff | ((((c >> 24) as f32 * k.clamp(0., 1.)).round() as u32) << 24)
@@ -561,6 +746,19 @@ struct Gradient {
     ink: Ink,
     input: Patch,
     output: Patch,
+    /// Nothing of what was there before shows through.
+    opaque: bool,
+}
+impl Gradient {
+    /// Whether it holds the pixels of all of `area`, which lies on whole ones.
+    fn covers(&self, area: Rect) -> bool {
+        let out = &self.output;
+        [area.x, area.y, area.w, area.h].iter().all(|v| v.fract() == 0.)
+            && area.x >= out.x as f32
+            && area.y >= out.y as f32
+            && area.x + area.w <= (out.x + out.w) as f32
+            && area.y + area.h <= (out.y + out.h) as f32
+    }
 }
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Ink {
@@ -672,6 +870,7 @@ impl Frame {
         self.glass.clear();
         self.labels.clear();
         self.sprites.clear();
+        self.sunk.clear();
         self.links.clear();
         Ok(())
     }
@@ -687,7 +886,16 @@ impl Frame {
             && self.labels.iter().all(|l| l.draw(p, 0., 0., 1.))
     }
     pub(super) fn has_sprites(&self) -> bool {
-        !self.sprites.is_empty()
+        !self.sprites.is_empty() || !self.sunk.is_empty()
+    }
+    /// What the clock asks of the moving pictures: 0 nothing yet, 1 another paint,
+    /// 2 another frame, because one of them lies under something else.
+    pub(super) fn sprites_due(&self) -> i32 {
+        if self.sunk.iter().any(|p| p.due()) {
+            2
+        } else {
+            i32::from(self.sprites.iter().any(|s| s.picture.due()))
+        }
     }
     /// Shows a moving picture. It stays above the pixels until something is drawn over it.
     pub(super) fn sprite(&mut self, r: Rect, clip: Rect, picture: &Rc<Picture>, opacity: f32) {
@@ -710,6 +918,7 @@ impl Frame {
                 let still = s.picture.with_frame(|pixels, w, h| Rc::new(Picture::from_pixels(pixels.to_vec(), w, h)));
                 self.picture(s.r, s.clip, &still, s.opacity);
                 self.masks = masks;
+                self.sunk.push(s.picture);
             } else {
                 i += 1;
             }
@@ -742,8 +951,6 @@ impl Frame {
         }
         self.settle(cover);
         self.uncover_links(cover);
-        let right = cover.x + cover.w;
-        let bottom = cover.y + cover.h;
         self.labels.retain_mut(|l| {
             let (frame, clip, align) = l.layout.unwrap_or_else(|| {
                 let w = l.text.chars().count() as f32 * l.size * 0.62;
@@ -755,19 +962,7 @@ impl Frame {
             if hit.w <= 0. || hit.h <= 0. {
                 return true;
             }
-            let pieces = [
-                Rect::new(seen.x, seen.y, seen.w, cover.y - seen.y),
-                Rect::new(seen.x, bottom, seen.w, seen.y + seen.h - bottom),
-                Rect::new(seen.x, seen.y, cover.x - seen.x, seen.h),
-                Rect::new(right, seen.y, seen.x + seen.w - right, seen.h),
-            ];
-            let Some(best) = pieces
-                .into_iter()
-                .filter(|p| p.w >= 1. && p.h >= 1.)
-                .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
-            else {
-                return false;
-            };
+            let Some(best) = outside(seen, cover) else { return false };
             l.layout = Some((frame, best, align));
             true
         });
@@ -1184,8 +1379,23 @@ impl Frame {
                     return;
                 }
             }
-            Some((i, input))
+            Some((i, input, opaque))
         } else {
+            // Parts of the frame are drawn without a place of their own among the kept gradients,
+            // but a whole opaque one is right for any of them.
+            let known = (!masked && ink.end.is_some() && visible.w * visible.h >= 6000.)
+                .then(|| self.gradients.iter().position(|g| g.opaque && g.rect == r && g.ink == *ink && g.covers(visible)))
+                .flatten();
+            if let Some(i) = known {
+                let out = &self.gradients[i].output;
+                let (x, y) = (visible.x as usize, visible.y as usize);
+                let (w, h) = (visible.w as usize, visible.h as usize);
+                for j in y..y + h {
+                    let from = (j - out.y) * out.w + x - out.x;
+                    self.pixels[j * self.width + x..][..w].copy_from_slice(&out.pixels[from..from + w]);
+                }
+                return;
+            }
             None
         };
         let radii = ink.corners.map(|v| v.clamp(0., r.w.min(r.h) * 0.5));
@@ -1343,13 +1553,14 @@ impl Frame {
         } else {
             self.raster_par(bounds.inset(-ink.blur), clip, &sample);
         }
-        if let Some((i, input)) = cache {
+        if let Some((i, input, opaque)) = cache {
             let entry = Gradient {
                 rect: r,
                 clip,
                 ink: ink.clone(),
                 input,
                 output: Patch::capture(self, visible, 0.),
+                opaque,
             };
             if i == self.gradients.len() {
                 self.gradients.push(entry);
@@ -1512,6 +1723,23 @@ impl Frame {
 }
 /// The backing under a Scroll's top and bottom fade bands, before its content.
 pub(super) struct Backdrop(usize);
+/// The largest part of `seen` beside `cover`, all of it when they do not meet.
+pub(super) fn outside(seen: Rect, cover: Rect) -> Option<Rect> {
+    let hit = seen.intersection(cover);
+    if hit.w <= 0. || hit.h <= 0. {
+        return Some(seen);
+    }
+    let (right, bottom) = (cover.x + cover.w, cover.y + cover.h);
+    [
+        Rect::new(seen.x, seen.y, seen.w, cover.y - seen.y),
+        Rect::new(seen.x, bottom, seen.w, seen.y + seen.h - bottom),
+        Rect::new(seen.x, seen.y, cover.x - seen.x, seen.h),
+        Rect::new(right, seen.y, seen.x + seen.w - right, seen.h),
+    ]
+    .into_iter()
+    .filter(|p| p.w >= 1. && p.h >= 1.)
+    .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
+}
 /// Smoothstep from transparent at the edge to opaque `band` logical pixels in.
 fn edge_alpha(distance: f32, band: f32) -> f32 {
     if band <= 0. {

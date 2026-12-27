@@ -58,6 +58,17 @@ static inline unsigned mocida_mouse_motion(MocidaPointer *pointer, float x, floa
     return events | (1u << UI_NATIVE_MOUSE_DRAG);
 }
 
+/* A captured pointer over a composed target. A slider follows every sample. Everything else needs
+ * real travel first: a window that moves or repaints under a pointer at rest sends motion too, and
+ * that must not turn a click into a drag. */
+static inline unsigned mocida_mouse_held(MocidaPointer *pointer, int slider, float x, float y,
+                                          int inside, unsigned mask) {
+    const unsigned events = mocida_mouse_motion(pointer, x, y, inside, mask);
+    if (!pointer->pressed || !(slider || pointer->dragging)) return events;
+    pointer->dragging = 1;
+    return 1u << UI_NATIVE_MOUSE_DRAG;
+}
+
 static inline unsigned mocida_mouse_release(MocidaPointer *pointer, int inside) {
     if (!pointer->pressed) return 0;
     const int dragged = pointer->dragging;

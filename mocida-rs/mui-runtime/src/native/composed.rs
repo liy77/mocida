@@ -225,6 +225,8 @@ fn resolve_auto_ink(frame: &mut Frame, dark: bool) {
     }
 }
 
+/// How near an end counts as reached, in heights of the Scroll: rows can come before they are missed.
+const REACH: f32 = 0.75;
 /// How long a Scroll takes to reach its `focusItem`, and how long that item stays lit (ms).
 const FOCUS_GLIDE: f32 = 360.;
 const FOCUS_GLOW: f32 = 1700.;
@@ -660,6 +662,8 @@ struct Item<'a> {
     size: f32,
     bold: bool,
     content: f32,
+    /// How far a Scroll with `runUnder` goes on under what follows it in its column.
+    under: f32,
     sticky: bool,
     focus: u32,
     /// Laid-out paragraph of a `rich` Text, and the small `note` (a time) at its end.
@@ -760,12 +764,18 @@ impl<'a> Item<'a> {
                     "overflow",
                     "clipRadius",
                     "fadeEdges",
+                    "runUnder",
                     "anchor",
                     "fillWidth",
                     "opacity",
                     "focusItem",
                     "focusTick",
                     "focusTint",
+                    "holdItem",
+                    "holdFrom",
+                    "holdTick",
+                    "onReachStart",
+                    "onReachEnd",
                     "controls",
                     "radius",
                     "radiusTL",
@@ -945,6 +955,7 @@ impl<'a> Item<'a> {
             size,
             bold,
             content: 0.,
+            under: 0.,
             rich: None,
             hug: false,
             fill: None,
@@ -1121,7 +1132,15 @@ impl<'a> Item<'a> {
                     0.
                 };
                 if row {
-                    c.rect.w += grow;
+                    if grow > 0. && c.el.name == "Text" {
+                        // Its lines were cut for the width it had before the row shared out the rest.
+                        let wide = c.rect.w + grow;
+                        c.fill = Some(wide);
+                        c.measure(ev, wide, high, false);
+                        c.rect.w = wide;
+                    } else {
+                        c.rect.w += grow;
+                    }
                     if (stretch || c.el.name == "Divider") && find_prop(c.el, "height").is_none() {
                         c.rect.h = (extent - b - e).max(1.)
                     }
@@ -1229,6 +1248,12 @@ impl<'a> Item<'a> {
         let full = stack && !row_parent && axis == "stretch";
         self.rect.w = w.unwrap_or(if full { inner + l + r } else { cw + l + r });
         self.rect.h = h.unwrap_or(self.content);
+        if stack && !row && el.name != "ZStack" && el.name != "Grid" && !flag(el, "freeLayout") {
+            let end = self.rect.h - t;
+            for c in self.children.iter_mut().filter(|c| c.el.name == "Scroll" && flag(c.el, "runUnder")) {
+                c.under = (end - c.rect.y - c.rect.h).max(0.);
+            }
+        }
         for child in &mut self.children {
             child.rect = child.rect.offset(l, t);
         }
@@ -1322,6 +1347,12 @@ struct Interaction<'a> {
     scroll_kept: HashMap<usize, (f32, f32)>,
     /// `focusTick` of each Scroll, and since when (from where) it is on its way to its `focusItem`.
     scroll_focus: HashMap<usize, (f32, Option<(Instant, f32, bool)>)>,
+    /// `holdTick` of each Scroll, and where its items were in the last frame.
+    scroll_hold: HashMap<usize, (f32, Vec<f32>)>,
+    /// Scrolls that say when they come near an end, and whether they said so for the start and the end.
+    reach: Vec<(&'a Element, usize, [bool; 2])>,
+    /// Ends the wheel came near to since the last frame.
+    reached: Vec<(&'a Element, bool)>,
     /// Areas the wheel set in motion, by element.
     glides: HashMap<usize, Glide>,
     /// Reduced motion: the wheel jumps instead of gliding.
@@ -1330,6 +1361,8 @@ struct Interaction<'a> {
     moving: bool,
     /// Numbers the frames that look different, 1 to 512.
     shown: i32,
+    /// The same for paints in which only moving pictures changed.
+    turn: i32,
     /// Last wheel step. Frames right after one render at logical resolution.
     wheeled: Option<Instant>,
     pointer: Option<(f32, f32)>,
@@ -1355,6 +1388,14 @@ struct Interaction<'a> {
     animate: bool,
     dark: bool,
     pictures: HashMap<String, Rc<paint::Picture>>,
+    /// The pictures take more memory than they may.
+    crowded: bool,
+    /// Files that hold no picture, as they were when that was found.
+    broken: HashMap<String, Option<(std::time::SystemTime, u64)>>,
+    /// This frame asks the disk whether the pictures on view were rewritten.
+    look: bool,
+    /// Milliseconds this frame spent on decoding.
+    decoding: f32,
     /// Timed steps: the step they show, how long it ran, the last frame that drew it.
     steps: HashMap<usize, (String, f32, u64)>,
     /// Steps whose time ran out in this frame.
@@ -1633,10 +1674,74 @@ fn collect_pictures(
     }
     Ok(())
 }
+/// How long the frames of a view in motion, with no signal changed, trust what the disk said.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+/// Memory the pictures may take before those out of view for a while are let go.
+const PICTURES_KEPT: usize = 256 << 20;
 impl<'a> Interaction<'a> {
+    /// The picture of a file that is not in memory. A small one is decoded now, while the frame has
+    /// time for it; any other one comes from the loading threads, a few frames later.
+    fn picture(&mut self, src: &str, path: &std::path::Path, shown: (usize, usize)) -> Option<Rc<paint::Picture>> {
+        let stamp = paint::file_stamp(path);
+        if self.broken.get(src) == Some(&stamp) {
+            return None;
+        }
+        let clip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+        let small = !clip && stamp.is_some_and(|s| s.1 <= paint::loading::SMALL_FILE);
+        let read = if small && self.decoding < paint::loading::FRAME_SHARE {
+            let start = Instant::now();
+            let read = paint::Picture::decode(path);
+            self.decoding += start.elapsed().as_secs_f32() * 1000.;
+            Some(read)
+        } else {
+            paint::loading::take(path, shown)
+        };
+        match read {
+            Some(Ok(picture)) => {
+                let picture = Rc::new(picture);
+                self.pictures.insert(src.to_owned(), picture.clone());
+                Some(picture)
+            }
+            Some(Err(_)) => {
+                self.broken.insert(src.to_owned(), stamp);
+                None
+            }
+            None => {
+                // Look again in the next frame.
+                self.animate = true;
+                None
+            }
+        }
+    }
+    /// Lets go of large pictures that were not drawn for a while, when all of them take too much.
+    fn forget_pictures(&mut self) {
+        // Giving memory back takes time too: one picture a frame.
+        if self.frame_no % 256 != 0 && !self.crowded {
+            return;
+        }
+        let held: usize = self.pictures.values().map(|p| p.bytes()).sum();
+        self.crowded = held > if self.crowded { PICTURES_KEPT / 2 } else { PICTURES_KEPT };
+        if !self.crowded {
+            return;
+        }
+        let oldest = self
+            .pictures
+            .iter()
+            .filter(|(_, p)| p.source_path.is_some() && p.drawn.get() + 120 < self.frame_no && p.bytes() > 256 << 10)
+            .min_by_key(|(_, p)| p.drawn.get())
+            .map(|(src, _)| src.clone());
+        match oldest {
+            Some(src) => drop(self.pictures.remove(&src)),
+            None => self.crowded = false,
+        }
+    }
     /// Native editors are windows above the composition. A glass drawn later parks the
     /// editors it covers and leaves their text as labels, so the glass shows it through.
     fn cover_editors(&mut self, frame: &mut Frame, ev: &Eval, cover: Rect) {
+        // A film is above the composition too: it ends where the glass begins.
+        for hit in self.hits.iter_mut().filter(|h| h.kind == -37) {
+            hit.visible = paint::outside(hit.visible, cover).unwrap_or(Rect::new(0., 0., 0., 0.));
+        }
         for hit in self.hits.iter_mut().filter(|h| h.kind == -5) {
             let seen = hit.visible.intersection(cover);
             if seen.w <= 0. || seen.h <= 0. {
@@ -1716,7 +1821,58 @@ impl<'a> Interaction<'a> {
         });
         self.hits.len()
     }
-    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool) -> f32 {
+    /// `holdItem` takes the place on screen `holdFrom` had in the last frame (1 = first visible child)
+    /// each time `holdTick` changes: rows are exchanged around what is being read. How far it moved.
+    fn scroll_hold(&mut self, el: &Element, ev: &Eval, item: &Item<'a>) -> Option<f32> {
+        find_prop(el, "holdTick")?;
+        let id = std::ptr::from_ref(el) as usize;
+        let tick = ev.number(el, "holdTick", 0.);
+        let tops: Vec<f32> = item.children.iter().filter(|c| !c.sticky).map(|c| c.rect.y).collect();
+        let (last, before) = self.scroll_hold.insert(id, (tick, tops))?;
+        if last == tick {
+            return None;
+        }
+        for (_, _, told) in self.reach.iter_mut().filter(|(_, of, _)| *of == id) {
+            *told = [false; 2];
+        }
+        let place = |key: &str| (ev.number(el, key, 0.) as usize).checked_sub(1);
+        let now = self.scroll_hold[&id].1.get(place("holdItem")?)?;
+        Some(now - before.get(place("holdFrom")?)?)
+    }
+    /// Notes the Scrolls that want to know, and lets them say it again once they left that end.
+    fn scroll_reach(&mut self, el: &'a Element, id: usize) {
+        if find_prop(el, "onReachStart").is_none() && find_prop(el, "onReachEnd").is_none() {
+            return;
+        }
+        let (r, y, max) = self.scroll[self.scroll_count - 1];
+        // On its way there counts as there.
+        let y = self.glides.get(&id).map_or(y, |g| g.goal);
+        let near = r.h * REACH;
+        let at = match self.reach.iter().position(|(_, of, _)| *of == id) {
+            Some(at) => at,
+            None => {
+                self.reach.push((el, id, [false; 2]));
+                self.reach.len() - 1
+            }
+        };
+        let told = &mut self.reach[at].2;
+        told[0] &= y <= near;
+        told[1] &= y >= max - near;
+    }
+    /// The wheel sends area `i` to `goal`: is that near the end it moves to?
+    fn note_reach(&mut self, i: usize, goal: f32, dy: f32) {
+        let (r, _, max) = self.scroll[i];
+        let Some((el, _, told)) = self.scroll_ids.get(i).and_then(|id| self.reach.iter_mut().find(|(_, of, _)| of == id)) else {
+            return;
+        };
+        let near = r.h * REACH;
+        let end = usize::from(dy > 0.);
+        if dy != 0. && !told[end] && if dy < 0. { goal <= near } else { goal >= max - near } {
+            told[end] = true;
+            self.reached.push((*el, dy < 0.));
+        }
+    }
+    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool, held: Option<f32>) -> f32 {
         let i = self.scroll_count;
         self.scroll_count += 1;
         // A panel that opens or closes must not hand its position to the next area.
@@ -1732,6 +1888,14 @@ impl<'a> Interaction<'a> {
             }
         }
         let max = (content - r.h).max(0.);
+        if let Some(by) = held {
+            self.scroll[i].1 += by;
+            if let Some(glide) = self.glides.get_mut(&id) {
+                glide.pos += by;
+                glide.goal += by;
+            }
+        }
+        let bottom = bottom && held.is_none();
         // anchor: "bottom" (chat logs) opens at the end and follows new content while resting there.
         let (_, old, old_max) = self.scroll[i];
         let mut y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
@@ -1796,15 +1960,17 @@ impl<'a> Interaction<'a> {
         if self.still || dy.abs() < 40. && self.glides.is_empty() {
             return self.drag(x, y, dy);
         }
-        for ((area, off, max), id) in self.scroll.iter().zip(&self.scroll_ids).rev() {
+        for i in (0..self.scroll.len().min(self.scroll_ids.len())).rev() {
+            let ((area, off, max), id) = (self.scroll[i], self.scroll_ids[i]);
             if !area.contains(x, y) {
                 continue;
             }
-            let from = self.glides.get(id).map_or(*off, |g| g.goal);
-            let goal = (from + dy).clamp(0., *max);
+            let from = self.glides.get(&id).map_or(off, |g| g.goal);
+            let goal = (from + dy).clamp(0., max);
             if goal != from {
-                self.glides.entry(*id).or_insert(Glide { pos: *off, goal, at: None }).goal = goal;
+                self.glides.entry(id).or_insert(Glide { pos: off, goal, at: None }).goal = goal;
             }
+            self.note_reach(i, goal, dy);
             dy -= goal - from;
         }
     }
@@ -1812,11 +1978,13 @@ impl<'a> Interaction<'a> {
     fn drag(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
         self.glides.clear();
-        for (area, off, max) in self.scroll.iter_mut().rev() {
+        for i in (0..self.scroll.len()).rev() {
+            let (area, old, max) = self.scroll[i];
             if area.contains(x, y) {
-                let old = *off;
-                *off = (old + dy).clamp(0., *max);
-                dy -= *off - old;
+                let goal = (old + dy).clamp(0., max);
+                self.scroll[i].1 = goal;
+                self.note_reach(i, goal, dy);
+                dy -= goal - old;
             }
         }
     }
@@ -2291,17 +2459,14 @@ impl<'a> Interaction<'a> {
             "Image" => {
                 let src = image_source(el, &item.label);
                 let cached = self.pictures.get(&src).cloned();
+                let shown = ((r.w * frame.scale).ceil().max(0.) as usize, (r.h * frame.scale).ceil().max(0.) as usize);
                 let picture = if let Some(old) = cached {
                     if let Some(path) = old.source_path.as_deref() {
                         // Asking the disk about every picture is slow; the frame after the motion does.
-                        if !self.moving && old.stamp.is_some() && paint::file_stamp(path) != old.stamp {
-                            if let Ok(updated) = paint::Picture::decode(path) {
-                                let updated = Rc::new(updated);
-                                self.pictures.insert(src.clone(), updated.clone());
-                                Some(updated)
-                            } else {
-                                Some(old)
-                            }
+                        let rewritten = self.look && !self.moving && old.stamp.is_some() && paint::file_stamp(path) != old.stamp;
+                        if rewritten || old.too_small(shown) {
+                            // The old one stays until the new one is here.
+                            Some(self.picture(&src, path, shown).unwrap_or(old))
                         } else {
                             Some(old)
                         }
@@ -2310,18 +2475,12 @@ impl<'a> Interaction<'a> {
                     }
                 } else if !src.is_empty() {
                     let p = image_file(&src);
-                    if p.is_file() {
-                        paint::Picture::decode(&p).ok().map(Rc::new).map(|pic| {
-                            self.pictures.insert(src, pic.clone());
-                            pic
-                        })
-                    } else {
-                        None
-                    }
+                    if p.is_file() { self.picture(&src, &p, shown) } else { None }
                 } else {
                     None
                 };
                 if let Some(mut picture) = picture {
+                    picture.drawn.set(self.frame_no);
                     let blur = ev.number(el, "blur", 0.).clamp(0., 64.).round() as usize;
                     if blur > 0 {
                         picture = picture.blurred(blur);
@@ -2409,6 +2568,9 @@ impl<'a> Interaction<'a> {
         }
         record_self(&el.name, own);
         let scroll = el.name == "Scroll";
+        // With `runUnder` the area is as tall as what it shows plus what lies over its end.
+        let open = r.h;
+        r.h += item.under;
         let clipping = scroll || keyword(el, "overflow") == "clip";
         let mut sub = if clipping { clip.intersection(r) } else { clip };
         let radius = lit(el, "clipRadius", lit(el, "radius", 0.)).max(0.);
@@ -2423,14 +2585,23 @@ impl<'a> Interaction<'a> {
         }
         let fade = if scroll { ev.number(el, "fadeEdges", 0.).clamp(0., r.h * 0.5) } else { 0. };
         // A fading list scrolls one band further, so its last row can rest above the bottom fade.
-        let content = if fade > 0. && item.content > r.h { item.content + fade } else { item.content };
+        // One that runs under what follows it already rests above that.
+        let content = if fade > 0. && item.under <= 0. && item.content > r.h {
+            item.content + fade
+        } else {
+            item.content + item.under
+        };
         let offset = if scroll {
-            self.scroll_offset(std::ptr::from_ref(el) as usize, r, content, keyword(el, "anchor") == "bottom")
+            let id = std::ptr::from_ref(el) as usize;
+            let held = self.scroll_hold(el, ev, item);
+            let y = self.scroll_offset(id, r, content, keyword(el, "anchor") == "bottom", held);
+            self.scroll_reach(el, id);
+            y
         } else {
             0.
         };
         let (offset, focus_age) =
-            if scroll { self.scroll_focus(el, ev, item, r, offset) } else { (offset, f32::MAX) };
+            if scroll { self.scroll_focus(el, ev, item, Rect::new(r.x, r.y, r.w, open), offset) } else { (offset, f32::MAX) };
         let top = if scroll { r.y } else { sticky_y };
         let backdrop = (fade > 0.).then(|| (frame.backdrop(r, clip, fade), frame.labels.len()));
         let start = (r.x, r.y - offset);
@@ -2498,8 +2669,8 @@ impl<'a> Interaction<'a> {
             frame.masks.pop();
         }
         if scroll && content > r.h {
-            let h = (r.h * r.h / content).max(16.);
-            let y = (r.h - h) * offset / (content - r.h);
+            let h = (open * open / (content - item.under)).max(16.);
+            let y = (open - h) * offset / (content - r.h);
             frame.shape(
                 Rect::new(r.x + r.w - 6., r.y + y, 4., h),
                 clip,
@@ -2523,6 +2694,8 @@ pub(super) struct Composition<'a> {
     design: (f32, f32),
     /// The last layout, for the size of the window it was made for.
     laid: Option<((i32, i32), Item<'a>)>,
+    /// When the disk was last asked about the files on view.
+    looked: Instant,
     /// The signals as the last frame saw them.
     values: style::ReactiveEnv,
 }
@@ -2597,8 +2770,14 @@ impl<'a> Composition<'a> {
         let start = Instant::now();
         // Scrolling moves what is laid out already. The frame at rest is laid out again, so a
         // picture whose file came meanwhile still gets its size.
+        // Other frames of a view in motion do that a few times a second.
         let still = known && !sliding;
-        let root = match self.laid.take().filter(|(at, _)| scrolling && still && *at == (width, height)) {
+        let fresh = !still || self.looked.elapsed() > LOOK_AGAIN;
+        if fresh {
+            self.looked = Instant::now();
+        }
+        self.state.look = fresh;
+        let root = match self.laid.take().filter(|(at, _)| (scrolling || !fresh) && still && *at == (width, height)) {
             Some((_, root)) => root,
             None => {
                 let mut root = Item::new(self.root, &ev)?;
@@ -2621,6 +2800,8 @@ impl<'a> Composition<'a> {
         s.delta = (now - s.elapsed).clamp(1., 64.);
         s.elapsed = now;
         s.frame_no += 1;
+        s.decoding = 0.;
+        s.forget_pictures();
         s.animate = sliding;
         s.still = ev.comfort.still;
         s.moving = scrolling;
@@ -2636,7 +2817,7 @@ impl<'a> Composition<'a> {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
-            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false)
+            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false, None)
         } else {
             0.
         };
@@ -2755,6 +2936,7 @@ impl<'a> Form<'a> {
             tweened: Instant::now(),
             design: (cfg.width as f32, cfg.height as f32),
             laid: None,
+            looked: Instant::now(),
             values: style::ReactiveEnv { signals: HashMap::new() },
         };
         if let Some(folder) = &self.assets.root {
@@ -3117,11 +3299,15 @@ impl<'a> Form<'a> {
         }
         profile("place", start);
         placed?;
-        let done = std::mem::take(&mut self.composed.as_mut().unwrap().state.finished);
-        if done.is_empty() {
+        let s = &mut self.composed.as_mut().unwrap().state;
+        let done = std::mem::take(&mut s.finished);
+        let (start, end): (Vec<_>, Vec<_>) = std::mem::take(&mut s.reached).into_iter().partition(|(_, start)| *start);
+        if done.is_empty() && start.is_empty() && end.is_empty() {
             return Ok(());
         }
         self.run_handlers(done, "onEnd")?;
+        self.run_handlers(start.into_iter().map(|(el, _)| el).collect(), "onReachStart")?;
+        self.run_handlers(end.into_iter().map(|(el, _)| el).collect(), "onReachEnd")?;
         self.refresh_composed()
     }
     /// Runs a handler of each element as one change.
@@ -3259,8 +3445,15 @@ impl<'a> Form<'a> {
                 return Err("invalid animation event");
             }
             if !s.animate && s.sprites {
-                // Only moving pictures changed: the next paint picks their frame.
-                return Ok(true);
+                let due = layer.frame.borrow().sprites_due();
+                if due < 2 {
+                    if due == 1 {
+                        // The next paint picks their frame. Another number asks for that paint.
+                        s.turn = s.turn % 512 + 1;
+                        self.controls[index].fontSize = 512 + s.turn;
+                    }
+                    return Ok(true);
+                }
             }
         } else {
             let id = s.map.get(index).copied().unwrap_or(0);

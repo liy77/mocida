@@ -1,5 +1,6 @@
 /* Deterministic recognition across all hosts: no physics, timer, or screen. */
 #include "gesture_input.h"
+#include "mouse_events.h"
 #include <assert.h>
 #include <string.h>
 
@@ -62,6 +63,21 @@ int main(void) {
     mocida_gesture_cancel(&state);
     mocida_gesture_up(&state, 100, 40, 1, 1310, emit, &trace);
     REQUIRE(trace.last == 8);
+
+    /* A view that repaints under the pointer sends motion that went nowhere: still a click. */
+    const unsigned all = 0x1fe;
+    MocidaPointer pointer = {0};
+    mocida_mouse_press(&pointer, 20, 10);
+    mocida_mouse_held(&pointer, 0, 20, 10, 1, all);
+    mocida_mouse_held(&pointer, 0, 21, 11, 1, all);
+    REQUIRE(mocida_mouse_release(&pointer, 1) == 1u << UI_NATIVE_MOUSE_CLICK);
+    mocida_mouse_press(&pointer, 20, 10);
+    REQUIRE(mocida_mouse_held(&pointer, 0, 20, 19, 1, all) == 1u << UI_NATIVE_MOUSE_DRAG);
+    REQUIRE(mocida_mouse_held(&pointer, 0, 20, 11, 1, all) == 1u << UI_NATIVE_MOUSE_DRAG);
+    REQUIRE(mocida_mouse_release(&pointer, 1) == 1u << UI_NATIVE_MOUSE_DRAG_END);
+    mocida_mouse_press(&pointer, 20, 10);
+    REQUIRE(mocida_mouse_held(&pointer, 1, 20, 10, 1, all) == 1u << UI_NATIVE_MOUSE_DRAG);
+    REQUIRE(mocida_mouse_release(&pointer, 1) == 1u << UI_NATIVE_MOUSE_DRAG_END);
     puts("Native recognizer: hover, tap, double, long, drag, swipe and cancellation verified");
     return 0;
 }

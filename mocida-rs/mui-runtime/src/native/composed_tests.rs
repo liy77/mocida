@@ -466,6 +466,79 @@ fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
 }
 
 #[test]
+fn a_scroll_says_it_is_near_its_start_and_holds_what_is_read_when_rows_come() {
+    // Rows 5 to 24, then 1 to 20: what was the first row becomes the fifth, and one is taller.
+    let rows: String = (1..=20)
+        .map(|i| format!("if back == 0 {{ Text(\"n{}.\", width: 280, height: 40) }}\nif back > 0 {{ Text(\"n{i}.\", width: 280, height: {}) }}\n", i + 4, if i == 2 { 90 } else { 40 }))
+        .collect();
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ mut back = signal(0)
+        mut asked = signal(0)
+        mut ended = signal(0)
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+        Scroll(x: 0,y: 0,width: 300,height: 200,anchor: "bottom",holdItem: 5,holdFrom: 1,holdTick: back,onReachStart: {{ asked += 1 }},onReachEnd: {{ ended += 1 }}){{ {rows} }}
+        Button("ir",x: 0,y: 250,width: 80,height: 30,onClick: {{ back += 1 }})
+    }}}}"#
+    ));
+    let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+    let value = |f: &Form<'_>, name: &str| f.env.get(name).unwrap().to_string();
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    assert_eq!((at(&f), value(&f, "asked")), (600., "0".into()));
+    f.event(surface, 9, "100,100,-420").unwrap();
+    rest(&mut f);
+    assert_eq!((at(&f), value(&f, "asked")), (180., "0".into()));
+    // Within three quarters of a view, and only once.
+    f.event(surface, 9, "100,100,-60").unwrap();
+    rest(&mut f);
+    f.event(surface, 9, "100,100,-40").unwrap();
+    rest(&mut f);
+    assert_eq!((at(&f), value(&f, "asked"), value(&f, "ended")), (80., "1".into(), "0".into()));
+    let button = target(&f, 7);
+    f.event(button, 2, "10,10").unwrap();
+    f.event(button, 1, "10,10").unwrap();
+    // Four rows came above, 210 points of them: the same row is still at the top.
+    assert_eq!(at(&f), 290.);
+    f.event(surface, 9, "100,100,-200").unwrap();
+    rest(&mut f);
+    assert_eq!(value(&f, "asked"), "2");
+    f.event(surface, 9, "100,100,5000").unwrap();
+    rest(&mut f);
+    assert_eq!((at(&f), value(&f, "ended")), (650., "1".into()));
+}
+
+#[test]
+fn a_scroll_runs_under_the_glass_that_follows_it_and_rests_above() {
+    let rows = "Rectangle(width: 280, height: 40, fill: #FF0000)\n".repeat(19) + "ZStack(width: 280, height: 40) { Rectangle(width: 280, height: 40, fill: #FF0000) Text(\"fim.\", width: 280, height: 40) }";
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ VStack(width: 300,height: 300,spacing: 10,padding: 10,background: #141414){{
+        Scroll(width: 280,height: 60,flexGrow: 1,anchor: "bottom",fadeEdges: 12,runUnder: true){{ {rows} }}
+        ZStack(width: 280,height: 50){{ Glass(width: 280,height: 40,effect: "liquid-glass",blur: 10,occlude: true) {{ Rectangle(width: 280, height: 40, fill: #00000000) }} }}
+        }} }}"#
+    ));
+    let mut f = form(&doc);
+    let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0];
+    // How much more red than green: the glass has a light of its own.
+    let red = |f: &Form<'_>, y: usize| {
+        let wide = f.composed.as_ref().unwrap().frame.borrow().width;
+        let p = pixels(f)[y * wide + 150];
+        (p >> 16 & 255) as i32 - (p >> 8 & 255) as i32
+    };
+    // 220 points above the glass, 70 under it, down to the edge of the column.
+    let (r, y, max) = at(&f);
+    assert_eq!((r.y, r.h, y, max), (10., 290., 580., 580.));
+    assert_eq!(label(&f, "fim.").1, 190.);
+    // At the end nothing lies under the glass, and the last row is not faded.
+    assert!(red(&f, 250) < 60 && red(&f, 225) == 255, "{} {}", red(&f, 250), red(&f, 225));
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,-60").unwrap();
+    rest(&mut f);
+    // The rows show through the glass and fade below it.
+    assert!(red(&f, 250) > 90, "{}", red(&f, 250));
+    assert!(red(&f, 286) > 100 && red(&f, 298) < 30, "{} {}", red(&f, 286), red(&f, 298));
+}
+
+#[test]
 fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
     let doc = mui_syntax::parse(&format!(
@@ -521,6 +594,26 @@ fn opacity_mixes_a_shape_with_what_is_behind_it() {
     let f = form(&doc);
     let grey = pixels(&f)[f.client_width as usize * 50 + 50] & 255;
     assert!((120..136).contains(&grey), "{grey}");
+}
+
+/// A text that takes what is left of its row ends with an ellipsis there, not at its own width.
+#[test]
+fn a_text_that_grows_in_a_row_is_cut_at_the_width_it_gets() {
+    let shown = |prefix: &str| {
+        let doc = mui_syntax::parse(&format!(
+            r#"view Test(){{VStack(background: #101010){{HStack(spacing: 4,width: 160,height: 20,overflow: clip){{
+            Text("{prefix}",size: 11,height: 15)
+            Text("a long message that never fits in this row at all",size: 11,width: 1,flexGrow: 1,height: 15,wrap: ellipsis)
+        }}}}}}"#
+        ));
+        let f = form(&doc);
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        let text = frame.labels.iter().find(|l| l.text.starts_with("a l")).expect("the message").text.clone();
+        text
+    };
+    let (short, long) = (shown("Al:"), shown("Alexandra:"));
+    assert!(short.ends_with('…') && long.ends_with('…'), "{short} | {long}");
+    assert!(short.chars().count() > long.chars().count(), "{short} | {long}");
 }
 
 #[test]
