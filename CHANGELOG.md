@@ -58,9 +58,11 @@ All notable changes to this monorepo.
 - Text fields in a composed `Scroll` no longer turn white while it moves (Win32): their text is part of
   the frame until they rest, and their windows come back together, already painted. Scrolling past
   many fields now moves on every refresh of the screen.
+- A gliding `Scroll` ends its way at an even pace, not one point every few frames.
 - A text field without a material is cut by the `Scroll` around it.
 - Moving pictures keep the round corners of what holds them and the pill behind their `note` (Win32),
-  and a clip is decoded at the size it is shown, up to 400 pixels.
+  and a clip is decoded at the size it is shown, up to 400 pixels. An `Image` with one side given takes
+  the other from an MP4 too.
 - Text under a glass, a shade or a picture of a composed view is blurred and dimmed with the rest;
   it used to stay sharp above it unless the glass had `occlude: true`.
 - `color: auto` on a composed `Text` follows the pinned ink and the desktop

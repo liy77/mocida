@@ -225,6 +225,8 @@ fn resolve_auto_ink(frame: &mut Frame, dark: bool) {
     }
 }
 
+/// The slowest a gliding Scroll gets before it stops (points a millisecond).
+const GLIDE_SLOWEST: f32 = 0.11;
 /// How long an editor rests before its window takes the place of its text again (ms).
 const EDITOR_REST: f32 = 90.;
 /// The text of a native editor in a composed view, and the space beside it.
@@ -2018,7 +2020,10 @@ impl<'a> Interaction<'a> {
                 return y;
             }
             let passed = glide.at.replace(self.elapsed).map_or(16., |at| (self.elapsed - at).max(0.));
-            let left = (glide.goal - glide.pos) * (-passed / GLIDE_PACE).exp();
+            let was = glide.goal - glide.pos;
+            // Slower than this the last points would come one by one, each some frames after the other.
+            let pace = (was.abs() - passed * GLIDE_SLOWEST).max(0.);
+            let left = (was * (-passed / GLIDE_PACE).exp()).clamp(-pace, pace);
             if self.still || left.abs() < 0.6 {
                 y = glide.goal;
                 self.glides.remove(&id);

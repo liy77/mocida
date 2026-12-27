@@ -301,6 +301,49 @@ const FILM_STEP: u32 = 45;
 fn is_film(head: &[u8]) -> bool {
     head.len() >= 8 && &head[4..8] == b"ftyp"
 }
+/// Width and height of the picture track among the MP4 boxes from `at` to `end`, turned as it is shown.
+fn film_size(file: &mut (impl std::io::Read + std::io::Seek), mut at: u64, end: u64) -> Option<(f32, f32)> {
+    use std::io::SeekFrom;
+    while at + 8 <= end {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut head = [0u8; 16];
+        file.read_exact(&mut head[..8]).ok()?;
+        let mut size = u64::from(u32::from_be_bytes(head[..4].try_into().ok()?));
+        let mut inner = 8;
+        if size == 1 {
+            file.read_exact(&mut head[8..]).ok()?;
+            size = u64::from_be_bytes(head[8..].try_into().ok()?);
+            inner = 16;
+        } else if size == 0 {
+            size = end - at;
+        }
+        if size < inner || size > end - at {
+            return None;
+        }
+        match &head[4..8] {
+            b"moov" | b"trak" => {
+                if let Some(found) = film_size(file, at + inner, at + size) {
+                    return Some(found);
+                }
+            }
+            // It ends with a matrix of nine numbers, the width and the height, all in 1/65536.
+            b"tkhd" if size >= inner + 44 => {
+                let mut tail = [0u8; 44];
+                file.seek(SeekFrom::Start(at + size - 44)).ok()?;
+                file.read_exact(&mut tail).ok()?;
+                let n = |i: usize| i32::from_be_bytes([tail[i * 4], tail[i * 4 + 1], tail[i * 4 + 2], tail[i * 4 + 3]]);
+                let (w, h) = (n(9) as f32 / 65536., n(10) as f32 / 65536.);
+                // Sound has a track without a size.
+                if w > 0. && h > 0. {
+                    return Some(if n(0) == 0 && n(1) != 0 { (h, w) } else { (w, h) });
+                }
+            }
+            _ => {}
+        }
+        at += size;
+    }
+    None
+}
 /// Hands each picture of a clip (pixels, width, height, when it starts in ms) to `each` until that
 /// gives false. False when there was none.
 #[cfg(windows)]
@@ -709,6 +752,10 @@ impl Picture {
         if head.starts_with(b"\x89PNG") {
             let n = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as f32;
             return Some((n(16), n(20)));
+        }
+        if is_film(&head) {
+            let end = file.get_ref().metadata().ok()?.len();
+            return film_size(&mut file, 0, end);
         }
         if !head.starts_with(b"RIFF") {
             return read_system(path, false).map(|(_, w, h)| (w as f32, h as f32));

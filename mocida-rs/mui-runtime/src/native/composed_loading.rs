@@ -198,6 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_a_clip_is_read_from_its_header() {
+        let part = |name: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat();
+        let track = |turned: bool, w: u32, h: u32| {
+            let matrix = if turned { [0, 65536, 0, 0, 0, 0, 0, 0, 1 << 30] } else { [65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30] };
+            let tail: Vec<u8> = matrix.into_iter().chain([w << 16, h << 16]).flat_map(u32::to_be_bytes).collect();
+            part(b"trak", &part(b"tkhd", &[vec![0; 40], tail].concat()))
+        };
+        for (turned, size) in [(false, (200., 356.)), (true, (356., 200.))] {
+            let moov = part(b"moov", &[track(false, 0, 0), track(turned, 200, 356)].concat());
+            let clip = [part(b"ftyp", b"mp42\0\0\0\0mp42"), part(b"mdat", &[7; 50]), moov].concat();
+            let path = file(if turned { "turned.mp4" } else { "clip.mp4" }, &clip);
+            assert_eq!(Picture::measure(&path), Some(size));
+            std::fs::write(&path, &clip[..clip.len() - 9]).unwrap();
+            assert_eq!(Picture::measure(&path), None, "cut short");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn a_reel_plays_what_it_has_and_never_skips_ahead_of_the_decoder() {
         let mut reel = Reel::default();
         reel.add(vec![1], 40);
