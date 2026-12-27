@@ -31,12 +31,26 @@ All notable changes to this monorepo.
 - The mouse wheel glides to its place in composed views; touchpads and other small
   steps still move directly. Moving frames follow the screen refresh instead of a
   16 ms timer (Win32).
+- Composed native views present through a flip-model swap chain drawn on the GPU
+  (Win32), without a trip through GDI. Without one the old way still works.
+- Scrolling a composed view repaints less: a change behind glass spreads only as far
+  as light travels in it, glass over still pixels keeps its own, and the layout is
+  used again. Large panels, pictures and blurs are painted on all cores.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed
 - `color: auto` on a composed `Text` follows the pinned ink and the desktop
   behind the window, like buttons and pictures.
 - A thread that printed text behind glass no longer hangs when it ends (Win32).
+- `color: auto` outside the painted area no longer repaints the whole view on each
+  frame.
+- Turning the wheel again with the pointer at rest scrolls again.
+- The windows of the pointer areas no longer move on each frame of a scroll, which took
+  20 ms or more: they wait until the content stops or the pointer is used (Win32).
+- A frame a little longer than the refresh no longer waits for a whole extra one (Win32).
+- An opaque picture hides the text under it, as a filled shape does.
+- A background command that ran for a while and stopped starts again at once, and the log
+  says how it ended.
 
 ### Known limits
 - Sticky: top in Scroll first. Grid: no `minmax()` yet. SVG remains raster.

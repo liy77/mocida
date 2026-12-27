@@ -2,8 +2,9 @@
 //! from the frame before and runs, inside those areas, every call that touches them. The rest
 //! of the backing keeps its pixels.
 //!
-//! Glass reads what is painted behind it, so an area that reaches what a glass reads grows to
-//! hold all of it. Colours that depend on the pixels use the last value read there; when it
+//! Glass reads what is painted behind it. When that changed, the area grows to hold all of what
+//! it reads, and the glass changes as far as light travels in it. Glass over pixels that did not
+//! change keeps its own. Colours that depend on the pixels use the last value read there; when it
 //! turns out wrong, `finish` asks for another frame. A frame that cannot use this (the first
 //! one, another size, a colour never read before) draws at once, as `direct`.
 use super::liquid::Optics;
@@ -30,8 +31,8 @@ pub(super) struct Op {
     masks: Rc<Vec<(Rect, f32)>>,
     /// Every pixel the call may write, in whole backing pixels.
     area: Rect,
-    /// What the call reads: a change there changes its result.
-    reads: Option<Rect>,
+    /// What the call reads: a change there changes its result, up to this many pixels away.
+    reads: Option<(Rect, f32)>,
 }
 fn alike(a: &[Label], b: &[Label]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.alike(b))
@@ -123,9 +124,13 @@ fn full_only() -> bool {
 #[derive(Default)]
 struct Ground {
     ops: usize,
+    /// Empty until the calls stayed the same for a second frame.
     pixels: Vec<u32>,
-    /// Where `pixels` is filled in, with what the fades had kept by then.
-    areas: Vec<(Rect, Vec<Vec<Patch>>)>,
+    /// What the fades had kept by then.
+    backs: Vec<Vec<Patch>>,
+    again: bool,
+    /// Frames in a row that had more still calls.
+    more: u32,
 }
 /// Fewer still calls than this are quicker to draw than to keep.
 const GROUND: usize = 3;
@@ -134,6 +139,8 @@ const GROUND: usize = 3;
 pub(super) struct Record {
     ops: Vec<Op>,
     was: Vec<Op>,
+    /// For each call, that what it reads is as it was in the frame before.
+    clean: Vec<bool>,
     pub(super) direct: bool,
     /// Where drawing is let through while part of the frame is repainted.
     pub(super) window: Option<Rect>,
@@ -163,6 +170,7 @@ impl Frame {
         self.spoiled = true;
         let rec = &mut self.record;
         rec.was = std::mem::take(&mut rec.ops);
+        rec.clean.clear();
         rec.direct = whole || rec.was.is_empty();
         rec.window = None;
         rec.background = background;
@@ -221,7 +229,7 @@ impl Frame {
         Rect::new(x, y, (r.x + r.w).ceil() - x, (r.y + r.h).ceil() - y).intersection(self.whole_area())
     }
     /// Records a call, and draws it when the frame draws at once. Gives what the call answered.
-    pub(super) fn emit(&mut self, act: Act, area: Rect, reads: Option<Rect>) -> Result<Option<bool>, String> {
+    pub(super) fn emit(&mut self, act: Act, area: Rect, reads: Option<(Rect, f32)>) -> Result<Option<bool>, String> {
         let mut area = self.cells(area);
         for &(m, _) in &self.masks {
             area = area.intersection(self.cells(m));
@@ -233,7 +241,7 @@ impl Frame {
             Some(op) if *op.masks == self.masks => op.masks.clone(),
             _ => Rc::new(self.masks.clone()),
         };
-        let reads = reads.map(|r| self.cells(r)).filter(|r| r.w > 0. && r.h > 0.);
+        let reads = reads.map(|(r, far)| (self.cells(r), far)).filter(|(r, _)| r.w > 0. && r.h > 0.);
         let answer = if self.record.direct { Some(self.run(&act)?) } else { None };
         self.record.ops.push(Op { act, masks, area, reads });
         Ok(answer)
@@ -285,8 +293,13 @@ impl Frame {
     }
     /// A colour that `read` takes from what is painted under `r`, a logical rect.
     pub(in crate::native::composed) fn probe(&mut self, r: Rect, dark: bool, read: Read) -> u32 {
+        let area = self.cells(self.px(r).inset(-1.));
+        if area.w <= 0. || area.h <= 0. {
+            // Out of the frame there are no pixels to read.
+            return read(self, r, dark);
+        }
         let known = self.record.inks.get(&ink_key(r, dark, read)).copied();
-        let used = match known {
+        let used = match known.or_else(|| self.ink_near(r, dark, read)) {
             Some(ink) if !self.record.direct => ink,
             _ => {
                 self.flush();
@@ -295,11 +308,24 @@ impl Frame {
                 ink
             }
         };
-        let area = self.cells(self.px(r).inset(-1.));
-        if area.w > 0. && area.h > 0. {
-            self.record.ops.push(Op { act: Act::Probe { r, dark, read, used }, masks: Rc::default(), area, reads: Some(area) });
-        }
+        self.record.ops.push(Op { act: Act::Probe { r, dark, read, used }, masks: Rc::default(), area, reads: Some((area, 0.)) });
         used
+    }
+    /// The colour that something of this size used nearby in the frame before: what scrolls asks
+    /// at a new place each time. Painting it reads the real one, and asks for a frame if it differs.
+    fn ink_near(&self, r: Rect, dark: bool, read: Read) -> Option<u32> {
+        let far = |b: &Rect| (b.x - r.x).abs() + (b.y - r.y).abs();
+        self.record
+            .was
+            .iter()
+            .filter_map(|op| match &op.act {
+                Act::Probe { r: b, dark: d, read: f, used } if (b.w, b.h, *d) == (r.w, r.h, dark) && *f as usize == read as usize => {
+                    Some((far(b), *used))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, ink)| ink)
     }
     /// The labels a glass must print into what it reads from `area`.
     pub(super) fn behind(&mut self, area: Rect) -> Vec<Label> {
@@ -333,8 +359,8 @@ impl Frame {
         self.record.prints == Some(true)
     }
     /// The areas to repaint; `None` for the whole frame. Also gives how many calls at the
-    /// start stayed the same.
-    fn changed(&self) -> (Option<Vec<Rect>>, usize) {
+    /// start stayed the same, and notes the calls whose input did.
+    fn changed(&mut self) -> (Option<Vec<Rect>>, usize) {
         let (was, now) = (&self.record.was, &self.record.ops);
         let head = was.iter().zip(now).take_while(|(a, b)| a.same(b)).count();
         let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
@@ -343,10 +369,14 @@ impl Frame {
         for (i, op) in old.iter().enumerate() {
             places.entry(op.sign()).or_default().push(i);
         }
+        let paints = |op: &Op| !matches!(op.act, Act::Probe { .. });
         let mut kept = vec![false; old.len()];
-        let mut areas = Vec::new();
+        let mut clean = vec![true; now.len()];
+        // Where pixels change, and where they must be painted again: calls that read them need
+        // to find what was there before them.
+        let (mut dirty, mut areas) = (Vec::new(), Vec::new());
         let mut from = 0;
-        for op in new {
+        for (k, op) in new.iter().enumerate() {
             let hit = places.get(&op.sign()).and_then(|at| {
                 let first = at.partition_point(|&i| i < from);
                 at[first..].iter().copied().take(4).find(|&i| old[i].same(op))
@@ -355,83 +385,125 @@ impl Frame {
                 kept[i] = true;
                 from = i + 1;
             } else {
-                add(&mut areas, op.area);
+                clean[head + k] = false;
+                add(if paints(op) { &mut dirty } else { &mut areas }, op.area);
             }
         }
-        for (op, _) in old.iter().zip(&kept).filter(|(_, kept)| !**kept) {
-            add(&mut areas, op.area);
+        for (op, _) in old.iter().zip(&kept).filter(|(op, kept)| !**kept && paints(op)) {
+            add(&mut dirty, op.area);
         }
-        // What a glass reads must be repainted with it, from the bottom up.
+        // A changed call before `head` does not exist, so what those read is as it was.
         loop {
-            let grown = now.iter().filter_map(|op| op.reads).find(|r| areas.iter().any(|a| meets(*a, *r) && !holds(*a, *r)));
-            match grown {
-                Some(r) => add(&mut areas, r),
-                None => break,
+            let mut more = false;
+            for (i, op) in now.iter().enumerate().skip(head) {
+                let Some((reads, far)) = op.reads else { continue };
+                for k in 0..dirty.len() {
+                    let Some(&d) = dirty.get(k) else { break };
+                    if !meets(d, reads) {
+                        continue;
+                    }
+                    clean[i] = false;
+                    if !paints(op) {
+                        break;
+                    }
+                    let lit = self.cells(d.intersection(reads).inset(-far)).intersection(op.area);
+                    if lit.w > 0. && lit.h > 0. && !dirty.iter().any(|a| holds(*a, lit)) {
+                        add(&mut dirty, lit);
+                        more = true;
+                    }
+                }
             }
+            if !more {
+                break;
+            }
+        }
+        dirty.into_iter().for_each(|d| add(&mut areas, d));
+        let reading: Vec<Rect> = now
+            .iter()
+            .zip(&clean)
+            .filter(|(op, clean)| !(**clean && (!paints(op) || self.keeps(op))))
+            .filter_map(|(op, _)| op.reads.map(|(r, _)| r))
+            .collect();
+        while let Some(r) = reading.iter().find(|r| areas.iter().any(|a| meets(*a, **r) && !holds(*a, **r))) {
+            add(&mut areas, *r);
         }
         let size: f32 = areas.iter().map(|a| a.w * a.h).sum();
+        self.record.clean = clean;
         ((size < 0.95 * (self.width * self.height) as f32).then_some(areas), head)
+    }
+    /// Whether the pixels of a call are at hand, for when what it reads did not change.
+    fn keeps(&self, op: &Op) -> bool {
+        matches!(&op.act, Act::Liquid { optics, .. } if self.liquid_kept(optics, &op.masks).is_some())
     }
     /// Keeps the ground only while its calls are among the first `still`, which did not change.
     fn keep_ground(&mut self, still: usize) {
+        let size = self.width * self.height;
         let ground = &mut self.record.ground;
-        // A few more still calls are not worth starting over.
-        if ground.ops > still || ground.ops + GROUND <= still || ground.pixels.len() != self.pixels.len() {
-            ground.areas.clear();
+        let holds = ground.ops > 0 && ground.ops <= still;
+        // Some more still calls are worth starting over only when they stay for a while.
+        ground.more = if holds && ground.ops + GROUND <= still { ground.more + 1 } else { 0 };
+        ground.again = holds && (ground.more == 0 || !ground.pixels.is_empty() && ground.more < 12);
+        if !ground.again {
             ground.ops = if still < GROUND { 0 } else { still };
-            if ground.ops > 0 {
-                ground.pixels.resize(self.pixels.len(), 0);
-            }
+            ground.more = 0;
+        }
+        if !ground.again || ground.pixels.len() != size {
+            ground.pixels.clear();
         }
     }
     #[cfg(test)]
     pub(in crate::native::composed) fn keeps_ground(&self) -> bool {
-        self.record.ground.ops > 0 && !self.record.ground.areas.is_empty()
+        self.record.ground.ops > 0 && !self.record.ground.pixels.is_empty()
     }
-    /// Copies `area` between the frame and the ground.
-    fn copy_ground(&mut self, area: Rect, keep: bool) {
-        let width = self.width;
-        let (x0, x1) = (area.x as usize, (area.x + area.w) as usize);
-        for j in area.y as usize..(area.y + area.h) as usize {
-            let row = j * width + x0..j * width + x1;
-            let ground = &mut self.record.ground.pixels[row.clone()];
-            if keep {
-                ground.copy_from_slice(&self.pixels[row]);
-            } else {
-                self.pixels[row].copy_from_slice(ground);
-            }
+    /// Draws the first calls into the ground, once they stayed the same for two frames.
+    fn fill_ground(&mut self) {
+        let still = self.record.ground.ops;
+        if still == 0 || !self.record.ground.again || !self.record.ground.pixels.is_empty() {
+            return;
         }
+        let ops = std::mem::take(&mut self.record.ops);
+        let frame = std::mem::replace(&mut self.pixels, vec![0; self.width * self.height]);
+        self.restore(None);
+        self.gradient_index = GRADIENTS;
+        self.run_all(&ops[..still], 0, None);
+        self.record.ground.pixels = std::mem::replace(&mut self.pixels, frame);
+        self.record.ground.backs = std::mem::take(&mut self.record.backs);
+        self.record.ops = ops;
     }
     fn replay(&mut self, area: Option<Rect>) {
         let ops = std::mem::take(&mut self.record.ops);
         self.record.window = area;
-        // The first calls that the ground stands for, and whether it holds this area already.
-        let still = if area.is_some() { self.record.ground.ops } else { 0 };
-        let kept = area.filter(|_| still > 0).and_then(|a| {
-            self.record.ground.areas.iter().find(|(g, _)| holds(*g, a)).map(|(_, backs)| backs.clone())
-        });
-        let ready = kept.is_some();
-        if let Some(backs) = kept {
-            self.record.backs = backs;
-            self.copy_ground(area.unwrap_or_default(), false);
+        let still = if area.is_some() && !self.record.ground.pixels.is_empty() { self.record.ground.ops } else { 0 };
+        if let (true, Some(a)) = (still > 0, area) {
+            self.record.backs.clone_from(&self.record.ground.backs);
+            let (x0, x1) = (a.x as usize, (a.x + a.w) as usize);
+            for j in a.y as usize..(a.y + a.h) as usize {
+                let row = j * self.width + x0..j * self.width + x1;
+                self.pixels[row.clone()].copy_from_slice(&self.record.ground.pixels[row]);
+            }
         } else {
             self.restore(area);
         }
         // A part of a gradient must not take the place of the whole one kept for later frames.
         self.gradient_index = if area.is_some() { GRADIENTS } else { 0 };
-        for (i, op) in ops.iter().enumerate().skip(if ready { still } else { 0 }) {
-            if let (true, false, Some(a)) = (i == still && still > 0, ready, area) {
-                self.copy_ground(a, true);
-                let backs = self.record.backs.clone();
-                if self.record.ground.areas.len() >= 4 * AREAS {
-                    self.record.ground.areas.clear();
-                }
-                self.record.ground.areas.push((a, backs));
-            }
+        self.run_all(&ops[still..], still, area);
+        self.record.window = None;
+        self.record.ops = ops;
+    }
+    /// Runs calls, the first of them number `first` of the frame, that touch `area`.
+    fn run_all(&mut self, ops: &[Op], first: usize, area: Option<Rect>) {
+        for (i, op) in ops.iter().enumerate() {
             if area.is_some_and(|a| !meets(a, op.area)) {
                 continue;
             }
             self.masks.clone_from(&op.masks);
+            if self.record.clean.get(first + i) == Some(&true) {
+                match &op.act {
+                    Act::Probe { .. } => continue,
+                    Act::Liquid { optics, .. } if self.liquid_again(optics) => continue,
+                    _ => {}
+                }
+            }
             match (self.run(&op.act), &op.act) {
                 (Err(e), _) => {
                     self.record.failed.get_or_insert(e);
@@ -444,8 +516,6 @@ impl Frame {
             }
         }
         self.masks.clear();
-        self.record.window = None;
-        self.record.ops = ops;
     }
     /// Whether the finished frame looks different from the one before.
     pub(in crate::native::composed) fn differs(&self) -> bool {
@@ -458,11 +528,15 @@ impl Frame {
         if !self.record.direct {
             let start = std::time::Instant::now();
             let (areas, head) = self.changed();
-            self.keep_ground(head);
+            if areas.as_ref().is_none_or(|a| !a.is_empty()) {
+                self.keep_ground(head);
+            }
             self.record.painted = areas.as_ref().is_none_or(|a| !a.is_empty());
+            if self.record.painted {
+                self.fill_ground();
+            }
             match &areas {
-                None if self.record.ground.ops > 0 => self.replay(Some(self.whole_area())),
-                None => self.replay(None),
+                None => self.replay(Some(self.whole_area()).filter(|_| !self.record.ground.pixels.is_empty())),
                 Some(areas) => {
                     for area in areas {
                         self.replay(Some(*area));
@@ -489,7 +563,7 @@ impl Frame {
         } else {
             self.record.painted = true;
             self.record.ground.ops = 0;
-            self.record.ground.areas.clear();
+            self.record.ground.pixels.clear();
         }
         let rec = &mut self.record;
         rec.was = Vec::new();

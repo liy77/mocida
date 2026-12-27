@@ -65,6 +65,8 @@ typedef struct NativeItem {
     HBRUSH brush;
     uint64_t brushRevision;
     uint64_t underHash; /* composed pixels behind an editor at its last repaint */
+    RECT wantedBounds;  /* where the last composed frame has a MouseArea */
+    RECT underRect;     /* where `under` holds them, when it does not hold the whole frame */
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
     int canvasSeen; /* fontSize of the composed canvas when it was last asked to paint */
     struct NativeItem *firstChild, *nextSibling;
@@ -100,6 +102,7 @@ static _Thread_local HWND runningWindow;
  * time, so a slow frame never leaves a queue behind it. */
 static HANDLE paceWake;
 static HWND volatile paceWindow;
+static HWND paceAsked; /* UI thread: a WM_FRAME for this window is on its way */
 
 static DWORD WINAPI pace_frames(void *unused) {
     (void)unused;
@@ -108,11 +111,11 @@ static DWORD WINAPI pace_frames(void *unused) {
     QueryPerformanceCounter(&last);
     for (;;) {
         WaitForSingleObject(paceWake, INFINITE);
-        /* At least 8 ms apart: a 240 Hz screen does not ask for 240 frames. */
+        /* At least 4 ms apart, whatever the screen asks for. */
         do {
             if (FAILED(DwmFlush())) Sleep(8);
             QueryPerformanceCounter(&now);
-        } while ((now.QuadPart - last.QuadPart) * 1000 < 8 * rate.QuadPart);
+        } while ((now.QuadPart - last.QuadPart) * 1000 < 4 * rate.QuadPart);
         last = now;
         HWND w = (HWND)InterlockedExchangePointer((PVOID volatile *)&paceWindow, NULL);
         if (w) PostMessageW(w, WM_FRAME, 0, 0);
@@ -129,8 +132,11 @@ static int request_frame(HWND w) {
         if (thread) CloseHandle(thread);
     }
     if (started < 0) return 0;
+    if (paceAsked == w) return 1;
     InterlockedExchangePointer((PVOID volatile *)&paceWindow, w);
-    return SetEvent(paceWake) != 0;
+    if (!SetEvent(paceWake)) return 0;
+    paceAsked = w;
+    return 1;
 }
 
 /* The latest running view with a poll timer, for UINative_RequestPoll from any thread. */
@@ -318,9 +324,13 @@ struct NativeHost {
     HBITMAP underBitmap;
     HGDIOBJ underPrevious;
     int underW, underH, underValid;
+    int flip; /* the composed canvas presents by itself: 1 yes, -1 this system cannot */
     HDWP batch[8];
     HWND batchParent[8];
     int batching, batchCount, batchFailed, layoutPending;
+    int placeStill;      /* frames in a row that moved no MouseArea */
+    int placeLate;       /* MouseAreas wait for the content above them to stop moving */
+    ULONGLONG placeTime; /* when they were last put in place */
     NativeItem *items;
     NativeAssets *assets;
     MocidaWinPaint *paint;
@@ -1035,9 +1045,8 @@ static void drop_under(NativeHost *h) {
     h->underW = h->underH = h->underValid = 0;
 }
 
-/* The composed canvas at its client size, rendered again when `repaint` is set
- * or the size or layout changed since the last render. */
-static HDC composed_snapshot(NativeHost *h, int repaint) {
+/* A memory DC of the composed canvas's client size. */
+static HDC composed_under(NativeHost *h) {
     NativeItem *base = &h->items[0];
     RECT full;
     if (!base->canvas || !base->hwnd || !GetClientRect(base->hwnd, &full) ||
@@ -1057,12 +1066,53 @@ static HDC composed_snapshot(NativeHost *h, int repaint) {
         h->underW = full.right;
         h->underH = full.bottom;
     }
-    if (repaint || !h->underValid) {
-        h->underValid = UIWin32Canvas_PaintScaledDC(base->canvas, h->under, full.right, full.bottom,
-                                                    h->dpi, canvas_frame, base);
+    return h->under;
+}
+
+/* The composed canvas in that DC, rendered again when `repaint` is set or the size or layout
+ * changed since the last render. */
+static HDC composed_snapshot(NativeHost *h, int repaint) {
+    if (!composed_under(h)) return NULL;
+    if (repaint || h->underValid != 1) {
+        h->underValid = UIWin32Canvas_PaintScaledDC(h->items[0].canvas, h->under, h->underW, h->underH,
+                                                    h->dpi, canvas_frame, &h->items[0]);
         if (!h->underValid) return NULL;
     }
     return h->under;
+}
+
+/* Draws the composed frame straight to the screen, and keeps what is behind the editors in the
+ * DC (`underValid` 2: only there). -1 when this system or this view needs the other way. */
+static int composed_present(NativeHost *h) {
+    enum { MOST = 32 };
+    NativeItem *base = &h->items[0];
+    RECT reads[MOST], full;
+    int count = 0;
+    if (h->flip < 0 || (h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) || !GetClientRect(base->hwnd, &full))
+        return -1;
+    for (int i = 1; i < h->view->count; ++i) {
+        NativeItem *item = &h->items[i];
+        SetRectEmpty(&item->underRect);
+        if (h->view->controls[i].kind != UI_NATIVE_INPUT || !item->hwnd || !IsWindowVisible(item->hwnd) ||
+            !GetWindowRect(item->hwnd, &item->underRect)) continue;
+        MapWindowPoints(NULL, base->hwnd, (POINT *)&item->underRect, 2);
+        /* The ones that no part of the view shows wait outside of it. */
+        if (!IntersectRect(&item->underRect, &item->underRect, &full)) continue;
+        if (count < MOST) reads[count++] = item->underRect;
+        else SetRectEmpty(&item->underRect); /* it has the whole frame drawn when it asks */
+    }
+    HDC under = count ? composed_under(h) : NULL;
+    if (count && !under) return 0;
+    if (!h->flip) {
+        /* What GDI draws in the children shows above the swap chain only when the canvas leaves
+         * them out. */
+        SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) | WS_CLIPSIBLINGS);
+    }
+    const int ok = UIWin32Canvas_Present(base->canvas, base->hwnd, h->dpi, canvas_frame, base, reads, count, under);
+    if (ok < 0) SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) & ~WS_CLIPSIBLINGS);
+    if (ok) h->flip = ok;
+    h->underValid = ok > 0 && count ? 2 : 0;
+    return ok;
 }
 
 /* FNV-1a over the composed frame behind `child`; 0 when it cannot be read. */
@@ -1106,7 +1156,7 @@ static void refresh_composed_editors(NativeHost *h) {
     for (int i = 1; i < h->view->count; ++i) {
         if (h->view->controls[i].kind != UI_NATIVE_INPUT) continue;
         NativeItem *item = &h->items[i];
-        if (!item->hwnd || !IsWindowVisible(item->hwnd)) {
+        if (!item->hwnd || !IsWindowVisible(item->hwnd) || (h->underValid == 2 && IsRectEmpty(&item->underRect))) {
             item->underHash = 0;
             continue;
         }
@@ -1135,7 +1185,10 @@ static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) 
         MapWindowPoints(item->hwnd, base->hwnd, &at, 1);
     }
     if (full.right < 1 || full.bottom < 1 || box.right < 1 || box.bottom < 1) return NULL;
-    HDC whole = composed_snapshot(h, 0);
+    const RECT kept = item->underRect;
+    const int here = h->underValid == 2 && h->under && at.x >= kept.left && at.y >= kept.top &&
+                     at.x + box.right <= kept.right && at.y + box.bottom <= kept.bottom;
+    HDC whole = here ? h->under : composed_snapshot(h, 0);
     if (!whole) return NULL;
     HDC part = CreateCompatibleDC(whole);
     HBITMAP crop = part ? CreateCompatibleBitmap(whole, box.right, box.bottom) : NULL;
@@ -1501,10 +1554,13 @@ static int moving_frame_changed(const NativeHost *h) {
 }
 
 /* Moves only the composed targets whose frame changed. */
-static void place_composed(NativeHost *h) {
+static void place_composed_now(NativeHost *h, int areas) {
+    const int batch = !h->batching;
+    if (batch) begin_batch(h);
     for (int i = 1; i < h->view->count; ++i) {
         const UINativeControl *c = &h->view->controls[i];
         const RECT *placed = &h->items[i].placedBounds;
+        if (!areas && c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (c->x == placed->left && c->y == placed->top &&
             c->width == placed->right && c->height == placed->bottom) continue;
         place(h, i, 0, 0);
@@ -1513,6 +1569,49 @@ static void place_composed(NativeHost *h) {
         if (c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_BUTTON)
             RedrawWindow(h->items[i].hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
     }
+    if (areas) {
+        h->placeLate = 0;
+        h->placeTime = GetTickCount64();
+    }
+    if (!batch || end_batch(h)) return;
+    for (int i = 1; i < h->view->count; ++i) {
+        if (h->view->controls[i].kind != UI_NATIVE_MOUSE_AREA) continue;
+        h->items[i].devicePlaced = 0;
+        place(h, i, 0, 0);
+    }
+}
+
+/* Moving dozens of windows costs more than a whole frame. MouseAreas show nothing, so while the
+ * content moves they stay behind: some frames in a row that leave them where they are (a scroll
+ * that slows down moves in every other one), or the pointer (`steer_pointer`), put them in place. */
+static void place_composed(NativeHost *h) {
+    int moved = 0;
+    for (int i = 1; i < h->view->count; ++i) {
+        const UINativeControl *c = &h->view->controls[i];
+        if (c->kind != UI_NATIVE_MOUSE_AREA) continue;
+        const RECT want = {c->x, c->y, c->width, c->height};
+        if (EqualRect(&h->items[i].wantedBounds, &want)) continue;
+        h->items[i].wantedBounds = want;
+        moved = 1;
+    }
+    h->placeStill = moved ? 0 : h->placeStill + 1;
+    const int wait = (moved || h->placeLate && h->placeStill < 12) && h->view->controls[0].value == 1 && h->items[0].frameTimer == PACED && !GetCapture();
+    if (wait) h->placeLate = 1;
+    place_composed_now(h, !wait);
+}
+
+/* A pointer message for MouseAreas that are not in place yet. Puts them there and gives the
+ * message to the one now under the pointer; 0 when it can be dropped, as a move among many. */
+static int steer_pointer(NativeHost *h, MSG *msg) {
+    if (msg->message == WM_MOUSEMOVE && GetTickCount64() - h->placeTime < 60) return 0;
+    POINT at = {GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
+    ClientToScreen(msg->hwnd, &at);
+    place_composed_now(h, 1);
+    HWND under = GetCapture() ? NULL : WindowFromPoint(at);
+    if (under && (under == h->window || IsChild(h->window, under))) msg->hwnd = under;
+    ScreenToClient(msg->hwnd, &at);
+    msg->lParam = MAKELPARAM(at.x, at.y);
+    return 1;
 }
 
 static void sync_composed_pointer(NativeHost *h) {
@@ -2479,7 +2578,11 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         item->canvasRejected = 0;
         int ok = 1;
         if (!IsRectEmpty(&ps.rcPaint)) {
-            if (has_native_overlays(item->host)) {
+            const int shown = item->index == 0 && composed_view(item->host) ? composed_present(item->host) : -1;
+            if (shown >= 0) {
+                ok = shown;
+                if (ok) refresh_composed_editors(item->host);
+            } else if (has_native_overlays(item->host)) {
                 RECT bounds;
                 GetClientRect(w, &bounds);
                 /* Only clip opaque controls. Transparent MouseAreas are also
@@ -2528,15 +2631,19 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         return 0;
     }
     case WM_FRAME:
+        paceAsked = NULL;
         if (!composed_view(item->host) || item->frameTimer != PACED) return 0;
         if (IsIconic(item->host->window) || !IsWindowVisible(w)) {
             /* Nobody sees it: look again now and then. */
             item->frameTimer = SetTimer(w, 1, 200, NULL) ? 200 : 0;
             return 0;
         }
+        /* The next one is asked for first: the wait for the refresh then runs beside the work, and
+         * a frame a little longer than it does not lose a whole one. */
+        request_frame(w);
         pointer_payload(item, 10, NULL);
-        /* A frame that changed nothing paints nothing, and paint is what asks for the next. */
-        if (!GetUpdateRect(w, NULL, FALSE)) request_frame(w);
+        /* Now: input and timers would come before a paint. */
+        if (GetUpdateRect(w, NULL, FALSE)) UpdateWindow(w);
         return 0;
     case WM_TIMER:
         if (wp == 3 && composed_view(item->host)) {
@@ -2560,6 +2667,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     }
     case WM_NCDESTROY:
         RemoveWindowSubclass(w, canvas_proc, token);
+        if (paceAsked == w) paceAsked = NULL;
         break;
     }
     return DefSubclassProc(w, msg, wp, lp);
@@ -3097,6 +3205,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                 else h.failed = 1;
                 break;
             }
+            if (h.placeLate && msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST &&
+                msg.message != WM_MOUSEWHEEL && msg.message != WM_MOUSEHWHEEL && !steer_pointer(&h, &msg)) continue;
             if (info && (msg.message == WM_MOUSEWHEEL || msg.message == WM_MOUSEHWHEEL)) {
                 const POINT screen = {GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
                 if (composed_view(&h) && view->count > 1 && view->controls[1].kind == UI_NATIVE_MOUSE_AREA &&

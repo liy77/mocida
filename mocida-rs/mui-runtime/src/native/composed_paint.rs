@@ -4,6 +4,8 @@
 use super::*;
 #[path = "composed_glass.rs"]
 mod liquid;
+#[path = "composed_crew.rs"]
+mod crew;
 pub(super) use liquid::Contour;
 #[path = "composed_damage.rs"]
 mod damage;
@@ -38,6 +40,7 @@ pub(in crate::native) struct Frame {
     record: Record,
     /// The backing does not hold a finished frame, so the next one draws all of it.
     pub(super) spoiled: bool,
+    lenses: HashMap<usize, liquid::Lens>,
 }
 /// Large gradients kept across frames.
 const GRADIENTS: usize = 8;
@@ -142,6 +145,7 @@ pub(super) struct Picture {
     scaled: RefCell<HashMap<(usize, usize), Rc<Vec<u32>>>>,
     blurred: RefCell<Vec<(usize, Rc<Picture>)>>,
     tints: RefCell<Vec<(u32, Rc<Picture>)>>,
+    solid: std::cell::OnceCell<bool>,
     /// Modified time and length of the decoded file, so a rewritten file is decoded again.
     pub(super) stamp: Option<(std::time::SystemTime, u64)>,
     pub(super) source_path: Option<std::path::PathBuf>,
@@ -297,6 +301,7 @@ impl Picture {
             scaled: RefCell::default(),
             blurred: RefCell::default(),
             tints: RefCell::default(),
+            solid: std::cell::OnceCell::new(),
             stamp: None,
             source_path: None,
             reel: None,
@@ -325,6 +330,7 @@ impl Picture {
             scaled: RefCell::default(),
             blurred: RefCell::default(),
             tints: RefCell::default(),
+            solid: std::cell::OnceCell::new(),
             stamp: None,
             source_path: None,
             reel: None,
@@ -384,6 +390,7 @@ impl Picture {
             scaled: RefCell::default(),
             blurred: RefCell::default(),
             tints: RefCell::default(),
+            solid: std::cell::OnceCell::new(),
             stamp,
             source_path: Some(path.to_path_buf()),
             reel: None,
@@ -397,10 +404,15 @@ impl Picture {
             scaled: RefCell::default(),
             blurred: RefCell::default(),
             tints: RefCell::default(),
+            solid: std::cell::OnceCell::new(),
             stamp: None,
             source_path: None,
             reel: None,
         }
+    }
+    /// Whether nothing shows through the picture.
+    pub(super) fn solid(&self) -> bool {
+        !self.moves() && *self.solid.get_or_init(|| self.pixels.iter().all(|p| p >> 24 == 255))
     }
     pub(super) fn moves(&self) -> bool {
         self.reel.is_some()
@@ -523,7 +535,14 @@ pub(super) fn alpha(c: u32, k: f32) -> u32 {
     c & 0xffffff | ((((c >> 24) as f32 * k.clamp(0., 1.)).round() as u32) << 24)
 }
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let t = (t.clamp(0., 1.) * 256.) as u32;
+    blend(a, b, share(t).into())
+}
+/// A part of one as `blend` takes it.
+fn share(t: f32) -> u16 {
+    (t.clamp(0., 1.) * 256.) as u16
+}
+#[inline]
+fn blend(a: u32, b: u32, t: u32) -> u32 {
     let pair = |a: u32, b: u32| (((a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t) >> 8) & 0xff00ff;
     pair(a, b) | (pair(a >> 8, b >> 8) << 8)
 }
@@ -753,6 +772,17 @@ impl Frame {
             true
         });
     }
+    /// Whether a label queued so far shows inside `cover`.
+    pub(super) fn labelled(&self, cover: Rect) -> bool {
+        self.labels.iter().any(|l| {
+            let seen = l.layout.map_or_else(
+                || Rect::new(l.x, l.y, l.text.chars().count() as f32 * l.size * 0.62, (l.size * 1.3).ceil()),
+                |(frame, clip, _)| clip.intersection(frame),
+            );
+            let hit = seen.intersection(cover);
+            hit.w > 0. && hit.h > 0.
+        })
+    }
     /// Links under an opaque surface can no longer be clicked.
     pub(super) fn uncover_links(&mut self, cover: Rect) {
         self.links.retain(|(r, _)| {
@@ -777,6 +807,22 @@ impl Frame {
     }
     /// Clips to the active masks. True when a mask edge or rounded corner
     /// still crosses the area, so coverage must be evaluated per pixel.
+    /// For each mask, between which rows only its sides cut, as a clip does. The others pass a
+    /// rounded corner.
+    fn cuts(&self) -> Vec<(f32, f32)> {
+        self.masks
+            .iter()
+            .map(|&(m, radius)| {
+                let whole = [m.x, m.y, m.w, m.h].iter().all(|v| v.fract() == 0.);
+                let rad = match radius {
+                    _ if !whole => f32::INFINITY,
+                    r if r > 0. => r.min(m.w.min(m.h) * 0.5) + 1.,
+                    _ => 0.,
+                };
+                (m.y + rad, m.y + m.h - rad)
+            })
+            .collect()
+    }
     pub(super) fn mask_clip(&self, area: Rect) -> (Rect, bool) {
         let mut a = area;
         let mut masked = false;
@@ -818,39 +864,33 @@ impl Frame {
         if i1 <= i0 || j1 <= j0 {
             return;
         }
-        // Each thread needs enough pixels to pay for starting it.
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(8)
-            .min((i1 - i0) * (j1 - j0) / 4_000);
-        if threads < 2 {
+        // A part needs enough pixels to pay for handing it over.
+        let parts = crew::hands().min((i1 - i0) * (j1 - j0) / 800);
+        if parts < 2 {
             return self.raster(r, clip, sample);
         }
         let masks = &self.masks;
-        let rows = &mut self.pixels[j0 * width..j1 * width];
-        let chunk = (j1 - j0).div_ceil(threads);
-        let sample = &sample;
-        std::thread::scope(|s| {
-            for (k, part) in rows.chunks_mut(chunk * width).enumerate() {
-                s.spawn(move || {
-                    for (dj, row) in part.chunks_mut(width).enumerate() {
-                        let y = (j0 + k * chunk + dj) as f32 + 0.5;
-                        for (i, dst) in row.iter_mut().enumerate().take(i1).skip(i0) {
-                            let x = i as f32 + 0.5;
-                            let mut coverage = 1f32;
-                            if masked {
-                                for &(bounds, radius) in masks {
-                                    coverage = coverage.min((0.5 - distance(bounds, x, y, radius)).max(0.));
-                                }
-                            }
-                            if coverage == 0. {
-                                continue;
-                            }
-                            let color = sample(x, y, *dst);
-                            *dst = if coverage < 1. { mix(*dst, color, coverage) } else { color } | 0xff000000;
+        let rows = crew::Shared::new(&mut self.pixels[j0 * width..j1 * width]);
+        let chunk = (j1 - j0).div_ceil(parts);
+        crew::split((j1 - j0).div_ceil(chunk), &|k| {
+            for dj in k * chunk..((k + 1) * chunk).min(j1 - j0) {
+                // SAFETY: each row belongs to one part.
+                let row = unsafe { rows.range(dj * width, (dj + 1) * width) };
+                let y = (j0 + dj) as f32 + 0.5;
+                for (i, dst) in row.iter_mut().enumerate().take(i1).skip(i0) {
+                    let x = i as f32 + 0.5;
+                    let mut coverage = 1f32;
+                    if masked {
+                        for &(bounds, radius) in masks {
+                            coverage = coverage.min((0.5 - distance(bounds, x, y, radius)).max(0.));
                         }
                     }
-                });
+                    if coverage == 0. {
+                        continue;
+                    }
+                    let color = sample(x, y, *dst);
+                    *dst = if coverage < 1. { mix(*dst, color, coverage) } else { color } | 0xff000000;
+                }
             }
         });
     }
@@ -895,10 +935,28 @@ impl Frame {
         self.put(Act::Blit { r, clip, data, w, h, opacity }, r.intersection(clip));
     }
     fn blit_px(&mut self, r: Rect, clip: Rect, data: &[u32], w: usize, h: usize, opacity: f32) {
-        // Unscaled pictures on whole pixels copy by row.
+        let sample = |x: f32, y: f32, dst: u32| {
+            let u = (((x - r.x) * w as f32 / r.w) as usize).min(w - 1);
+            let v = (((y - r.y) * h as f32 / r.h) as usize).min(h - 1);
+            let px = data[v * w + u];
+            let a = px >> 24;
+            if a == 255 {
+                mix(dst, px, opacity)
+            } else if a == 0 {
+                dst
+            } else {
+                // Transparent WebGPU layers arrive with premultiplied alpha.
+                let channel = |shift: u32| {
+                    ((((px >> shift) & 255) + ((dst >> shift) & 255) * (255 - a) / 255).min(255))
+                        << shift
+                };
+                mix(dst, channel(0) | channel(8) | channel(16), opacity)
+            }
+        };
+        // Unscaled pictures on whole pixels copy by row. Rows at the rounded corners of a mask go
+        // the long way.
         let (area, masked) = self.mask_clip(clip.intersection(r));
-        if !masked
-            && opacity >= 1.
+        if opacity >= 1.
             && r.w == w as f32
             && r.h == h as f32
             && [r.x, r.y, area.x, area.y, area.w, area.h].iter().all(|v| v.fract() == 0.)
@@ -909,7 +967,12 @@ impl Frame {
             let (x0, x1) = (area.x as usize, ((area.x + area.w) as usize).min(self.width));
             let (y0, y1) = (area.y as usize, ((area.y + area.h) as usize).min(self.height));
             let (dx, dy) = ((area.x - r.x) as usize, (area.y - r.y) as usize);
+            let cuts = self.cuts();
             for j in y0..y1 {
+                if masked && cuts.iter().any(|&(top, bottom)| (j as f32) < top || (j + 1) as f32 > bottom) {
+                    self.raster(r, clip.intersection(Rect::new(area.x, j as f32, area.w, 1.)), sample);
+                    continue;
+                }
                 let from = (j - y0 + dy) * w + dx;
                 let src = &data[from..from + x1.saturating_sub(x0)];
                 let dst = &mut self.pixels[j * self.width + x0..j * self.width + x0 + src.len()];
@@ -927,24 +990,7 @@ impl Frame {
             }
             return;
         }
-        self.raster(r, clip, |x, y, dst| {
-            let u = (((x - r.x) * w as f32 / r.w) as usize).min(w - 1);
-            let v = (((y - r.y) * h as f32 / r.h) as usize).min(h - 1);
-            let px = data[v * w + u];
-            let a = px >> 24;
-            if a == 255 {
-                mix(dst, px, opacity)
-            } else if a == 0 {
-                dst
-            } else {
-                // Transparent WebGPU layers arrive with premultiplied alpha.
-                let channel = |shift: u32| {
-                    ((((px >> shift) & 255) + ((dst >> shift) & 255) * (255 - a) / 255).min(255))
-                        << shift
-                };
-                mix(dst, channel(0) | channel(8) | channel(16), opacity)
-            }
-        });
+        self.raster_par(r, clip, sample);
     }
     pub(super) fn picture(&mut self, r: Rect, clip: Rect, picture: &Rc<Picture>, opacity: f32) {
         self.picture_turned(r, clip, picture, opacity, 0.);
@@ -1241,8 +1287,8 @@ impl Frame {
         let (ir0, ir1) = (at((r.x + radius).ceil()), at((r.x + r.w - radius).floor()));
         let (jm0, jm1) = (at((r.y + margin).ceil()), at((r.y + r.h - margin).floor()));
         let (jr0, jr1) = (at((r.y + radius).ceil()), at((r.y + r.h - radius).floor()));
-        if !masked
-            && ink.rotation == 0.
+        let cuts = self.cuts();
+        if ink.rotation == 0.
             && ink.blur == 0.
             && !ink.screen
             && ink.reflection == 0.
@@ -1264,7 +1310,8 @@ impl Frame {
                 };
                 let (lo, hi) = (lo.max(i0).min(i1), hi.max(i0).min(i1));
                 let line = |x0: usize, x1: usize| Rect::new(x0 as f32, j as f32, x1 as f32 - x0 as f32, 1.);
-                if lo + 8 > hi {
+                let cut = masked && cuts.iter().any(|&(top, bottom)| (j as f32) < top || (j + 1) as f32 > bottom);
+                if lo + 8 > hi || cut {
                     self.raster(bounds, line(i0, i1).intersection(clip), &sample);
                     continue;
                 }
@@ -1637,6 +1684,10 @@ impl Patch {
         let variance = |r: usize| (r * (r + 1)) as f32 / 3.;
         let steps =
             ((sigma * sigma - 3. * variance(low)) / (variance(high) - variance(low))).clamp(0., 3.);
+        if low > 0 && high < 128 && w > 1 && h > 1 {
+            let radii = [0, 1, 2].map(|i| if steps > i as f32 { high } else { low });
+            return Self::soften(pixels, w, h, radii);
+        }
         if blur > 0. {
             let mut temp = vec![0; w * h];
             for i in 0..3 {
@@ -1650,6 +1701,89 @@ impl Patch {
                 Self::transpose_blur(&temp, pixels, h, w, radius, if blend { factor } else { 1. });
             }
         }
+    }
+    /// Three box blurs along the rows, then three along the columns. Each part of the picture
+    /// does its three in one go, in memory of its own. For radii below 128: sums stay in 16 bits.
+    fn soften(pixels: &mut [u32], w: usize, h: usize, radii: [usize; 3]) {
+        const BLOCK: usize = 64;
+        type Px = [u16; 4];
+        let open = |v: u32| -> Px { [(v & 255) as u16, (v >> 8 & 255) as u16, (v >> 16 & 255) as u16, 0] };
+        let close = |v: Px| u32::from(v[0]) | u32::from(v[1]) << 8 | u32::from(v[2]) << 16;
+        // `x / n`, rounded, as a product and two shifts that fit in 16 bits.
+        let by = |n: usize| -> (u16, u16, u32) {
+            let mut shift = n.ilog2();
+            if n.is_power_of_two() {
+                shift -= 1;
+            }
+            ((n / 2) as u16, (1usize << (16 + shift)).div_ceil(n) as u16, shift)
+        };
+        let mean = |sum: u16, (half, times, shift): (u16, u16, u32)| (u32::from(sum + half) * u32::from(times) >> 16) as u16 >> shift;
+        assert!(w > 1 && h > 1 && pixels.len() >= w * h && radii.iter().all(|r| (1..128).contains(r)));
+        let all = crew::Shared::new(pixels);
+        let parts = crew::hands().min(w * h / 4_000).clamp(1, h);
+        crew::split(parts, &|k| {
+            let (mut from, mut to) = (vec![[0; 4]; w], vec![[0; 4]; w]);
+            for y in k * h / parts..(k + 1) * h / parts {
+                // SAFETY: each row belongs to one part.
+                let row = unsafe { all.range(y * w, (y + 1) * w) };
+                from.iter_mut().zip(row.iter()).for_each(|(d, &v)| *d = open(v));
+                for radius in radii {
+                    let full = by(2 * radius + 1);
+                    let mut sums = [0u16; 4];
+                    for v in from.iter().take(radius) {
+                        (0..4).for_each(|c| sums[c] += v[c]);
+                    }
+                    for (x, d) in to.iter_mut().enumerate() {
+                        if let Some(v) = from.get(x + radius) {
+                            (0..4).for_each(|c| sums[c] += v[c]);
+                        }
+                        if x > radius {
+                            let v = from[x - radius - 1];
+                            (0..4).for_each(|c| sums[c] -= v[c]);
+                        }
+                        let count = (x + radius + 1).min(w) - x.saturating_sub(radius);
+                        let part = if count == 2 * radius + 1 { full } else { by(count) };
+                        *d = [mean(sums[0], part), mean(sums[1], part), mean(sums[2], part), 0];
+                    }
+                    std::mem::swap(&mut from, &mut to);
+                }
+                row.iter_mut().zip(&from).for_each(|(d, &v)| *d = close(v));
+            }
+        });
+        crew::split(w.div_ceil(BLOCK), &|k| {
+            let (x0, x1) = (k * BLOCK, ((k + 1) * BLOCK).min(w));
+            let n = (x1 - x0) * 4;
+            // SAFETY: each block of columns belongs to one part, and y < h.
+            let cells = |y: usize| unsafe { all.range(y * w + x0, y * w + x1) };
+            let mut from: Vec<u16> = Vec::with_capacity(n * h);
+            for y in 0..h {
+                from.extend(cells(y).iter().flat_map(|&v| open(v)));
+            }
+            let mut to = vec![0u16; n * h];
+            let mut sums = vec![0u16; n];
+            for radius in radii {
+                sums.fill(0);
+                for row in from.chunks_exact(n).take(radius) {
+                    sums.iter_mut().zip(row).for_each(|(s, v)| *s += v);
+                }
+                for (y, out) in to.chunks_exact_mut(n).enumerate() {
+                    if y + radius < h {
+                        let row = &from[(y + radius) * n..][..n];
+                        sums.iter_mut().zip(row).for_each(|(s, v)| *s += v);
+                    }
+                    if y > radius {
+                        let row = &from[(y - radius - 1) * n..][..n];
+                        sums.iter_mut().zip(row).for_each(|(s, v)| *s -= v);
+                    }
+                    let part = by((y + radius + 1).min(h) - y.saturating_sub(radius));
+                    out.iter_mut().zip(&sums).for_each(|(d, s)| *d = mean(*s, part));
+                }
+                std::mem::swap(&mut from, &mut to);
+            }
+            for (y, row) in from.chunks_exact(n).enumerate() {
+                cells(y).iter_mut().zip(row.chunks_exact(4)).for_each(|(d, v)| *d = close([v[0], v[1], v[2], 0]));
+            }
+        });
     }
     fn transpose_blur(src: &[u32], dst: &mut [u32], w: usize, h: usize, radius: usize, blend: f32) {
         for (y, row) in src.chunks_exact(w).enumerate() {
@@ -1787,7 +1921,7 @@ impl Frame {
         let slot = self.metal_index;
         self.metal_index += usize::from(material == 2 && slot < 32);
         let act = Act::Film { film: Box::new(film), behind: behind.clone(), slot };
-        let answer = self.emit(act, r.intersection(clip), Some(reads))?;
+        let answer = self.emit(act, r.intersection(clip), Some((reads, 1e5)))?;
         if self.printed(&behind, answer) {
             self.occlude(cover);
         }

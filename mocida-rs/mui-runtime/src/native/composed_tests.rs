@@ -487,9 +487,13 @@ fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     // A small step, as from a touchpad, follows the finger.
     f.event(surface, 9, "100,100,7").unwrap();
     assert_eq!(at(&f), 247.);
+    // With the pointer at rest and nothing gliding, a step still starts by itself.
     f.event(surface, 9, "100,100,5000").unwrap();
+    assert!(at(&f) > 247. && f.composed.as_ref().unwrap().state.animate);
     rest(&mut f);
     assert_eq!(at(&f), 600.);
+    f.event(surface, 9, "100,100,-120").unwrap();
+    assert!(at(&f) < 600.);
 }
 
 #[test]
@@ -517,4 +521,38 @@ fn opacity_mixes_a_shape_with_what_is_behind_it() {
     let f = form(&doc);
     let grey = pixels(&f)[f.client_width as usize * 50 + 50] & 255;
     assert!((120..136).contains(&grey), "{grey}");
+}
+
+#[test]
+fn a_photo_hides_the_text_under_it() {
+    let file = |name: &str, alpha: u8| {
+        let path = std::env::temp_dir().join(format!("mui-{name}-{}.png", std::process::id()));
+        let mut png = png::Encoder::new(std::fs::File::create(&path).unwrap(), 2, 2);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        let pixels: Vec<u8> = (0..4).flat_map(|_| [200, 40, 40, alpha]).collect();
+        png.write_header().unwrap().write_image_data(&pixels).unwrap();
+        path
+    };
+    let initials = |path: &std::path::Path| {
+        let doc = mui_syntax::parse(&format!(
+            r#"view Test(){{Stack(freeLayout: true,width: 200,height: 60,background: #101010){{
+            Text("MS",x: 13,y: 14,size: 14)
+            Image("{}",x: 0,y: 0,width: 46,height: 46,fillMode: cover,radius: 23)
+            Text("depois",x: 4,y: 14,size: 14)
+        }}}}"#,
+            path.file_name().unwrap().to_str().unwrap()
+        ));
+        let cfg = crate::window_config(&doc, "Test");
+        let f = Form::prepare_in(&doc, &cfg, path.parent()).unwrap();
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        assert!(frame.labels.iter().any(|l| l.text == "depois"));
+        frame.labels.iter().filter(|l| l.text == "MS").any(|l| {
+            l.layout.is_none_or(|(_, clip, _)| clip.x < 30. && clip.x + clip.w > 14.)
+        })
+    };
+    let (photo, veil) = (file("photo", 255), file("veil", 90));
+    assert!(!initials(&photo));
+    assert!(initials(&veil));
+    let _ = (std::fs::remove_file(photo), std::fs::remove_file(veil));
 }

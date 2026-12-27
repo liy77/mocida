@@ -55,6 +55,14 @@ int UIWin32Canvas_PaintWindow(UIWin32Canvas *canvas, HWND window,
 int UIWin32Canvas_PaintWindowDpi(UIWin32Canvas *canvas, HWND window, unsigned dpi,
                                  UICanvasPaint paint, void *context);
 
+/* Same, straight to the screen through a flip-model swap chain, which waits for neither GDI nor
+ * the refresh. GDI cannot draw in the window from then on. Children above it stay in view only
+ * while it has WS_CLIPSIBLINGS. The finished pixels of `reads` (client pixels) also go to the
+ * same place of `under`, a memory DC. Returns -1, with nothing drawn, where the system has no
+ * such swap chain: use another way for that window. */
+int UIWin32Canvas_Present(UIWin32Canvas *canvas, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
+                          const RECT *reads, int count, HDC under);
+
 /* Render to the top-left pixel region of a BGRA-compatible memory DC or
  * device context at 96 DPI. Useful for capture/testing without a visible
  * window. Caller keeps the DC valid for the entire frame. */

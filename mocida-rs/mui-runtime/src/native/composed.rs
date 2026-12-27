@@ -1432,8 +1432,15 @@ pub(in crate::native) fn profile(tag: &str, start: Instant) {
         let path = std::env::temp_dir().join("mocida-profile.log");
         std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
     });
-    if let Some(mut f) = log.as_ref() {
-        let _ = f.write_all(format!("{tag} {took:.2}\n").as_bytes());
+    // One write a frame: a write for each step would show in the times it reports.
+    static LINES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+    lines.push_str(&format!("{tag} {took:.2}\n"));
+    if tag.starts_with("event") || lines.len() > 1 << 14 {
+        if let Some(mut f) = log.as_ref() {
+            let _ = f.write_all(lines.as_bytes());
+        }
+        lines.clear();
     }
 }
 fn element_key(el: &Element) -> usize {
@@ -2351,6 +2358,13 @@ impl<'a> Interaction<'a> {
                         if rounded > 0. {
                             frame.masks.pop();
                         }
+                        // A photo hides the text under it, such as the initials of a contact.
+                        // Its rounded corners do not: the square between them does.
+                        let corner = rounded.min(shape.w.min(shape.h) * 0.5) * 0.293;
+                        let cover = shape.inset(corner).intersection(clip);
+                        if opacity >= 1. && turn == 0. && frame.labelled(cover) && picture.solid() {
+                            frame.occlude(cover);
+                        }
                     }
                     if !item.note.is_empty() {
                         let w = item.note_width(ev) + 12.;
@@ -2498,16 +2512,31 @@ pub(super) struct Composition<'a> {
     tweens: HashMap<String, (f32, f32, f32)>,
     tweened: Instant,
     design: (f32, f32),
+    /// The last layout, for the size of the window it was made for.
+    laid: Option<((i32, i32), Item<'a>)>,
+    /// The signals as the last frame saw them.
+    values: style::ReactiveEnv,
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
-        FRAME_SIGNALS.with(|s| s.borrow_mut().clone_from(&env.vars));
+        // A copy keeps the order of what it was made from, so one walk compares them.
+        let same = |copy: &HashMap<String, String>| copy.len() == env.vars.len() && copy.iter().eq(env.vars.iter());
+        FRAME_SIGNALS.with(|s| {
+            let mut s = s.borrow_mut();
+            if !same(&s) {
+                s.clone_from(&env.vars);
+            }
+        });
         let (w, h) = (width as f32, height as f32);
+        // Values on their way (`tween`) differ from the signals, so the frame after them copies again.
+        let mut values = std::mem::take(&mut self.values);
+        let known = same(&values.signals);
+        if !known {
+            values.signals.clone_from(&env.vars);
+        }
         let mut ev = Eval {
             env,
-            values: style::ReactiveEnv {
-                signals: env.vars.clone(),
-            },
+            values,
             dims: style::DimEnv {
                 window_w: Some(w),
                 window_h: Some(h),
@@ -2552,16 +2581,25 @@ impl<'a> Composition<'a> {
             passing = moved;
             ev.env = &passing;
         }
-        let start = Instant::now();
-        let mut root = Item::new(self.root, &ev)?;
-        ev.expand(&self.root.children, &mut root.children, 0)?;
-        root.measure(&ev, w, h, false);
-        profile("layout", start);
-        let mut frame = self.frame.borrow_mut();
         // While a wheel scroll moves, a full-resolution frame of a large window lags the
         // wheel; labels stay vector-sharp, and the frame after the motion settles is sharp.
         let scrolling = self.state.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180)
             || !self.state.glides.is_empty();
+        let start = Instant::now();
+        // Scrolling moves what is laid out already. The frame at rest is laid out again, so a
+        // picture whose file came meanwhile still gets its size.
+        let still = known && !sliding;
+        let root = match self.laid.take().filter(|(at, _)| scrolling && still && *at == (width, height)) {
+            Some((_, root)) => root,
+            None => {
+                let mut root = Item::new(self.root, &ev)?;
+                ev.expand(&self.root.children, &mut root.children, 0)?;
+                root.measure(&ev, w, h, false);
+                root
+            }
+        };
+        profile("layout", start);
+        let mut frame = self.frame.borrow_mut();
         let scale = if scrolling { 1. } else { content_scale() };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
         frame.wallpaper(self.material, self.state.dark);
@@ -2593,6 +2631,7 @@ impl<'a> Composition<'a> {
         } else {
             0.
         };
+        let mut root = root;
         if implicit {
             root.rect.h = root.rect.h.max(root.content);
         }
@@ -2648,6 +2687,8 @@ impl<'a> Composition<'a> {
                 });
             }
         }
+        self.laid = Some(((width, height), root));
+        self.values = ev.values;
         let live = s.scroll_count;
         for (gone, (_, y, max)) in s.scroll_ids.drain(live..).zip(s.scroll.drain(live..)) {
             s.scroll_kept.insert(gone, (y, max));
@@ -2704,6 +2745,8 @@ impl<'a> Form<'a> {
             tweens: HashMap::new(),
             tweened: Instant::now(),
             design: (cfg.width as f32, cfg.height as f32),
+            laid: None,
+            values: style::ReactiveEnv { signals: HashMap::new() },
         };
         if let Some(folder) = &self.assets.root {
             DOCUMENT.with(|d| d.borrow_mut().clone_from(folder));
@@ -3023,6 +3066,10 @@ impl<'a> Form<'a> {
             for (_, x, y) in &s.scroll {
                 (x.to_bits(), y.to_bits()).hash(&mut h);
             }
+            // Where the wheel wants to go: nothing else changes when the pointer rests.
+            for (_, id) in s.scroll.iter().zip(&s.scroll_ids) {
+                s.glides.get(id).map(|g| g.goal.to_bits()).hash(&mut h);
+            }
         }
         h.finish()
     }
@@ -3290,7 +3337,14 @@ impl<'a> Form<'a> {
                         }
                         return Ok(true);
                     }
-                    (1, 9) => s.wheel(x, y, coords.next().unwrap_or(0.)),
+                    (1, 9) => {
+                        let gliding = !s.glides.is_empty();
+                        s.wheel(x, y, coords.next().unwrap_or(0.));
+                        // The frames of the glide are on their way: no extra one per step.
+                        if gliding && !s.glides.is_empty() {
+                            return Ok(false);
+                        }
+                    }
                     (2, 12) => {
                         let min = live(el, "min", 0., &self.env) as i32;
                         let max = (live(el, "max", 100., &self.env) as i32).max(min);

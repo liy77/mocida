@@ -3,7 +3,9 @@
 #endif
 #include <uikit/native_canvas_win32.h>
 
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <dwrite_3.h>
 #include <appmodel.h>
 #include <string>
@@ -15,6 +17,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -24,6 +28,8 @@ using Microsoft::WRL::ComPtr;
  * installed Store package, so an app can follow the emoji of another one without a copy. */
 static std::wstring emojiPath;
 static bool emojiChanged = false;
+/* Counts the changes of the app's fonts: what was laid out before one is stale. */
+static unsigned fontsRevision = 0;
 
 static std::wstring package_file(const std::wstring &uri) {
     const std::wstring rest = uri.substr(10);
@@ -117,6 +123,7 @@ extern "C" int UIWin32_SetEmojiFont(const char *path) {
     if (next != emojiPath) {
         emojiPath = next;
         emojiChanged = true;
+        ++fontsRevision;
     }
     return 1;
 }
@@ -130,6 +137,7 @@ extern "C" int UIWin32_SetTextFont(const char *path) {
                                    reinterpret_cast<IUnknown **>(write.GetAddressOf()))) ||
         !load_family(write.Get(), wide, textFonts, textFamily)) return 0;
     AddFontResourceExW(wide, FR_PRIVATE, nullptr);
+    ++fontsRevision;
     return 1;
 }
 extern "C" const wchar_t *UIWin32_TextFamily(void) { return textFamily.empty() ? nullptr : textFamily.c_str(); }
@@ -144,6 +152,18 @@ static HRESULT text_format(IDWriteFactory *write, const wchar_t *family, float s
                                    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", out);
 }
 
+/* A line of text laid out once, for as long as frames keep drawing it. */
+struct TextLine {
+    ComPtr<IDWriteTextLayout> layout;
+    float dx = 0, dy = 0;
+    unsigned used = 0;
+};
+struct TextLines {
+    std::unordered_map<std::string, TextLine> kept;
+    std::string key;
+    unsigned fonts = 0, frame = 0;
+};
+
 struct CanvasFrame {
     ID2D1Factory *factory;
     IDWriteFactory *write;
@@ -156,10 +176,13 @@ struct CanvasFrame {
     std::vector<wchar_t> *text;
     wchar_t *font;
     float *fontSize;
+    TextLines *lines;
+    /* Where the picture of the whole frame goes, when the target keeps one. */
+    ComPtr<ID2D1Bitmap> *ground;
 };
 
 struct UIWin32Canvas {
-    ComPtr<ID2D1Factory> factory;
+    ComPtr<ID2D1Factory1> factory;
     ComPtr<IDWriteFactory> write;
     ComPtr<ID2D1HwndRenderTarget> windowTarget;
     ComPtr<ID2D1DCRenderTarget> dcTarget;
@@ -172,6 +195,18 @@ struct UIWin32Canvas {
     float fontSize = 0;
     HWND window = nullptr;
     bool inFrame = false;
+    bool soft = false; /* draws on the CPU: small pictures that are read back at once */
+    TextLines lines;
+    /* The swap chain of UIWin32Canvas_Present and what draws in it. */
+    HWND flipWindow = nullptr;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> gpu;
+    ComPtr<IDXGISwapChain1> chain;
+    ComPtr<ID2D1DeviceContext> flipTarget;
+    ComPtr<ID2D1SolidColorBrush> flipBrush;
+    ComPtr<ID2D1Bitmap> ground;
+    ComPtr<ID3D11Texture2D> staging;
+    UINT flipW = 0, flipH = 0, stagingW = 0, stagingH = 0;
 };
 
 static D2D1_COLOR_F color(uint32_t rgba) {
@@ -254,6 +289,32 @@ static int drawTextBox(void *context, const char *text, const char *family,
         return 0;
     if (!*text) return 1;
     if (!family || !*family) family = "Segoe UI";
+    const auto extent = s.target->GetSize();
+    if (x >= extent.width || y >= extent.height) return 1;
+    if (alignment >= 0 && !(w > 0 && h > 0 && cw > 0 && ch > 0)) return 1;
+    const auto line = [&](const TextLine &t) {
+        s.brush->SetColor(color(rgba));
+        s.target->PushAxisAlignedClip(D2D1::RectF(cx, cy, cx + cw, cy + ch), D2D1_ANTIALIAS_MODE_ALIASED);
+        s.target->DrawTextLayout(D2D1::Point2F(x + t.dx, y + t.dy), t.layout.Get(), s.brush,
+                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        s.target->PopAxisAlignedClip();
+        return 1;
+    };
+    if (alignment >= 0) {
+        const float numbers[] = {size, w, h, float(alignment)};
+        try {
+            s.lines->key.assign(reinterpret_cast<const char *>(numbers), sizeof(numbers));
+            s.lines->key.append(family).push_back('\0');
+            s.lines->key.append(text);
+        } catch (const std::bad_alloc &) {
+            return 0;
+        }
+        const auto found = s.lines->kept.find(s.lines->key);
+        if (found != s.lines->kept.end()) {
+            found->second.used = s.lines->frame;
+            return line(found->second);
+        }
+    }
     wchar_t font[128];
     int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, family, -1,
                                   font, int(_countof(font)));
@@ -277,32 +338,28 @@ static int drawTextBox(void *context, const char *text, const char *family,
     }
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1,
                              s.text->data(), textChars)) return 0;
-    const auto extent = s.target->GetSize();
-    if (x >= extent.width || y >= extent.height) return 1;
-    s.brush->SetColor(color(rgba));
     if (alignment >= 0) {
-        if (!(w > 0 && h > 0 && cw > 0 && ch > 0)) return 1;
-        ComPtr<IDWriteTextLayout> layout;
+        TextLine t;
+        t.used = s.lines->frame;
         if (FAILED(s.write->CreateTextLayout(s.text->data(), UINT32(textChars - 1),
-                s.format->Get(), w, h, layout.GetAddressOf()))) return 0;
-        float dx = 0, dy = 0;
+                s.format->Get(), w, h, t.layout.GetAddressOf()))) return 0;
         if (alignment != 0) {
-            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            if (alignment == 2) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            t.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (alignment == 2) t.layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             // Balance the visible glyphs, including accents, inside the actual control.
             DWRITE_OVERHANG_METRICS ink;
-            if (SUCCEEDED(layout->GetOverhangMetrics(&ink))) {
-                if (alignment == 2) dx = (ink.left - ink.right) * 0.5f;
-                dy = (ink.top - ink.bottom) * 0.5f;
+            if (SUCCEEDED(t.layout->GetOverhangMetrics(&ink))) {
+                if (alignment == 2) t.dx = (ink.left - ink.right) * 0.5f;
+                t.dy = (ink.top - ink.bottom) * 0.5f;
             }
         }
-        s.target->PushAxisAlignedClip(D2D1::RectF(cx, cy, cx + cw, cy + ch),
-                                      D2D1_ANTIALIAS_MODE_ALIASED);
-        s.target->DrawTextLayout(D2D1::Point2F(x + dx, y + dy), layout.Get(), s.brush,
-                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-        s.target->PopAxisAlignedClip();
+        line(t);
+        try {
+            if (s.lines->key.size() <= 1024) s.lines->kept.emplace(s.lines->key, t);
+        } catch (const std::bad_alloc &) {}
         return 1;
     }
+    s.brush->SetColor(color(rgba));
     s.target->DrawText(s.text->data(), UINT32(textChars - 1), s.format->Get(),
                         D2D1::RectF(x, y, extent.width, extent.height), s.brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -321,12 +378,22 @@ static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
         !std::isfinite(x + dw) || !std::isfinite(y + dh)) return 0;
     if (!pixels || !w || !h || w > 8192 || h > 8192) return 0;
     auto &s = *static_cast<CanvasFrame *>(context);
+    /* The first picture that covers the target goes to the same place every frame. */
+    const auto size = s.target->GetPixelSize();
+    ComPtr<ID2D1Bitmap> *ground = !alpha && size.width == w && size.height == h ? s.ground : nullptr;
+    if (ground) s.ground = nullptr;
+    if (ground && *ground && (*ground)->GetPixelSize().width == w && (*ground)->GetPixelSize().height == h &&
+        SUCCEEDED((*ground)->CopyFromMemory(nullptr, pixels, 4 * w))) {
+        s.target->DrawBitmap(ground->Get(), D2D1::RectF(x, y, x + dw, y + dh));
+        return 1;
+    }
     ComPtr<ID2D1Bitmap> bitmap;
     const auto props = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
     if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props,
                                       bitmap.GetAddressOf()))) return 0;
     s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(x, y, x + dw, y + dh));
+    if (ground) *ground = bitmap;
     return 1;
 }
 
@@ -543,16 +610,25 @@ int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, u
 
 static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
                     ComPtr<ID2D1SolidColorBrush> &brush,
-                    UICanvasPaint paint, void *context) {
+                    UICanvasPaint paint, void *context, ComPtr<ID2D1Bitmap> *ground = nullptr) {
     if (!brush) {
         const HRESULT result = target->CreateSolidColorBrush(D2D1::ColorF(0x000000u),
                                                              brush.GetAddressOf());
         if (FAILED(result)) return result;
     }
     const auto extent = target->GetSize();
+    if (c->lines.fonts != fontsRevision) {
+        c->lines.fonts = fontsRevision;
+        c->lines.kept.clear();
+        c->format.Reset();
+    }
+    /* Lines that no frame drew for a while go, now and then. */
+    if ((++c->lines.frame & 63) == 0)
+        for (auto i = c->lines.kept.begin(); i != c->lines.kept.end();)
+            i = c->lines.frame - i->second.used > 128 ? c->lines.kept.erase(i) : std::next(i);
     CanvasFrame frame = {c->factory.Get(), c->write.Get(), target, brush.Get(),
                          &c->path, &c->points, &c->format, &c->text, c->font,
-                         &c->fontSize};
+                         &c->fontSize, &c->lines, ground};
     UICanvasPainter painter = {extent.width, extent.height, &frame, &operations};
     target->BeginDraw();
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -566,8 +642,8 @@ static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
 UIWin32Canvas *UIWin32Canvas_Create(void) {
     auto *c = new (std::nothrow) UIWin32Canvas;
     if (!c) return nullptr;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                                 c->factory.GetAddressOf())) ||
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr,
+                                 reinterpret_cast<void **>(c->factory.GetAddressOf()))) ||
         FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown **>(c->write.GetAddressOf())))) {
         delete c;
@@ -634,7 +710,8 @@ int UIWin32Canvas_PaintScaledDC(UIWin32Canvas *c, HDC dc, int w, int h,
         w < 1 || h < 1 || w > 32768 || h > 32768)
         return 0;
     if (!c->dcTarget) {
-        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        const auto props = D2D1::RenderTargetProperties(
+            c->soft ? D2D1_RENDER_TARGET_TYPE_SOFTWARE : D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(c->factory->CreateDCRenderTarget(&props, c->dcTarget.GetAddressOf())))
             return 0;
@@ -648,6 +725,159 @@ int UIWin32Canvas_PaintScaledDC(UIWin32Canvas *c, HDC dc, int w, int h,
         c->dcTarget.Reset();
     }
     return SUCCEEDED(result);
+}
+
+static void drop_flip(UIWin32Canvas *c) {
+    if (c->flipTarget) c->flipTarget->SetTarget(nullptr);
+    c->ground.Reset();
+    c->flipBrush.Reset();
+    c->flipTarget.Reset();
+    c->staging.Reset();
+    c->chain.Reset();
+    /* A window takes a new swap chain only once the old one is really gone. */
+    if (c->gpu) {
+        c->gpu->ClearState();
+        c->gpu->Flush();
+    }
+    c->gpu.Reset();
+    c->device.Reset();
+    c->flipW = c->flipH = c->stagingW = c->stagingH = 0;
+}
+
+static HRESULT make_flip(UIWin32Canvas *c, HWND window, UINT w, UINT h) {
+    HRESULT hr = E_FAIL;
+    for (const auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+        hr = D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                               c->device.ReleaseAndGetAddressOf(), nullptr, c->gpu.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) break;
+    }
+    ComPtr<IDXGIDevice1> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> make;
+    ComPtr<ID2D1Device> paint;
+    if (FAILED(hr) || FAILED(hr = c->device.As(&dxgi)) || FAILED(hr = dxgi->GetAdapter(&adapter)) ||
+        FAILED(hr = adapter->GetParent(IID_PPV_ARGS(&make))) ||
+        FAILED(hr = c->factory->CreateDevice(dxgi.Get(), &paint)) ||
+        FAILED(hr = paint->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &c->flipTarget))) return hr;
+    DXGI_SWAP_CHAIN_DESC1 want = {};
+    want.Width = w;
+    want.Height = h;
+    want.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    want.SampleDesc.Count = 1;
+    want.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    want.BufferCount = 2;
+    want.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    if (FAILED(hr = make->CreateSwapChainForHwnd(c->device.Get(), window, &want, nullptr, nullptr, &c->chain))) return hr;
+    make->MakeWindowAssociation(window, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
+    c->flipWindow = window;
+    c->flipW = w;
+    c->flipH = h;
+    return S_OK;
+}
+
+/* Copies parts of the finished frame out of the GPU into `under`. */
+static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *reads, int count, HDC under) {
+    const auto cut = [&](RECT r) {
+        r.left = std::max(r.left, 0L);
+        r.top = std::max(r.top, 0L);
+        r.right = std::min(r.right, LONG(c->flipW));
+        r.bottom = std::min(r.bottom, LONG(c->flipH));
+        return r;
+    };
+    UINT w = 0, h = 0;
+    for (int i = 0; i < count; ++i) {
+        const RECT r = cut(reads[i]);
+        if (r.left >= r.right || r.top >= r.bottom) continue;
+        w = std::max(w, UINT(r.right - r.left));
+        h += UINT(r.bottom - r.top);
+    }
+    if (!w || !h) return S_OK;
+    HRESULT hr;
+    if (!c->staging || c->stagingW < w || c->stagingH < h) {
+        D3D11_TEXTURE2D_DESC want = {};
+        want.Width = c->stagingW = std::max(w, c->stagingW);
+        want.Height = c->stagingH = std::max(h, c->stagingH);
+        want.MipLevels = want.ArraySize = want.SampleDesc.Count = 1;
+        want.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        want.Usage = D3D11_USAGE_STAGING;
+        want.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(hr = c->device->CreateTexture2D(&want, nullptr, c->staging.ReleaseAndGetAddressOf()))) return hr;
+    }
+    UINT top = 0;
+    for (int i = 0; i < count; ++i) {
+        const RECT r = cut(reads[i]);
+        if (r.left >= r.right || r.top >= r.bottom) continue;
+        const D3D11_BOX box = {UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1};
+        c->gpu->CopySubresourceRegion(c->staging.Get(), 0, 0, top, 0, back, 0, &box);
+        top += box.bottom - box.top;
+    }
+    D3D11_MAPPED_SUBRESOURCE map;
+    if (FAILED(hr = c->gpu->Map(c->staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return hr;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = LONG(map.RowPitch / 4);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    const auto *bits = static_cast<const BYTE *>(map.pData);
+    for (int i = 0; i < count; ++i) {
+        const RECT r = cut(reads[i]);
+        if (r.left >= r.right || r.top >= r.bottom) continue;
+        const UINT rows = UINT(r.bottom - r.top);
+        info.bmiHeader.biHeight = -LONG(rows);
+        SetDIBitsToDevice(under, r.left, r.top, UINT(r.right - r.left), rows, 0, 0, 0, rows, bits, &info, DIB_RGB_COLORS);
+        bits += size_t(rows) * map.RowPitch;
+    }
+    c->gpu->Unmap(c->staging.Get(), 0);
+    return S_OK;
+}
+
+static HRESULT present(UIWin32Canvas *c, UINT w, UINT h, float dpi, UICanvasPaint paint, void *context,
+                       const RECT *reads, int count, HDC under) {
+    HRESULT hr;
+    c->flipTarget->SetTarget(nullptr);
+    if (c->flipW != w || c->flipH != h) {
+        if (FAILED(hr = c->chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return hr;
+        c->flipW = w;
+        c->flipH = h;
+        c->ground.Reset();
+    }
+    ComPtr<ID3D11Texture2D> back;
+    ComPtr<IDXGISurface> surface;
+    ComPtr<ID2D1Bitmap1> target;
+    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
+    if (FAILED(hr = c->chain->GetBuffer(0, IID_PPV_ARGS(&back))) || FAILED(hr = back.As(&surface)) ||
+        FAILED(hr = c->flipTarget->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target))) return hr;
+    c->flipTarget->SetTarget(target.Get());
+    c->flipTarget->SetDpi(dpi, dpi);
+    hr = draw(c, c->flipTarget.Get(), c->flipBrush, paint, context, &c->ground);
+    c->flipTarget->SetTarget(nullptr);
+    if (SUCCEEDED(hr) && count > 0 && under) hr = read_flip(c, back.Get(), reads, count, under);
+    /* No waiting here: a frame that comes before the refresh takes the place of the one before. */
+    return FAILED(hr) ? hr : c->chain->Present(0, 0);
+}
+
+int UIWin32Canvas_Present(UIWin32Canvas *c, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
+                          const RECT *reads, int count, HDC under) {
+    RECT client;
+    if (!c || c->inFrame || !paint || dpi < 1 || dpi > 3072 || !GetClientRect(window, &client) ||
+        client.right <= 0 || client.bottom <= 0) return 0;
+    const UINT w = UINT(client.right), h = UINT(client.bottom);
+    const bool first = c->flipWindow != window;
+    if (first) drop_flip(c);
+    /* A device that is gone (driver update, another GPU) is made again at once. */
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!c->chain && FAILED(make_flip(c, window, w, h))) {
+            drop_flip(c);
+            return first ? -1 : 0;
+        }
+        const HRESULT hr = present(c, w, h, float(dpi), paint, context, reads, count, under);
+        if (SUCCEEDED(hr)) return 1;
+        if (hr == E_FAIL) return 0; /* the paint callback gave up */
+        drop_flip(c);
+    }
+    return 0;
 }
 
 struct ReadbackCache {
@@ -676,6 +906,8 @@ int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
     if (!cache.canvas) {
         cache.canvas = UIWin32Canvas_Create();
         if (!cache.canvas) return 0;
+        /* The GPU would make the CPU wait for the pixels. */
+        cache.canvas->soft = true;
     }
     if (!cache.bmp || cache.w != w || cache.h != h) {
         if (cache.old) SelectObject(cache.dc, cache.old);

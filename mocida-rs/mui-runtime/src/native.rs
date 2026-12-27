@@ -1890,12 +1890,12 @@ impl<'a> Form<'a> {
     }
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
-        let before = self.frame_key();
+        // Index 0 is the animation tick: time moved even when no input did.
+        let before = (index != 0).then(|| self.frame_key());
         self.batching = true;
         let result = self.event_inner(index, value, text);
         self.batching = false;
-        // Index 0 is the animation tick: time moved even when no input did.
-        if std::mem::take(&mut self.refresh_pending) && (index == 0 || self.frame_key() != before) {
+        if std::mem::take(&mut self.refresh_pending) && before.is_none_or(|b| self.frame_key() != b) {
             self.refresh_composed()?;
         }
         result

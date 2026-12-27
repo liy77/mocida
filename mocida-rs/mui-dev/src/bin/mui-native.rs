@@ -215,6 +215,7 @@ mod sidecar {
         child: Option<Child>,
         stdin: Option<ChildStdin>,
         failures: u32,
+        started: Option<Instant>,
         retry_at: Option<Instant>,
     }
 
@@ -351,6 +352,7 @@ mod sidecar {
                     child: None,
                     stdin: None,
                     failures: 0,
+                    started: None,
                     retry_at: None,
                 });
             }
@@ -509,14 +511,17 @@ mod sidecar {
     }
 
     /// A `name!` job is a service the app depends on (a chat connection): when it
-    /// dies with an error it is started again, waiting longer after each failure.
+    /// dies with an error it is started again: at once when it had been working for a while,
+    /// and waiting longer after each run that fails right away.
     fn revive_due(job: &mut Job) -> bool {
         if let Some(Ok(Some(status))) = job.child.as_mut().map(|child| child.try_wait()) {
             job.child = None;
             if !status.success() {
-                let wait = 2u64 << job.failures.min(5);
-                job.failures += 1;
-                job.retry_at = Some(Instant::now() + Duration::from_secs(wait));
+                let ran = job.started.map_or(Duration::ZERO, |at| at.elapsed());
+                let (wait, failures) = revive_wait(ran, job.failures);
+                eprintln!("mui-native: {} stopped ({status}) after {} s; again in {} s", job.signal, ran.as_secs(), wait.as_secs());
+                job.failures = failures;
+                job.retry_at = Some(Instant::now() + wait);
             }
         }
         let due = job.retry_at.is_some_and(|at| Instant::now() >= at);
@@ -524,6 +529,14 @@ mod sidecar {
             job.retry_at = None;
         }
         due
+    }
+
+    /// How long a job that died after `ran` waits, and its failures in a row from then on.
+    fn revive_wait(ran: Duration, failures: u32) -> (Duration, u32) {
+        if ran >= Duration::from_secs(20) {
+            return (Duration::ZERO, 0);
+        }
+        (Duration::from_secs(2 << failures.min(5)), failures + 1)
     }
 
     fn stop(job: &mut Job) {
@@ -569,6 +582,7 @@ mod sidecar {
         };
         #[cfg(windows)]
         reaper::adopt(&child);
+        job.started = Some(Instant::now());
         job.stdin = child.stdin.take();
         if let Some(out) = child.stdout.take() {
             let (tx, run) = (tx.clone(), job.run);

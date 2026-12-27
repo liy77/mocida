@@ -365,6 +365,8 @@ fn main() {
             "msimg32",
             "dwrite",
             "d2d1",
+            "d3d11",
+            "dxgi",
             "imm32",
             "version",
             "winmm",
