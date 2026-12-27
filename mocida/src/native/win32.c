@@ -1170,6 +1170,12 @@ static int place_late_editors(NativeHost *h) {
     return moved;
 }
 
+/* A view that never rests (a mascot, a wave) posts its next frame before this one ends, and
+ * WM_PAINT only comes when nothing else waits: without this, a control stays unpainted. */
+static void paint_waiting(HWND w) {
+    if (w && IsWindowVisible(w) && GetUpdateRect(w, NULL, FALSE)) UpdateWindow(w);
+}
+
 /* After a composed frame, move the editors that waited for it and repaint the ones whose
  * background pixels changed: they crop the frame and are clipped out of it, so nothing else
  * redraws them. Now, not with a later WM_PAINT: while a view scrolls, its frames come first and
@@ -1177,8 +1183,13 @@ static int place_late_editors(NativeHost *h) {
 static void refresh_composed_editors(NativeHost *h) {
     place_late_editors(h);
     for (int i = 1; i < h->view->count; ++i) {
-        if (h->view->controls[i].kind != UI_NATIVE_INPUT) continue;
+        const int kind = h->view->controls[i].kind;
+        if (kind != UI_NATIVE_INPUT && kind != UI_NATIVE_BUTTON) continue;
         NativeItem *item = &h->items[i];
+        if (kind == UI_NATIVE_BUTTON) {
+            paint_waiting(item->hwnd);
+            continue;
+        }
         if (!item->hwnd || !IsWindowVisible(item->hwnd) || (h->underValid == 2 && IsRectEmpty(&item->underRect))) {
             item->underHash = 0;
             item->placeAfterFrame = 0;
@@ -1187,7 +1198,10 @@ static void refresh_composed_editors(NativeHost *h) {
         const int moved = item->placeAfterFrame;
         item->placeAfterFrame = 0;
         const uint64_t hash = composed_under_hash(h, item->hwnd);
-        if (!moved && (!hash || hash == item->underHash)) continue;
+        if (!moved && (!hash || hash == item->underHash)) {
+            paint_waiting(item->hwnd);
+            continue;
+        }
         item->underHash = hash;
         RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
     }
