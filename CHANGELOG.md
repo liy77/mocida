@@ -33,6 +33,7 @@ All notable changes to this monorepo.
 - `dragSignal` of a `TextField` holds how many files are being dragged over the window, 0 when
   none are, to show where they can be dropped (Win32).
 - `Ticks`: the hands of the clock (4) turn, and state 5 is a warning mark.
+- `Image` takes `onClick` in composed views.
 - `focusItem: -1` of a `Scroll` glides to the end of its content on each `focusTick`.
 
 ### Changed

@@ -1390,8 +1390,13 @@ struct Interaction<'a> {
     reached: Vec<(&'a Element, bool)>,
     /// Areas the wheel set in motion, by element.
     glides: HashMap<usize, Glide>,
-    /// Where each editor was in the last frame, and since when it is there.
-    editors: HashMap<(usize, usize), (Rect, f32)>,
+    /// Where each editor was in the last frame, since when it is there, and whether its window shows.
+    editors: HashMap<(usize, usize), (Rect, f32, bool)>,
+    /// Editors are about to move: this frame draws their text under their windows and moves nothing,
+    /// so that the windows leave the same picture behind.
+    lift: bool,
+    /// The editors whose windows cover their own text in this frame.
+    lifted: Vec<Rect>,
     /// Reduced motion: the wheel jumps instead of gliding.
     still: bool,
     /// The wheel is moving something, so more frames are sure to follow this one.
@@ -1584,7 +1589,9 @@ fn reserve_targets<'a>(
             Node::Element(el) => {
                 let name = el.name.as_str();
                 // A waveform with `bind` is a slider over its bars.
-                let target = POSITIVE_TARGETS.contains(&name) || name == "Waveform" && find_prop(el, "bind").is_some();
+                let target = POSITIVE_TARGETS.contains(&name)
+                    || name == "Waveform" && find_prop(el, "bind").is_some()
+                    || name == "Image" && find_prop(el, "onClick").is_some();
                 let mut n = usize::from(target);
                 n += usize::from(
                     find_prop(el, "hoverScale").is_some()
@@ -1804,17 +1811,31 @@ impl<'a> Interaction<'a> {
             let key = (std::ptr::from_ref(hit.el) as usize, *nth);
             *nth += 1;
             let since = match self.editors.get(&key) {
-                Some(&(at, since)) if at == hit.area => since,
+                Some(&(at, since, _)) if at == hit.area => since,
                 Some(_) => self.elapsed,
                 None => f32::NEG_INFINITY,
             };
-            placed.insert(key, (hit.area, since));
             // The text of an editor without `value` is only known to its window.
-            if self.elapsed - since < EDITOR_REST && find_prop(hit.el, "value").is_some() {
+            let known = find_prop(hit.el, "value").is_some();
+            let away = known && self.elapsed - since < EDITOR_REST;
+            if away {
                 moving.push(hit.area);
             }
+            let shows = known && !away && hit.visible.w > 0. && hit.visible.h > 0.;
+            placed.insert(key, (hit.area, since, shows));
         }
         self.editors = placed;
+        self.lifted.clear();
+        if std::mem::take(&mut self.lift) {
+            self.animate = true;
+            let kept: Vec<Rect> = self.hits.iter().map(|h| h.visible).collect();
+            let shown: Vec<Rect> = self.editors.values().filter(|e| e.2).map(|e| e.0).collect();
+            self.park(frame, ev, |hit| shown.contains(&hit.area));
+            for (hit, visible) in self.hits.iter_mut().zip(kept) {
+                hit.visible = visible;
+            }
+            self.lifted = shown;
+        }
         if !moving.is_empty() {
             self.animate = true;
             self.park(frame, ev, |hit| moving.contains(&hit.area));
@@ -1991,6 +2012,11 @@ impl<'a> Interaction<'a> {
         let mut y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
         if let Some(glide) = self.glides.get_mut(&id) {
             glide.goal = if bottom && glide.goal >= old_max - 0.5 { max } else { glide.goal.clamp(0., max) };
+            if self.lift {
+                self.animate = true;
+                self.scroll[i] = (r, y, max);
+                return y;
+            }
             let passed = glide.at.replace(self.elapsed).map_or(16., |at| (self.elapsed - at).max(0.));
             let left = (glide.goal - glide.pos) * (-passed / GLIDE_PACE).exp();
             if self.still || left.abs() < 0.6 {
@@ -2055,9 +2081,13 @@ impl<'a> Interaction<'a> {
     fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
         // A touchpad sends many small steps and is smooth by itself.
-        if self.still || dy.abs() < 40. && self.glides.is_empty() {
+        let resting = self.glides.is_empty();
+        let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
+        let lift = !self.still && resting && self.editors.values().any(|(r, _, shows)| *shows && over(r));
+        if self.still || dy.abs() < 40. && resting && !lift {
             return self.drag(x, y, dy);
         }
+        self.lift |= lift;
         for i in (0..self.scroll.len().min(self.scroll_ids.len())).rev() {
             let ((area, off, max), id) = (self.scroll[i], self.scroll_ids[i]);
             if !area.contains(x, y) {
@@ -2584,6 +2614,10 @@ impl<'a> Interaction<'a> {
             }
             "Image" => {
                 let src = image_source(el, &item.label);
+                if find_prop(el, "onClick").is_some() {
+                    let id = self.target(item, r, 5);
+                    self.hits[id - 1].visible = r.intersection(clip);
+                }
                 let cached = self.pictures.get(&src).cloned();
                 let shown = ((r.w * frame.scale).ceil().max(0.) as usize, (r.h * frame.scale).ceil().max(0.) as usize);
                 let picture = if let Some(old) = cached {
@@ -3287,6 +3321,7 @@ impl<'a> Form<'a> {
             }
         }
         s.map = map;
+        let lifted = s.lifted.clone();
         let base = &mut self.controls[0];
         base.width = self.client_width;
         base.height = self.client_height;
@@ -3325,6 +3360,7 @@ impl<'a> Form<'a> {
                 c.maximum = mouse_events(el, *kind);
                 c.value = 1;
             } else if *kind == -5 && find_prop(el, "value").is_some() {
+                self.controls[index].minimum = i32::from(lifted.iter().any(|r| r.intersection(*visible) == *visible));
                 self.controls[index].textColor = match color(el, "color") {
                     Some(AUTO_INK) => pinned_ink().unwrap_or(0),
                     Some(ink) if ink >> 24 == 255 => ink,

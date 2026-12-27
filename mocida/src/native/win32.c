@@ -1263,6 +1263,7 @@ static void refresh_composed_editors(NativeHost *h) {
             item->placeAfterFrame = 0;
             continue;
         }
+        if (h->view->controls[i].minimum && !item->placeAfterFrame) continue; /* its own text is under it */
         const int moved = item->placeAfterFrame;
         item->placeAfterFrame = 0;
         const uint64_t hash = composed_under_hash(h, item->hwnd);
@@ -2716,7 +2717,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             const int whole = item->index == 0 && composed_view(item->host);
             if (whole && item->host->flip > 0) {
                 move_editors(item->host, 1);
-                /* Now: a window that moves after the frame is seen one refresh later than it. */
+                /* The last frame has their text in the place they leave. */
                 move_editors(item->host, 0);
             }
             const int shown = whole ? composed_present(item->host) : -1;

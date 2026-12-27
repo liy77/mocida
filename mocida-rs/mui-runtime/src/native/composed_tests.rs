@@ -466,6 +466,27 @@ fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
 }
 
 #[test]
+fn a_picture_takes_a_click_where_its_scroll_shows_it() {
+    let doc = mui_syntax::parse(
+        r#"view Test(){ mut seen = signal("")
+        mut photo = signal("a.png")
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){
+        Scroll(x: 0,y: 0,width: 300,height: 100){
+            Rectangle(width: 200, height: 60)
+            Image(photo, width: 200, height: 90, onClick: { seen = photo })
+            Rectangle(width: 200, height: 200)
+        }
+    }}"#,
+    );
+    let mut f = form(&doc);
+    let at = target(&f, 5);
+    assert_eq!((f.controls[at].y, f.controls[at].height), (60, 40), "cut by the Scroll");
+    f.event(at, 2, "10,70").unwrap();
+    f.event(at, 1, "10,70").unwrap();
+    assert_eq!(f.env.get("seen"), Some("a.png"));
+}
+
+#[test]
 fn focus_item_minus_one_glides_to_the_end_of_new_rows() {
     let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
     let more: String = (1..=5).map(|i| format!("if go > 0 {{ Text(\"nova {i}.\", width: 280, height: 40) }}\n")).collect();
