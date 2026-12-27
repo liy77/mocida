@@ -95,7 +95,8 @@ enum { UI_NATIVE_MOUSE_COORDINATES = 1 };
  * A nonzero fontSize on a composed root Canvas numbers its frame: while the
  * number stays the same the picture did too, and Win32 does not paint it again. */
 enum { UI_NATIVE_CANVAS_KEYS = 1, UI_NATIVE_CANVAS_REDRAW = 2, UI_NATIVE_SIGNAL_REDRAW = 3, UI_NATIVE_CANVAS_KEY = 12,
-       UI_NATIVE_CANVAS_CHAR = 13, UI_NATIVE_CANVAS_CLOSE = 14 };
+       UI_NATIVE_CANVAS_CHAR = 13, UI_NATIVE_CANVAS_CLOSE = 14,
+       UI_NATIVE_CANVAS_ESCAPE = 15 /* Escape was pressed in a composed view, whatever has the focus */ };
 
 enum {
     UI_NATIVE_FIT_CONTAIN = 0,
@@ -113,7 +114,8 @@ enum {
     UI_NATIVE_VIDEO_REPEAT = 2,
     UI_NATIVE_VIDEO_MUTED = 4,
     UI_NATIVE_VIDEO_CONTROLS = 8, /* play, seek, speed and sound; hold for 2x */
-    UI_NATIVE_VIDEO_MASK = 15
+    UI_NATIVE_VIDEO_CLOSE = 16,   /* with controls: a close button over the picture, see VideoState */
+    UI_NATIVE_VIDEO_MASK = 31
 };
 /* 1 if the compiled desktop host has a native video path. Files/codecs and
  * their runtime plugins still need native asset verification. */

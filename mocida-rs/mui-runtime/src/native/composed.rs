@@ -935,6 +935,7 @@ impl<'a> Item<'a> {
                     "maxHeight",
                     "minHeight",
                     "onRightClick",
+                    "onEscape",
                     "menuXSignal",
                     "menuYSignal",
                     "delay",
@@ -964,6 +965,7 @@ impl<'a> Item<'a> {
                     "clockSignal",
                     "seekSignal",
                     "onEnded",
+                    "onClose",
                 ],
             )?;
         }
@@ -1374,6 +1376,8 @@ struct Interaction<'a> {
     hits: Vec<Hit<'a>>,
     /// Elements with a right-click handler, in drawing order.
     menus: Vec<(&'a Element, Rect)>,
+    /// Elements of the last frame that take the Escape key. The last one is on top.
+    escapes: Vec<&'a Element>,
     /// Text links of the last frame.
     links: Vec<(Rect, String)>,
     sprites: bool,
@@ -1648,7 +1652,7 @@ fn only_video_props(el: &Element) -> Result<(), String> {
         if !matches!(
             p.name.as_str(),
             "width" | "height" | "src" | "source" | "muted" | "loop" | "radius" | "controls" | "playing" | "speed"
-                | "progressSignal" | "clockSignal" | "seekSignal" | "onEnded" | "x" | "y"
+                | "progressSignal" | "clockSignal" | "seekSignal" | "onEnded" | "onClose" | "x" | "y"
         ) {
             return Err(format!("Video: unsupported property {}", p.name));
         }
@@ -2208,6 +2212,9 @@ impl<'a> Interaction<'a> {
         }
         if find_prop(el, "onRightClick").is_some() {
             self.menus.push((el, r.intersection(clip)));
+        }
+        if find_prop(el, "onEscape").is_some() {
+            self.escapes.push(el);
         }
         if item.sticky {
             r.y = r.y.max(sticky_y + lit(el, "top", 0.));
@@ -2984,6 +2991,7 @@ impl<'a> Composition<'a> {
         s.moving = scrolling;
         s.hits.clear();
         s.menus.clear();
+        s.escapes.clear();
         s.scroll_count = 0;
         let viewport = Rect::new(0., 0., w, h);
         // Reserve one capture surface below other controls, including when a
@@ -3208,6 +3216,12 @@ impl<'a> Form<'a> {
             }
             if find_prop(el, "controls").is_some() && flag(el, "controls") {
                 c.value |= ffi::UI_NATIVE_VIDEO_CONTROLS.0 as i32;
+            }
+            if find_prop(el, "onClose").is_some() {
+                if c.value & ffi::UI_NATIVE_VIDEO_CONTROLS.0 as i32 == 0 {
+                    return Err("Video: onClose needs controls".into());
+                }
+                c.value |= ffi::UI_NATIVE_VIDEO_CLOSE.0 as i32;
             }
             if find_prop(el, "loop").is_some() && flag(el, "loop") {
                 c.value |= ffi::UI_NATIVE_VIDEO_REPEAT.0 as i32;
@@ -3514,6 +3528,7 @@ impl<'a> Form<'a> {
         };
         let s = &mut layer.state;
         let mut over = Vec::new();
+        let mut shut = Vec::new();
         let mut dirty = false;
         for &(_, kind, index) in &s.natives {
             let Some(hit) = s.map.get(index).and_then(|id| id.checked_sub(1)).and_then(|h| s.hits.get(h)) else {
@@ -3534,6 +3549,10 @@ impl<'a> Form<'a> {
                     dirty = true;
                 }
             }
+            if ended == 2. {
+                shut.push(hit.el);
+                continue;
+            }
             if ended == 0. {
                 s.ended.retain(|&i| i != index);
             } else if !s.ended.contains(&index) {
@@ -3545,6 +3564,10 @@ impl<'a> Form<'a> {
         }
         if !over.is_empty() {
             self.run_handlers(over, "onEnded")?;
+            dirty = true;
+        }
+        if !shut.is_empty() {
+            self.run_handlers(shut, "onClose")?;
             dirty = true;
         }
         if dirty {
@@ -3620,6 +3643,14 @@ impl<'a> Form<'a> {
                 let actions = actions_of(el, "onRightClick");
                 self.apply_actions(actions)?;
                 self.refresh_composed()?;
+                return Ok(true);
+            }
+            if code == 15 {
+                // Only what is on top closes. With nothing open the key does nothing.
+                if let Some(el) = s.escapes.last().copied() {
+                    self.apply_actions(actions_of(el, "onEscape"))?;
+                    self.refresh_composed()?;
+                }
                 return Ok(true);
             }
             if code != 10 {

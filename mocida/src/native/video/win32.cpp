@@ -435,6 +435,8 @@ struct Player {
     void *data = nullptr;
     bool paused = false, muted = false;
     struct { bool set = false, paused = false, muted = false; int rate = 100; } wanted;
+    // A close button in the corner: `closing` while it is held down, `closed` until the view reads it.
+    bool closable = false, closing = false, closed = false;
     bool controls = false, pressed = false, held = false, seeking = false, resume = false;
     double rate = 1.0;
     bool volume_open = false, adjusting = false; // the volume slider over the speaker
@@ -489,6 +491,12 @@ struct Player {
         box.right -= scaled(152);
         if (box.right < box.left + 1) box.right = box.left + 1;
         return box;
+    }
+    // On the left: a second click there does not reach the close button of the window.
+    RECT close_button() const { return {scaled(16), scaled(16), scaled(60), scaled(60)}; }
+    bool on_close(int x, int y) const {
+        const RECT box = close_button();
+        return closable && PtInRect(&box, POINT{x, y});
     }
     // The speaker symbol's slice of the capsule.
     RECT speaker() const {
@@ -585,6 +593,21 @@ struct Player {
                     const double tx = (x + 0.5 - cx) / round, ty = std::fabs(y + 0.5 - cy) / round;
                     const double inside = std::min(tx + 0.24, -0.4903 * (tx - 0.40) - 0.8716 * ty) * round;
                     mix_pixel(out, x, y, 255, 255, 255, std::min(1.0, std::max(0.0, inside + 0.5)) * 0.96);
+                }
+        }
+        if (closable) {
+            const RECT box = close_button();
+            liquid_glass(out, box.left, box.top, box.right, box.bottom, scale);
+            const double mx = (box.left + box.right) / 2.0, my = (box.top + box.bottom) / 2.0, arm = 6.5 * scale;
+            for (int y = box.top; y < box.bottom; ++y)
+                for (int x = box.left; x < box.right; ++x) {
+                    const double dx = std::fabs(x + 0.5 - mx), dy = std::fabs(y + 0.5 - my);
+                    // Under the cross a shade, so that it is seen over a white picture too.
+                    const double disc = (box.right - box.left) / 2.0 - std::hypot(dx, dy);
+                    mix_pixel(out, x, y, 0, 0, 0, std::min(1.0, std::max(0.0, disc + 0.5)) * (closing ? 0.6 : 0.42));
+                    const double past = std::max(0.0, (dx + dy) / 2 - arm);
+                    const double ink = 0.95 * scale - std::hypot((dx - dy) * 0.70710678, past * 1.41421356);
+                    mix_pixel(out, x, y, 255, 255, 255, std::min(1.0, std::max(0.0, ink + 0.5)));
                 }
         }
         drawn = ready && bar_shown();
@@ -737,7 +760,8 @@ struct Player {
     // One step of the worker; returns how long it may sleep, in milliseconds.
     int step(ULONGLONG& shown) {
         std::lock_guard<std::recursive_mutex> guard(lock);
-        if (!ready) return 15;
+        // One that cannot start can still be closed.
+        if (!ready && !(closable && dirty)) return 15;
         if (!IsWindowVisible(host)) {
             if (started && !paused) { engine->Pause(); paused = true; }
             return 100;
@@ -790,6 +814,12 @@ struct Player {
             return true;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
+            if (on_close(x, y)) {
+                closing = true;
+                SetCapture(host);
+                present();
+                return true;
+            }
             if (!ready) return true;
             const RECT area = strip(), bar_line = seek_bar();
             const POINT point{x, y};
@@ -847,6 +877,11 @@ struct Player {
             if (!adjusting && volume_open) { volume_open = false; present(); }
             return true;
         case WM_LBUTTONUP: {
+            if (closing) {
+                closed = on_close(x, y);
+                ReleaseCapture();
+                return true;
+            }
             const bool tap = pressed && !held;
             release_press();
             if (GetCapture() == host) ReleaseCapture();
@@ -854,6 +889,7 @@ struct Player {
             return true;
         }
         case WM_CAPTURECHANGED:
+            if (closing) { closing = false; present(); }
             release_press();
             return true;
         case WM_TIMER:
@@ -878,6 +914,7 @@ struct Player {
         if (FAILED(open_movie(clip, &input_bytes))) return false;
         host = w;
         controls = !!(ctrl.value & UI_NATIVE_VIDEO_CONTROLS);
+        closable = controls && (ctrl.value & UI_NATIVE_VIDEO_CLOSE);
         if (controls) touched = GetTickCount64();
         notify.Attach(new(std::nothrow) Notifications(w));
         if (!notify) return false;
@@ -1185,7 +1222,8 @@ extern "C" int mocida_win_video_state(HWND w, double state[4]) {
     state[0] = player.ready ? 1 : 0;
     state[1] = std::isfinite(now) ? now : 0;
     state[2] = player.duration();
-    state[3] = player.engine->IsEnded() ? 1 : 0;
+    // 2 once after its close button was pressed.
+    state[3] = std::exchange(player.closed, false) ? 2 : player.engine->IsEnded() ? 1 : 0;
     return 1;
 }
 

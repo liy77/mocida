@@ -466,6 +466,31 @@ fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
 }
 
 #[test]
+fn escape_closes_only_what_is_on_top() {
+    let doc = mui_syntax::parse(
+        r#"view Test(){ mut photo = signal(1)
+        mut menu = signal(1)
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){
+        if photo == 1 {
+            ZStack(width: 300, height: 300, onEscape: { photo = 0 }) { Rectangle(width: 300, height: 300, fill: #000000) }
+        }
+        if menu == 1 {
+            ZStack(width: 80, height: 80, onEscape: { menu = 0 }) { Rectangle(width: 80, height: 80) }
+        }
+    }}"#,
+    );
+    let mut f = form(&doc);
+    let open = |f: &Form| (f.env.get("photo").map(str::to_owned), f.env.get("menu").map(str::to_owned));
+    let is = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+    f.event(0, 15, "").unwrap();
+    assert_eq!(open(&f), is("1", "0"));
+    f.event(0, 15, "").unwrap();
+    assert_eq!(open(&f), is("0", "0"));
+    f.event(0, 15, "").unwrap();
+    assert_eq!(open(&f), is("0", "0"), "nothing is left to close");
+}
+
+#[test]
 fn a_picture_takes_a_click_where_its_scroll_shows_it() {
     let doc = mui_syntax::parse(
         r#"view Test(){ mut seen = signal("")

@@ -34,6 +34,9 @@ All notable changes to this monorepo.
   none are, to show where they can be dropped (Win32).
 - `Ticks`: the hands of the clock (4) turn, and state 5 is a warning mark.
 - `Image` takes `onClick` in composed views.
+- `onEscape` on any element of a composed view: the key goes to the one on top. Escape no longer closes
+  a window (Win32).
+- `Video` with `controls` takes `onClose` in composed views: a close button over the picture (Win32).
 - `focusItem: -1` of a `Scroll` glides to the end of its content on each `focusTick`.
 
 ### Changed

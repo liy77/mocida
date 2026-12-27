@@ -2186,7 +2186,7 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_COMMAND:
         if (lp) dispatch(h, (HWND)lp, HIWORD(wp));
-        else if (LOWORD(wp) == IDCANCEL) h->done = 1;
+        /* IDCANCEL is only the Escape key here. It never closes the window. */
         return 0;
     case WM_NOTIFY: {
         const NMHDR *header = (const NMHDR *)lp;
@@ -3396,6 +3396,11 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     snprintf(payload, sizeof(payload), "%u", (unsigned)msg.wParam);
                     pointer_payload(&h.items[0], UI_NATIVE_CANVAS_CHAR, payload);
                 }
+                continue;
+            }
+            if (composed_view(&h) && !h.dialogActive && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                /* Before any control sees it. Holding the key closes one thing, not all of them. */
+                if (!(msg.lParam & (1L << 30))) pointer_payload(&h.items[0], UI_NATIVE_CANVAS_ESCAPE, NULL);
                 continue;
             }
             HWND keyWindow = h.dialogActive ? h.items[h.dialogIndex].hwnd : h.window;
