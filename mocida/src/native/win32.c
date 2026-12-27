@@ -60,7 +60,6 @@ typedef struct NativeItem {
     RECT placedBounds; /* last logical model frame, not scrolled device pixels */
     RECT devicePlacement; /* last SetWindowPos origin and size (right/bottom hold cx/cy) */
     int devicePlaced;
-    int placeAfterFrame; /* an editor whose window moves right after the next composed frame */
     WinRegion *region;
     MocidaRegionCache pane;
     HBRUSH brush;
@@ -1094,17 +1093,9 @@ static int composed_present(NativeHost *h) {
     for (int i = 1; i < h->view->count; ++i) {
         NativeItem *item = &h->items[i];
         SetRectEmpty(&item->underRect);
-        if (h->view->controls[i].kind != UI_NATIVE_INPUT || !item->hwnd || !IsWindowVisible(item->hwnd)) continue;
-        if (item->placeAfterFrame) {
-            /* Read what is behind the place it goes to, not the one it leaves. */
-            const UINativeControl *c = &h->view->controls[i];
-            SetRect(&item->underRect, pixels(h, c->x), pixels(h, c->y),
-                    pixels(h, c->x + c->width), pixels(h, c->y + c->height));
-            MapWindowPoints(h->window, base->hwnd, (POINT *)&item->underRect, 2);
-        } else {
-            if (!GetWindowRect(item->hwnd, &item->underRect)) continue;
-            MapWindowPoints(NULL, base->hwnd, (POINT *)&item->underRect, 2);
-        }
+        if (h->view->controls[i].kind != UI_NATIVE_INPUT || !item->hwnd || !IsWindowVisible(item->hwnd) ||
+            !GetWindowRect(item->hwnd, &item->underRect)) continue;
+        MapWindowPoints(NULL, base->hwnd, (POINT *)&item->underRect, 2);
         /* The ones that no part of the view shows wait outside of it. */
         if (!IntersectRect(&item->underRect, &item->underRect, &full)) continue;
         if (count < MOST) reads[count++] = item->underRect;
@@ -1159,51 +1150,20 @@ static uint64_t composed_under_hash(NativeHost *h, HWND child) {
     return hash;
 }
 
-/* Moves the editors that waited for a frame. The caller repaints them. */
-static int place_late_editors(NativeHost *h) {
-    int moved = 0;
-    for (int i = 1; i < h->view->count; ++i) {
-        if (!h->items[i].placeAfterFrame) continue;
-        place(h, i, 0, 0);
-        moved = 1;
-    }
-    return moved;
-}
-
-/* A view that never rests (a mascot, a wave) posts its next frame before this one ends, and
- * WM_PAINT only comes when nothing else waits: without this, a control stays unpainted. */
-static void paint_waiting(HWND w) {
-    if (w && IsWindowVisible(w) && GetUpdateRect(w, NULL, FALSE)) UpdateWindow(w);
-}
-
-/* After a composed frame, move the editors that waited for it and repaint the ones whose
- * background pixels changed: they crop the frame and are clipped out of it, so nothing else
- * redraws them. Now, not with a later WM_PAINT: while a view scrolls, its frames come first and
- * the editor would show what another window left in that place (another field's text, or white). */
+/* After a composed frame, repaint editors whose background pixels changed:
+ * they crop the frame and are clipped out of it, so nothing else redraws them. */
 static void refresh_composed_editors(NativeHost *h) {
-    place_late_editors(h);
     for (int i = 1; i < h->view->count; ++i) {
-        const int kind = h->view->controls[i].kind;
-        if (kind != UI_NATIVE_INPUT && kind != UI_NATIVE_BUTTON) continue;
+        if (h->view->controls[i].kind != UI_NATIVE_INPUT) continue;
         NativeItem *item = &h->items[i];
-        if (kind == UI_NATIVE_BUTTON) {
-            paint_waiting(item->hwnd);
-            continue;
-        }
         if (!item->hwnd || !IsWindowVisible(item->hwnd) || (h->underValid == 2 && IsRectEmpty(&item->underRect))) {
             item->underHash = 0;
-            item->placeAfterFrame = 0;
             continue;
         }
-        const int moved = item->placeAfterFrame;
-        item->placeAfterFrame = 0;
         const uint64_t hash = composed_under_hash(h, item->hwnd);
-        if (!moved && (!hash || hash == item->underHash)) {
-            paint_waiting(item->hwnd);
-            continue;
-        }
+        if (!hash || hash == item->underHash) continue;
         item->underHash = hash;
-        RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+        RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
     }
 }
 
@@ -1246,8 +1206,7 @@ static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) 
         item->brush = brush;
         item->brushRevision = 0;
     }
-    /* Without the frame, what was there a moment ago is closer than the system's window color. */
-    return brush ? brush : item->brush;
+    return brush;
 }
 
 /* Present composed frames through the paint DC when native children overlap.
@@ -1604,16 +1563,7 @@ static void place_composed_now(NativeHost *h, int areas) {
         const RECT *placed = &h->items[i].placedBounds;
         if (!areas && c->kind == UI_NATIVE_MOUSE_AREA) continue;
         if (c->x == placed->left && c->y == placed->top &&
-            c->width == placed->right && c->height == placed->bottom) {
-            h->items[i].placeAfterFrame = 0;
-            continue;
-        }
-        if (c->kind == UI_NATIVE_INPUT && h->flip > 0 && !IsIconic(h->window) && IsWindowVisible(h->items[0].hwnd)) {
-            /* Its window and the frame around it change together, in `refresh_composed_editors`. */
-            h->items[i].placeAfterFrame = 1;
-            InvalidateRect(h->items[0].hwnd, NULL, FALSE);
-            continue;
-        }
+            c->width == placed->right && c->height == placed->bottom) continue;
         place(h, i, 0, 0);
         // place uses SWP_NOREDRAW. Real children are excluded from the canvas
         // and must invalidate their own client and non-client areas on scroll.
@@ -2634,7 +2584,6 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                 if (ok) refresh_composed_editors(item->host);
             } else if (has_native_overlays(item->host)) {
                 RECT bounds;
-                if (item->index == 0) place_late_editors(item->host);
                 GetClientRect(w, &bounds);
                 /* Only clip opaque controls. Transparent MouseAreas are also
                  * siblings, so clipping every sibling would hide the lens. */
