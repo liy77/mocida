@@ -532,6 +532,18 @@ UIRichText *UIRich_Create(const uint16_t *text, uint32_t length, const UIRichSpa
             return nullptr;
         }
     }
+    /* Private-use characters are icon glyphs, as in a label made only of them; the text font has none. */
+    for (uint32_t i = 0; i < length; ++i) {
+        const uint32_t start = i;
+        while (i < length && text[i] >= 0xE000 && text[i] <= 0xF8FF) ++i;
+        if (i == start) continue;
+        const DWRITE_TEXT_RANGE range = {start, i - start};
+        ComPtr<IDWriteFontCollection> installed;
+        if (SUCCEEDED(write->GetSystemFontCollection(installed.GetAddressOf())))
+            rich->layout->SetFontCollection(installed.Get(), range);
+        rich->layout->SetFontFamilyName(L"Segoe Fluent Icons", range);
+        rich->layout->SetFontStyle(DWRITE_FONT_STYLE_NORMAL, range);
+    }
     return rich;
 }
 
