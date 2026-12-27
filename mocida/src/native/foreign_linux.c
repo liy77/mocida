@@ -399,8 +399,8 @@ static unsigned long keysym_of(const char *key) {
     return 0;
 }
 
-static int x11_chord(const char *combo, int down_only) {
-    (void)down_only;
+/* Presses and lets go of keys together; `only` 1 just presses them, 2 just lets go. */
+static int x11_chord(const char *combo, int only) {
     if (!x11_load() || !x11.key || !x11.keycode || !combo) return 0;
     char buf[128];
     snprintf(buf, sizeof buf, "%s", combo);
@@ -413,8 +413,8 @@ static int x11_chord(const char *combo, int down_only) {
         if (!code) return 0;
         codes[n++] = code;
     }
-    for (int i = 0; i < n; i++) x11.key(x11.display, codes[i], 1, 0);
-    for (int i = n - 1; i >= 0; i--) x11.key(x11.display, codes[i], 0, 0);
+    for (int i = 0; i < n && only != 2; i++) x11.key(x11.display, codes[i], 1, 0);
+    for (int i = n - 1; i >= 0 && only != 1; i--) x11.key(x11.display, codes[i], 0, 0);
     if (x11.flush) x11.flush(x11.display);
     return n > 0;
 }
@@ -830,6 +830,11 @@ int UINative_Wheel(int32_t dx, int32_t dy) {
 int UINative_Key(const char *combo) {
     if (mocida_wsl_session() && wsl_text(15, combo)) return 1;
     return x11_chord(combo, 0);
+}
+
+/* Keeps keys down until it is called again with 0. */
+int UINative_KeyHold(const char *combo, int32_t down) {
+    return x11_chord(combo, down ? 1 : 2);
 }
 
 int UINative_Type(const char *text) {

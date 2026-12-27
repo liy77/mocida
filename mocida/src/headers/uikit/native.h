@@ -455,6 +455,8 @@ int UINative_PointerClick(int32_t button, int32_t count);
 int UINative_PointerButton(int32_t button, int32_t down);
 int UINative_Wheel(int32_t dx, int32_t dy);
 int UINative_Key(const char *combo);
+/* Linux: keeps keys down (down = 1) until it is called again with 0. */
+int UINative_KeyHold(const char *combo, int32_t down);
 int UINative_Type(const char *text);
 
 #ifdef __cplusplus
