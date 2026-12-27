@@ -2,6 +2,7 @@ name: Desktop native UI
 
 # The standalone C library needs no SDL checkout, Rust toolchain or release token.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/native-ui.yml"
@@ -55,7 +56,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-ui-${{ github.event.pull_request.number }}
+  group: native-ui-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
