@@ -91,7 +91,9 @@ enum { UI_NATIVE_MOUSE_COORDINATES = 1 };
 /* Win32 composed Canvas: set maximum to UI_NATIVE_CANVAS_KEYS on the
  * root Canvas to opt into keyboard and close notifications on slot 0.
  * KEY reports "virtual-key,ctrl,shift", CHAR one decimal UTF-16 unit.
- * CLOSE asks the host to return nonzero to accept a close request. */
+ * CLOSE asks the host to return nonzero to accept a close request.
+ * A nonzero fontSize on a composed root Canvas numbers its frame: while the
+ * number stays the same the picture did too, and Win32 does not paint it again. */
 enum { UI_NATIVE_CANVAS_KEYS = 1, UI_NATIVE_CANVAS_REDRAW = 2, UI_NATIVE_SIGNAL_REDRAW = 3, UI_NATIVE_CANVAS_KEY = 12,
        UI_NATIVE_CANVAS_CHAR = 13, UI_NATIVE_CANVAS_CLOSE = 14 };
 

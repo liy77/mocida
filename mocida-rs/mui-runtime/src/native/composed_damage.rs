@@ -118,6 +118,18 @@ fn full_only() -> bool {
     *ON.get_or_init(|| std::env::var_os("MOCIDA_FULL_REPAINT").is_some())
 }
 
+/// The pixels left by the first calls of a frame, kept while those calls stay the same. What
+/// moves over still panels is then drawn on a copy of them.
+#[derive(Default)]
+struct Ground {
+    ops: usize,
+    pixels: Vec<u32>,
+    /// Where `pixels` is filled in, with what the fades had kept by then.
+    areas: Vec<(Rect, Vec<Vec<Patch>>)>,
+}
+/// Fewer still calls than this are quicker to draw than to keep.
+const GROUND: usize = 3;
+
 #[derive(Default)]
 pub(super) struct Record {
     ops: Vec<Op>,
@@ -132,11 +144,17 @@ pub(super) struct Record {
     /// Colours read from the pixels, by place.
     inks: HashMap<([u32; 4], bool, usize), u32>,
     stale: bool,
+    /// Pixels of this frame were painted.
+    painted: bool,
+    was_labels: Vec<Label>,
+    /// The frame before had moving pictures.
+    was_moving: bool,
     failed: Option<String>,
     backs: Vec<Vec<Patch>>,
     back_count: usize,
     /// Whether labels can be printed behind a glass here, once known.
     prints: Option<bool>,
+    ground: Ground,
 }
 impl Frame {
     /// Starts recording. `whole` when the backing holds nothing usable of the last frame.
@@ -149,6 +167,9 @@ impl Frame {
         rec.window = None;
         rec.background = background;
         rec.stale = false;
+        rec.painted = false;
+        rec.was_labels = std::mem::take(&mut self.labels);
+        rec.was_moving = !self.sprites.is_empty();
         rec.failed = None;
         rec.backs.clear();
         rec.back_count = 0;
@@ -311,8 +332,9 @@ impl Frame {
         }
         self.record.prints == Some(true)
     }
-    /// The areas to repaint; `None` for the whole frame.
-    fn changed(&self) -> Option<Vec<Rect>> {
+    /// The areas to repaint; `None` for the whole frame. Also gives how many calls at the
+    /// start stayed the same.
+    fn changed(&self) -> (Option<Vec<Rect>>, usize) {
         let (was, now) = (&self.record.was, &self.record.ops);
         let head = was.iter().zip(now).take_while(|(a, b)| a.same(b)).count();
         let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
@@ -348,15 +370,67 @@ impl Frame {
             }
         }
         let size: f32 = areas.iter().map(|a| a.w * a.h).sum();
-        (size < 0.8 * (self.width * self.height) as f32).then_some(areas)
+        ((size < 0.95 * (self.width * self.height) as f32).then_some(areas), head)
+    }
+    /// Keeps the ground only while its calls are among the first `still`, which did not change.
+    fn keep_ground(&mut self, still: usize) {
+        let ground = &mut self.record.ground;
+        // A few more still calls are not worth starting over.
+        if ground.ops > still || ground.ops + GROUND <= still || ground.pixels.len() != self.pixels.len() {
+            ground.areas.clear();
+            ground.ops = if still < GROUND { 0 } else { still };
+            if ground.ops > 0 {
+                ground.pixels.resize(self.pixels.len(), 0);
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(in crate::native::composed) fn keeps_ground(&self) -> bool {
+        self.record.ground.ops > 0 && !self.record.ground.areas.is_empty()
+    }
+    /// Copies `area` between the frame and the ground.
+    fn copy_ground(&mut self, area: Rect, keep: bool) {
+        let width = self.width;
+        let (x0, x1) = (area.x as usize, (area.x + area.w) as usize);
+        for j in area.y as usize..(area.y + area.h) as usize {
+            let row = j * width + x0..j * width + x1;
+            let ground = &mut self.record.ground.pixels[row.clone()];
+            if keep {
+                ground.copy_from_slice(&self.pixels[row]);
+            } else {
+                self.pixels[row].copy_from_slice(ground);
+            }
+        }
     }
     fn replay(&mut self, area: Option<Rect>) {
         let ops = std::mem::take(&mut self.record.ops);
         self.record.window = area;
-        self.restore(area);
+        // The first calls that the ground stands for, and whether it holds this area already.
+        let still = if area.is_some() { self.record.ground.ops } else { 0 };
+        let kept = area.filter(|_| still > 0).and_then(|a| {
+            self.record.ground.areas.iter().find(|(g, _)| holds(*g, a)).map(|(_, backs)| backs.clone())
+        });
+        let ready = kept.is_some();
+        if let Some(backs) = kept {
+            self.record.backs = backs;
+            self.copy_ground(area.unwrap_or_default(), false);
+        } else {
+            self.restore(area);
+        }
         // A part of a gradient must not take the place of the whole one kept for later frames.
         self.gradient_index = if area.is_some() { GRADIENTS } else { 0 };
-        for op in ops.iter().filter(|op| area.is_none_or(|a| meets(a, op.area))) {
+        for (i, op) in ops.iter().enumerate().skip(if ready { still } else { 0 }) {
+            if let (true, false, Some(a)) = (i == still && still > 0, ready, area) {
+                self.copy_ground(a, true);
+                let backs = self.record.backs.clone();
+                if self.record.ground.areas.len() >= 4 * AREAS {
+                    self.record.ground.areas.clear();
+                }
+                self.record.ground.areas.push((a, backs));
+            }
+            if area.is_some_and(|a| !meets(a, op.area)) {
+                continue;
+            }
             self.masks.clone_from(&op.masks);
             match (self.run(&op.act), &op.act) {
                 (Err(e), _) => {
@@ -373,13 +447,21 @@ impl Frame {
         self.record.window = None;
         self.record.ops = ops;
     }
+    /// Whether the finished frame looks different from the one before.
+    pub(in crate::native::composed) fn differs(&self) -> bool {
+        let rec = &self.record;
+        rec.painted || rec.was_moving || !self.sprites.is_empty() || !alike(&rec.was_labels, &self.labels)
+    }
     /// Ends the recording and paints what changed. True when another frame is needed, because
     /// a colour read from the pixels changed with them.
     pub(in crate::native::composed) fn finish(&mut self) -> Result<bool, String> {
         if !self.record.direct {
             let start = std::time::Instant::now();
-            let areas = self.changed();
+            let (areas, head) = self.changed();
+            self.keep_ground(head);
+            self.record.painted = areas.as_ref().is_none_or(|a| !a.is_empty());
             match &areas {
+                None if self.record.ground.ops > 0 => self.replay(Some(self.whole_area())),
                 None => self.replay(None),
                 Some(areas) => {
                     for area in areas {
@@ -392,7 +474,8 @@ impl Frame {
                     a.iter().map(|a| a.w * a.h).sum::<f32>() / (self.width * self.height).max(1) as f32
                 });
                 let count = areas.map_or(0, |a| a.len());
-                crate::native::composed::profile(&format!("repaint:{count}:{:.0}%", size * 100.), start);
+                let still = self.record.ground.ops;
+                crate::native::composed::profile(&format!("repaint:{count}:{:.0}%:{still}", size * 100.), start);
             }
             // Surfaces that stayed as they were are still in view.
             let tick = self.tick;
@@ -403,6 +486,10 @@ impl Frame {
                     }
                 }
             }
+        } else {
+            self.record.painted = true;
+            self.record.ground.ops = 0;
+            self.record.ground.areas.clear();
         }
         let rec = &mut self.record;
         rec.was = Vec::new();

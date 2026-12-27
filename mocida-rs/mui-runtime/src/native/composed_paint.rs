@@ -1526,6 +1526,7 @@ impl Frame {
 pub(super) fn warm_print() {
     Patch::warm();
 }
+#[derive(Clone)]
 struct Patch {
     x: usize,
     y: usize,

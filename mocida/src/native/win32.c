@@ -25,7 +25,9 @@
 #include <uikit/native_canvas_win32.h>
 
 enum { FIRST_ID = 100, FIRST_SEGMENT_ID = 4096, TILE = 64, WATCH_TIMER = 1, INPUT_ACTION = 0x10000,
-       WM_LAYOUT = WM_APP + 146 };
+       WM_LAYOUT = WM_APP + 146, WM_FRAME = WM_APP + 147,
+       /* frameTimer of a view whose frames follow the monitor instead of a timer. */
+       PACED = -1 };
 static const wchar_t CLASS_NAME[] = L"Mocida.Native.Controls.v1";
 static const DWORD DIALOG_STYLE = WS_POPUP | WS_CAPTION | WS_CLIPCHILDREN;
 static const DWORD DIALOG_EX = WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
@@ -64,6 +66,7 @@ typedef struct NativeItem {
     uint64_t brushRevision;
     uint64_t underHash; /* composed pixels behind an editor at its last repaint */
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
+    int canvasSeen; /* fontSize of the composed canvas when it was last asked to paint */
     struct NativeItem *firstChild, *nextSibling;
     UINT scrollDpi;
 } NativeItem;
@@ -92,6 +95,44 @@ static __declspec(thread) HWND runningWindow;
 #else
 static _Thread_local HWND runningWindow;
 #endif
+/* Frames of a moving view follow the monitor: a 16 ms window timer really comes every 25 ms or
+ * so, and unevenly. One thread waits for the compositor and asks the window for one frame at a
+ * time, so a slow frame never leaves a queue behind it. */
+static HANDLE paceWake;
+static HWND volatile paceWindow;
+
+static DWORD WINAPI pace_frames(void *unused) {
+    (void)unused;
+    LARGE_INTEGER rate, last, now;
+    QueryPerformanceFrequency(&rate);
+    QueryPerformanceCounter(&last);
+    for (;;) {
+        WaitForSingleObject(paceWake, INFINITE);
+        /* At least 8 ms apart: a 240 Hz screen does not ask for 240 frames. */
+        do {
+            if (FAILED(DwmFlush())) Sleep(8);
+            QueryPerformanceCounter(&now);
+        } while ((now.QuadPart - last.QuadPart) * 1000 < 8 * rate.QuadPart);
+        last = now;
+        HWND w = (HWND)InterlockedExchangePointer((PVOID volatile *)&paceWindow, NULL);
+        if (w) PostMessageW(w, WM_FRAME, 0, 0);
+    }
+}
+
+/* UI thread only. Asks for one WM_FRAME at the next refresh; 0 when there is no pacing thread. */
+static int request_frame(HWND w) {
+    static int started;
+    if (!started) {
+        paceWake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        HANDLE thread = paceWake ? CreateThread(NULL, 0, pace_frames, NULL, 0, NULL) : NULL;
+        started = thread ? 1 : -1;
+        if (thread) CloseHandle(thread);
+    }
+    if (started < 0) return 0;
+    InterlockedExchangePointer((PVOID volatile *)&paceWindow, w);
+    return SetEvent(paceWake) != 0;
+}
+
 /* The latest running view with a poll timer, for UINative_RequestPoll from any thread. */
 static HWND volatile pollWindow;
 
@@ -1321,6 +1362,36 @@ static const char *caption_text(HWND control, const char *text) {
 static int window_maximized;
 int UINative_Win32Maximized(void) { return window_maximized; }
 
+/* Starts or stops the frames of a composed canvas that moves by itself. */
+static void pace_canvas(NativeItem *item) {
+    if (!composed_view(item->host)) return;
+    HWND w = item->hwnd;
+    /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
+    const int moving = item->host->view->controls[item->index].value;
+    const int pace = moving == 2 ? 40 : 16;
+    if (moving == 1 && request_frame(w)) {
+        if (item->frameTimer > 0) KillTimer(w, 1);
+        item->frameTimer = PACED;
+    } else if (moving && item->frameTimer != pace && SetTimer(w, 1, pace, NULL)) item->frameTimer = pace;
+    if (!moving && item->frameTimer) {
+        KillTimer(w, 1);
+        item->frameTimer = 0;
+    }
+}
+
+/* Asks for a paint, unless a composed frame came out the same as the one in view. Gives whether
+ * it asked. */
+static int repaint_canvas(NativeItem *item) {
+    const int frame = composed_view(item->host) ? item->host->view->controls[item->index].fontSize : 0;
+    if (frame && frame == item->canvasSeen) {
+        pace_canvas(item);
+        return 0;
+    }
+    item->canvasSeen = frame;
+    InvalidateRect(item->hwnd, NULL, FALSE);
+    return 1;
+}
+
 static void sync_controls(NativeHost *h) {
     h->syncing = 1;
     for (int i = 0; i < h->view->count; ++i) {
@@ -1334,7 +1405,7 @@ static void sync_controls(NativeHost *h) {
         }
         if (c->kind == UI_NATIVE_SPINNER) continue;
         if (c->kind == UI_NATIVE_CANVAS) {
-            InvalidateRect(w, NULL, FALSE);
+            repaint_canvas(item);
             continue;
         }
         if (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_SCROLL || c->kind == UI_NATIVE_SURFACE || c->kind == UI_NATIVE_DIALOG ||
@@ -1447,9 +1518,8 @@ static void place_composed(NativeHost *h) {
 static void sync_composed_pointer(NativeHost *h) {
     place_composed(h);
     HWND canvas = h->items[0].hwnd;
-    InvalidateRect(canvas, NULL, FALSE);
     // Present now. A sustained stream of input otherwise starves WM_PAINT.
-    if (IsWindowVisible(canvas)) UpdateWindow(canvas);
+    if (repaint_canvas(&h->items[0]) && IsWindowVisible(canvas)) UpdateWindow(canvas);
 }
 
 static void dispatch_event(NativeHost *h, HWND w, int code, const char *pointer) {
@@ -2454,18 +2524,20 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         EndPaint(w, &ps);
         // A periodic clock keeps painting time inside the frame budget. Never
         // postpone the next tick just because a mouse event caused a repaint.
-        if (composed_view(item->host)) {
-            /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
-            const int moving = item->host->view->controls[item->index].value;
-            const int pace = moving == 2 ? 40 : 16;
-            if (moving && item->frameTimer != pace && SetTimer(w, 1, pace, NULL)) item->frameTimer = pace;
-            if (!moving && item->frameTimer) {
-                KillTimer(w, 1);
-                item->frameTimer = 0;
-            }
-        }
+        pace_canvas(item);
         return 0;
     }
+    case WM_FRAME:
+        if (!composed_view(item->host) || item->frameTimer != PACED) return 0;
+        if (IsIconic(item->host->window) || !IsWindowVisible(w)) {
+            /* Nobody sees it: look again now and then. */
+            item->frameTimer = SetTimer(w, 1, 200, NULL) ? 200 : 0;
+            return 0;
+        }
+        pointer_payload(item, 10, NULL);
+        /* A frame that changed nothing paints nothing, and paint is what asks for the next. */
+        if (!GetUpdateRect(w, NULL, FALSE)) request_frame(w);
+        return 0;
     case WM_TIMER:
         if (wp == 3 && composed_view(item->host)) {
             reconcile_material_hover(item->host);
@@ -2476,7 +2548,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             return 0;
         }
         if (wp == 1 && composed_view(item->host)) {
-            if (item->frameTimer && !IsIconic(item->host->window) && IsWindowVisible(w))
+            if (item->frameTimer > 0 && !IsIconic(item->host->window) && IsWindowVisible(w))
                 pointer_payload(item, 10, NULL);
         }
         return 0;

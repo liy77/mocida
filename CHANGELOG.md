@@ -26,6 +26,11 @@ All notable changes to this monorepo.
 ### Changed
 - Composed native views repaint only the areas that changed since the last
   frame. `MOCIDA_FULL_REPAINT=1` draws every frame whole, to compare.
+  Still panels under what moves are kept, not drawn again on each frame. A frame
+  that comes out the same as the last one is not painted again (Win32).
+- The mouse wheel glides to its place in composed views; touchpads and other small
+  steps still move directly. Moving frames follow the screen refresh instead of a
+  16 ms timer (Win32).
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed

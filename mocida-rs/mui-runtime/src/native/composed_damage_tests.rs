@@ -21,18 +21,20 @@ fn target(f: &Form<'_>, kind: i32, nth: usize) -> usize {
 #[test]
 fn partial_frames_match_whole_ones() {
     let rows: String = (1..=30)
-        .map(|i| format!("Stack(width: 260, height: 40, background: \"{}\", radius: 9){{ Text(\"linha {i}\", width: 200, height: 20) }}\n", if i % 2 == 0 { "#224466" } else { "#884422" }))
+        .map(|i| format!("Stack(width: 260, height: 40, background: {}, radius: 9){{ Text(\"linha {i}\", width: 200, height: 20) }}\n", if i % 2 == 0 { "#224466" } else { "#884422" }))
         .collect();
     let doc = mui_syntax::parse(&format!(
         r##"view Test(){{ mut n = signal(0)
         mut k = signal(0)
-        Stack(freeLayout: true, width: 400, height: 320, background: "#141414", reduceMotion: 1){{
-            Rectangle(x: 0, y: 0, width: 400, height: 320, gradientFrom: "#102030", gradientTo: "#503010")
+        Stack(freeLayout: true, width: 400, height: 320, background: #141414, reduceMotion: 1){{
+            Rectangle(x: 0, y: 0, width: 400, height: 320, gradientFrom: #102030, gradientTo: #503010)
+            Rectangle(x: 5, y: 5, width: 290, height: 250, background: #ffffff66, radius: 18)
+            Rectangle(x: 296, y: 5, width: 100, height: 200, background: #00000044, radius: 18)
             Scroll(x: 10, y: 10, width: 280, height: 240, fadeEdges: 24, radius: 12){{ {rows} }}
             Glass(x: 20, y: 180, width: 240, height: 48, radius: 24, occlude: true){{ Text("vidro", x: 10, y: 10) }}
-            if k == 1 {{ Rectangle(x: 200, y: 40, width: 120, height: 60, background: "#80ff3366", radius: 14, rotation: 12) }}
-            if k == 3 {{ Rectangle(x: 200, y: 40, width: 120, height: 60, background: "#80ff3366", radius: 14, rotation: 12) }}
-            Text("n = {{n}}", x: 300, y: 20, color: auto)
+            if k == 1 {{ Rectangle(x: 200, y: 40, width: 120, height: 60, background: #ff336680, radius: 14, rotation: 12) }}
+            if k == 3 {{ Rectangle(x: 200, y: 40, width: 120, height: 60, background: #ff336680, radius: 14, rotation: 12) }}
+            Text("n = ${{n}}", x: 300, y: 20, color: auto)
             Button("mais", x: 300, y: 250, width: 80, height: 30, onClick: {{ n += 1 }})
             Button("caixa", x: 300, y: 285, width: 80, height: 30, onClick: {{ k += 1 }})
         }}}}"##
@@ -43,9 +45,10 @@ fn partial_frames_match_whole_ones() {
     f.layout(size.0, size.1);
     f.layout(size.0, size.1);
     let first = pixels(&f);
+    assert!(first.iter().collect::<std::collections::HashSet<_>>().len() > 500, "the scene is drawn");
     check(&mut f, size, "still");
     let wheel = target(&f, 1, 0);
-    for (step, y) in [("scroll", 33), ("scroll on", 170), ("scroll back", -60)] {
+    for (step, y) in [("scroll", 33), ("scroll on", 170), ("glide", 90), ("scroll back", -60)] {
         f.event(wheel, 9, &format!("100,100,{y}")).unwrap();
         check(&mut f, size, step);
     }
@@ -62,4 +65,20 @@ fn partial_frames_match_whole_ones() {
     f.event(buttons[1], 1, "").unwrap();
     f.event(wheel, 9, "100,100,-20").unwrap();
     check(&mut f, size, "several frames");
+    // Frames in a row share the pixels of the still calls under what moves.
+    for y in [31, 32, 33, -20, 35, -30] {
+        f.event(wheel, 9, &format!("100,100,{y}")).unwrap();
+    }
+    assert!(f.composed.as_ref().unwrap().frame.borrow().keeps_ground());
+    check(&mut f, size, "frames in a row");
+    // The host paints a frame again only when its number changes.
+    while f.controls[0].value == 1 {
+        f.event(0, 10, "").unwrap();
+    }
+    f.refresh_composed().unwrap();
+    let shown = f.controls[0].fontSize;
+    f.refresh_composed().unwrap();
+    assert_eq!(f.controls[0].fontSize, shown);
+    f.event(buttons[0], 1, "").unwrap();
+    assert_ne!(f.controls[0].fontSize, shown);
 }
