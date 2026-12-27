@@ -1183,9 +1183,21 @@ static gboolean attach_surface(NativeGtk *host, GtkWidget *overlay) {
 }
 #endif
 
+static gboolean closeHides;
+static NativeGtk *runningHost;
+
+void UINative_CloseHides(int32_t on) { closeHides = on != 0; }
+
+void UINative_Quit(void) {
+    if (runningHost) request_close(runningHost);
+}
+
 static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data) {
-    (void)window;
     (void)event;
+    if (closeHides) {
+        gtk_widget_hide(window);
+        return TRUE;
+    }
     request_close(data);
     return TRUE; /* Dispose the GPU surface before destroying the GTK tree. */
 }
@@ -1193,6 +1205,7 @@ static gboolean window_delete(GtkWidget *window, GdkEvent *event, gpointer data)
 static void window_destroyed(GtkWidget *window, gpointer data) {
     if (runningWindow == window) runningWindow = NULL;
     NativeGtk *host = data;
+    if (runningHost == host) runningHost = NULL;
     host->window = NULL;
     request_close(host);
 }
@@ -2229,13 +2242,14 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         hints.max_height = maxHeight ? maxHeight : 32767;
         gtk_window_set_geometry_hints(GTK_WINDOW(host.window), NULL, &hints, GDK_HINT_MAX_SIZE);
     }
-    if (surface) g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
+    g_signal_connect(host.window, "delete-event", G_CALLBACK(window_delete), &host);
     g_signal_connect(host.window, "destroy", G_CALLBACK(window_destroyed), &host);
     g_signal_connect(host.window, "draw", G_CALLBACK(draw_window_glass), NULL);
     static WindowShape windowShape;
     free_shape(&windowShape);
     g_signal_connect_after(host.window, "draw", G_CALLBACK(draw_window_shape), &windowShape);
     runningWindow = host.window;
+    runningHost = &host;
     mocida_capture_bind_window(host.window);
 
     /* The overlay keeps fixed control requisitions out of the top-level

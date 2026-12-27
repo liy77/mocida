@@ -390,6 +390,10 @@ int UINative_WindowSetStyle(uint32_t flags);
 /* visible 0 hides; activate gives the window keyboard focus when showing. */
 int UINative_WindowShow(int32_t visible, int32_t activate);
 int UINative_WindowVisible(void);
+/* GTK, for apps with a tray icon: the close button hides the window (1) or ends the view (0),
+ * and Quit ends it. */
+void UINative_CloseHides(int32_t on);
+void UINative_Quit(void);
 /* Whether the window currently has keyboard focus. */
 int UINative_WindowActive(void);
 /* These work without a running view. */
