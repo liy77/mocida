@@ -213,7 +213,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_POPUP) ||
+            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_INPUT && c->kind != UI_NATIVE_POPUP) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1) ||
             (c->kind == UI_NATIVE_RECTANGLE &&

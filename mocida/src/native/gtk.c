@@ -67,6 +67,8 @@ typedef struct {
     int index;
     MocidaPointer pointer;
     int x, y, w, h;
+    GtkCssProvider *ink; /* a text field's own colour */
+    uint32_t inkColor;
 } GtkSlot;
 
 struct NativeGtk {
@@ -696,6 +698,22 @@ static void apply_skin(const NativeGtk *host, GtkWidget *widget) {
                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
+/* A text field with a colour of its own: its text and its caret, over the theme's. */
+static void apply_input_ink(GtkSlot *slot, const UINativeControl *c) {
+    const uint32_t ink = slot->host->highContrast ? 0 : c->textColor;
+    if (!GTK_IS_ENTRY(slot->widget) || ink == slot->inkColor) return;
+    slot->inkColor = ink;
+    if (!slot->ink) {
+        slot->ink = gtk_css_provider_new();
+        gtk_style_context_add_provider(gtk_widget_get_style_context(slot->widget),
+            GTK_STYLE_PROVIDER(slot->ink), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        g_object_unref(slot->ink);
+    }
+    char css[80] = "";
+    if (ink) g_snprintf(css, sizeof(css), "entry { color:#%06x; caret-color:#%06x; }", ink & 0xffffffu, ink & 0xffffffu);
+    gtk_css_provider_load_from_data(slot->ink, css, -1, NULL);
+}
+
 static void apply_text_style(GtkSlot *slot, const UINativeControl *c) {
     GtkWidget *w = slot->caption ? slot->caption : slot->widget;
     if (GTK_IS_BUTTON(w)) {
@@ -876,6 +894,7 @@ static void sync_controls(NativeGtk *host) {
             if (gtk_progress_bar_get_fraction(progress) != fraction)
                 gtk_progress_bar_set_fraction(progress, fraction);
         }
+        if (c->kind == UI_NATIVE_INPUT) apply_input_ink(slot, c);
         /* Text pointers may reference a buffer updated in place. Keep a copy
          * so unrelated callbacks don't discard unbound input or move its caret. */
         const char *s = label_text(c);

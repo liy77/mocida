@@ -162,6 +162,21 @@ pub fn set_auto_ink(dark: Option<bool>) {
     PINNED_INK.store(value, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// What `auto` is for an editor, a window of its own above the frame: the host's choice or what
+/// is behind a see-through window; None leaves it to the theme.
+fn pinned_ink() -> Option<u32> {
+    match PINNED_INK.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => return Some(DARK_INK),
+        2 => return Some(LIGHT_INK),
+        _ => {}
+    }
+    #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
+    if let Some(light) = super::desktop_glass::behind_is_light() {
+        return Some(if light { DARK_INK } else { LIGHT_INK });
+    }
+    None
+}
+
 /// Perceived lightness (0 to 1) of premultiplied ARGB `pixel` over a background of `behind`.
 fn lightness(pixel: u32, behind: f32) -> f32 {
     let [a, r, g, b] = pixel.to_be_bytes().map(|v| v as f32 / 255.);
@@ -171,14 +186,8 @@ fn lightness(pixel: u32, behind: f32) -> f32 {
 /// The ink that reads over `r`: the host's choice, else the desktop behind a see-through
 /// window, else what the frame already holds there.
 fn auto_ink(frame: &Frame, r: Rect, dark: bool) -> u32 {
-    match PINNED_INK.load(std::sync::atomic::Ordering::SeqCst) {
-        1 => return DARK_INK,
-        2 => return LIGHT_INK,
-        _ => {}
-    }
-    #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-glass"))]
-    if let Some(light) = super::desktop_glass::behind_is_light() {
-        return if light { DARK_INK } else { LIGHT_INK };
+    if let Some(ink) = pinned_ink() {
+        return ink;
     }
     let theme = if dark { 0.08 } else { 0.95 };
     let (mut sum, mut count) = (0., 0u32);
@@ -2951,6 +2960,11 @@ impl<'a> Form<'a> {
                 c.maximum = mouse_events(el, *kind);
                 c.value = 1;
             } else if *kind == -5 && find_prop(el, "value").is_some() {
+                self.controls[index].textColor = match color(el, "color") {
+                    Some(AUTO_INK) => pinned_ink().unwrap_or(0),
+                    Some(ink) if ink >> 24 == 255 => ink,
+                    _ => 0,
+                };
                 let name = signal(el, "value");
                 let updated = self.env.get(&name).unwrap_or("");
                 let slot = &mut self.slots[index];
