@@ -42,51 +42,55 @@ static int wrong_pixels(HWND edit, int *total) {
     return wrong;
 }
 
-static int event(void *user, int32_t index, int32_t code, const char *text) {
-    Probe *p = user;
-    (void)text;
-    if (index != 0 || code != 10) return 0;
-    ++p->controls[0].fontSize; /* another frame to draw, always */
-    ++p->frames;
-    /* Two places in turn: one field stops where the other one was. It parks between them. */
-    UINativeControl *field = &p->controls[1 + p->frames / 40 % 2], *other = &p->controls[2 - p->frames / 40 % 2];
-    const int step = p->frames % 40;
-    field->x = 40;
-    field->y = 40 + (step < 20 ? step * 8 : 160);
-    field->width = FIELD_W;
-    field->height = FIELD_H;
-    other->x = 0;
-    other->y = HEIGHT;
-    other->width = other->height = 1;
-    /* A frame takes a while, so the queue is never empty. */
-    Sleep(12);
-    return 0;
-}
-
-static int poll(void *user) {
-    Probe *p = user;
+/* What the last frame left on the screen. Asked for inside the next one, because a timer only
+ * runs when nothing waits, and by then Windows has painted everything. */
+static void look(Probe *p) {
+    typedef HRESULT(WINAPI * Flush)(void);
+    static Flush flush;
     HWND window = FindWindowW(L"Mocida.Native.Controls.v1", TITLE);
-    if (!window) return ++p->failed;
-    if (++p->polls < 6) return 0;
-    for (int i = 1; i <= 2; ++i) {
+    if (!flush) flush = (Flush)(void *)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmFlush");
+    if (flush) flush();
+    for (int i = 1; window && i <= 2; ++i) {
         HWND edit = GetDlgItem(window, 100 + i);
         if (p->controls[i].width < FIELD_W || !edit) continue;
-        if (p->polls % 2) InvalidateRect(edit, NULL, TRUE);
-        typedef HRESULT(WINAPI * Flush)(void);
-        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-        Flush flush = dwm ? (Flush)(void *)GetProcAddress(dwm, "DwmFlush") : NULL;
-        if (flush) flush();
         int total = 0;
         const int wrong = wrong_pixels(edit, &total);
         ++p->checks;
         /* A caret is a few pixels. */
         if (wrong * 50 > total) {
-            printf("poll %d, field %d at frame %d: %d of %d pixels are not the canvas\n",
-                   p->polls, i, p->frames, wrong, total);
+            if (p->failed < 12)
+                printf("field %d at frame %d: %d of %d pixels are not the canvas\n", i, p->frames, wrong, total);
             ++p->failed;
         }
     }
-    return p->polls >= 30;
+}
+
+static int event(void *user, int32_t index, int32_t code, const char *text) {
+    Probe *p = user;
+    (void)text;
+    if (index != 0 || code != 10) return 0;
+    if (p->frames > 10) look(p);
+    ++p->controls[0].fontSize; /* another frame to draw, always */
+    ++p->frames;
+    /* Two places in turn: one field stops where the other one was, and parks between them. */
+    UINativeControl *field = &p->controls[1 + p->frames / 20 % 2], *other = &p->controls[2 - p->frames / 20 % 2];
+    const int step = p->frames % 20;
+    field->x = 40;
+    field->y = 40 + (step < 12 ? step * 13 : 156);
+    field->width = FIELD_W;
+    field->height = FIELD_H;
+    other->x = 0;
+    other->y = HEIGHT;
+    other->width = other->height = 1;
+    /* Longer than a refresh: the next frame is always waiting when this one ends. */
+    Sleep(25);
+    return p->frames >= 120;
+}
+
+/* A view that never stops may never get here. */
+static int poll(void *user) {
+    Probe *p = user;
+    return ++p->polls > 100;
 }
 
 int main(void) {
@@ -102,5 +106,5 @@ int main(void) {
     UINativeContainerInfo info[3] = {{.parent = -1}, {.parent = -1}, {.parent = -1}};
     const int result = UINative_RunCanvasTree(&view, info, binds);
     printf("%d frames, %d looks at a field, %d failed, result %d\n", p.frames, p.checks, p.failed, result);
-    return !(result == UI_NATIVE_COMPLETE && p.checks > 8 && p.frames > 60 && !p.failed);
+    return !(result == UI_NATIVE_COMPLETE && p.checks > 60 && p.frames >= 120 && !p.failed);
 }
