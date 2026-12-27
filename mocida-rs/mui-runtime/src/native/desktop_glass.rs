@@ -113,6 +113,7 @@ pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
             back.width = width;
             back.height = height;
         }
+        make_legible(&mut back.pixels, light);
         paint(pixels, &back, &regions(), scale);
         return;
     }
@@ -187,6 +188,28 @@ pub fn behind_is_light() -> Option<bool> {
         _ => {}
     }
     Some(BEHIND_LIGHT.load(Ordering::Relaxed))
+}
+
+/// Holds back the parts of the desktop that are as light (or as dark) as the text over them:
+/// one ink has to read over a picture that is dark at one end and white at the other.
+pub fn make_legible(pixels: &mut [u32], dark_ink: bool) {
+    for p in pixels {
+        let [_, r, g, b] = p.to_be_bytes().map(|c| c as f32);
+        let light = 0.299 * r + 0.587 * g + 0.114 * b;
+        let (toward, much) = if dark_ink {
+            if light >= 165. {
+                continue;
+            }
+            (255., 1. - (255. - (165. - (165. - light) * 0.2)) / (255. - light))
+        } else {
+            if light <= 96. {
+                continue;
+            }
+            (0., 1. - (96. + (light - 96.) * 0.2) / light)
+        };
+        let c = |v: f32| (v + (toward - v) * much).round().clamp(0., 255.) as u32;
+        *p = (*p & 0xff00_0000) | c(r) << 16 | c(g) << 8 | c(b);
+    }
 }
 
 /// Draws Liquid Glass inside any signed-distance shape `sdf(x, y) <= 0` (in physical pixels,

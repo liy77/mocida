@@ -231,6 +231,10 @@ static int open_locked(void) {
         path = NULL;
         closing = g_dbus_connection_signal_subscribe(session_bus(), DESKTOP, "org.freedesktop.portal.Session", "Closed", desk, NULL,
             G_DBUS_SIGNAL_FLAGS_NONE, on_closed, NULL, NULL);
+        /* The desktop makes the pointer at its first motion and loses what comes right after:
+         * one that goes nowhere has it ready. */
+        if (devices & 2) g_dbus_connection_call(session_bus(), DESKTOP, PATH, REMOTE, "NotifyPointerMotion",
+            g_variant_new("(oa{sv}dd)", desk, NULL, 0.0, 0.0), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
     } else {
         refused = g_get_monotonic_time();
     }
@@ -311,6 +315,7 @@ static int notify(const char *method, GVariant *first, GVariant *second, GVarian
 
 static int32_t lastX, lastY;
 static volatile int moved;
+static volatile gint64 movedAt;
 
 /* Where the last motion of ours left the pointer: nothing else tells. */
 int mocida_portal_pointer(int32_t *x, int32_t *y) {
@@ -319,7 +324,10 @@ int mocida_portal_pointer(int32_t *x, int32_t *y) {
     return 1;
 }
 
+void mocida_portal_flush(void);
+
 int mocida_portal_motion(int32_t x, int32_t y) {
+    if (!moved || x != lastX || y != lastY) movedAt = g_get_monotonic_time();
     lastX = x; lastY = y; moved = 1;
     return notify("NotifyPointerMotionAbsolute", g_variant_new_uint32(node), g_variant_new_double(x - area.x), g_variant_new_double(y - area.y));
 }
@@ -327,6 +335,13 @@ int mocida_portal_motion(int32_t x, int32_t y) {
 /* 1 left, 2 middle, 3 right. */
 int mocida_portal_button(int32_t button, int32_t down) {
     int32_t code = button == 3 ? 0x111 : button == 2 ? 0x112 : 0x110;
+    /* The desktop finds what is under the pointer once a frame: a press that comes with the
+     * motion would go to what was there before. */
+    gint64 since = g_get_monotonic_time() - movedAt;
+    if (down && since >= 0 && since < 35000) {
+        mocida_portal_flush();
+        g_usleep((gulong)(35000 - since));
+    }
     return notify("NotifyPointerButton", g_variant_new_int32(code), g_variant_new_uint32(down != 0), NULL);
 }
 

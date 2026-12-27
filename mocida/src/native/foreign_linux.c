@@ -747,12 +747,16 @@ static int portal_type(const char *text) {
         known = x11_load() && x11.keycode ? x11.keycode(x11.display, symbol) != 0 : symbol < 0x80 || symbol > 0xff00;
     }
     if (known) {
-        int n = 0;
-        for (const unsigned char *p = (const unsigned char *)text; *p; n++) {
+        for (const unsigned char *p = (const unsigned char *)text; *p;) {
             unsigned long symbol = next_keysym(&p);
+            /* The desktop adds Shift by itself where a character needs it, and mixes up keys that
+             * come all at once. */
             mocida_portal_key(symbol, 1);
+            mocida_portal_flush();
+            usleep(3000);
             mocida_portal_key(symbol, 0);
-            if (n % 24 == 23) { mocida_portal_flush(); usleep(4000); }
+            mocida_portal_flush();
+            usleep(3000);
         }
         mocida_portal_flush();
         return 1;
@@ -872,17 +876,24 @@ static int wayland_activate(intptr_t id) {
         }
     }
     if (!mocida_portal_uses(KEYBOARD)) return 0;
+    /* The switch happens when Alt is let go, and puts that window first in the desktop's order.
+     * So the n-th try goes n windows back: to the next one that was not in front yet. */
     int windows = cacheCount;
-    mocida_portal_key(0xffe9, 1);
-    for (int i = 0; i < windows + 1 && spiActive != id; i++) {
-        mocida_portal_key(0xff1b, 1);
-        mocida_portal_key(0xff1b, 0);
+    for (int n = 1; n <= windows && n <= 12 && spiActive != id; n++) {
+        mocida_portal_key(0xffe9, 1);
+        for (int i = 0; i < n; i++) {
+            mocida_portal_key(0xff1b, 1);
+            mocida_portal_key(0xff1b, 0);
+            mocida_portal_flush();
+            usleep(12000);
+        }
+        mocida_portal_key(0xffe9, 0);
         mocida_portal_flush();
-        usleep(120000);
-        refresh();
+        for (int i = 0; i < 6 && spiActive != id; i++) {
+            usleep(30000);
+            refresh();
+        }
     }
-    mocida_portal_key(0xffe9, 0);
-    mocida_portal_flush();
     return spiActive == id;
 }
 
@@ -989,8 +1000,14 @@ int UINative_PointerClick(int32_t button, int32_t count) {
     if (mocida_wsl_session() && wsl_pair(13, button, count)) return 1;
     if (mocida_portal_uses(POINTER)) {
         int ok = 1;
-        for (int i = 0; i < (count < 1 ? 1 : count); i++) ok = mocida_portal_button(button, 1) && mocida_portal_button(button, 0);
-        mocida_portal_flush();
+        for (int i = 0; i < (count < 1 ? 1 : count); i++) {
+            if (i) usleep(60000);
+            ok = mocida_portal_button(button, 1);
+            mocida_portal_flush();
+            usleep(18000);
+            ok = mocida_portal_button(button, 0) && ok;
+            mocida_portal_flush();
+        }
         return ok;
     }
     if (!x11_load() || !x11.button) return 0;
