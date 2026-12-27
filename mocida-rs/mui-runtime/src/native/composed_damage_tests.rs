@@ -48,7 +48,7 @@ fn partial_frames_match_whole_ones() {
     assert!(first.iter().collect::<std::collections::HashSet<_>>().len() > 500, "the scene is drawn");
     check(&mut f, size, "still");
     let wheel = target(&f, 1, 0);
-    for (step, y) in [("scroll", 33), ("scroll on", 170), ("glide", 90), ("scroll back", -60)] {
+    for (step, y) in [("scroll", 33), ("scroll on", 170), ("glide", 90), ("scroll back", -60), ("wheel burst", 1200), ("reverse", -950), ("settle", 23)] {
         f.event(wheel, 9, &format!("100,100,{y}")).unwrap();
         check(&mut f, size, step);
     }

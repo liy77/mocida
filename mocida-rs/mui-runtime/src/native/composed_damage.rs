@@ -302,9 +302,15 @@ impl Frame {
             // Out of the frame there are no pixels to read.
             return read(self, r, dark);
         }
-        let known = self.record.inks.get(&ink_key(r, dark, read)).copied();
-        let used = match known.or_else(|| self.ink_near(r, dark, read)) {
-            Some(ink) if !self.record.direct => ink,
+        // A full redraw always samples the new pixels. Avoid scanning the old
+        // display list for a colour that direct painting must discard.
+        let cached = if self.record.direct {
+            None
+        } else {
+            self.record.inks.get(&ink_key(r, dark, read)).copied().or_else(|| self.ink_near(r, dark, read))
+        };
+        let used = match cached {
+            Some(ink) => ink,
             _ => {
                 self.flush();
                 let ink = read(self, r, dark);
