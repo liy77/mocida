@@ -2118,6 +2118,25 @@ int UINative_WindowSetStyle(uint32_t flags) {
     return 1;
 }
 
+#ifdef GDK_WINDOWING_X11
+/* A window that shows again is a new one to some window managers: they look for a place for it
+ * themselves, and leave it behind when its last use was long ago. */
+static gboolean place_again(gpointer data) {
+    (void)data;
+    if (runningWindow && placedKnown && gtk_widget_get_mapped(runningWindow))
+        gtk_window_move(GTK_WINDOW(runningWindow), placedFrame.x, placedFrame.y);
+    return G_SOURCE_REMOVE;
+}
+
+static guint32 used_now(void) {
+    GdkWindow *surface = gtk_widget_get_window(runningWindow);
+    if (!surface || !GDK_IS_X11_WINDOW(surface)) return GDK_CURRENT_TIME;
+    const guint32 now = gdk_x11_get_server_time(surface);
+    gdk_x11_window_set_user_time(surface, now);
+    return now;
+}
+#endif
+
 int UINative_WindowShow(int32_t visible, int32_t activate) {
     if (!runningWindow) return 0;
     GtkWindow *window = GTK_WINDOW(runningWindow);
@@ -2127,8 +2146,18 @@ int UINative_WindowShow(int32_t visible, int32_t activate) {
     }
     gtk_window_set_focus_on_map(window, activate != 0);
     gtk_window_set_accept_focus(window, TRUE);
-    if (activate) gtk_window_present(window);
-    else gtk_widget_show(runningWindow);
+    const gboolean again = !gtk_widget_get_visible(runningWindow);
+    if (!activate) gtk_widget_show(runningWindow);
+#ifdef GDK_WINDOWING_X11
+    else gtk_window_present_with_time(window, used_now());
+    if (again && placedKnown && !wayland_display(gtk_widget_get_display(runningWindow))) {
+        place_again(NULL);
+        g_timeout_add(30, place_again, NULL);
+    }
+#else
+    else gtk_window_present(window);
+    (void)again;
+#endif
     return 1;
 }
 

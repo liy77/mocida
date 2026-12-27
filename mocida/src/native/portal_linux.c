@@ -222,7 +222,10 @@ static int open_locked(void) {
             uint32_t allowed = 0;
             g_variant_lookup(results, "devices", "u", &allowed);
             devices = allowed;
-            if (g_variant_lookup(results, "restore_token", "&s", &again) && again && *again) g_file_set_contents(file, again, -1, NULL);
+            /* The screen without the mouse and the keyboard is not kept: the person could never
+             * turn them on, as the desktop would not ask again. */
+            if (remote && !(allowed & 2)) remove(file);
+            else if (g_variant_lookup(results, "restore_token", "&s", &again) && again && *again) g_file_set_contents(file, again, -1, NULL);
             g_variant_unref(results);
         }
     }
@@ -235,6 +238,10 @@ static int open_locked(void) {
          * one that goes nowhere has it ready. */
         if (devices & 2) g_dbus_connection_call(session_bus(), DESKTOP, PATH, REMOTE, "NotifyPointerMotion",
             g_variant_new("(oa{sv}dd)", desk, NULL, 0.0, 0.0), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+        /* The same with the keyboard and its first key: one that means nothing (KEY_UNKNOWN). */
+        for (uint32_t down = 2; (devices & 1) && down-- > 0;)
+            g_dbus_connection_call(session_bus(), DESKTOP, PATH, REMOTE, "NotifyKeyboardKeycode",
+                g_variant_new("(oa{sv}iu)", desk, NULL, 240, down), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
     } else {
         refused = g_get_monotonic_time();
     }
@@ -295,6 +302,13 @@ int mocida_portal_uses(uint32_t device) {
     open_locked();
     pthread_mutex_unlock(&opening);
     return (devices & device) != 0;
+}
+
+/* Why the mouse and the keyboard cannot be used: 0 they can, 1 the person left them off, 2 this
+ * desktop does not offer them. */
+int mocida_portal_muted(void) {
+    if (!mocida_wayland_desktop() || mocida_wsl_session() || mocida_portal_uses(2)) return 0;
+    return portal_version(REMOTE) > 0 ? 1 : 2;
 }
 
 static int notify(const char *method, GVariant *first, GVariant *second, GVariant *third) {
