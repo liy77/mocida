@@ -114,6 +114,22 @@ pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
             back.height = height;
         }
         paint(pixels, &back, &regions(), scale);
+        return;
+    }
+    // No picture of the desktop (yet): a plain fill under the text instead of a hole.
+    let base: [f32; 3] = if light { [238., 240., 246.] } else { [26., 28., 36.] };
+    for (idx, pixel) in pixels.iter_mut().enumerate() {
+        let px = (idx as i32 % width) as f32 + 0.5;
+        let py = (idx as i32 / width) as f32 + 0.5;
+        let cx = (px - wf * 0.5).abs() - (wf * 0.5 - inset - rad);
+        let cy = (py - hf * 0.5).abs() - (hf * 0.5 - inset - rad);
+        let mask = (0.5 - (cx.max(0.).hypot(cy.max(0.)) + cx.max(cy).min(0.) - rad)).clamp(0., 1.);
+        if mask <= 0. {
+            continue;
+        }
+        let over = (*pixel >> 24) as f32 / 255.;
+        let mix = |shift: u32, c: f32| ((((*pixel >> shift) & 0xff) as f32 + c * (mask - over).max(0.)).round() as u32).min(255) << shift;
+        *pixel = ((mask * 255.).round() as u32) << 24 | mix(16, base[0]) | mix(8, base[1]) | mix(0, base[2]);
     }
 }
 

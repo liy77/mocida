@@ -12,9 +12,8 @@ static WAYLAND: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn wayland_session() -> bool {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    let x11 = std::env::var("GDK_BACKEND").is_ok_and(|v| v == "x11");
-    wayland && !x11
+    // Also when the window goes through XWayland: that X server only has its own windows.
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
 fn notify_slot() -> &'static std::sync::Mutex<Option<fn()>> {

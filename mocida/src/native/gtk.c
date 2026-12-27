@@ -43,6 +43,8 @@ int mocida_wsl_window_frame(UINativeRect *frame);
 int mocida_wsl_window_move(const UINativeRect *frame);
 int mocida_wsl_cursor(int32_t *x, int32_t *y);
 int mocida_x11_cursor(int32_t *x, int32_t *y);
+int mocida_wayland_desktop(void);
+int mocida_portal_pointer(int32_t *x, int32_t *y);
 typedef struct {
     MocidaRegionCache tile;
     UIMaterialPointer light;
@@ -2127,6 +2129,7 @@ int UINative_CursorPosition(int32_t *x, int32_t *y) {
     if (!pointer) return 0;
     gint px = 0, py = 0;
     gdk_device_get_position(pointer, NULL, &px, &py);
+    if (mocida_wayland_desktop() && !mocida_wsl_session() && mocida_portal_pointer(x, y)) return 1;
     /* Wayland does not give a client the global pointer. XWayland and the
      * WSLg host still know where it is, in the same coordinates as the monitors. */
     if (wayland_display(display) && px == 0 && py == 0) {

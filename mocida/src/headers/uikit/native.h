@@ -430,6 +430,10 @@ void UINative_DesktopNotify(void (*changed)(void));
 void UINative_DesktopSetWindow(int32_t x, int32_t y, int32_t width, int32_t height);
 void UINative_DesktopPump(void);
 int UINative_DesktopNeedBehind(void);
+/* Wayland, after DesktopFollow: the screen without the glass window, as 0xffRRGGBB in desktop
+ * coordinates. 0 while there is no picture. ScreenFollow starts getting them without a window. */
+void UINative_ScreenFollow(void);
+int UINative_ScreenCopy(int32_t x, int32_t y, int32_t width, int32_t height, uint32_t *pixels);
 int UINative_DesktopCopy(int32_t *x, int32_t *y, int32_t *width, int32_t *height,
                          uint64_t *generation, uint32_t *pixels, int32_t capacity);
 
@@ -451,6 +455,9 @@ int UINative_ForeignClose(intptr_t id);
 /* 1 when the pill shortcut was pressed since the last call. On WSLg the
  * Windows host sees Alt+Space even when the Wayland client does not. */
 int UINative_HotkeyPressed(void);
+/* Wayland: asks the desktop for a shortcut that works everywhere, such as "ALT+space". 0 where it
+ * has no portal for that; HotkeyPressed tells when it is used. */
+int UINative_HotkeyPortal(const char *combination, const char *description);
 int UINative_ForeignFrame(intptr_t id, UINativeRect *frame);
 int UINative_ForeignTitle(intptr_t id, char *out, int32_t capacity);
 uint32_t UINative_ForeignPid(intptr_t id);

@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include <uikit/native.h>
+#include <gtk/gtk.h>
 
 #include <dlfcn.h>
 #include <stdint.h>
@@ -561,6 +562,8 @@ static struct {
     int (*role)(AtspiAccessible *, void *);
     AtspiRect *(*extents)(AtspiAccessible *, int, void *);
     int (*grab)(AtspiAccessible *, void *);
+    void *(*states)(AtspiAccessible *);
+    int (*contains)(void *, int);
     void (*unref)(void *);
     void (*free_rect)(void *);
 } spi;
@@ -579,6 +582,8 @@ static int spi_load(void) {
     spi.role = dlsym(spi.lib, "atspi_accessible_get_role");
     spi.extents = dlsym(spi.lib, "atspi_component_get_extents");
     spi.grab = dlsym(spi.lib, "atspi_component_grab_focus");
+    spi.states = dlsym(spi.lib, "atspi_accessible_get_state_set");
+    spi.contains = dlsym(spi.lib, "atspi_state_set_contains");
     spi.unref = dlsym(spi.lib, "g_object_unref");
     if (!spi.unref) {
         void *gobject = dlopen("libgobject-2.0.so.0", RTLD_NOW);
@@ -591,7 +596,27 @@ static int spi_load(void) {
 }
 
 #define SPI_MAX 128
+/* Far above the ids the X server gives out. */
+#define SPI_MARK ((intptr_t)1 << 40)
 static AtspiAccessible *spiWindows[SPI_MAX];
+static intptr_t spiIds[SPI_MAX];
+static intptr_t spiActive;
+
+/* The same for a window as long as it lives: its program and its place in that program's bus. */
+static intptr_t spi_name(AtspiAccessible *win, unsigned pid) {
+    /* The head of AtspiObject: GObject, the application, the path. */
+    struct { void *type; unsigned count; void *data; void *app; const char *path; } *object = win;
+    uint32_t hash = 5381u ^ pid;
+    for (const char *p = object->path; p && *p; p++) hash = hash * 33u ^ (unsigned char)*p;
+    return SPI_MARK | (intptr_t)hash;
+}
+
+static int spi_active(AtspiAccessible *win) {
+    void *states = spi.states ? spi.states(win) : NULL;
+    int on = states && spi.contains && spi.contains(states, 1);
+    if (states && spi.unref) spi.unref(states);
+    return on;
+}
 static int spiCount;
 
 static void spi_clear(void) {
@@ -608,6 +633,7 @@ static int32_t spi_list(UINativeForeignWindow *out, int32_t capacity) {
     spi_clear();
     AtspiAccessible *desktop = spi.desktop(0);
     if (!desktop) return 0;
+    spiActive = 0;
     int apps = spi.child_count(desktop, NULL);
     int32_t written = 0;
     uint32_t own = (uint32_t)getpid();
@@ -627,11 +653,12 @@ static int32_t spi_list(UINativeForeignWindow *out, int32_t capacity) {
                 continue;
             }
             spiWindows[spiCount] = win;
-            int index = spiCount++;
+            intptr_t id = spiIds[spiCount++] = spi_name(win, pid);
+            if (!spiActive && spi_active(win)) spiActive = id;
             if (out && written < capacity) {
                 UINativeForeignWindow *slot = &out[written];
                 memset(slot, 0, sizeof *slot);
-                slot->id = 0x40000000 + index;
+                slot->id = id;
                 slot->pid = pid;
                 snprintf(slot->title, sizeof slot->title, "%s", title);
                 program_of(pid, slot->program, sizeof slot->program);
@@ -653,9 +680,95 @@ static int32_t spi_list(UINativeForeignWindow *out, int32_t capacity) {
 }
 
 static AtspiAccessible *spi_find(intptr_t id) {
-    int index = (int)(id - 0x40000000);
-    if (index < 0 || index >= spiCount) return NULL;
-    return spiWindows[index];
+    for (int i = 0; i < spiCount; i++) if (spiIds[i] == id) return spiWindows[i];
+    return NULL;
+}
+
+static int spi_id(intptr_t id) { return (id & SPI_MARK) == SPI_MARK; }
+
+/* ---- Wayland ---- */
+
+int mocida_portal_uses(uint32_t device);
+int mocida_portal_area(UINativeRect *place);
+int mocida_portal_motion(int32_t x, int32_t y);
+int mocida_portal_button(int32_t button, int32_t down);
+int mocida_portal_wheel(int32_t across, int32_t down);
+int mocida_portal_key(unsigned long symbol, int32_t down);
+void mocida_portal_flush(void);
+int mocida_wayland_desktop(void);
+enum { KEYBOARD = 1, POINTER = 2 };
+
+static unsigned long symbol_of(const char *key) {
+    unsigned long symbol = keysym_of(key);
+    return symbol || !x11_load() || !x11.keysym ? symbol : x11.keysym(key);
+}
+
+static int portal_chord(const char *combo, int only) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", combo ? combo : "");
+    unsigned long keys[8];
+    int n = 0;
+    for (char *tok = strtok(buf, "+"); tok && n < 8; tok = strtok(NULL, "+")) if (!(keys[n++] = symbol_of(tok))) return 0;
+    for (int i = 0; i < n && only != 2; i++) mocida_portal_key(keys[i], 1);
+    for (int i = n - 1; i >= 0 && only != 1; i--) mocida_portal_key(keys[i], 0);
+    mocida_portal_flush();
+    return n > 0;
+}
+
+/* The clipboard belongs to the interface's thread. */
+typedef struct { const char *text; char *before; GMutex lock; GCond done; int ready; } Paste;
+
+static gboolean swap_clipboard(gpointer data) {
+    Paste *paste = data;
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    paste->before = gtk_clipboard_wait_for_text(clipboard);
+    gtk_clipboard_set_text(clipboard, paste->text, -1);
+    g_mutex_lock(&paste->lock);
+    paste->ready = 1;
+    g_cond_signal(&paste->done);
+    g_mutex_unlock(&paste->lock);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean restore_clipboard(gpointer before) {
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), before, -1);
+    g_free(before);
+    return G_SOURCE_REMOVE;
+}
+
+/* Characters the keyboard has are typed; a text with others (accents behind a dead key, other
+ * scripts, emoji) is pasted, and what was in the clipboard comes back. */
+static int portal_type(const char *text) {
+    if (!text) return 0;
+    int known = 1;
+    for (const unsigned char *p = (const unsigned char *)text; *p && known;) {
+        unsigned long symbol = next_keysym(&p);
+        if (!symbol) return 0;
+        known = x11_load() && x11.keycode ? x11.keycode(x11.display, symbol) != 0 : symbol < 0x80 || symbol > 0xff00;
+    }
+    if (known) {
+        int n = 0;
+        for (const unsigned char *p = (const unsigned char *)text; *p; n++) {
+            unsigned long symbol = next_keysym(&p);
+            mocida_portal_key(symbol, 1);
+            mocida_portal_key(symbol, 0);
+            if (n % 24 == 23) { mocida_portal_flush(); usleep(4000); }
+        }
+        mocida_portal_flush();
+        return 1;
+    }
+    Paste paste = {.text = text};
+    g_mutex_init(&paste.lock);
+    g_cond_init(&paste.done);
+    g_mutex_lock(&paste.lock);
+    g_idle_add(swap_clipboard, &paste);
+    while (!paste.ready) g_cond_wait(&paste.done, &paste.lock);
+    g_mutex_unlock(&paste.lock);
+    usleep(80000);
+    int ok = portal_chord("ctrl+v", 0);
+    if (paste.before) g_timeout_add(600, restore_clipboard, paste.before);
+    usleep(120000);
+    return ok;
 }
 
 /* ---- public ---- */
@@ -667,6 +780,30 @@ static int32_t refresh(void) {
     cacheCount = 0;
     if (mocida_wsl_session()) cacheCount = wsl_list(cache, 256);
     if (cacheCount <= 0) cacheCount = x11_list(cache, 256);
+    if (mocida_wayland_desktop() && !mocida_wsl_session()) {
+        /* The X server only knows the windows that go through it. */
+        UINativeForeignWindow found[SPI_MAX];
+        UINativeRect screen = {0, 0, 0, 0};
+        if (!mocida_portal_area(&screen) && x11_load()) {
+            int (*width)(void *, int) = dlsym(x11.lib, "XDisplayWidth"), (*height)(void *, int) = dlsym(x11.lib, "XDisplayHeight");
+            if (width && height) { screen.width = width(x11.display, 0); screen.height = height(x11.display, 0); }
+        }
+        int32_t old = cacheCount < 0 ? 0 : cacheCount, n = spi_list(found, SPI_MAX), front = -1;
+        for (int32_t i = 0; i < n && cacheCount < 256; i++) {
+            int same = 0;
+            for (int32_t j = 0; j < old; j++) same |= cache[j].pid == found[i].pid && !strcmp(cache[j].title, found[i].title);
+            if (same) continue;
+            if (found[i].id == spiActive) front = cacheCount;
+            /* Nobody tells where it is: anywhere on the screen. */
+            found[i].x = screen.x; found[i].y = screen.y; found[i].width = screen.width; found[i].height = screen.height;
+            cache[cacheCount++] = found[i];
+        }
+        if (front > 0) {
+            UINativeForeignWindow top = cache[front];
+            memmove(cache + 1, cache, (size_t)front * sizeof *cache);
+            cache[0] = top;
+        }
+    }
     if (cacheCount <= 0) cacheCount = spi_list(cache, 256);
     if (cacheCount < 0) cacheCount = 0;
     return cacheCount;
@@ -692,15 +829,68 @@ intptr_t UINative_ForeignForeground(void) {
         if (id) return id;
     }
     intptr_t id = x11_foreground();
-    if (id) return id;
+    if (id && !mocida_wayland_desktop()) return id;
     refresh();
+    /* The X server may keep the last window of its own that was in front. */
+    if (mocida_wayland_desktop() && spiActive) return spiActive;
+    if (id) return id;
     return cacheCount > 0 ? cache[0].id : 0;
+}
+
+/* A Wayland compositor only lets the person choose the window in front. KWin runs a script; the
+ * others are asked as the person would, going through the windows one by one. */
+static int wayland_activate(intptr_t id) {
+    refresh();
+    if (spiActive == id) return 1;
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    UINativeForeignWindow *window = cached(id);
+    if (!window) return 0;
+    if (desktop && strstr(desktop, "KDE")) {
+        char path[] = "/tmp/mocida-front-XXXXXX";
+        int fd = mkstemp(path);
+        if (fd >= 0) {
+            dprintf(fd, "const all = workspace.windowList ? workspace.windowList() : workspace.clientList();\n"
+                        "for (const w of all) if (w.pid === %u && w.normalWindow) { if (workspace.windowList) workspace.activeWindow = w; else workspace.activeClient = w; break; }\n", window->pid);
+            close(fd);
+            GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+            GVariant *ret = bus ? g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                g_variant_new("(ss)", path, path), G_VARIANT_TYPE("(i)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL) : NULL;
+            if (ret) {
+                g_variant_unref(ret);
+                ret = g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start", NULL, NULL,
+                    G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
+                if (ret) g_variant_unref(ret);
+                usleep(150000);
+                ret = g_dbus_connection_call_sync(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+                    g_variant_new("(s)", path), NULL, G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
+                if (ret) g_variant_unref(ret);
+            }
+            if (bus) g_object_unref(bus);
+            unlink(path);
+            refresh();
+            if (spiActive == id) return 1;
+        }
+    }
+    if (!mocida_portal_uses(KEYBOARD)) return 0;
+    int windows = cacheCount;
+    mocida_portal_key(0xffe9, 1);
+    for (int i = 0; i < windows + 1 && spiActive != id; i++) {
+        mocida_portal_key(0xff1b, 1);
+        mocida_portal_key(0xff1b, 0);
+        mocida_portal_flush();
+        usleep(120000);
+        refresh();
+    }
+    mocida_portal_key(0xffe9, 0);
+    mocida_portal_flush();
+    return spiActive == id;
 }
 
 int UINative_ForeignActivate(intptr_t id) {
     if (id == 0) return 0;
     if (mocida_wsl_session() && wsl_simple_id(9, id)) return 1;
-    if (x11_activate(id)) return 1;
+    if (!spi_id(id) && x11_activate(id)) return 1;
+    if (mocida_wayland_desktop() && !mocida_wsl_session()) return wayland_activate(id);
     AtspiAccessible *win = spi_find(id);
     if (!win) { refresh(); win = spi_find(id); }
     return win && spi.grab && spi.grab(win, NULL);
@@ -786,6 +976,7 @@ intptr_t UINative_ForeignAt(int32_t x, int32_t y) {
 
 int UINative_PointerMove(int32_t x, int32_t y) {
     if (mocida_wsl_session() && wsl_pair(12, x, y)) return 1;
+    if (mocida_portal_uses(POINTER)) return mocida_portal_motion(x, y);
     if (x11_load() && x11.motion) {
         int ok = x11.motion(x11.display, -1, x, y, 0);
         if (x11.flush) x11.flush(x11.display);
@@ -796,6 +987,12 @@ int UINative_PointerMove(int32_t x, int32_t y) {
 
 int UINative_PointerClick(int32_t button, int32_t count) {
     if (mocida_wsl_session() && wsl_pair(13, button, count)) return 1;
+    if (mocida_portal_uses(POINTER)) {
+        int ok = 1;
+        for (int i = 0; i < (count < 1 ? 1 : count); i++) ok = mocida_portal_button(button, 1) && mocida_portal_button(button, 0);
+        mocida_portal_flush();
+        return ok;
+    }
     if (!x11_load() || !x11.button) return 0;
     unsigned b = button == 3 ? 3 : button == 2 ? 2 : 1;
     if (count < 1) count = 1;
@@ -809,6 +1006,7 @@ int UINative_PointerClick(int32_t button, int32_t count) {
 
 int UINative_PointerButton(int32_t button, int32_t down) {
     if (mocida_wsl_session() && wsl_pair(17, button, down)) return 1;
+    if (mocida_portal_uses(POINTER)) return mocida_portal_button(button, down);
     if (!x11_load() || !x11.button) return 0;
     unsigned b = button == 3 ? 3 : button == 2 ? 2 : 1;
     int ok = x11.button(x11.display, b, down != 0, 0);
@@ -824,20 +1022,29 @@ int UINative_Wheel(int32_t dx, int32_t dy) {
         if (dx && ndx == 0) ndx = dx > 0 ? 120 : -120;
         if (wsl_pair(14, ndx, ndy)) return 1;
     }
+    if (mocida_portal_uses(POINTER)) {
+        int down = (abs(dy) + 50) / 100, across = (abs(dx) + 50) / 100;
+        if (dy && !down) down = 1;
+        if (dx && !across) across = 1;
+        return mocida_portal_wheel(dx < 0 ? -across : across, dy < 0 ? -down : down);
+    }
     return x11_wheel(dx, dy);
 }
 
 int UINative_Key(const char *combo) {
     if (mocida_wsl_session() && wsl_text(15, combo)) return 1;
+    if (mocida_portal_uses(KEYBOARD)) return portal_chord(combo, 0);
     return x11_chord(combo, 0);
 }
 
 /* Keeps keys down until it is called again with 0. */
 int UINative_KeyHold(const char *combo, int32_t down) {
+    if (mocida_portal_uses(KEYBOARD)) return portal_chord(combo, down ? 1 : 2);
     return x11_chord(combo, down ? 1 : 2);
 }
 
 int UINative_Type(const char *text) {
     if (mocida_wsl_session() && wsl_text(16, text)) return 1;
+    if (mocida_portal_uses(KEYBOARD)) return portal_type(text);
     return x11_type(text);
 }
