@@ -60,6 +60,7 @@ extern "system" {
     fn LoadIconW(instance: isize, name: *const u16) -> isize;
     fn LoadImageW(instance: isize, name: *const u16, kind: u32, w: i32, h: i32, flags: u32) -> isize;
     fn CreatePopupMenu() -> isize;
+    fn GetSystemMetrics(index: i32) -> i32;
     fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
     fn TrackPopupMenu(menu: isize, flags: u32, x: i32, y: i32, reserved: i32, window: Hwnd, rect: *const c_void) -> i32;
     fn DestroyMenu(menu: isize) -> i32;
@@ -82,6 +83,7 @@ extern "system" {
 extern "system" {
     fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
+    fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetCurrentProcessId() -> u32;
 }
 
@@ -217,7 +219,12 @@ pub fn attach(title: &str, tip: &str, icon: &Path) {
     let _ = TIP.set(tip.to_owned());
     let file = wide(&icon.to_string_lossy());
     // IMAGE_ICON from a file, else the stock application icon.
-    let mut handle = unsafe { LoadImageW(0, file.as_ptr(), 1, 32, 32, 0x10) };
+    // A packaged app carries it, in the size the tray shows.
+    let (w, h) = unsafe { (GetSystemMetrics(49), GetSystemMetrics(50)) };
+    let mut handle = unsafe { LoadImageW(GetModuleHandleW(std::ptr::null()), 101 as *const u16, 1, w, h, 0) };
+    if handle == 0 {
+        handle = unsafe { LoadImageW(0, file.as_ptr(), 1, w, h, 0x10) };
+    }
     if handle == 0 {
         handle = unsafe { LoadIconW(0, 32512 as *const u16) };
     }

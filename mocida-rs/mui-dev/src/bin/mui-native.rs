@@ -17,6 +17,9 @@ mod versailles_demo;
 #[cfg(windows)]
 #[path = "shell.rs"]
 mod shell;
+#[cfg(windows)]
+#[path = "packaged.rs"]
+mod packaged;
 
 const USAGE: &str = "usage: mui-native [--native-probe] <file.mui>";
 
@@ -30,7 +33,19 @@ fn main() -> ExitCode {
     }
 }
 
+/// The document to open: the one this program carries, or a file.
+struct Subject {
+    path: PathBuf,
+    source: Option<String>,
+    sidecar: Option<String>,
+}
+
 fn run() -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(app) = packaged::app() {
+        packaged::keep_log(&app);
+        return open(Subject { path: app.path, source: Some(app.source), sidecar: app.sidecar }, false);
+    }
     let mut path = None;
     let mut probe = false;
     for arg in std::env::args_os().skip(1) {
@@ -45,7 +60,11 @@ fn run() -> Result<(), String> {
             path = Some(PathBuf::from(arg));
         }
     }
-    let path = path.ok_or(USAGE)?;
+    open(Subject { path: path.ok_or(USAGE)?, source: None, sidecar: None }, probe)
+}
+
+fn open(subject: Subject, probe: bool) -> Result<(), String> {
+    let path = subject.path;
     if path.with_file_name("app.bundle").is_file() {
         return Err("app.bundle requires the full host".into());
     }
@@ -60,7 +79,11 @@ fn run() -> Result<(), String> {
             return Err(format!("{key} requires the full host"));
         }
     }
-    let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let carried = subject.source.is_some();
+    let source = match subject.source {
+        Some(source) => source,
+        None => std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+    };
     mui_runtime::validate_source(&source)?;
     let doc = mui_syntax::parse(&source);
     let entry = mui_runtime::entry_view(&doc).ok_or("missing entry view")?;
@@ -135,7 +158,13 @@ fn run() -> Result<(), String> {
     let hosted = false;
     #[cfg(any(not(windows), mui_native_plain))]
     let mut hosts = |_: &mut native::SignalBridge<'_>| {};
-    let mut sidecar = if probe { None } else { sidecar::Sidecar::load(&path) };
+    let mut sidecar = match subject.sidecar {
+        _ if probe => None,
+        // A packaged app never takes commands from a file beside it.
+        None if carried => None,
+        Some(text) => sidecar::Sidecar::read(&path, &text),
+        None => sidecar::Sidecar::load(&path),
+    };
     let has_sidecar = sidecar.is_some();
     #[cfg(windows)]
     if sidecar.as_ref().is_some_and(|s| s.tray().is_some()) {
@@ -285,7 +314,10 @@ mod sidecar {
 
     impl Sidecar {
         pub fn load(ui: &Path) -> Option<Self> {
-            let text = std::fs::read_to_string(ui.with_extension("sidecar")).ok()?;
+            Self::read(ui, &std::fs::read_to_string(ui.with_extension("sidecar")).ok()?)
+        }
+
+        pub fn read(ui: &Path, text: &str) -> Option<Self> {
             let parent = ui.parent().filter(|p| !p.as_os_str().is_empty());
             let dir = parent.unwrap_or(Path::new(".")).canonicalize().ok()?;
             // Child tools and the image loader expect a plain drive path, not \\?\C:\...
@@ -337,9 +369,13 @@ mod sidecar {
                     None => (head.trim(), Vec::new()),
                 };
                 let mut words = command.split_whitespace().map(str::to_owned);
-                let Some(program) = words.next() else {
+                let Some(mut program) = words.next() else {
                     continue;
                 };
+                // A program in the app's own folder, whatever folder the app was started from.
+                if program.contains('/') && dir.join(&program).is_file() {
+                    program = dir.join(&program).components().collect::<PathBuf>().to_string_lossy().into_owned();
+                }
                 jobs.push(Job {
                     signal: signal.to_owned(),
                     inputs,

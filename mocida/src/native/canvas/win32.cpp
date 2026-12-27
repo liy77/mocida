@@ -591,9 +591,11 @@ int UIRich_Draw(const UICanvasPainter *p, UIRichText *rich, float x, float y, fl
     return 1;
 }
 
-/* A moving picture (premultiplied ARGB) above the frame's pixels and below its text. */
+/* A moving picture (premultiplied ARGB) above the frame's pixels and below its text. `round` (x, y, w,
+   h, radius) cuts its corners; `tag` (x, y, w, h) is a pill over it, behind that text. Both may be null. */
 int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, uint32_t w, uint32_t h,
-                             const float box[4], const float clip[4], float opacity) {
+                             const float box[4], const float clip[4], const float *round,
+                             const float *tag, uint32_t tagColor, float opacity) {
     if (!p || p->ops != &operations || !p->context || !pixels || !w || !h) return 0;
     if (!(clip[2] > 0 && clip[3] > 0 && box[2] > 0 && box[3] > 0)) return 1;
     auto &s = *static_cast<CanvasFrame *>(p->context);
@@ -603,7 +605,23 @@ int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, u
     if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props, bitmap.GetAddressOf()))) return 0;
     s.target->PushAxisAlignedClip(D2D1::RectF(clip[0], clip[1], clip[0] + clip[2], clip[1] + clip[3]),
                                   D2D1_ANTIALIAS_MODE_ALIASED);
-    s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(box[0], box[1], box[0] + box[2], box[1] + box[3]), opacity);
+    ComPtr<ID2D1BitmapBrush> filled;
+    if (round && round[4] > 0 && SUCCEEDED(s.target->CreateBitmapBrush(bitmap.Get(), filled.GetAddressOf()))) {
+        filled->SetOpacity(opacity);
+        filled->SetTransform(D2D1::Matrix3x2F::Scale(box[2] / (float)w, box[3] / (float)h) *
+                             D2D1::Matrix3x2F::Translation(box[0], box[1]));
+        s.target->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(round[0], round[1], round[0] + round[2], round[1] + round[3]),
+                              round[4], round[4]), filled.Get());
+    } else {
+        s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(box[0], box[1], box[0] + box[2], box[1] + box[3]), opacity);
+    }
+    if (tag) {
+        s.brush->SetColor(color(tagColor));
+        s.target->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(tag[0], tag[1], tag[0] + tag[2], tag[1] + tag[3]),
+                              tag[3] * 0.5f, tag[3] * 0.5f), s.brush);
+    }
     s.target->PopAxisAlignedClip();
     return 1;
 }

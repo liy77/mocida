@@ -62,7 +62,7 @@ fn serve(loader: &'static Loader) {
             }
         };
         // A decoder that panics on a broken file must not take the thread with it.
-        let read = std::panic::catch_unwind(|| Loaded::read(&path).map(|p| p.near(place)))
+        let read = std::panic::catch_unwind(|| Loaded::read_for(&path, place).map(|p| p.near(place)))
             .unwrap_or_else(|_| Err(format!("unsupported picture: {}", path.display())));
         let Ok(mut desk) = loader.desk.lock() else { return };
         desk.jobs.insert(path, Job::Ready(read));
@@ -210,6 +210,32 @@ mod tests {
         assert_eq!(seen, [0, 1, 0, 1]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_moving_picture_keeps_the_corners_of_its_message_and_a_pill_behind_its_note() {
+        let mut reel = Reel { done: true, from: Some(super::super::clock_ms()), ..Reel::default() };
+        reel.add(vec![0xffffffff; 64], 3_600_000);
+        let reel = std::sync::Arc::new(Mutex::new(reel));
+        let picture = Rc::new(Picture { reel: Some(reel), ..Picture::from_pixels(vec![0xffffffff; 64], 8, 8) });
+        let mut frame = Frame { width: 100, height: 80, scale: 1., pixels: vec![0xff000000; 8000], ..Frame::default() };
+        let r = Rect::new(10., 10., 80., 60.);
+        frame.push_mask(r, 20.);
+        frame.sprite(r, r, &picture, 1.);
+        frame.tag(&picture, Rect::new(40., 50., 40., 16.), 0x73000000);
+        frame.masks.pop();
+        let seen = super::super::shown::of(&frame);
+        let at = |x: usize, y: usize| seen[y * 100 + x] & 0xff;
+        assert_eq!((at(11, 11), at(88, 68), at(50, 12), at(50, 30)), (0, 0, 255, 255));
+        assert!((130..150).contains(&at(60, 58)), "45% black over white: {}", at(60, 58));
+        // The same once something lies over it and it became part of the pixels.
+        frame.flush();
+        frame.settle(Rect::new(20., 20., 4., 4.));
+        assert_eq!((frame.sprites.len(), frame.sunk.len()), (0, 1));
+        let at = |x: usize, y: usize| frame.pixels[y * 100 + x] & 0xff;
+        assert_eq!((at(50, 30), at(11, 11)), (255, 0));
+        assert!((130..150).contains(&at(60, 58)), "{}", at(60, 58));
+    }
+
     #[test]
     fn a_paint_is_asked_for_only_when_a_moving_picture_changes() {
         let mut reel = Reel { done: true, from: Some(super::super::clock_ms()), ..Reel::default() };
@@ -219,7 +245,7 @@ mod tests {
         let picture = Rc::new(Picture { reel: Some(reel.clone()), ..Picture::from_pixels(vec![1], 1, 1) });
         let r = Rect::new(0., 0., 1., 1.);
         let mut frame = Frame::default();
-        frame.sprites.push(Sprite { r, clip: r, picture: picture.clone(), opacity: 1. });
+        frame.sprites.push(Sprite { r, clip: r, picture: picture.clone(), opacity: 1., round: None, tag: None });
         picture.with_frame(|_, _, _| ());
         assert_eq!(frame.sprites_due(), 0);
         reel.lock().unwrap().frames[0].1 = 0;

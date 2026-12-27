@@ -76,6 +76,8 @@ int UINative_OpenFilesBegin(const char *filter, int32_t many) {
 
 void UINative_AcceptFiles(int32_t on) { (void)on; }
 
+int UINative_DraggedFiles(void) { return 0; }
+
 int UINative_TakeIncomingFiles(char *out, int32_t capacity) {
     (void)out;
     (void)capacity;

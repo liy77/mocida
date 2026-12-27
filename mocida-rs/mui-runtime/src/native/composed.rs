@@ -225,6 +225,11 @@ fn resolve_auto_ink(frame: &mut Frame, dark: bool) {
     }
 }
 
+/// How long an editor rests before its window takes the place of its text again (ms).
+const EDITOR_REST: f32 = 90.;
+/// The text of a native editor in a composed view, and the space beside it.
+const EDITOR_SIZE: f32 = 15.;
+const EDITOR_INSET: f32 = 12.;
 /// How near an end counts as reached, in heights of the Scroll: rows can come before they are missed.
 const REACH: f32 = 0.75;
 /// How long a Scroll takes to reach its `focusItem`, and how long that item stays lit (ms).
@@ -277,12 +282,18 @@ thread_local! {
 }
 /// Picture dimensions from its file header, remembered per path.
 /// One or two check marks in the middle of `r`: 1 sent, 2 delivered, 3 read (blue); 4 is a
-/// small clock, for what is still on its way.
-fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opacity: f32) {
+/// small clock, for what is still on its way, and 5 a warning, for what did not get there.
+/// `time`, in milliseconds, turns the hands of the clock.
+#[allow(clippy::too_many_arguments)]
+fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opacity: f32, time: Option<f32>) {
     if state == 0 {
         return;
     }
-    let ink = if state == 3 { paint::alpha(0xff1f8ff2, opacity) } else { ink };
+    let ink = match state {
+        3 => paint::alpha(0xff1f8ff2, opacity),
+        5 => paint::alpha(0xffff8a70, opacity),
+        _ => ink,
+    };
     // Drawn on a grid of 16 by 11.
     let k = (r.w / 16.).min(r.h / 11.);
     let (left, top) = (r.x + r.w - 16. * k, r.y + (r.h - 11. * k) * 0.5);
@@ -295,8 +306,28 @@ fn draw_ticks(frame: &mut Frame, r: Rect, clip: Rect, state: u8, ink: u32, opaci
         frame.shape(Rect::new(cx - long * 0.5, cy - 0.8, long, 1.6), clip, &pen);
     };
     if state == 4 {
-        line((11., 2.8), (11., 5.6));
-        line((11., 5.6), (12.9, 6.6));
+        // The long hand goes around in little over a second, slower as it passes the top; the
+        // short one follows it a twelfth of the way.
+        let turns = time.map_or(0., |ms| {
+            let t = ms / 1300.;
+            let part = t.fract();
+            t.floor() + part * part * (3. - 2. * part)
+        });
+        let mut hand = |turn: f32, long: f32| {
+            let (x, y) = (turn * std::f32::consts::TAU).sin_cos();
+            line((11., 5.5), (11. + x * long, 5.5 - y * long));
+        };
+        hand(turns, 2.9);
+        hand(1. / 3. + turns / 12., 2.);
+        let mut face = Ink::flat(0, 4.6 * k);
+        face.stroke = ink;
+        face.width = 1.2;
+        frame.shape(Rect::new(left + 6.4 * k, top + 0.9 * k, 9.2 * k, 9.2 * k), clip, &face);
+        return;
+    }
+    if state == 5 {
+        line((11., 3.2), (11., 5.9));
+        line((11., 7.7), (11., 7.9));
         let mut face = Ink::flat(0, 4.6 * k);
         face.stroke = ink;
         face.width = 1.2;
@@ -793,6 +824,9 @@ impl<'a> Item<'a> {
                     "borderWidth",
                     "borderColor",
                     "borderStyle",
+                    "borderDash",
+                    "borderGap",
+                    "borderFlow",
                     "shadow",
                     "textShadow",
                     "scale",
@@ -825,6 +859,7 @@ impl<'a> Item<'a> {
                     "pickFilter",
                     "pickMany",
                     "filesSignal",
+                    "dragSignal",
                     "onFiles",
                     "focusRingColor",
                     "focusRing",
@@ -959,7 +994,7 @@ impl<'a> Item<'a> {
             rich: None,
             hug: false,
             fill: None,
-            ticks: ev.number(el, "ticks", 0.).clamp(0., 4.) as u8,
+            ticks: ev.number(el, "ticks", 0.).clamp(0., 5.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
             sticky: keyword(el, "position") == "sticky",
             focus: color(el, "focusRingColor")
@@ -1355,6 +1390,8 @@ struct Interaction<'a> {
     reached: Vec<(&'a Element, bool)>,
     /// Areas the wheel set in motion, by element.
     glides: HashMap<usize, Glide>,
+    /// Where each editor was in the last frame, and since when it is there.
+    editors: HashMap<(usize, usize), (Rect, f32)>,
     /// Reduced motion: the wheel jumps instead of gliding.
     still: bool,
     /// The wheel is moving something, so more frames are sure to follow this one.
@@ -1742,12 +1779,56 @@ impl<'a> Interaction<'a> {
         for hit in self.hits.iter_mut().filter(|h| h.kind == -37) {
             hit.visible = paint::outside(hit.visible, cover).unwrap_or(Rect::new(0., 0., 0., 0.));
         }
+        self.park_editors(frame, ev, |seen| {
+            let hit = seen.intersection(cover);
+            hit.w > 0. && hit.h > 0.
+        });
+    }
+    /// The same for a plain shape, which may only touch one: those it hides whole.
+    fn cover_whole(&mut self, frame: &mut Frame, ev: &Eval, cover: Rect) {
+        let whole = |seen: Rect| seen.w > 0. && seen.h > 0. && seen.intersection(cover) == seen;
+        for hit in self.hits.iter_mut().filter(|h| h.kind == -37 && whole(h.visible)) {
+            hit.visible = Rect::new(0., 0., 0., 0.);
+        }
+        self.park_editors(frame, ev, whole);
+    }
+    /// An editor that moves is parked too, until it rests: moving its window along would show the
+    /// system's white or another field's text for a moment, and cost a good part of each frame.
+    fn carry_editors(&mut self, frame: &mut Frame, ev: &Eval) {
+        let mut placed = HashMap::with_capacity(self.editors.len());
+        let mut count: HashMap<usize, usize> = HashMap::new();
+        let mut moving = Vec::new();
+        for hit in self.hits.iter().filter(|h| h.kind == -5) {
+            // The body of a For gives many of the same element.
+            let nth = count.entry(std::ptr::from_ref(hit.el) as usize).or_default();
+            let key = (std::ptr::from_ref(hit.el) as usize, *nth);
+            *nth += 1;
+            let since = match self.editors.get(&key) {
+                Some(&(at, since)) if at == hit.area => since,
+                Some(_) => self.elapsed,
+                None => f32::NEG_INFINITY,
+            };
+            placed.insert(key, (hit.area, since));
+            // The text of an editor without `value` is only known to its window.
+            if self.elapsed - since < EDITOR_REST && find_prop(hit.el, "value").is_some() {
+                moving.push(hit.area);
+            }
+        }
+        self.editors = placed;
+        if !moving.is_empty() {
+            self.animate = true;
+            self.park(frame, ev, |hit| moving.contains(&hit.area));
+        }
+    }
+    fn park_editors(&mut self, frame: &mut Frame, ev: &Eval, covered: impl Fn(Rect) -> bool) {
+        self.park(frame, ev, |hit| covered(hit.visible));
+    }
+    fn park(&mut self, frame: &mut Frame, ev: &Eval, covered: impl Fn(&Hit<'a>) -> bool) {
         for hit in self.hits.iter_mut().filter(|h| h.kind == -5) {
-            let seen = hit.visible.intersection(cover);
-            if seen.w <= 0. || seen.h <= 0. {
+            if hit.visible.w <= 0. || hit.visible.h <= 0. || !covered(hit) {
                 continue;
             }
-            let field = hit.visible;
+            let (field, seen) = (hit.area, hit.visible);
             hit.visible = Rect::new(0., 0., 0., 0.);
             let el = hit.el;
             let value = find_prop(el, "value")
@@ -1763,17 +1844,17 @@ impl<'a> Interaction<'a> {
             if text.is_empty() {
                 continue;
             }
-            let pad = (field.h * 0.35).clamp(8., 14.);
+            let pad = EDITOR_INSET.min((field.w - 1.) * 0.5);
             let line = Rect::new(field.x + pad, field.y, (field.w - pad * 2.).max(1.), field.h);
             frame.labels.push(Label {
                 rich: None,
                 text,
                 x: line.x,
-                y: field.y + (field.h - 17.) * 0.5,
-                size: 13.,
+                y: field.y + (field.h - EDITOR_SIZE * 1.3) * 0.5,
+                size: EDITOR_SIZE,
                 color,
                 bold: false,
-                layout: Some((line, field, 1)),
+                layout: Some((line, seen.intersection(Rect::new(line.x, field.y, line.w, field.h)), 1)),
             });
         }
     }
@@ -1785,9 +1866,17 @@ impl<'a> Interaction<'a> {
         let light = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255);
         paint::mix(c, if light > 1100 { 0xffffffff } else { 0xff000000 }, 0.55) | 0xff000000
     }
+    /// The time that turns the clock of what is on its way; `None` when nothing moves.
+    fn clock(&mut self, state: u8, ev: &Eval) -> Option<f32> {
+        if state != 4 || ev.comfort.still {
+            return None;
+        }
+        self.animate = true;
+        Some(self.elapsed)
+    }
     /// The small text at the bottom right of `r`, `pad` pixels from its edge.
     #[allow(clippy::too_many_arguments)]
-    fn note(&self, item: &Item<'a>, frame: &mut Frame, ev: &Eval, r: Rect, clip: Rect, opacity: f32, ink: u32, pad: f32) {
+    fn note(&mut self, item: &Item<'a>, frame: &mut Frame, ev: &Eval, r: Rect, clip: Rect, opacity: f32, ink: u32, pad: f32) {
         if item.note.is_empty() && item.ticks == 0 {
             return;
         }
@@ -1797,7 +1886,8 @@ impl<'a> Interaction<'a> {
         if item.ticks > 0 {
             let wide = size * 1.45;
             let ink = paint::alpha(color(item.el, "noteColor").unwrap_or(ink), opacity);
-            draw_ticks(frame, Rect::new(at.x + w - wide, at.y, wide, h), clip, item.ticks, ink, opacity);
+            let time = self.clock(item.ticks, ev);
+            draw_ticks(frame, Rect::new(at.x + w - wide, at.y, wide, h), clip, item.ticks, ink, opacity, time);
             at.w = w - wide - 4.;
         }
         frame.labels.push(Label {
@@ -1917,7 +2007,8 @@ impl<'a> Interaction<'a> {
         y
     }
     /// `focusItem` (1 = first visible child) glides to the middle of the area each time `focusTick`
-    /// changes. Returns the new offset and how long ago that began.
+    /// changes; -1 stands for the end of the content and gets no band behind it. Returns the new
+    /// offset and how long ago that began.
     fn scroll_focus(&mut self, el: &Element, ev: &Eval, item: &Item<'a>, r: Rect, y: f32) -> (f32, f32) {
         if find_prop(el, "focusTick").is_none() {
             return (y, f32::MAX);
@@ -1927,6 +2018,13 @@ impl<'a> Interaction<'a> {
         if entry.0 != tick {
             *entry = (tick, Some((Instant::now(), y, false)));
             self.glides.remove(&(std::ptr::from_ref(el) as usize));
+            if ev.number(el, "focusItem", 0.) < 0. {
+                entry.1 = None;
+                let goal = self.scroll[self.scroll_count - 1].2;
+                self.glides.insert(std::ptr::from_ref(el) as usize, Glide { pos: y, goal, at: None });
+                self.animate = true;
+                return (y, f32::MAX);
+            }
         }
         let Some((start, from, arrived)) = entry.1 else { return (y, f32::MAX) };
         let age = start.elapsed().as_secs_f32() * 1000.;
@@ -2177,7 +2275,31 @@ impl<'a> Interaction<'a> {
             ink.fill = color(el, "color").unwrap_or(0xff777777);
         }
         if el.name != "Text" || ink.fill != 0 {
-            frame.shape(r, clip, &ink);
+            if ink.opacity > 0. && (ink.fill >> 24 != 0 || ink.end.is_some_and(|c| c >> 24 != 0)) {
+                let cover = r.intersection(clip);
+                self.cover_whole(frame, ev, cover);
+                frame.sink(cover);
+            }
+            // `borderFlow`: the dashes go around, in points a second. A border alone is drawn as its
+            // four sides, so what it surrounds is not painted again each time.
+            let flow = lit(el, "borderFlow", 0.);
+            if ink.dashed && ink.width > 0. && flow != 0. && !ev.comfort.still && r.intersection(clip).w > 0. {
+                ink.dash[2] = self.elapsed / 1000. * flow;
+                self.animate = true;
+            }
+            let side = ink.corners.iter().fold(0f32, |m, v| m.max(*v)).max(ink.width).ceil() + 1.;
+            if ink.dash[2] != 0. && ink.fill == 0 && ink.end.is_none() && r.w.min(r.h) > side * 2. {
+                for part in [
+                    Rect::new(r.x, r.y, r.w, side),
+                    Rect::new(r.x, r.y + r.h - side, r.w, side),
+                    Rect::new(r.x, r.y + side, side, r.h - side * 2.),
+                    Rect::new(r.x + r.w - side, r.y + side, side, r.h - side * 2.),
+                ] {
+                    frame.shape(r, clip.intersection(part), &ink);
+                }
+            } else {
+                frame.shape(r, clip, &ink);
+            }
         }
         if flag(el, "reflect") {
             ink.reflection = lit(el, "reflectHeight", 0.35).clamp(0., 1.);
@@ -2387,15 +2509,19 @@ impl<'a> Interaction<'a> {
             }
             // The delivery marks of a message, with the state (0 to 3) as their text.
             "Ticks" => {
-                let state = item.label.trim().parse::<u8>().unwrap_or(0).min(4);
+                let state = item.label.trim().parse::<u8>().unwrap_or(0).min(5);
+                let time = self.clock(state, ev);
                 let ink = paint::alpha(color(el, "color").unwrap_or(0xb3ffffff), opacity);
-                draw_ticks(frame, r, clip, state, ink, opacity);
+                draw_ticks(frame, r, clip, state, ink, opacity, time);
             }
             "Video" => {
                 self.target(item, r, -37);
             }
             "Button" | "TextField" | "Input" => {
                 let id = self.target(item, r, if el.name == "Button" { -2 } else { -5 });
+                if el.name != "Button" {
+                    self.hits[id - 1].visible = r.intersection(clip);
+                }
                 if self.focus == id && item.focus != 0 {
                     let width = lit(el, "focusRingWidth", 2.);
                     frame.shape(r.inset(-width), clip, &Ink::flat(item.focus, 5. + width));
@@ -2516,9 +2642,20 @@ impl<'a> Interaction<'a> {
                     }
                     let shape = if fit == "cover" { r } else { area };
                     if picture.moves() && blur == 0 && turn == 0. && !ev.comfort.still {
+                        let rounded = lit(el, "radius", 0.);
+                        if rounded > 0. {
+                            frame.push_mask(shape, rounded.min(shape.w.min(shape.h) * 0.5));
+                        }
                         frame.sprite(area, clip, &picture, opacity);
+                        if rounded > 0. {
+                            frame.masks.pop();
+                        }
                     } else {
                         let rounded = lit(el, "radius", 0.);
+                        // Text under a picture that lets some of it through is seen through it.
+                        if opacity < 1. || turn != 0. || !picture.solid() {
+                            frame.sink(shape.intersection(clip));
+                        }
                         if rounded > 0. {
                             frame.push_mask(shape, rounded.min(shape.w.min(shape.h) * 0.5));
                         }
@@ -2538,17 +2675,18 @@ impl<'a> Interaction<'a> {
                         let w = item.note_width(ev) + 12.;
                         let h = (NOTE_SIZE * ev.comfort.text * 1.7).ceil();
                         let pill = Rect::new(shape.x + shape.w - w - 6., shape.y + shape.h - h - 6., w, h);
-                        if !picture.moves() {
-                            frame.shape(pill, clip, &Ink::flat(paint::alpha(0x73000000, opacity), h * 0.5));
+                        let ink = paint::alpha(0x73000000, opacity);
+                        if picture.moves() {
+                            frame.tag(&picture, pill, ink);
+                        } else {
+                            frame.shape(pill, clip, &Ink::flat(ink, h * 0.5));
                         }
                         self.note(item, frame, ev, pill, clip, opacity, 0xffffffff, 6.);
                     }
                 }
             }
             "Glass" => {
-                if flag(el, "occlude") {
-                    self.cover_editors(frame, ev, r.intersection(clip));
-                }
+                self.cover_editors(frame, ev, r.intersection(clip));
                 if matches!(
                     motion::material(ev, el).as_str(),
                     "" | "liquid" | "liquid-glass" | "liquid-metal" | "metal"
@@ -2835,6 +2973,7 @@ impl<'a> Composition<'a> {
                 &Ink::flat(0x99a8a8a8, 2.),
             );
         }
+        s.carry_editors(&mut frame, &ev);
         // Only what changed since the last frame is painted.
         let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
@@ -3058,6 +3197,7 @@ impl<'a> Form<'a> {
                 binding = self.input_binding(el, &mut c, name, "onSubmit")?;
                 if let Some(files) = self.incoming_files(el)? {
                     self.incoming = Some(files);
+                    self.dragging = self.drag_signal(el)?;
                 }
                 c.value = i32::from(flag(el, "password"));
             }

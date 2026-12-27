@@ -272,6 +272,8 @@ struct Form<'a> {
     /// `TextField(filesSignal: "sig", onFiles: {...})`: files dropped on the window, or files
     /// and pictures pasted into a text field, land in `sig` like picked ones. One per window.
     incoming: Option<(String, Vec<HandlerAction>)>,
+    /// `dragSignal: "n"` beside them: how many files are being dragged over the window now.
+    dragging: Option<String>,
     accepting: bool,
     canvases: Vec<canvases::Entry>,
     has_tree: bool,
@@ -555,6 +557,7 @@ impl<'a> Form<'a> {
             refresh_pending: false,
             picking: None,
             incoming: None,
+            dragging: None,
             accepting: false,
             canvases: Vec::new(),
             has_tree: false,
@@ -1121,6 +1124,14 @@ impl<'a> Form<'a> {
             return Err(format!("{prop} must name a string signal"));
         }
         Ok(signal)
+    }
+
+    fn drag_signal(&self, el: &Element) -> Result<Option<String>, String> {
+        let Some(signal) = self.literal_prop(el, "dragSignal")? else { return Ok(None) };
+        if !self.integers.contains(&signal) {
+            return Err("dragSignal must name an integer signal".into());
+        }
+        Ok(Some(signal))
     }
 
     fn incoming_files(&self, el: &Element) -> Result<Option<(String, Vec<HandlerAction>)>, String> {
@@ -2122,6 +2133,14 @@ impl<'a> Form<'a> {
             if unsafe { ffi::UINative_TakeIncomingFiles(out.as_mut_ptr().cast(), out.len() as i32) } == 1 {
                 let (signal, then) = (signal.clone(), then.clone());
                 return self.deliver_files(signal, then, &out);
+            }
+        }
+        if let Some(name) = &self.dragging {
+            // SAFETY: only reads a number kept by this thread.
+            let over = unsafe { ffi::UINative_DraggedFiles() };
+            if self.env.vars.get(name).and_then(|v| v.parse().ok()) != Some(over) {
+                self.update(name.clone(), over.to_string())?;
+                return Ok(true);
             }
         }
         if self.picking.is_none() {

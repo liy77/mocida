@@ -149,6 +149,10 @@ impl CanvasPainter<'_> {
                 .is_some_and(|f| f(self.0.context, points.as_ptr(), points.len(), color) != 0)
         }
     }
+    #[cfg(test)]
+    pub(super) fn over(p: &ffi::UICanvasPainter) -> CanvasPainter<'_> {
+        CanvasPainter(p, None)
+    }
     pub(super) fn raw(&self) -> *const ffi::UICanvasPainter {
         self.0
     }

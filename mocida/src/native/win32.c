@@ -8,6 +8,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <ole2.h>
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
@@ -1170,6 +1171,73 @@ static int place_late_editors(NativeHost *h) {
     return moved;
 }
 
+/* Where the window of an editor goes, in device pixels of the host window. Returns 0 when that is
+ * outside of it: nothing shows the editor. */
+static int editor_place(NativeHost *h, int index, RECT *box) {
+    const UINativeControl *c = &h->view->controls[index];
+    RECT all, seen;
+    SetRect(box, pixels(h, c->x), pixels(h, c->y), pixels(h, c->x + c->width), pixels(h, c->y + c->height));
+    return GetClientRect(h->window, &all) && IntersectRect(&seen, &all, box);
+}
+
+/* Moves the editors that waited for a frame, all at once: those that come into view (`in`) or those
+ * that leave it. The ones that come have their finished picture waiting in that place: the canvas
+ * shows above it until the window is there, so at no moment does the window show what was left
+ * there before (white, or another field's text). */
+static void move_editors(NativeHost *h, int in) {
+    const UINT quiet = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
+    HDC to = NULL, mem = NULL;
+    HDWP batch = NULL;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 1; i < h->view->count; ++i) {
+            NativeItem *item = &h->items[i];
+            RECT box;
+            if (!item->placeAfterFrame || !item->hwnd || editor_place(h, i, &box) != in) continue;
+            const int w = box.right - box.left, high = box.bottom - box.top;
+            if (pass == 1) {
+                const UINativeControl *c = &h->view->controls[i];
+                if (!batch) batch = BeginDeferWindowPos(32);
+                if (batch) batch = DeferWindowPos(batch, item->hwnd, NULL, box.left, box.top, w, high, quiet);
+                if (!batch) SetWindowPos(item->hwnd, NULL, box.left, box.top, w, high, quiet);
+                item->placedBounds = (RECT){c->x, c->y, c->width, c->height};
+                item->devicePlacement = (RECT){box.left, box.top, w, high};
+                item->devicePlaced = 1;
+                continue;
+            }
+            if (!in) continue;
+            /* Its frame composed without its text, which the one still on the screen shows. */
+            if (!to) {
+                if (!composed_snapshot(h, 1)) return;
+                to = GetDCEx(h->window, NULL, DCX_CACHE);
+                mem = to ? CreateCompatibleDC(to) : NULL;
+                if (!mem) break;
+            }
+            SetWindowPos(item->hwnd, NULL, 0, 0, w, high, quiet | SWP_NOMOVE);
+            HBITMAP picture = CreateCompatibleBitmap(to, w, high);
+            if (!picture) continue;
+            HGDIOBJ old = SelectObject(mem, picture);
+            SendMessageW(item->hwnd, WM_PRINT, (WPARAM)mem, PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND);
+            BitBlt(to, box.left, box.top, w, high, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(picture);
+        }
+        if (pass == 0 && to) GdiFlush();
+    }
+    if (batch) EndDeferWindowPos(batch);
+    if (mem) DeleteDC(mem);
+    if (to) ReleaseDC(h->window, to);
+    for (int i = 1; i < h->view->count; ++i) {
+        NativeItem *item = &h->items[i];
+        RECT box;
+        if (!item->placeAfterFrame || !item->hwnd || editor_place(h, i, &box) != in) continue;
+        item->placeAfterFrame = 0;
+        if (in) {
+            RedrawWindow(item->hwnd, NULL, NULL, RDW_VALIDATE | RDW_NOERASE | RDW_NOFRAME);
+            item->underHash = composed_under_hash(h, item->hwnd);
+        }
+    }
+}
+
 /* After a composed frame, move the editors that waited for it and repaint the ones whose
  * background pixels changed: they crop the frame and are clipped out of it, so nothing else
  * redraws them. Now, not with a later WM_PAINT: while a view scrolls, its frames come first and
@@ -1200,7 +1268,23 @@ static HBRUSH composed_under_brush(NativeHost *h, NativeItem *item, int window) 
     RECT full, box;
     POINT at = {0, 0};
     if (!base->canvas || !base->hwnd || !GetClientRect(base->hwnd, &full)) return NULL;
-    if (window) {
+    if (item->placeAfterFrame) {
+        /* It is being painted for the place it goes to. */
+        const UINativeControl *c = &h->view->controls[item->index];
+        RECT outer;
+        POINT inner = {0, 0};
+        if (!GetWindowRect(item->hwnd, &outer) || !ClientToScreen(item->hwnd, &inner) ||
+            !GetClientRect(item->hwnd, &box)) return NULL;
+        at.x = pixels(h, c->x);
+        at.y = pixels(h, c->y);
+        if (window) {
+            SetRect(&box, 0, 0, outer.right - outer.left, outer.bottom - outer.top);
+        } else {
+            at.x += inner.x - outer.left;
+            at.y += inner.y - outer.top;
+        }
+        MapWindowPoints(h->window, base->hwnd, &at, 1);
+    } else if (window) {
         if (!GetWindowRect(item->hwnd, &box)) return NULL;
         at.x = box.left;
         at.y = box.top;
@@ -1956,6 +2040,7 @@ static void pointer_payload(void *context, int kind, const char *text);
 
 static int incoming_paste(HWND owner);
 static int incoming_drop(HDROP drop);
+static void drop_release(HWND window);
 
 static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                    UINT_PTR token, DWORD_PTR context) {
@@ -2614,7 +2699,13 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         item->canvasRejected = 0;
         int ok = 1;
         if (!IsRectEmpty(&ps.rcPaint)) {
-            const int shown = item->index == 0 && composed_view(item->host) ? composed_present(item->host) : -1;
+            const int whole = item->index == 0 && composed_view(item->host);
+            if (whole && item->host->flip > 0) {
+                move_editors(item->host, 1);
+                /* Now: a window that moves after the frame is seen one refresh later than it. */
+                move_editors(item->host, 0);
+            }
+            const int shown = whole ? composed_present(item->host) : -1;
             if (shown >= 0) {
                 ok = shown;
                 if (ok) refresh_composed_editors(item->host);
@@ -3302,6 +3393,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     result = h.failed ? UI_NATIVE_ERROR : UI_NATIVE_COMPLETE;
 cleanup:
     h.ready = 0;
+    if (h.window) drop_release(h.window);
     if (runningWindow == h.window) runningWindow = NULL;
     if (pollWindow == h.window) pollWindow = NULL;
     if (h.surfaceAttached) surface->onDetach(surface->userData);
@@ -3513,10 +3605,103 @@ static int incoming_paste(HWND owner) {
     return kept > 0;
 }
 
+/* Files dragged over the window. WM_DROPFILES only tells of the drop, so the window
+ * is an OLE drop target; where that fails it still takes the drop the old way. */
+static int dragged_files;
+static HWND drop_window;
+
+static UINT dragged_count(IDataObject *data) {
+    FORMATETC want = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM held;
+    if (!data || FAILED(data->lpVtbl->GetData(data, &want, &held))) return 0;
+    const UINT count = DragQueryFileW((HDROP)held.hGlobal, UINT_MAX, NULL, 0);
+    ReleaseStgMedium(&held);
+    return count;
+}
+
+static void dragged_set(UINT count) {
+    const int now = (int)(count < 9999 ? count : 9999);
+    if (now == dragged_files) return;
+    dragged_files = now;
+    UINative_RequestPoll();
+}
+
+static HRESULT STDMETHODCALLTYPE drop_query(IDropTarget *self, REFIID id, void **out) {
+    static const IID unknown = { 0x00000000, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    static const IID target = { 0x00000122, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    *out = IsEqualIID(id, &unknown) || IsEqualIID(id, &target) ? self : NULL;
+    return *out ? S_OK : E_NOINTERFACE;
+}
+
+/* One object for the process: its count does not matter. */
+static ULONG STDMETHODCALLTYPE drop_count(IDropTarget *self) { (void)self; return 1; }
+
+static HRESULT STDMETHODCALLTYPE drop_enter(IDropTarget *self, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) {
+    (void)self; (void)keys; (void)at;
+    dragged_set(dragged_count(data));
+    *effect &= dragged_files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_over(IDropTarget *self, DWORD keys, POINTL at, DWORD *effect) {
+    (void)self; (void)keys; (void)at;
+    *effect &= dragged_files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_leave(IDropTarget *self) {
+    (void)self;
+    dragged_set(0);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_done(IDropTarget *self, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) {
+    FORMATETC want = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM held;
+    int kept = 0;
+    (void)self; (void)keys; (void)at;
+    if (SUCCEEDED(data->lpVtbl->GetData(data, &want, &held))) {
+        kept = incoming_drop((HDROP)held.hGlobal);
+        ReleaseStgMedium(&held);
+    }
+    dragged_set(0);
+    *effect &= kept ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static IDropTargetVtbl drop_calls = {
+    drop_query, drop_count, drop_count, drop_enter, drop_over, drop_leave, drop_done
+};
+static IDropTarget drop_target = { &drop_calls };
+
+static void drop_release(HWND window) {
+    if (!drop_window || drop_window != window) return;
+    RevokeDragDrop(drop_window);
+    OleUninitialize();
+    drop_window = NULL;
+    dragged_files = 0;
+}
+
 void UINative_AcceptFiles(int32_t on) {
     accept_files = on != 0;
-    if (runningWindow) DragAcceptFiles(runningWindow, on != 0);
+    if (!runningWindow) return;
+    if (!on) {
+        drop_release(runningWindow);
+        DragAcceptFiles(runningWindow, FALSE);
+        return;
+    }
+    if (drop_window == runningWindow) return;
+    if (SUCCEEDED(OleInitialize(NULL))) {
+        if (SUCCEEDED(RegisterDragDrop(runningWindow, &drop_target))) {
+            drop_window = runningWindow;
+            return;
+        }
+        OleUninitialize();
+    }
+    DragAcceptFiles(runningWindow, TRUE);
 }
+
+int UINative_DraggedFiles(void) { return dragged_files; }
 
 int UINative_TakeIncomingFiles(char *out, int32_t capacity) {
     const size_t n = strlen(incoming_files);

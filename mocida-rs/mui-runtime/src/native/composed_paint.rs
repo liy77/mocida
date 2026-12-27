@@ -131,9 +131,31 @@ impl Label {
         }
         p.draw_text(text, font, self.size * s, self.x * s - dx, self.y * s - dy, color)
     }
+    /// Whether `cover` lies over some of its words.
+    pub(super) fn under(&self, cover: Rect) -> bool {
+        // Buttons that only show an icon are named " ".
+        if self.rich.is_none() && self.text.trim().is_empty() {
+            return false;
+        }
+        let over = |r: Rect| {
+            let hit = r.intersection(cover);
+            hit.w > 1. && hit.h > 1.
+        };
+        // Its box answers for most of them; only then are the words measured.
+        self.layout.is_none_or(|(frame, clip, _)| over(clip.intersection(frame))) && over(self.bounds())
+    }
+    /// Where its words are: a text's box can go on far beyond them.
     fn bounds(&self) -> Rect {
         match self.layout {
-            Some((frame, clip, _)) => clip.intersection(frame),
+            Some((frame, clip, align)) => {
+                let words = match &self.rich {
+                    Some((rich, _)) => rich.width,
+                    None => super::line_width(&self.text, self.size, self.bold),
+                }
+                .min(frame.w);
+                let x = if align == 2 { frame.x + (frame.w - words) * 0.5 } else { frame.x };
+                clip.intersection(Rect::new(x, frame.y, words, frame.h))
+            }
             None => {
                 let w = self.text.chars().count() as f32 * self.size * 0.62;
                 Rect::new(self.x, self.y, w, (self.size * 1.3).ceil()).inset(-2.)
@@ -190,21 +212,31 @@ impl From<Loaded> for Picture {
 }
 #[cfg(windows)]
 extern "C" {
-    fn UIWin32Canvas_DrawSprite(p: *const ffi::UICanvasPainter, pixels: *const u32, w: u32, h: u32, r: *const f32, clip: *const f32, opacity: f32) -> i32;
+    fn UIWin32Canvas_DrawSprite(p: *const ffi::UICanvasPainter, pixels: *const u32, w: u32, h: u32, r: *const f32, clip: *const f32, round: *const f32, tag: *const f32, tag_color: u32, opacity: f32) -> i32;
 }
 struct Sprite {
     r: Rect,
     clip: Rect,
     picture: Rc<Picture>,
     opacity: f32,
+    /// The rounded area it is cut to, such as its message.
+    round: Option<(Rect, f32)>,
+    /// A pill over it, behind the text of its note.
+    tag: Option<(Rect, u32)>,
 }
 impl Sprite {
     fn draw(&self, p: &mut CanvasPainter<'_>) -> bool {
         #[cfg(windows)]
         {
             let (r, c) = ([self.r.x, self.r.y, self.r.w, self.r.h], [self.clip.x, self.clip.y, self.clip.w, self.clip.h]);
+            let round = self.round.map(|(m, radius)| [m.x, m.y, m.w, m.h, radius]);
+            let tag = self.tag.map(|(t, _)| [t.x, t.y, t.w, t.h]);
+            let round = round.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+            // The canvas takes RGBA.
+            let ink = self.tag.map_or(0, |t| t.1.rotate_left(8));
+            let tag = tag.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
             self.picture.with_frame(|pixels, w, h| unsafe {
-                UIWin32Canvas_DrawSprite(p.raw(), pixels.as_ptr(), w as u32, h as u32, r.as_ptr(), c.as_ptr(), self.opacity) != 0
+                UIWin32Canvas_DrawSprite(p.raw(), pixels.as_ptr(), w as u32, h as u32, r.as_ptr(), c.as_ptr(), round, tag, ink, self.opacity) != 0
             })
         }
         #[cfg(not(windows))]
@@ -258,8 +290,10 @@ fn turn() -> Option<std::sync::MutexGuard<'static, ()>> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     GATES[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % GATES.len()].lock().ok()
 }
-/// Longest side kept for the frames of a clip, and its longest play.
-const FILM_SIDE: u32 = 256;
+/// Longest side kept for the frames of a clip: that of its place, between these. And its longest play.
+const FILM_SIDE: (u32, u32) = (160, 400);
+/// Memory the frames of one clip may take: a longer one starts over there.
+const FILM_KEPT: usize = 96 << 20;
 const FILM_MS: u32 = 12_000;
 /// The shortest step of a clip: about 20 a second.
 const FILM_STEP: u32 = 45;
@@ -270,7 +304,7 @@ fn is_film(head: &[u8]) -> bool {
 /// Hands each picture of a clip (pixels, width, height, when it starts in ms) to `each` until that
 /// gives false. False when there was none.
 #[cfg(windows)]
-fn read_film(path: &std::path::Path, mut each: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
+fn read_film(path: &std::path::Path, side: u32, mut each: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
     use std::os::windows::ffi::OsStrExt;
     type Each = unsafe extern "C" fn(*mut c_void, *const u32, u32, u32, u32) -> i32;
     extern "C" {
@@ -291,10 +325,10 @@ fn read_film(path: &std::path::Path, mut each: impl FnMut(&[u32], usize, usize, 
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let call = trampoline(&each);
-    unsafe { UIWin32_ReadFilm(wide.as_ptr(), FILM_SIDE, call, std::ptr::addr_of_mut!(each).cast()) > 0 }
+    unsafe { UIWin32_ReadFilm(wide.as_ptr(), side, call, std::ptr::addr_of_mut!(each).cast()) > 0 }
 }
 #[cfg(not(windows))]
-fn read_film(_: &std::path::Path, _: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
+fn read_film(_: &std::path::Path, _: u32, _: impl FnMut(&[u32], usize, usize, u32) -> bool) -> bool {
     false
 }
 /// Longest side kept for the frames of an animated picture.
@@ -391,6 +425,10 @@ impl Loaded {
         Self { pixels, width, height, stamp: file_stamp(path), path: Some(path.to_path_buf()), reel: None, solid: None, reduced: false }
     }
     fn read(path: &std::path::Path) -> Result<Self, String> {
+        Self::read_for(path, (0, 0))
+    }
+    /// `place` is the size in pixels it will be shown at.
+    fn read_for(path: &std::path::Path, place: (usize, usize)) -> Result<Self, String> {
         let name = path.display();
         let stamp = file_stamp(path);
         let mut magic = [0u8; 12];
@@ -401,7 +439,8 @@ impl Loaded {
             return Self::decode_webp(path);
         }
         if is_film(&magic) {
-            return Self::film(path);
+            let side = place.0.max(place.1).min(u32::MAX as usize) as u32;
+            return Self::film(path, side.clamp(FILM_SIDE.0, FILM_SIDE.1));
         }
         if !magic.starts_with(b"\x89PNG") {
             // JPEG and whatever else the system reads.
@@ -437,9 +476,9 @@ impl Loaded {
         Ok(Self { stamp, ..Self::new(pixels, w, h, path) })
     }
     /// A short clip, played without sound and over again.
-    fn film(path: &std::path::Path) -> Result<Self, String> {
+    fn film(path: &std::path::Path, side: u32) -> Result<Self, String> {
         let mut first = None;
-        read_film(path, |pixels, w, h, _| {
+        read_film(path, side, |pixels, w, h, _| {
             first = Some((pixels.to_vec(), w, h));
             false
         });
@@ -450,8 +489,10 @@ impl Loaded {
             let _turn = turn();
             let mut held: Option<(Vec<u32>, u32)> = None;
             let mut last = FILM_STEP;
-            read_film(&file, |pixels, fw, fh, at| {
-                if (fw, fh) != (w, h) || at > FILM_MS {
+            let most = FILM_KEPT / (w * h * 4).max(1);
+            let mut kept = 0;
+            read_film(&file, side, |pixels, fw, fh, at| {
+                if (fw, fh) != (w, h) || at > FILM_MS || kept >= most {
                     return false;
                 }
                 if let Some((before, from)) = &mut held {
@@ -464,6 +505,7 @@ impl Loaded {
                     *from = at;
                     let Ok(mut reel) = shared.lock() else { return false };
                     reel.add(done, ms);
+                    kept += 1;
                 } else {
                     held = Some((pixels.to_vec(), at));
                 }
@@ -760,6 +802,64 @@ impl Gradient {
             && area.y + area.h <= (out.y + out.h) as f32
     }
 }
+/// Where along the border of a rounded rectangle its dashes are. A whole number of them goes
+/// around, so they meet without a seam and can move for ever.
+struct Dashes {
+    r: Rect,
+    radii: [f32; 4],
+    /// Where the top, right, bottom and left edges start, clockwise from the top left corner.
+    starts: [f32; 4],
+    period: f32,
+    dash: f32,
+    shift: f32,
+}
+impl Dashes {
+    fn new(r: Rect, radii: [f32; 4], [dash, gap, shift]: [f32; 3]) -> Self {
+        let arc = std::f32::consts::FRAC_PI_2;
+        let [tl, tr, br, bl] = radii;
+        let top = tl * arc;
+        let right = top + r.w - tl - tr + tr * arc;
+        let bottom = right + r.h - tr - br + br * arc;
+        let left = bottom + r.w - br - bl + bl * arc;
+        let around = left + r.h - bl - tl;
+        let wanted = (dash + gap).max(1.);
+        let period = around.max(1.) / (around / wanted).round().max(1.);
+        Self { r, radii, starts: [top, right, bottom, left], period, dash: dash * period / wanted, shift }
+    }
+    fn along(&self, x: f32, y: f32) -> f32 {
+        let (r, [tl, tr, br, bl], [top, right, bottom, left]) = (self.r, self.radii, self.starts);
+        let (x, y) = (x - r.x, y - r.y);
+        // The part of a corner's arc behind the point, for one that starts towards (ox, oy).
+        let turn = |dx: f32, dy: f32, radius: f32| dy.max(0.).atan2(dx.max(0.)) * radius;
+        if x < tl && y < tl {
+            return turn(tl - x, tl - y, tl);
+        }
+        if x > r.w - tr && y < tr {
+            return right - tr * std::f32::consts::FRAC_PI_2 + turn(tr - y, x - (r.w - tr), tr);
+        }
+        if x > r.w - br && y > r.h - br {
+            return bottom - br * std::f32::consts::FRAC_PI_2 + turn(x - (r.w - br), y - (r.h - br), br);
+        }
+        if x < bl && y > r.h - bl {
+            return left - bl * std::f32::consts::FRAC_PI_2 + turn(y - (r.h - bl), bl - x, bl);
+        }
+        let near = [y, r.w - x, r.h - y, x];
+        let edge = (0..4).min_by(|&a, &b| near[a].total_cmp(&near[b])).unwrap_or(0);
+        match edge {
+            0 => top + x - tl,
+            1 => right + y - tr,
+            2 => bottom + r.w - br - x,
+            _ => left + r.h - bl - y,
+        }
+    }
+    /// How much of the pixel at a point is dash.
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let t = (self.along(x, y) - self.shift).rem_euclid(self.period);
+        // From the middle of the dash; its ends are as soft as one pixel.
+        let far = (t - self.dash * 0.5).abs().min(self.period - (t - self.dash * 0.5).abs());
+        (self.dash * 0.5 - far + 0.5).clamp(0., 1.)
+    }
+}
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Ink {
     pub fill: u32,
@@ -770,6 +870,8 @@ pub(super) struct Ink {
     pub stroke: u32,
     pub width: f32,
     pub dashed: bool,
+    /// Length of a dash, of the gap after it, and how far along the border they moved.
+    pub dash: [f32; 3],
     pub blur: f32,
     pub screen: bool,
     pub sheen: f32,
@@ -801,6 +903,7 @@ impl Ink {
             stroke: color(el, "borderColor").unwrap_or(0),
             width: lit(el, "borderWidth", 0.),
             dashed: keyword(el, "borderStyle") == "dashed",
+            dash: [lit(el, "borderDash", 6.).max(1.), lit(el, "borderGap", 6.).max(0.), 0.],
             blur: lit(el, "filterBlur", 0.).clamp(0., 128.),
             screen: keyword(el, "blendMode") == "screen",
             sheen: lit(el, "sheen", if flag(el, "sheen") { 0.38 } else { 0. }),
@@ -900,11 +1003,22 @@ impl Frame {
     /// Shows a moving picture. It stays above the pixels until something is drawn over it.
     pub(super) fn sprite(&mut self, r: Rect, clip: Rect, picture: &Rc<Picture>, opacity: f32) {
         let mut clip = clip.intersection(r);
-        for &(m, _) in &self.masks {
-            clip = clip.intersection(self.logical(m));
+        let mut round = None;
+        for &(m, radius) in &self.masks {
+            let m = self.logical(m);
+            clip = clip.intersection(m);
+            if radius > 0. {
+                round = Some((m, (radius / self.scale).min(m.w.min(m.h) * 0.5)));
+            }
         }
         if clip.w > 0. && clip.h > 0. && opacity > 0. {
-            self.sprites.push(Sprite { r, clip, picture: picture.clone(), opacity });
+            self.sprites.push(Sprite { r, clip, picture: picture.clone(), opacity, round, tag: None });
+        }
+    }
+    /// A pill behind the note of the moving picture shown last.
+    pub(super) fn tag(&mut self, picture: &Rc<Picture>, pill: Rect, ink: u32) {
+        if let Some(s) = self.sprites.last_mut().filter(|s| Rc::ptr_eq(&s.picture, picture)) {
+            s.tag = Some((pill, ink));
         }
     }
     /// Draws the moving pictures under `cover` into the pixels, so what comes next lies above them.
@@ -914,9 +1028,16 @@ impl Frame {
             let hit = self.sprites[i].clip.intersection(cover);
             if hit.w > 0. && hit.h > 0. {
                 let s = self.sprites.remove(i);
+                let pill = s.tag;
                 let masks = std::mem::take(&mut self.masks);
                 let still = s.picture.with_frame(|pixels, w, h| Rc::new(Picture::from_pixels(pixels.to_vec(), w, h)));
+                if let Some((m, radius)) = s.round {
+                    self.push_mask(m, radius);
+                }
                 self.picture(s.r, s.clip, &still, s.opacity);
+                if let Some((pill, ink)) = pill {
+                    self.shape(pill, s.clip, &Ink::flat(ink, pill.h * 0.5));
+                }
                 self.masks = masks;
                 self.sunk.push(s.picture);
             } else {
@@ -958,25 +1079,92 @@ impl Frame {
                 (r, r.inset(-2.), 0)
             });
             let seen = clip.intersection(frame);
-            let hit = seen.intersection(cover);
-            if hit.w <= 0. || hit.h <= 0. {
+            if !l.under(cover) {
                 return true;
             }
-            let Some(best) = outside(seen, cover) else { return false };
+            // The part of the words that stays, with the room around it on the sides that are free.
+            let words = l.bounds();
+            let Some(kept) = outside(words, cover) else { return false };
+            let from = |kept: f32, words: f32, seen: f32| if kept == words { seen } else { kept };
+            let (x, y) = (from(kept.x, words.x, seen.x), from(kept.y, words.y, seen.y));
+            let right = from(kept.x + kept.w, words.x + words.w, seen.x + seen.w);
+            let bottom = from(kept.y + kept.h, words.y + words.h, seen.y + seen.h);
+            let best = Rect::new(x, y, right - x, bottom - y);
             l.layout = Some((frame, best, align));
             true
         });
     }
     /// Whether a label queued so far shows inside `cover`.
     pub(super) fn labelled(&self, cover: Rect) -> bool {
-        self.labels.iter().any(|l| {
-            let seen = l.layout.map_or_else(
-                || Rect::new(l.x, l.y, l.text.chars().count() as f32 * l.size * 0.62, (l.size * 1.3).ceil()),
-                |(frame, clip, _)| clip.intersection(frame),
-            );
-            let hit = seen.intersection(cover);
-            hit.w > 0. && hit.h > 0.
-        })
+        self.labels.iter().any(|l| l.under(cover))
+    }
+    /// Text lives above the bitmap. What is drawn over it needs it below: the labels under `cover`
+    /// become pixels, so a shade, a tint or a picture lies on them as on everything else.
+    pub(super) fn sink(&mut self, cover: Rect) {
+        if cover.w <= 0. || cover.h <= 0. {
+            return;
+        }
+        self.settle(cover);
+        if !self.labelled(cover) || self.record.prints == Some(false) {
+            return;
+        }
+        if self.record.prints.is_none() {
+            // Whether printing works decides which labels stay above, so find out now.
+            self.flush();
+        }
+        let (mut labels, mut area) = (Vec::new(), None::<Rect>);
+        for l in self.labels.iter().filter(|l| l.under(cover)) {
+            // Letters may reach a little out of their line.
+            let b = self.px(l.bounds().inset(-3.));
+            area = Some(area.map_or(b, |a| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
+            }));
+            labels.push(l.clone());
+        }
+        let Some(area) = area.map(|a| self.cells(a)) else { return };
+        // The labels were clipped when they were queued; the masks of what comes now are not theirs.
+        let masks = std::mem::take(&mut self.masks);
+        let answer = self.emit(Act::Words { labels: labels.clone(), area }, area, None);
+        self.masks = masks;
+        match answer {
+            // Out of the frame: nothing shows either way.
+            Ok(None) if self.record.direct => return,
+            Ok(answer) => {
+                if !self.printed(&labels, answer) {
+                    return;
+                }
+            }
+            Err(e) => {
+                self.record.failed.get_or_insert(e);
+                return;
+            }
+        }
+        // They keep their place in the list: a fading Scroll counts from it.
+        for l in self.labels.iter_mut().filter(|l| l.under(cover)) {
+            l.text.clear();
+            l.rich = None;
+        }
+    }
+    /// Prints labels into the pixels of `area`, or of the part being repainted.
+    pub(super) fn words_run(&mut self, labels: &[Label], area: Rect) -> bool {
+        let area = self.record.window.map_or(area, |w| w.intersection(area));
+        if area.w < 1. || area.h < 1. {
+            return true;
+        }
+        let (x, y, w, h) = (area.x as usize, area.y as usize, area.w as usize, area.h as usize);
+        let mut patch = Patch { x, y, w, h, pixels: Vec::with_capacity(w * h), printed: false };
+        for j in y..y + h {
+            patch.pixels.extend_from_slice(&self.pixels[j * self.width + x..j * self.width + x + w]);
+        }
+        if !patch.print(labels, self.scale) {
+            return false;
+        }
+        for (j, row) in patch.pixels.chunks_exact(w).enumerate() {
+            let at = (y + j) * self.width + x;
+            self.pixels[at..at + w].copy_from_slice(row);
+        }
+        true
     }
     /// Links under an opaque surface can no longer be clicked.
     pub(super) fn uncover_links(&mut self, cover: Rect) {
@@ -1258,6 +1446,7 @@ impl Frame {
         if s != 1. {
             ink.corners = ink.corners.map(|v| v * s);
             ink.width *= s;
+            ink.dash = ink.dash.map(|v| v * s);
             ink.blur *= s;
         }
         let blur = ink.blur;
@@ -1438,6 +1627,7 @@ impl Frame {
             }
             c
         };
+        let dashes = Dashes::new(r, radii, ink.dash);
         let sample = |x: f32, y: f32, dst: u32| {
             let (x, y) = if ink.rotation == 0. {
                 (x, y)
@@ -1465,12 +1655,12 @@ impl Frame {
             let mut c = tone(u, v);
             if ink.width > 0.
                 && sd >= -ink.width - 0.5
-                && (!ink.dashed || ((x + y) / 6.).floor() as i32 % 2 == 0)
             {
+                let part = if ink.dashed { dashes.at(x, y) } else { 1. };
                 c = mix(
                     c,
                     ink.stroke | 0xff000000,
-                    (ink.stroke >> 24) as f32 / 255. * (0.5 + sd + ink.width).clamp(0., 1.),
+                    (ink.stroke >> 24) as f32 / 255. * part * (0.5 + sd + ink.width).clamp(0., 1.),
                 );
             }
             let a = opacity * edge * (c >> 24) as f32 / 255.;
@@ -2145,7 +2335,12 @@ impl Frame {
         let blurs = material == 1 && blur > 2. * k;
         // The sampler of the thin panes looks a little past the pane.
         let reads = Patch::reach(self, if blurs { r } else { r.inset(-48. * k) }, blur);
-        let behind = if blurs && flag(el, "occlude") { self.behind(Patch::reach(self, r, blur)) } else { Vec::new() };
+        // What it does not blur it still tints and bends.
+        if !blurs {
+            self.sink(cover);
+        }
+        let occludes = blurs && (flag(el, "occlude") || self.labelled(cover));
+        let behind = if occludes { self.behind(Patch::reach(self, r, blur)) } else { Vec::new() };
         let slot = self.metal_index;
         self.metal_index += usize::from(material == 2 && slot < 32);
         let act = Act::Film { film: Box::new(film), behind: behind.clone(), slot };
@@ -2403,5 +2598,59 @@ impl Frame {
             ops: &ops,
         };
         canvases::run_composed(el, ev.env, &painter)
+    }
+}
+
+/// What the window shows of a frame, moving pictures and text included, as 0xAARRGGBB.
+#[cfg(all(test, windows))]
+pub(super) mod shown {
+    use super::*;
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Header {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bits: u16,
+        rest: [u32; 7],
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
+        fn CreateDIBSection(dc: *mut c_void, info: *const Header, usage: u32, bits: *mut *mut u32, section: *mut c_void, offset: u32) -> *mut c_void;
+        fn SelectObject(dc: *mut c_void, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn DeleteDC(dc: *mut c_void) -> i32;
+        fn GdiFlush() -> i32;
+    }
+    extern "C" {
+        fn UIWin32Canvas_Create() -> *mut c_void;
+        fn UIWin32Canvas_Destroy(canvas: *mut c_void);
+        fn UIWin32Canvas_PaintDC(canvas: *mut c_void, dc: *mut c_void, w: i32, h: i32, paint: unsafe extern "C" fn(*const ffi::UICanvasPainter, *mut c_void) -> i32, data: *mut c_void) -> i32;
+    }
+    unsafe extern "C" fn paint(p: *const ffi::UICanvasPainter, data: *mut c_void) -> i32 {
+        i32::from((*data.cast::<Frame>()).paint(&mut CanvasPainter::over(&*p)))
+    }
+    pub(in crate::native::composed) fn of(frame: &Frame) -> Vec<u32> {
+        let (w, h) = (frame.width, frame.height);
+        let head = Header { size: 40, width: w as i32, height: -(h as i32), planes: 1, bits: 32, rest: [0; 7] };
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &head, 0, &mut bits, std::ptr::null_mut(), 0);
+            assert!(!bitmap.is_null());
+            let old = SelectObject(dc, bitmap);
+            let canvas = UIWin32Canvas_Create();
+            let done = UIWin32Canvas_PaintDC(canvas, dc, w as i32, h as i32, paint, std::ptr::from_ref(frame).cast_mut().cast());
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(bits, w * h).to_vec();
+            UIWin32Canvas_Destroy(canvas);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            assert!(done != 0, "the frame was not drawn");
+            pixels
+        }
     }
 }

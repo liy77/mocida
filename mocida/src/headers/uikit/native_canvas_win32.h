@@ -44,7 +44,8 @@ int UIRich_Range(UIRichText *rich, uint32_t start, uint32_t length, float *out, 
 int UIRich_Draw(const UICanvasPainter *p, UIRichText *rich, float x, float y, float scale,
                 const float clip[4], uint32_t rgba, uint32_t link);
 int UIWin32Canvas_DrawSprite(const UICanvasPainter *p, const uint32_t *pixels, uint32_t w, uint32_t h,
-                             const float box[4], const float clip[4], float opacity);
+                             const float box[4], const float clip[4], const float *round,
+                             const float *tag, uint32_t tagColor, float opacity);
 
 /* Render to the client area, e.g. between BeginPaint and EndPaint. The adapter
  * reuses the render target and brush, resizes on demand, and recreates on the

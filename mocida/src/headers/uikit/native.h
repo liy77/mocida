@@ -367,6 +367,9 @@ void UINative_AcceptFiles(int32_t on);
 /* 1 copies the paths dropped or pasted since the last call into out, apart by '|';
  * 0 when there are none or they do not fit. */
 int UINative_TakeIncomingFiles(char *out, int32_t capacity);
+/* How many files are being dragged over the running window right now, 0 for none.
+ * Counts only after UINative_AcceptFiles(1). */
+int UINative_DraggedFiles(void);
 
 /* Desktop window control for the view running on this thread, for tray and
  * overlay apps. UI thread only (onEvent, onPoll). Rectangles are desktop

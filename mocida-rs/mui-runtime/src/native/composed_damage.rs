@@ -25,6 +25,8 @@ pub(super) enum Act {
     Backdrop { bands: Vec<Rect>, slot: usize },
     Fade { r: Rect, top: f32, bottom: f32, slot: usize },
     Probe { r: Rect, dark: bool, read: Read, used: u32 },
+    /// Labels that something drawn later lies over.
+    Words { labels: Vec<Label>, area: Rect },
 }
 pub(super) struct Op {
     act: Act,
@@ -57,6 +59,7 @@ impl Op {
             }
             (Act::Film { film, behind, .. }, Act::Film { film: f2, behind: b2, .. }) => film == f2 && alike(behind, b2),
             (Act::Backdrop { bands, .. }, Act::Backdrop { bands: b2, .. }) => bands == b2,
+            (Act::Words { labels, area }, Act::Words { labels: l2, area: a2 }) => area == a2 && alike(labels, l2),
             (Act::Fade { r, top, bottom, .. }, Act::Fade { r: r2, top: t2, bottom: b2, .. }) => {
                 r == r2 && top == t2 && bottom == b2
             }
@@ -156,11 +159,11 @@ pub(super) struct Record {
     was_labels: Vec<Label>,
     /// The frame before had moving pictures.
     was_moving: bool,
-    failed: Option<String>,
+    pub(super) failed: Option<String>,
     backs: Vec<Vec<Patch>>,
     back_count: usize,
     /// Whether labels can be printed behind a glass here, once known.
-    prints: Option<bool>,
+    pub(super) prints: Option<bool>,
     ground: Ground,
 }
 impl Frame {
@@ -224,7 +227,7 @@ impl Frame {
         Rect::new(0., 0., self.width as f32, self.height as f32)
     }
     /// Whole pixels around `r` inside the frame.
-    fn cells(&self, r: Rect) -> Rect {
+    pub(super) fn cells(&self, r: Rect) -> Rect {
         let (x, y) = (r.x.floor(), r.y.floor());
         Rect::new(x, y, (r.x + r.w).ceil() - x, (r.y + r.h).ceil() - y).intersection(self.whole_area())
     }
@@ -265,6 +268,7 @@ impl Frame {
                 self.metal_index = *slot;
                 return self.film_run(film, behind);
             }
+            Act::Words { labels, area } => return Ok(self.words_run(labels, *area)),
             Act::Backdrop { bands, slot } => {
                 let saved = bands.iter().map(|b| Patch::capture(self, *b, 0.)).collect();
                 if self.record.backs.len() <= *slot {
@@ -508,7 +512,9 @@ impl Frame {
                 (Err(e), _) => {
                     self.record.failed.get_or_insert(e);
                 }
-                (Ok(false), Act::Liquid { behind, .. } | Act::Film { behind, .. }) if !behind.is_empty() => {
+                (Ok(false), Act::Liquid { behind, .. } | Act::Film { behind, .. } | Act::Words { labels: behind, .. })
+                    if !behind.is_empty() =>
+                {
                     self.record.prints = Some(false);
                     self.record.stale = true;
                 }

@@ -26,6 +26,14 @@ All notable changes to this monorepo.
   rows pass behind a glass bar and rest above it; `onReachStart` and `onReachEnd` tell that an end
   is near; `holdItem`, `holdFrom` and `holdTick` keep the row being read in place while others come.
 - `Image` plays a short MP4 without sound, as it does an animated WebP (Win32).
+- `mui-native` can carry an app inside itself, made by `mikasa build --backend native`; its tray
+  icon is drawn at the size the taskbar asks for.
+- `borderStyle: "dashed"` in composed views follows the whole border, round corners too:
+  `borderDash` and `borderGap` give the lengths, `borderFlow` makes the dashes walk (pixels a second).
+- `dragSignal` of a `TextField` holds how many files are being dragged over the window, 0 when
+  none are, to show where they can be dropped (Win32).
+- `Ticks`: the hands of the clock (4) turn, and state 5 is a warning mark.
+- `focusItem: -1` of a `Scroll` glides to the end of its content on each `focusTick`.
 
 ### Changed
 - Composed native views repaint only the areas that changed since the last
@@ -46,6 +54,14 @@ All notable changes to this monorepo.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed
+- Text fields in a composed `Scroll` no longer turn white while it moves (Win32): their text is part of
+  the frame until they rest, and their windows come back together, already painted. Scrolling past
+  many fields now moves on every refresh of the screen.
+- A text field without a material is cut by the `Scroll` around it.
+- Moving pictures keep the round corners of what holds them and the pill behind their `note` (Win32),
+  and a clip is decoded at the size it is shown, up to 400 pixels.
+- Text under a glass, a shade or a picture of a composed view is blurred and dimmed with the rest;
+  it used to stay sharp above it unless the glass had `occlude: true`.
 - `color: auto` on a composed `Text` follows the pinned ink and the desktop
   behind the window, like buttons and pictures.
 - A thread that printed text behind glass no longer hangs when it ends (Win32).

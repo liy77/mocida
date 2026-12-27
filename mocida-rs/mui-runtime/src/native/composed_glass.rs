@@ -402,8 +402,12 @@ impl Frame {
             bounds
         };
         let reads = Patch::reach(self, inner, blur);
-        let occludes = !metal && flag(el, "occlude");
         let cover = self.logical(area.intersection(clip));
+        // Metal shows what it reflects, not what it lies on.
+        if metal {
+            self.sink(cover);
+        }
+        let occludes = !metal && (flag(el, "occlude") || self.labelled(cover));
         if occludes {
             self.settle(cover);
         }

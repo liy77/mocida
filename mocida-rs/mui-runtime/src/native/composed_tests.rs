@@ -466,6 +466,30 @@ fn focus_tick_glides_a_scroll_to_its_item_and_the_wheel_interrupts() {
 }
 
 #[test]
+fn focus_item_minus_one_glides_to_the_end_of_new_rows() {
+    let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
+    let more: String = (1..=5).map(|i| format!("if go > 0 {{ Text(\"nova {i}.\", width: 280, height: 40) }}\n")).collect();
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ mut go = signal(0)
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+        Scroll(x: 0,y: 0,width: 300,height: 200,anchor: "bottom",focusItem: 0 - 1,focusTick: go){{ {rows} {more} }}
+        Button("ir",x: 0,y: 250,width: 80,height: 30,onClick: {{ go += 1 }})
+    }}}}"#
+    ));
+    let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,-300").unwrap();
+    rest(&mut f);
+    assert_eq!(at(&f), 300.);
+    let button = target(&f, 7);
+    f.event(button, 2, "10,10").unwrap();
+    f.event(button, 1, "10,10").unwrap();
+    rest(&mut f);
+    assert_eq!(at(&f), 800., "25 rows of 40 in 200 points");
+}
+
+#[test]
 fn a_scroll_says_it_is_near_its_start_and_holds_what_is_read_when_rows_come() {
     // Rows 5 to 24, then 1 to 20: what was the first row becomes the fifth, and one is taller.
     let rows: String = (1..=20)
@@ -630,7 +654,7 @@ fn a_photo_hides_the_text_under_it() {
     let initials = |path: &std::path::Path| {
         let doc = mui_syntax::parse(&format!(
             r#"view Test(){{Stack(freeLayout: true,width: 200,height: 60,background: #101010){{
-            Text("MS",x: 13,y: 14,size: 14)
+            Text("MS",x: 13,y: 14,size: 14,color: #FFFFFF)
             Image("{}",x: 0,y: 0,width: 46,height: 46,fillMode: cover,radius: 23)
             Text("depois",x: 4,y: 14,size: 14)
         }}}}"#,
@@ -640,12 +664,91 @@ fn a_photo_hides_the_text_under_it() {
         let f = Form::prepare_in(&doc, &cfg, path.parent()).unwrap();
         let frame = f.composed.as_ref().unwrap().frame.borrow();
         assert!(frame.labels.iter().any(|l| l.text == "depois"));
-        frame.labels.iter().filter(|l| l.text == "MS").any(|l| {
+        assert!(!frame.labels.iter().filter(|l| l.text == "MS").any(|l| {
             l.layout.is_none_or(|(_, clip, _)| clip.x < 30. && clip.x + clip.w > 14.)
-        })
+        }));
+        // How much the letters show in the pixels.
+        (16..32).flat_map(|y| (14..34).map(move |x| (x, y))).map(|(x, y)| frame.pixels[y * frame.width + x] >> 8 & 255).max().unwrap()
     };
     let (photo, veil) = (file("photo", 255), file("veil", 90));
-    assert!(!initials(&photo));
-    assert!(initials(&veil));
+    assert!(initials(&photo) < 60);
+    assert!(initials(&veil) > 120, "seen through it");
     let _ = (std::fs::remove_file(photo), std::fs::remove_file(veil));
+}
+
+#[test]
+fn what_is_drawn_over_a_text_lies_on_it() {
+    let scene = |over: &str| {
+        format!(
+            r##"view Test(){{ Stack(freeLayout: true,width: 300,height: 300,background: #000000){{
+            Text("MMMMMMMM", x: 0, y: 0, size: 40, color: #FFFFFF, width: 300, height: 60)
+            {over}
+            Text("claro", x: 0, y: 200, size: 14, color: #FFFFFF, width: 100, height: 20) }} }}"##
+        )
+    };
+    // The brightest pixel where the words are, and whether they are still a label.
+    let look = |over: &str| {
+        let doc = mui_syntax::parse(&scene(over));
+        let f = form(&doc);
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        let words = frame.labels.iter().any(|l| l.text.starts_with("MMM"));
+        assert!(frame.labels.iter().any(|l| l.text == "claro"), "what comes later stays a label");
+        let top = (30..55).flat_map(|y| (20..200).map(move |x| (x, y))).map(|(x, y)| frame.pixels[y * frame.width + x] & 255).max();
+        (words, top.unwrap())
+    };
+    assert_eq!(look(""), (true, 0));
+    // A shade darkens the words with everything else.
+    let (words, top) = look("Rectangle(x: 0, y: 0, width: 300, height: 300, fill: #000000B3)");
+    assert!(!words && (60..95).contains(&top), "{words} {top}");
+    // An opaque one hides them.
+    assert_eq!(look("Rectangle(x: 0, y: 0, width: 300, height: 300, fill: #000000)"), (false, 0));
+    // A glass blurs them, without being told to.
+    let (words, top) = look(r##"Glass(x: 0, y: 0, width: 300, height: 300, effect: "liquid-glass", blur: 20) { Rectangle(width: 10, height: 10, fill: #00000000) }"##);
+    assert!(!words && top > 10, "{words} {top}");
+    // One that only stands beside them does not take them down.
+    assert!(look("Rectangle(x: 280, y: 0, width: 20, height: 100, fill: #FF0000)").0);
+}
+
+#[test]
+fn dashes_go_around_a_border_and_only_it_is_painted_again() {
+    let doc = mui_syntax::parse(
+        r##"view Test(){ Stack(freeLayout: true,width: 300,height: 200,background: #000000){
+        Rectangle(x: 20,y: 20,width: 260,height: 160,radius: 20,fill: #00000000,borderWidth: 2,borderColor: #FFFFFF,
+            borderStyle: "dashed",borderDash: 10,borderGap: 8,borderFlow: 60)
+        } }"##,
+    );
+    let mut f = form(&doc);
+    let row = |f: &Form<'_>, y: usize| -> Vec<u32> {
+        let wide = f.composed.as_ref().unwrap().frame.borrow().width;
+        pixels(f)[y * wide + 45..y * wide + 255].iter().map(|p| p & 255).collect()
+    };
+    let before = row(&f, 20);
+    let lit = before.iter().filter(|v| **v > 200).count() as f32 / before.len() as f32;
+    assert!((0.45..0.65).contains(&lit), "{lit}");
+    let edges = before.windows(2).filter(|w| w[0] < 128 && w[1] >= 128).count();
+    assert!((10..=13).contains(&edges), "{edges}");
+    assert!(f.composed.as_ref().unwrap().state.animate);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    f.event(0, 10, "").unwrap();
+    assert_ne!(before, row(&f, 20));
+    assert!(row(&f, 100).iter().all(|v| *v == 0));
+}
+
+#[test]
+fn the_clock_of_a_message_on_its_way_turns() {
+    let shown = |state: u8| {
+        let doc = mui_syntax::parse(&format!(
+            r##"view Test(){{ Stack(freeLayout: true,width: 100,height: 60,background: #000000){{
+            Ticks("{state}", x: 20, y: 10, width: 32, height: 22, color: #FFFFFF) }} }}"##
+        ));
+        let mut f = form(&doc);
+        let first = pixels(&f).to_vec();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if f.controls[0].value == 1 {
+            f.event(0, 10, "").unwrap();
+        }
+        let moved = pixels(&f).to_vec() != first;
+        (first.iter().any(|p| p & 255 > 150), moved)
+    };
+    assert_eq!([shown(4), shown(5), shown(2)], [(true, true), (true, false), (true, false)]);
 }
