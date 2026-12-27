@@ -345,6 +345,17 @@ int mocida_portal_button(int32_t button, int32_t down) {
     return notify("NotifyPointerButton", g_variant_new_int32(code), g_variant_new_uint32(down != 0), NULL);
 }
 
+/* For a game: at once, the pointer is in its window already. */
+int mocida_portal_press(int32_t button, int32_t down) {
+    return notify("NotifyPointerButton", g_variant_new_int32(button == 3 ? 0x111 : button == 2 ? 0x112 : 0x110),
+        g_variant_new_uint32(down != 0), NULL);
+}
+
+/* A key by its place on the keyboard, as X numbers them. */
+int mocida_portal_keycode(int32_t code, int32_t down) {
+    return notify("NotifyKeyboardKeycode", g_variant_new_int32(code - 8), g_variant_new_uint32(down != 0), NULL);
+}
+
 /* Notches: positive down and right. */
 int mocida_portal_wheel(int32_t across, int32_t down) {
     int ok = 1;

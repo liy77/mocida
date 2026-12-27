@@ -263,6 +263,10 @@ static int overlaps(int x, int y, int w, int h) {
     return winW > 0 && winH > 0 && x < winX + winW && y < winY + winH && x + w > winX && y + h > winY;
 }
 
+/* Somebody follows the screen closely, such as a game: twice the pictures, and closing the glass
+ * does not end them. */
+static volatile int quick;
+
 static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
     pthread_mutex_lock(&shotLock);
     free(shot);
@@ -292,6 +296,11 @@ static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
             /* Keep the desktop that was under the window; refresh the rest. */
             for (int y = 0; y < h; ++y) {
                 int sy = oy + y;
+                const int apart = sy < winY || sy >= winY + winH;
+                if (apart && (!leaving || sy < left.y || sy >= left.y + left.height)) {
+                    memcpy(behind + (size_t)y * (size_t)w, pixels + (size_t)y * (size_t)w, (size_t)w * sizeof(uint32_t));
+                    continue;
+                }
                 for (int x = 0; x < w; ++x) {
                     int sx = ox + x;
                     if (sx >= winX && sy >= winY && sx < winX + winW && sy < winY + winH) continue;
@@ -302,6 +311,11 @@ static void publish_shot(uint32_t *pixels, int w, int h, int ox, int oy) {
         }
     }
     pthread_mutex_unlock(&shotLock);
+    /* Who follows the screen closely counts the pictures; the glass may take its time then. */
+    static gint64 told;
+    const gint64 at = g_get_monotonic_time();
+    if (quick && !needBehind && at - told < 120000) return;
+    told = at;
     if (notify) notify();
     UINative_RequestPoll();
 }
@@ -433,7 +447,7 @@ static struct spa_pod *build_enum_format(uint8_t *buf, uint32_t cap, uint32_t *o
     pod_prop(&p, 0x20004); /* framerate */
     pod_choice_frac(&p, 30, 0, 144);
     pod_prop(&p, 0x20005); /* at most this many pictures a second */
-    pod_choice_frac(&p, 30, 1, 30);
+    pod_choice_frac(&p, quick ? 60 : 30, 1, quick ? 60 : 30);
     pod_end(&p, at);
     *outSize = p.size;
     return (struct spa_pod *)buf;
@@ -1021,6 +1035,7 @@ void UINative_ScreenFollow(void) {
 
 void UINative_DesktopStop(void) {
     wanted = 0;
+    if (quick) return;
     pthread_mutex_lock(&followLock);
     followOn = 0;
     int asking = portalBusy;
@@ -1082,6 +1097,21 @@ int UINative_ScreenCopy(int32_t x, int32_t y, int32_t width, int32_t height, uin
     }
     pthread_mutex_unlock(&shotLock);
     return ok;
+}
+
+/* Counts the pictures that came. */
+uint64_t UINative_ScreenCount(void) { return shotGen; }
+
+void UINative_ScreenQuick(int32_t on) {
+    if (!mocida_wayland_desktop() || !quick == !on) return;
+    quick = on != 0;
+    pthread_mutex_lock(&followLock);
+    const int asking = portalBusy, following = followOn;
+    if (!asking) followOn = 0;
+    pthread_mutex_unlock(&followLock);
+    if (!asking && following) stream_stop();
+    if (on || wanted) start_following();
+    else UINative_DesktopStop();
 }
 
 int UINative_DesktopNeedBehind(void) { return seeThrough && needBehind; }
