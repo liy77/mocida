@@ -161,6 +161,84 @@ bool decode_first_frame(const LocalMovie& movie) {
     return false;
 }
 
+// The pictures of a short clip, reduced: what an animated image in a view shows.
+struct Film {
+    ComPtr<IMFByteStream> bytes;
+    ComPtr<IMFSourceReader> reader;
+    UINT32 pitch = 0, rows = 0; // the coded picture
+    UINT32 left = 0, top = 0, width = 0, height = 0; // what of it is shown
+    bool wide = false; // BT.709 colours
+    std::vector<uint32_t> out;
+    UINT32 across = 0, down = 0;
+
+    bool shape(UINT32 side) {
+        ComPtr<IMFMediaType> type;
+        if (FAILED(reader->GetCurrentMediaType(stream, &type)) ||
+            FAILED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &pitch, &rows)) ||
+            !pitch || pitch > 4096 || !rows || rows > 4096) return false;
+        left = top = 0;
+        width = pitch;
+        height = rows;
+        MFVideoArea area{};
+        if (SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8 *>(&area), sizeof area, nullptr)) &&
+            area.Area.cx > 0 && area.Area.cy > 0 && area.OffsetX.value >= 0 && area.OffsetY.value >= 0 &&
+            UINT32(area.OffsetX.value + area.Area.cx) <= pitch && UINT32(area.OffsetY.value + area.Area.cy) <= rows) {
+            left = area.OffsetX.value;
+            top = area.OffsetY.value;
+            width = area.Area.cx;
+            height = area.Area.cy;
+        }
+        wide = height >= 720;
+        const double k = std::min(1.0, double(side) / std::max(width, height));
+        across = std::max<UINT32>(1, UINT32(width * k));
+        down = std::max<UINT32>(1, UINT32(height * k));
+        out.resize(size_t(across) * down);
+        return true;
+    }
+    bool open(const wchar_t *path, UINT32 side) {
+        LocalMovie movie;
+        movie.path = path;
+        movie.extension = L"clip.mp4";
+        movie.mime = L"video/mp4";
+        ComPtr<IMFMediaType> decoded;
+        return SUCCEEDED(open_movie(movie, &bytes)) &&
+            SUCCEEDED(api().source(bytes.Get(), nullptr, &reader)) &&
+            SUCCEEDED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) &&
+            SUCCEEDED(reader->SetStreamSelection(stream, TRUE)) &&
+            SUCCEEDED(api().type(&decoded)) &&
+            SUCCEEDED(decoded->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+            SUCCEEDED(decoded->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12)) &&
+            SUCCEEDED(reader->SetCurrentMediaType(stream, nullptr, decoded.Get())) && shape(side);
+    }
+    // Averages the pixels under each target pixel and turns them into opaque ARGB.
+    bool draw(IMFSample *sample) {
+        ComPtr<IMFMediaBuffer> buffer;
+        BYTE *data = nullptr;
+        DWORD length = 0;
+        if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&data, nullptr, &length))) return false;
+        const bool whole = length >= size_t(pitch) * rows * 3 / 2;
+        const BYTE *chroma = data + size_t(pitch) * rows;
+        const int rv = wide ? 459 : 409, gu = wide ? 55 : 100, gv = wide ? 136 : 208, bu = wide ? 541 : 516;
+        for (UINT32 y = 0; whole && y < down; ++y) {
+            const UINT32 y0 = top + y * height / down, y1 = std::max(y0 + 1, top + (y + 1) * height / down);
+            for (UINT32 x = 0; x < across; ++x) {
+                const UINT32 x0 = left + x * width / across, x1 = std::max(x0 + 1, left + (x + 1) * width / across);
+                UINT32 sum = 0;
+                for (UINT32 j = y0; j < y1; ++j)
+                    for (UINT32 i = x0; i < x1; ++i) sum += data[size_t(j) * pitch + i];
+                const int luma = 298 * (int(sum / ((y1 - y0) * (x1 - x0))) - 16) + 128;
+                const BYTE *tint = chroma + size_t((y0 + y1) / 4) * pitch + ((x0 + x1) / 4) * 2;
+                const int u = tint[0] - 128, v = tint[1] - 128;
+                const auto channel = [](int value) { return UINT32(std::min(255, std::max(0, value >> 8))); };
+                out[size_t(y) * across + x] = 0xff000000u | channel(luma + rv * v) << 16 |
+                    channel(luma - gu * u - gv * v) << 8 | channel(luma + bu * u);
+            }
+        }
+        buffer->Unlock();
+        return whole;
+    }
+};
+
 struct Notifications final : IMFMediaEngineNotify {
     std::atomic<ULONG> refs{1};
     std::atomic<HWND> window;
@@ -1040,6 +1118,38 @@ extern "C" int mocida_win_video_reload(HWND w, const UINativeControl *c, int vis
         fresh.release();
         InvalidateRect(w, nullptr, FALSE);
         return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/* Gives the pictures of a clip, at most `side` pixels long, with the milliseconds they start at.
+ * `each` gives 0 to stop. Runs on the caller's thread; gives how many it showed. */
+extern "C" int UIWin32_ReadFilm(const wchar_t *path, uint32_t side,
+                                int (*each)(void *, const uint32_t *, uint32_t, uint32_t, uint32_t), void *user) {
+    if (!path || !each || !side) return 0;
+    try {
+        MediaRuntime runtime;
+        Film film;
+        if (!runtime || !film.open(path, side)) return 0;
+        int shown = 0;
+        for (int empty = 0; empty < 64;) {
+            ComPtr<IMFSample> sample;
+            DWORD flags = 0;
+            LONGLONG at = 0;
+            if (FAILED(film.reader->ReadSample(stream, 0, nullptr, &flags, &at, &sample)) ||
+                (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM))) break;
+            if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) && !film.shape(side)) break;
+            if (!sample) {
+                ++empty;
+                continue;
+            }
+            empty = 0;
+            if (!film.draw(sample.Get())) break;
+            ++shown;
+            if (!each(user, film.out.data(), film.across, film.down, uint32_t(std::max<LONGLONG>(0, at) / 10000))) break;
+        }
+        return shown;
     } catch (...) {
         return 0;
     }

@@ -22,6 +22,10 @@ All notable changes to this monorepo.
   text field (Win32); a clock state (4) for `Ticks`.
 - `mui-native` jobs: `SWAP name old new` sets a signal only while it still is
   `old`. What a job prints wakes the window at once.
+- `Scroll` in composed views: `runUnder: true` goes on under what follows it in its column, so
+  rows pass behind a glass bar and rest above it; `onReachStart` and `onReachEnd` tell that an end
+  is near; `holdItem`, `holdFrom` and `holdTick` keep the row being read in place while others come.
+- `Image` plays a short MP4 without sound, as it does an animated WebP (Win32).
 
 ### Changed
 - Composed native views repaint only the areas that changed since the last
@@ -36,6 +40,9 @@ All notable changes to this monorepo.
 - Scrolling a composed view repaints less: a change behind glass spreads only as far
   as light travels in it, glass over still pixels keeps its own, and the layout is
   used again. Large panels, pictures and blurs are painted on all cores.
+- Pictures of a composed view are read and decoded beside the drawing, kept only as large as they
+  are shown, and given back one a frame. Animated ones are decoded as they play.
+- A glass with `occlude` also cuts a video that reaches under it.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed
@@ -49,6 +56,8 @@ All notable changes to this monorepo.
   20 ms or more: they wait until the content stops or the pointer is used (Win32).
 - A frame a little longer than the refresh no longer waits for a whole extra one (Win32).
 - An opaque picture hides the text under it, as a filled shape does.
+- A click on a view that repaints under a pointer at rest is no longer taken for a drag (Win32).
+- A text with `flexGrow` in a row is cut, with its ellipsis, at the width the row gives it.
 - A background command that ran for a while and stopped starts again at once, and the log
   says how it ended.
 

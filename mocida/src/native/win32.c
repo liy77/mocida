@@ -1446,10 +1446,11 @@ int UINative_Win32Maximized(void) { return window_maximized; }
 static void pace_canvas(NativeItem *item) {
     if (!composed_view(item->host)) return;
     HWND w = item->hwnd;
-    /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
+    /* 1 animates the whole frame. 2 only advances moving pictures: the view says at which refresh
+     * one of them changes, so each step stays as long as its file says. */
     const int moving = item->host->view->controls[item->index].value;
-    const int pace = moving == 2 ? 40 : 16;
-    if (moving == 1 && request_frame(w)) {
+    const int pace = 16;
+    if (moving && request_frame(w)) {
         if (item->frameTimer > 0) KillTimer(w, 1);
         item->frameTimer = PACED;
     } else if (moving && item->frameTimer != pace && SetTimer(w, 1, pace, NULL)) item->frameTimer = pace;
@@ -2546,11 +2547,10 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             item->host->lightTarget = w;
             item->host->lightPoint = pt;
         }
-        unsigned events = mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask);
-        if ((action == 2 || action == 5 || action == 8) && item->pointer.pressed && GetCapture() == w) {
-            item->pointer.dragging = 1;
-            events = 1u << UI_NATIVE_MOUSE_DRAG;
-        }
+        const int held = (action == 2 || action == 5 || action == 8) && item->pointer.pressed && GetCapture() == w;
+        const unsigned events = held
+            ? mocida_mouse_held(&item->pointer, action != 5, pt.x * scale, pt.y * scale, inside, mask)
+            : mocida_mouse_motion(&item->pointer, pt.x * scale, pt.y * scale, inside, mask);
         mouse_notify(item, events, pt);
         return 0;
     }
@@ -2715,10 +2715,13 @@ static void pointer_payload(void *context, int kind, const char *text) {
     NativeHost *h = item->host;
     if (!h->ready || h->syncing || h->done || h->failed || h->dialogActive || !h->view->onEvent)
         return;
+    const UINativeControl *canvas = &h->view->controls[item->index];
+    const int still = kind == 10 && composed_view(h) && canvas->value == 2 ? canvas->fontSize : 0;
     h->syncing = 1;
     if (h->view->onEvent(h->view->userData, item->index, kind, text)) h->done = 1;
     h->syncing = 0;
     if (h->done) return;
+    if (still && canvas->value == 2 && canvas->fontSize == still) return; /* no picture moved */
     sync_controls(h);
     if (!h->failed && composed_view(h)) place_composed(h);
 }
