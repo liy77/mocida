@@ -9,6 +9,8 @@ repository.workspace = true
 description = "MUI dev runtime: builds + reconciles a mocida widget tree from the MUI component AST (see mocida/mui/ARCHITECTURE.md)."
 
 [features]
+# Test the native renderer on SDKs built without the legacy SDL widgets.
+standalone-tests = []
 webgpu = ["dep:serde_json"]
 native-scene3d = ["mocida/native-scene3d"]
 # Liquid Glass over the live desktop for see-through windows (Windows.Graphics.Capture).

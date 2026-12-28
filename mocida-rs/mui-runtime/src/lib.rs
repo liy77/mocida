@@ -13444,7 +13444,8 @@ unsafe fn str_from_signal(ptr: *mut mocida::sys::UISignal) -> String {
     }
 }
 
-#[cfg(test)]
+// These tests instantiate legacy SDL widgets, absent from the standalone archive.
+#[cfg(all(test, not(feature = "standalone-tests")))]
 mod tests {
     use super::*;
 

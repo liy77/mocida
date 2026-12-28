@@ -226,7 +226,7 @@ fn resolve_auto_ink(frame: &mut Frame, dark: bool) {
 }
 
 /// The slowest a gliding Scroll gets before it stops (points a millisecond).
-const GLIDE_SLOWEST: f32 = 0.11;
+const GLIDE_SLOWEST: f32 = 0.075;
 /// How long an editor rests before its window takes the place of its text again (ms).
 const EDITOR_REST: f32 = 90.;
 /// The text of a native editor in a composed view, and the space beside it.
@@ -1371,7 +1371,7 @@ struct Glide {
     at: Option<f32>,
 }
 /// Time in ms after which about a third of a glide is left.
-const GLIDE_PACE: f32 = 55.;
+const GLIDE_PACE: f32 = 92.;
 
 #[derive(Default)]
 struct Interaction<'a> {
@@ -2028,7 +2028,9 @@ impl<'a> Interaction<'a> {
                 self.scroll[i] = (r, y, max);
                 return y;
             }
-            let passed = glide.at.replace(self.elapsed).map_or(16., |at| (self.elapsed - at).max(0.));
+            // A delayed glass paint must not consume an entire glide in one frame.
+            // Keep the real destination even when Win32 coalesces several detents.
+            let passed = glide.at.replace(self.elapsed).map_or(10., |at| (self.elapsed - at).clamp(0., 24.));
             let was = glide.goal - glide.pos;
             // Slower than this the last points would come one by one, each some frames after the other.
             let pace = (was.abs() - passed * GLIDE_SLOWEST).max(0.);
@@ -2037,7 +2039,8 @@ impl<'a> Interaction<'a> {
                 y = glide.goal;
                 self.glides.remove(&id);
             } else {
-                glide.pos = glide.goal - left;
+                let step = (was - left).clamp(-passed * 3.5, passed * 3.5);
+                glide.pos = (glide.pos + step).clamp(0., max);
                 // Whole points: text on half a pixel would shimmer.
                 y = glide.pos.round();
                 self.animate = true;
@@ -2098,7 +2101,7 @@ impl<'a> Interaction<'a> {
         let resting = self.glides.is_empty();
         let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
         let lift = !self.still && resting && self.editors.values().any(|(r, _, shows)| *shows && over(r));
-        if self.still || dy.abs() < 40. && resting && !lift {
+        if self.still || dy.abs() < 16. && resting && !lift {
             return self.drag(x, y, dy);
         }
         self.lift |= lift;
@@ -2106,6 +2109,10 @@ impl<'a> Interaction<'a> {
             let ((area, off, max), id) = (self.scroll[i], self.scroll_ids[i]);
             if !area.contains(x, y) {
                 continue;
+            }
+            // Reversing the wheel cancels travel still queued in the old direction.
+            if self.glides.get(&id).is_some_and(|g| (g.goal - g.pos) * dy < 0.) {
+                self.glides.remove(&id);
             }
             let from = self.glides.get(&id).map_or(off, |g| g.goal);
             let goal = (from + dy).clamp(0., max);

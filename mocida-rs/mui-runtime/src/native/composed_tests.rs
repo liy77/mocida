@@ -628,7 +628,7 @@ fn a_picture_takes_a_click_where_its_scroll_shows_it() {
         Stack(freeLayout: true,width: 300,height: 300,background: #141414){
         Scroll(x: 0,y: 0,width: 300,height: 100){
             Rectangle(width: 200, height: 60)
-            Image(photo, width: 200, height: 90, onClick: { seen = photo })
+            Image(photo, width: 200, height: 90, onClick: { seen = "${photo}" })
             Rectangle(width: 200, height: 200)
         }
     }}"#,
@@ -762,7 +762,16 @@ fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     assert_eq!(at(&f), 247.);
     // With the pointer at rest and nothing gliding, a step still starts by itself.
     f.event(surface, 9, "100,100,5000").unwrap();
-    assert!(at(&f) > 247. && f.composed.as_ref().unwrap().state.animate);
+    assert!(at(&f) > 247. && at(&f) <= 282. && f.composed.as_ref().unwrap().state.animate);
+    let previous = at(&f);
+    f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(250);
+    f.refresh_composed().unwrap();
+    assert!(at(&f) > previous && at(&f) <= previous + 84.);
+    let reverse = at(&f);
+    f.event(surface, 9, "100,100,-120").unwrap();
+    rest(&mut f);
+    assert_eq!(at(&f), reverse - 120.);
+    f.event(surface, 9, "100,100,5000").unwrap();
     rest(&mut f);
     assert_eq!(at(&f), 600.);
     f.event(surface, 9, "100,100,-120").unwrap();
@@ -927,4 +936,27 @@ fn the_clock_of_a_message_on_its_way_turns() {
         (first.iter().any(|p| p & 255 > 150), moved)
     };
     assert_eq!([shown(4), shown(5), shown(2)], [(true, true), (true, false), (true, false)]);
+}
+
+/// Render a deterministic MUI fixture with the same canvas and text shaper as
+/// the window. No desktop, live signals, credentials or sidecar processes.
+#[cfg(windows)]
+#[test]
+#[ignore = "set MUI_FIXTURE to a .mui file and MUI_PNG to its output path"]
+fn export_composed_fixture() {
+    let path = std::path::PathBuf::from(std::env::var_os("MUI_FIXTURE").unwrap());
+    let source = std::fs::read_to_string(&path).unwrap();
+    let doc = mui_syntax::parse(&source);
+    let cfg = crate::window_config(&doc, "Fixture");
+    let f = Form::prepare_in(&doc, &cfg, path.parent()).unwrap();
+    let frame = f.composed.as_ref().unwrap().frame.borrow();
+    let pixels = paint::shown::of(&frame);
+    let mut rgb = Vec::with_capacity(3 * pixels.len());
+    for p in pixels {
+        rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+    }
+    let file = std::fs::File::create(std::env::var_os("MUI_PNG").unwrap()).unwrap();
+    let mut encoder = png::Encoder::new(file, frame.width as u32, frame.height as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header().unwrap().write_image_data(&rgb).unwrap();
 }
