@@ -824,6 +824,12 @@ fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     // A small step, as from a touchpad, follows the finger.
     f.event(surface, 9, "100,100,7").unwrap();
     assert_eq!(at(&f), 247.);
+    // Ten 12-unit precision samples in one dispatch still follow the finger.
+    f.event(surface, 9, "100,100,120,1").unwrap();
+    assert_eq!(at(&f), 367.);
+    f.event(surface, 9, "100,100,-120,1").unwrap();
+    assert_eq!(at(&f), 247.);
+    assert!(f.composed.as_ref().unwrap().state.glides.is_empty());
     // With the pointer at rest and nothing gliding, a step still starts by itself.
     f.event(surface, 9, "100,100,5000").unwrap();
     assert!(at(&f) > 247. && at(&f) <= 282. && f.composed.as_ref().unwrap().state.animate);

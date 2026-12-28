@@ -2128,14 +2128,14 @@ impl<'a> Interaction<'a> {
         (y, age)
     }
     /// A wheel step: the areas under the pointer glide there, the inner one first.
-    fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
+    fn wheel(&mut self, x: f32, y: f32, mut dy: f32, precise: bool) {
         self.wheeled = Some(Instant::now());
         self.wheel_at = (x, y);
         // A touchpad sends many small steps and is smooth by itself.
         let resting = self.glides.is_empty();
         let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
         let lift = !self.still && resting && self.editors.values().any(|(r, _, shows)| *shows && over(r));
-        if self.still || dy.abs() < 16. && resting && !lift {
+        if self.still || (precise || dy.abs() < 16.) && resting && !lift {
             return self.drag(x, y, dy);
         }
         self.lift |= lift;
@@ -3843,7 +3843,11 @@ impl<'a> Form<'a> {
                     }
                     (1, 9) => {
                         let gliding = !s.glides.is_empty();
-                        s.wheel(x, y, coords.next().unwrap_or(0.));
+                        let delta = coords.next().unwrap_or(0.);
+                        // Win32 marks coalesced partial detents. Older hosts and
+                        // other platforms still send the original three fields.
+                        let precise = coords.next() == Some(1.);
+                        s.wheel(x, y, delta, precise);
                         // The frames of the glide are on their way: no extra one per step.
                         if gliding && !s.glides.is_empty() {
                             return Ok(false);

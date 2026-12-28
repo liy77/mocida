@@ -3381,15 +3381,25 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     view->controls[1].minimum == 1 && msg.message == WM_MOUSEWHEEL) {
                     POINT pt = screen;
                     ScreenToClient(h.window, &pt);
-                    /* One frame for every queued step: a frame slower than the wheel must not lag it. */
+                    /* A burst of touchpad samples can add up to a full detent.
+                     * Preserve the input mode and never merge different targets,
+                     * modifiers or directions into the first sample. */
                     int delta = GET_WHEEL_DELTA_WPARAM(msg.wParam);
+                    const int precise = delta > -WHEEL_DELTA && delta < WHEEL_DELTA;
                     MSG next;
                     while (delta > -32000 && delta < 32000 &&
-                           PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE))
+                           PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_NOREMOVE)) {
+                        const int step = GET_WHEEL_DELTA_WPARAM(next.wParam);
+                        if (next.message != WM_MOUSEWHEEL || next.hwnd != msg.hwnd || next.lParam != msg.lParam ||
+                            LOWORD(next.wParam) != LOWORD(msg.wParam) || (step < 0) != (delta < 0) ||
+                            (step > -WHEEL_DELTA && step < WHEEL_DELTA) != precise)
+                            break;
+                        if (!PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE)) break;
                         delta += GET_WHEEL_DELTA_WPARAM(next.wParam);
+                    }
                     char payload[64];
-                    snprintf(payload, sizeof(payload), "%d,%d,%d", MulDiv(pt.x, 96, h.dpi),
-                        MulDiv(pt.y, 96, h.dpi), -delta);
+                    snprintf(payload, sizeof(payload), precise ? "%d,%d,%d,1" : "%d,%d,%d",
+                        MulDiv(pt.x, 96, h.dpi), MulDiv(pt.y, 96, h.dpi), -delta);
                     pointer_payload(&h.items[1], 9, payload);
                     /* pointer_payload already synchronized and invalidated the canvas.
                      * Present it now, before the next batch of wheel events. */
