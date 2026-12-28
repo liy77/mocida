@@ -150,6 +150,7 @@ fn main() {
             }
             println!("cargo:rustc-link-lib=objc");
             println!("cargo:rustc-link-lib=c++");
+            println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
             link_apple_glass_builtins();
         }
     }

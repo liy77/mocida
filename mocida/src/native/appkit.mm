@@ -4,6 +4,9 @@
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#endif
 #include "appkit_glass.h"
 #import "video/appkit.h"
 #ifdef MOCIDA_NATIVE_WEBVIEW_APPKIT
@@ -22,6 +25,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int customTitlebar;
 
 static size_t read_asset_bytes(void *info, void *buffer, off_t position, size_t count) {
     FILE *file = (FILE *)info;
@@ -526,7 +531,7 @@ static BOOL appkitReducesTransparency(void) {
 /* The window of the view running on the main thread, for UINative_Window*. */
 static __weak NSWindow *runningWindow;
 /* Custom title bar and maximum size for the view about to run. */
-static int customTitlebar, maxWidth, maxHeight;
+static int maxWidth, maxHeight;
 /* The running host with an onPoll callback, for UINative_RequestPoll. */
 static __weak id runningPoller;
 @implementation MocidaControlWindow
@@ -583,7 +588,7 @@ static void styleGlassView(NSView *view, NSColor *tint, CGFloat radius, BOOL pan
         glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
         glass.material = NSVisualEffectMaterialPopover;
         glass.state = NSVisualEffectStateActive;
-        glass.alpha = 0.42;
+        glass.alphaValue = 0.42;
         [view addSubview:glass positioned:NSWindowBelow relativeTo:nil];
     }
 }
@@ -2090,19 +2095,23 @@ extern "C" int UINative_WindowSeeThrough(int32_t on) {
     return 1;
 }
 
-/* Captures the windows under this one. The glass window itself stays out, so the
- * picture is the desktop the glass has to show. Coordinates match WindowFrame. */
-static void glass_capture(void) {
-    if (!glassFollow || deskW < 1 || deskH < 1 || deskW > 8192 || deskH > 8192) return;
-    if (@available(macOS 10.15, *)) {
-        if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+// Consumes a retained image on the UI thread. Never publish an old capture
+// after the window moved, or after desktop following stopped.
+static uint64_t glassRequest;
+static bool glassPending;
+
+static void glass_publish(CGImageRef image, CGRect rect, uint64_t request) {
+    if (request != glassRequest) {
+        if (image) CGImageRelease(image);
+        return;
     }
-    CGWindowID below = kCGNullWindowID;
-    if ([NSThread isMainThread] && runningWindow) below = (CGWindowID)runningWindow.windowNumber;
-    CGRect rect = CGRectMake(deskX, deskY, deskW, deskH);
-    CGImageRef image = CGWindowListCreateImage(rect,
-        below ? kCGWindowListOptionOnScreenBelowWindow : kCGWindowListOptionOnScreenOnly,
-        below, kCGWindowImageNominalResolution);
+    glassPending = false;
+    if (!glassFollow || !CGRectEqualToRect(rect, CGRectMake(deskX, deskY, deskW, deskH))) {
+        if (image) CGImageRelease(image);
+        if (glassFollow) UINative_RequestPoll();
+        return;
+    }
+    glassNeed = 0;
     if (!image) return;
     const size_t width = CGImageGetWidth(image);
     const size_t height = CGImageGetHeight(image);
@@ -2150,12 +2159,79 @@ static void glass_capture(void) {
     UINative_RequestPoll();
 }
 
+// ScreenCaptureKit delivers its callbacks on a private queue. Do not wait
+// for a screenshot in the AppKit event loop, or capture the glass itself.
+static void glass_capture(void) {
+    if (glassPending || !glassFollow || deskW < 1 || deskH < 1 || deskW > 8192 || deskH > 8192) return;
+    if (@available(macOS 10.15, *)) {
+        if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess()) {
+            glassNeed = 0;
+            return;
+        }
+    }
+    const CGRect rect = CGRectMake(deskX, deskY, deskW, deskH);
+    const uint64_t request = ++glassRequest;
+    const CGWindowID selfID = runningWindow ? (CGWindowID)runningWindow.windowNumber : kCGNullWindowID;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *)) {
+        glassPending = true;
+        void (^finish)(CGImageRef) = ^(CGImageRef image) {
+            CGImageRef owned = image ? CGImageRetain(image) : NULL;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                glass_publish(owned, rect, request);
+            });
+        };
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+            completionHandler:^(SCShareableContent *content, NSError *error) {
+                if (!content || error) { finish(NULL); return; }
+                SCDisplay *screen = nil;
+                CGFloat largest = 0;
+                for (SCDisplay *candidate in content.displays) {
+                    const CGRect overlap = CGRectIntersection(candidate.frame, rect);
+                    if (CGRectIsEmpty(overlap)) continue;
+                    const CGFloat area = overlap.size.width * overlap.size.height;
+                    if (area > largest) {
+                        screen = candidate;
+                        largest = area;
+                    }
+                }
+                if (!screen) { finish(NULL); return; }
+                NSMutableArray<SCWindow *> *exclude = [NSMutableArray array];
+                for (SCWindow *window in content.windows) {
+                    if (window.windowID == selfID) [exclude addObject:window];
+                }
+                SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:screen excludingWindows:exclude];
+                SCStreamConfiguration *config = [SCStreamConfiguration new];
+                config.showsCursor = NO;
+                config.width = (size_t)rect.size.width;
+                config.height = (size_t)rect.size.height;
+                config.sourceRect = CGRectOffset(rect, -screen.frame.origin.x, -screen.frame.origin.y);
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                    completionHandler:^(CGImageRef image, NSError *failure) {
+                        finish(failure ? NULL : image);
+                    }];
+            }];
+        return;
+    }
+#endif
+#if __MAC_OS_X_VERSION_MAX_ALLOWED < 150000
+    glass_publish(CGWindowListCreateImage(rect,
+        selfID ? kCGWindowListOptionOnScreenBelowWindow : kCGWindowListOptionOnScreenOnly,
+        selfID, kCGWindowImageNominalResolution), rect, request);
+#else
+    // On an older runtime with a modern SDK, keep the system visual effect.
+    glassNeed = 0;
+#endif
+}
+
 extern "C" void UINative_DesktopFollow(void) {
     glassFollow = 1;
     glassNeed = 1;
     glass_capture();
 }
 extern "C" void UINative_DesktopStop(void) {
+    ++glassRequest;
+    glassPending = false;
     glassFollow = 0;
     glassNeed = 0;
     pthread_mutex_lock(&glassLock);

@@ -46,7 +46,7 @@ function(mocida_add_native_ui target dir)
         target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_APPKIT=1)
         target_link_libraries(${target} PRIVATE "-framework Cocoa" "-framework CoreFoundation"
             "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO" "-framework QuartzCore"
-            "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo")
+            "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-weak_framework ScreenCaptureKit")
         if(MOCIDA_NATIVE_WEBVIEW)
             target_sources(${target} PRIVATE "${dir}/webview_appkit.mm")
             set_source_files_properties("${dir}/webview_appkit.mm" PROPERTIES
