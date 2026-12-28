@@ -70,6 +70,13 @@ def desktop(args):
         runner = dest / ("mui-native.exe" if sys.platform == "win32" else "mui-native")
         tool = ["--pe-inspector", str(Path(env["LIBCLANG_PATH"]) / "llvm-readobj.exe")] if sys.platform == "win32" else []
         run(sys.executable, CDIR / "tools/check-native-artifact.py", runner, "--backend", backend, *tool)
+        # Exercise the installed SDK, including the exact preview binary that ships.
+        test = build / ("preview-tests.exe" if sys.platform == "win32" else "preview-tests")
+        env["CARGO_MANIFEST_DIR"] = str(RSDIR / "mui-dev")
+        env["CARGO_BIN_EXE_mui-dev"] = str(dest / ("mui-dev.exe" if sys.platform == "win32" else "mui-dev"))
+        run("rustc", "--test", "--edition", "2021", RSDIR / "mui-dev/tests/native_controls.rs",
+            "-o", test, env=env)
+        run(test, "--include-ignored")
     if args.task == "package":
         import platform
         shutil.copy2(ROOT / "LICENSE.md", sdk)

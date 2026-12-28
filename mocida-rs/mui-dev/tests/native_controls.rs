@@ -1,7 +1,4 @@
-//! Exercise the installed host boundary, not just parsing. Requires a desktop
-//! with native controls and an SDL renderer. From mocida-rs:
-//! cargo test --release -p mui-dev --test native_controls -- --ignored --nocapture
-
+//! Exercise the native SDK launcher with a desktop display.
 #![cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 
 mod common;
@@ -13,17 +10,10 @@ const FORM: &str = "mui/examples/native_controls.mui";
 const ROWS: &str = "mui/examples/native_rows.mui";
 const STUDIO: &str = "mui/examples/native_studio.mui";
 const PROGRESS: &str = "mui/examples/native_progress.mui";
-const PROGRESS_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_progress.smoke";
 const SCROLL_TABS: &str = "mui/examples/native_scroll_tabs.mui";
-const SCROLL_TABS_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_scroll_tabs.smoke";
 const SEGMENTED: &str = "mui/examples/native_segmented.mui";
-const SEGMENTED_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_segmented.smoke";
-const MATERIALS: &str = "mui/examples/materials.mui";
-const STACKS: &str = "mui/examples/swift_stacks.mui";
-const SCRIPT: &str = "mocida-rs/mui-runtime/tests/swift_stacks.smoke";
-const STUDIO_SCRIPT: &str = "mocida-rs/mui-runtime/tests/native_studio.smoke";
 
-fn launch(args: &[&str], backend: &str, script: Option<&str>, success: bool) -> String {
+fn launch(args: &[&str], backend: &str, success: bool) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(env!("CARGO_BIN_EXE_mui-dev"));
     command
@@ -37,9 +27,6 @@ fn launch(args: &[&str], backend: &str, script: Option<&str>, success: bool) -> 
         .env_remove("MOCIDA_WINDOW_DISPLAY")
         .env_remove("MOCIDA_WINDOW_MINIMIZED")
         .env_remove("MOCIDAD_BENCH_SCREEN");
-    if let Some(path) = script {
-        command.env("MOCIDA_SCRIPT", root.join(path));
-    }
     let out = common::run(&mut command);
     let log = format!(
         "{}\n{}",
@@ -56,8 +43,8 @@ fn launch(args: &[&str], backend: &str, script: Option<&str>, success: bool) -> 
 }
 
 #[test]
-#[ignore = "requires native desktop controls and an SDL renderer"]
-fn native_probe_strict_failures_and_sdl_automation() {
+#[ignore = "requires a desktop display"]
+fn native_controls_and_explicit_backend_selection() {
     let backend = match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "appkit",
@@ -68,7 +55,6 @@ fn native_probe_strict_failures_and_sdl_automation() {
         let log = launch(
             &["--ui-backend", "native", "--native-probe", file],
             "sdl",
-            None,
             true,
         );
         assert!(log.contains(&format!("ui-backend={backend}")), "{log}");
@@ -80,34 +66,28 @@ fn native_probe_strict_failures_and_sdl_automation() {
         assert!(!log.contains("SDL renderer:"), "{log}");
     }
 
-    // Never silently drop a material or route an explicit native request to SDL.
-    for (file, script) in [(MATERIALS, None), (STACKS, Some(SCRIPT))] {
-        let log = launch(&[file], "native", script, false);
-        assert!(log.contains("native UI unavailable"), "{log}");
-        assert!(!log.contains("ui-backend=sdl"), "{log}");
-        assert!(!log.contains("SDL renderer:"), "{log}");
-    }
+    let log = launch(&["--native-probe", FORM], "auto", true);
+    assert!(log.contains(&format!("ui-backend={backend}")), "{log}");
+}
 
-    // Both flags must beat the strict environment setting. Auto recognizes an
-    // SDL automation script; the explicit SDL request bypasses native entirely.
-    for (selection, file, script) in [
-        ("auto", STACKS, SCRIPT),
-        ("sdl", STUDIO, STUDIO_SCRIPT),
-        ("sdl", PROGRESS, PROGRESS_SCRIPT),
-        ("sdl", SCROLL_TABS, SCROLL_TABS_SCRIPT),
-        ("sdl", SEGMENTED, SEGMENTED_SCRIPT),
-    ] {
-        let log = launch(
-            &["--ui-backend", selection, file],
-            "native",
-            Some(script),
-            true,
-        );
-        assert!(log.contains("ui-backend=sdl"), "{log}");
-        assert!(log.contains("[mocida.script] bye"), "{log}");
-        assert!(!log.contains("[mocida.script] FAIL"), "{log}");
-        assert!(!log.contains("[mocida.script] error:"), "{log}");
-    }
+#[test]
+fn rejects_removed_backend_and_unknown_components() {
+    let log = launch(
+        &["--ui-backend", "sdl", "--native-probe", FORM],
+        "auto",
+        false,
+    );
+    assert!(log.contains("unsupported UI backend"), "{log}");
+    let log = launch(
+        &[
+            "--native-probe",
+            "mocida/tests/fixtures/strict_unsupported.mui",
+        ],
+        "auto",
+        false,
+    );
+    assert!(log.contains("UnknownNativeParityWidget"), "{log}");
+    assert!(!log.contains("ui-backend="), "{log}");
 }
 
 #[test]

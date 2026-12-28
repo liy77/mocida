@@ -41,7 +41,7 @@ Start with [Studio controls](../../mui/examples/native_controls.mui). [Orbit Stu
 - Rows support implicit widths for short plain labels and buttons. Use explicit widths for longer translations. Divider follows the parent orientation and accepts RGBA colors.
 - Other styling, unsupported nesting, general dynamic content, imports, external bundles, device simulation, custom window placement and SDL automation (`MOCIDA_SCRIPT`, `MOCIDA_CONTROL`) require the full renderer. In auto mode, the diagnostic explains why native controls were skipped.
 
-Native `mui-dev` watches the MUI source file, not every image or font. It checks proposed assets before reopening a supported form. A malformed source or unreadable proposed resource keeps the last good form. Compatible named signals survive a native-to-native reload. In `auto`, a structurally unsupported edit may switch to SDL; strict `native` will not switch. Existing C `UIApp` applications, game hosts and the web renderer have not been switched to OS controls.
+Native `mui-dev` watches the MUI source file, not every image or font. It checks proposed assets before reopening a supported form. A malformed source or unreadable proposed resource keeps the last good form. Compatible named signals survive a native-to-native reload. Unsupported edits leave the existing view open.
 
 ## Shared appearance and responsive layout
 
@@ -60,23 +60,17 @@ The test launches only its own hidden windows. It reads both sets of outer widge
 ### Checkbox and progress interaction
 
 Run [Export queue](../../mui/examples/native_progress.mui) with strict native
-selection, then with SDL. The form opens at 25%; activate **Include project
+selection. The form opens at 25%; activate **Include project
 assets** to reach 50%, then **Advance export** to reach 75%. The progress
 indicator follows the same signal as the caption. The hidden native probe
 checks mounting and button dispatch; the platform control tests check native
-checkbox callbacks and progress state. SDL's compatibility smoke checks both
-actions and the updated captions.
+checkbox callbacks and progress state.
 
 ```sh
-./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_progress.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_progress.mui
-cd mocida-rs
-cargo test --release -p mui-dev --test native_controls -- --ignored --nocapture
+build/desktop/Release-3d/sdk/bin/mui-dev --ui-backend native mui/examples/native_progress.mui
 ```
 
-The integration test requires a usable native desktop and SDL renderer.
-Native checkbox and progress drawing is platform-owned; a matched state does
-not mean its graphics are pixel-identical to SDL.
+The platform draws native checkboxes and progress indicators. Use a desktop display when running these tests.
 
 ### Bounded scroll, tabs and segmented selection
 
@@ -87,7 +81,7 @@ and keep the native scrollbar. The enclosing stretch stack sizes the outer
 viewport on resize; the authored width constrains its fixed-width children.
 Direct child controls cannot contain other containers and must leave room for
 a 24-point scrollbar gutter. Horizontal scroll, nested content, styled bars, drag-to-pan
-and programmatic offset bindings stay on SDL.
+and programmatic offset bindings are outside this native control subset.
 
 `TabBar(selected: channel)` takes two to eight static single-line labels and a
 zero-based integer signal. An optional `onChange: { |v| channel = v }` can only
@@ -98,45 +92,25 @@ selection pattern with `SegmentedControl` and plain `Segment` children. This is
 a group of mutually exclusive choices, separate from the tab strip.
 
 ```sh
-./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_scroll_tabs.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_scroll_tabs.mui
+build/desktop/Release-3d/sdk/bin/mui-dev --ui-backend native mui/examples/native_scroll_tabs.mui
 ```
 
-The compatibility script checks that the first and last entries respond only
-when reachable, tab selection updates the caption, and scroll position and
-selection survive a resize. Win32 has a separate hidden test for its keyboard
-tab selection, wheel, clipped child hit path and focus reveal. The
-[layout verifier](../tools/verify-ui-layout.py) accepts
-`--scene native_scroll_tabs` and compares both hosts across three client sizes:
-the tabs and viewport stretch together, while viewport height stays at 132.
-See
-[the inventory](PARITY.md) for gaps beyond this fixture.
+Check that the first and last entries respond only when reachable and that tab selection updates the caption. Resize the window to verify the tabs and viewport stretch together. See [the inventory](PARITY.md) for limits beyond this fixture.
 
 ## Current coverage
 
-**Native controls are not the same as an SDL-free scene renderer.** The native host asks the OS to create desktop controls. It does not translate arbitrary SDL draw calls, shaders or game scenes to a platform GPU API. The full `mui-dev` executable still links the SDL-capable toolkit, including when it chooses native controls at runtime. A strict native selection prohibits fallback; it does not remove linked libraries.
+Each desktop runner uses its platform backend. A native form can contain platform controls and supported custom surfaces. The available features depend on the host and the build options.
 
-| Feature | Native desktop host | SDL path |
-| --- | --- | --- |
-| Window, resizing, keyboard focus, single-line editing | OS window and controls, logical coordinates | SDL window and widget handling |
-| Text, button, toggle, slider, input | Real OS controls with the shared default appearance | `UIWidget` controls using the same display tokens |
-| Checkbox and determinate progress | Platform check state and read-only progress indicator, with MUI signal updates | Styled controls, animations and richer layouts |
-| Local images and fonts | PNG/JPEG still images and scoped single-face TTF/OTF font aliases; installed families | Full asset system, including `srcset` and styled containers |
-| MUI forms | Signals, stretch columns, fixed-width rows and spacers in [supported forms](#what-qualifies-as-a-native-form) | Full MUI runtime |
-| Scroll and selection strips | Native vertical viewport with fixed leaf children, static tab strip, and a segmented single-selection group | Two-axis scroll, custom styles, drag/programmatic offsets, dynamic/tab-page and Canvas composition |
-| Glass and metal | Cached material background behind controls | Rounded, per-region effects including glass refraction |
-| Custom painting, overlapping layers, rich layout and animation | No general-purpose native scene renderer | [Material studio](../../mui/examples/materials.mui), [stack inspector](../../mui/examples/swift_stacks.mui) |
-| Canvas and 3D | Registered Rust painters, TabBarCanvas and optional GPU mesh viewports | Existing graphics and game APIs including custom shaders and sprites |
-| Automation | Hidden control probe, callback and layout checks | `MOCIDA_SCRIPT` input, assertions and resize |
-| Distribution | Standalone C library and [native MUI runner](#standalone-mui-runner) do not need the SDL runtime | Full toolkit and hybrid `mui-dev` still require SDL |
+| Feature | Desktop implementation |
+| --- | --- |
+| Window, focus and input | Win32, AppKit or GTK 3 |
+| Form controls | Platform widgets and supported custom drawing |
+| Canvas | Registered painters and platform drawing surfaces |
+| 3D | Optional Direct3D 12, Metal or Vulkan library |
+| WebView | Optional WebView2, WebKit or WebKitGTK |
+| Testing | Hidden control probe, callback and layout tests |
 
-### Road to renderer parity
-
-These are **remaining milestones**, not features in the native controls ABI. [Rune](https://github.com/anomalyco/rune) separates platform integration from a custom renderer and supports headless checks. [GPUI](https://github.com/zed-industries/gpui) illustrates direct platform graphics backends. Neither project is a dependency or a performance baseline here.
-
-1. **Broaden MUI coverage without silent changes.** Share layout, state, text measurement, input and accessibility semantics. For every newly supported view, run the same actions on both hosts and compare state, geometry and keyboard behavior.
-2. **Remove the renderer dependency for custom views.** Separate Canvas vertices, clipping and text from the SDL paint path, keeping an SDL adapter. Verify `test_canvas_basic` and `TabBarCanvas` pixels, hit testing and resize on a native GPU surface without SDL. `ShaderPass` belongs to `Scene3D`; it is not a UI backend selector. Compare compositing, materials and animation at multiple scale factors, including reduced transparency.
-3. **Prove game and editor parity before making SDL optional everywhere.** Port resource uploads, shaders, viewport rendering and scripted input. Build and launch the full examples without SDL headers, libraries or runtime files. Check startup, memory, idle CPU and frame-time distributions on each OS; keep the SDL option for compatibility.
+The SDK excludes the old device simulator, scripted renderer and general-purpose game renderer. Review the [coverage matrix](PARITY.md) before migrating a custom view. Check both interaction and visual output on each target platform.
 
 ## Materials
 
@@ -234,7 +208,7 @@ int main(void) {
 
 ## Standalone MUI runner
 
-Use `mui-native` for a supported form that must launch **without the SDL runtime**. It runs the same native adapter and has no SDL fallback or reload watcher. It does not replace the full renderer for other scenes.
+Use `mui-native` to launch a native view without a reload watcher.
 
 First build the [native C archive](#test-the-native-host) with native support enabled. Install Rust and libclang and check out the same [Mikasa parser crates](../../README.md#quick-start) as for the full build. No SDL SDK is needed for the default Rust bindings. Run the following from the repository root, using an isolated Cargo target directory. `cmake -E env` scopes the library settings to this build.
 
@@ -258,7 +232,7 @@ cmake -E env "MOCIDA_INCLUDE_DIR=$PWD/mocida/src/headers" \
 ./build/mui-native/native/mui-native --native-probe mui/examples/native_controls.mui
 ```
 
-Set `MOCIDA_LIB_DIR` to the directory that actually contains `mocida_native.lib` or `libmocida_native.a`. The Cargo feature enables the binary, the library name selects the SDL-free archive, and the `native` profile removes unused renderer code at link time. Drop `--native-probe` to run interactively. An incompatible form must exit with an error, not open an SDL window. Use the full build for `mui-dev` and other SDL targets.
+Set `MOCIDA_LIB_DIR` to the directory that actually contains `mocida_native.lib` or `libmocida_native.a`. The Cargo feature enables the binary, the library name selects the SDL-free archive, and the `native` profile removes unused renderer code at link time. Drop `--native-probe` to run interactively. An incompatible form must exit with an error, not open an SDL window.
 
 ### Background jobs (`.sidecar`)
 
@@ -303,55 +277,17 @@ MOCIDA_EXPECT_BACKEND=none ctest --test-dir build/stub -C Release --no-tests=err
 
 The [native PR workflow](../../.github/workflows/native-ui.yml) checks the [C probe](../tests/test_native_ui.c), [asset tests](../tests/test_native_assets.c), and [material tests](../tests/test_material.c) on each desktop, then rebuilds with native support disabled and expects `none`. The macOS job also builds the SDL-free `mui-native` binary using a pinned public Mikasa parser revision, checks dynamic dependencies, probes the controls, nested-row and asset-backed forms and verifies that a renderer-only view is refused. The workflow does not build the hybrid host, test SDL, or verify visual quality.
 
-### Reproduce the backend split
+### Verify the native host
 
-Run the following after a full Release build on a desktop with a display. Start with `MOCIDA_SCRIPT` and `MOCIDA_UI_BACKEND` unset. The first command should pass; the second **must exit nonzero** because per-panel `Glass` requires the renderer. The third should select SDL automatically.
+Run `python build.py package` from the repository root. The checker inspects dependencies and runs an isolated copy of the launcher with both supported and unsupported views. See the [launcher tests](../../mocida-rs/README.md#building) for backend selection and malformed input checks.
 
-```sh
-./mocida-rs/target/release/mui-dev --native-probe mui/examples/native_controls.mui
-./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/materials.mui
-./mocida-rs/target/release/mui-dev mui/examples/materials.mui
-```
+## Historical renderer comparisons
 
-For the Rust end-to-end selector test, run inside `mocida-rs` with the same C library, header paths and libclang as the full build. It is ignored by default because it needs a graphical session, the native desktop controls, and an SDL driver.
-
-```sh
-cargo test --release -p mui-dev --test native_controls -- --ignored --nocapture
-```
-
-For a deterministic SDL interaction check in a POSIX shell:
-
-```sh
-MOCIDA_WINDOW_HIDDEN=1 MOCIDA_SCRIPT="$PWD/mocida-rs/mui-runtime/tests/swift_stacks.smoke" \
-  ./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/swift_stacks.mui
-```
-
-To check the dependency boundary, inspect the **built programs**, not the UI log. Examples for the default generators:
-
-```text
-# Developer PowerShell / Visual Studio multi-config generator
-dumpbin /DEPENDENTS build/native/Release/test_native_ui.exe
-dumpbin /DEPENDENTS build/mui-native/native/mui-native.exe
-dumpbin /DEPENDENTS mocida-rs/target/release/mui-dev.exe
-dumpbin /DEPENDENTS mocida-rs/target/release/mocida.dll
-
-# Linux, single-config generator
-ldd build/native/test_native_ui
-ldd build/mui-native/native/mui-native
-ldd mocida-rs/target/release/mui-dev
-
-# macOS, single-config generator
-otool -L build/native/test_native_ui
-otool -L build/mui-native/native/mui-native
-otool -L mocida-rs/target/release/mui-dev
-```
-
-The standalone native test and the separately linked `mui-native` must have no SDL dependency. Also inspect linked toolkit libraries for transitive imports: a full Windows `mocida.dll`, for example, depends on SDL3, SDL3_image and SDL3_ttf. An import list alone cannot exclude statically embedded code: the [standalone project](../src/native/CMakeLists.txt) uses only the native sources and platform libraries.
+The following measurements describe earlier builds. Their comparison commands require the retired renderer.
 
 ### Check the same form on both hosts
 
 1. Open the form in automatic mode, check its reported host, change the project name, move the slider, toggle snapping and click **Record take** twice. Verify the label updates and controls remain usable when resizing.
-2. Repeat with `--ui-backend sdl`. Compare behavior, not pixel identity: desktop controls follow OS metrics and focus conventions.
 3. For performance, use the same Release executable, input, display scale and idle interval. Warm both paths, alternate the order and compare multiple runs. Report the actual backend, working set and process CPU time. Hidden windows do not measure visible rendering speed.
 
 ### Appearance on both hosts

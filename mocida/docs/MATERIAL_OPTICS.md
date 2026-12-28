@@ -98,10 +98,10 @@ or window backdrop into Apple's material.
 From the repository root after the [full build](../../README.md#quick-start):
 
 ```sh
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/material_workbench.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/metal_optics.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/portable_glass_optics.mui
-./mocida-rs/target/release/mui-dev --ui-backend native mui/examples/native_system_glass.mui
+build/desktop/Release-3d/sdk/bin/mui-dev mui/examples/material_workbench.mui
+build/desktop/Release-3d/sdk/bin/mui-dev mui/examples/metal_optics.mui
+build/desktop/Release-3d/sdk/bin/mui-dev mui/examples/portable_glass_optics.mui
+build/desktop/Release-3d/sdk/bin/mui-dev --ui-backend native mui/examples/native_system_glass.mui
 ```
 
 Check `ui-backend=` before comparing results. The last command needs

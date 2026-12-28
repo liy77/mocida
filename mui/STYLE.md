@@ -38,13 +38,12 @@ A labeled Toggle puts the label first and a 40 × 24 pill at the end of its
 text editing and accessibility. Glyph rasterization, IME, and window
 title controls still belong to the selected host; matching visual tokens
 do not mean pixel-identical OS rendering. Use `MOCIDA_UI_APPEARANCE=system`
-to opt out of styled native controls without forcing an SDL backend.
+to opt out of styled native controls.
 
 Try the default surface from `mocida-rs`:
 
 ```sh
-cargo run -p mui-dev -- ../mui/examples/appearance.mui
-cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/appearance.mui
+../build/desktop/Release-3d/sdk/bin/mui-dev ../mui/examples/appearance.mui
 ```
 
 ### Liquid Glass and Liquid Metal
@@ -54,8 +53,8 @@ See the [composed glass options](../mocida/docs/MUI_WEBGPU.md#composed-liquid-gl
 for adaptive appearance, shape unions, transitions and the `glass` and
 `glassProminent` button variants. These options are specific to composed views.
 
-From `mocida-rs`, select `MOCIDA_UI_BACKEND=sdl` and run
-`cargo run -p mui-dev -- ../mui/examples/materials.mui`. The interactive
+From `mocida-rs`, run
+`../build/desktop/Release-3d/sdk/bin/mui-dev ../mui/examples/materials.mui`. The interactive
 scene combines rounded linear gradients, two metals and a live glass lens.
 
 ```mui
@@ -137,7 +136,7 @@ Strings with units need quotes: `width: "50%"`. Bare numbers are always px.
 
 ### Swift-style composition in the native MUI runtime
 
-From `mocida-rs`, run `cargo run -p mui-dev -- ../mui/examples/swift_stacks.mui`.
+From `mocida-rs`, run `../build/desktop/Release-3d/sdk/bin/mui-dev ../mui/examples/swift_stacks.mui`.
 No additional renderer or dependency is required. These are runtime shorthands;
 they do not change the separate Mikasa release code generator.
 

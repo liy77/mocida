@@ -3,7 +3,7 @@
 See [Rune's upstream Liquid Metal gallery still](https://github.com/anomalyco/rune/blob/3e9501e8a2153635e32535eeb63f75ba7a620b14/demo/fx/liquid-metal.png) for the comparison reference. The Mocida fixture is `mui/examples/metal_optics.mui`:
 
 ```sh
-cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/metal_optics.mui
+../build/desktop/Release-3d/sdk/bin/mui-dev ../mui/examples/metal_optics.mui
 ```
 
 Run from `mocida-rs`. The Chrome hero intentionally uses the reference's 260×160 points, 40-point radius, chrome tint, and fixed 1.2-second pose. The reflections come from a curved normal field, warped surface slopes, the studio's hard light/dark horizon, rounded bevel and controlled highlight rolloff. The four named presets inherit Rune’s separate tint, key light, contrast and iridescence values; Rose is not a variant of a copper tint. Move the pointer over a swatch to shift the flow; the idle surface is still.
@@ -27,7 +27,7 @@ Glass(width: 260, height: 160, radius: 40, effect: "liquid-metal",
 
 Use `chrome` (the default), `gold`, `gunmetal`, or `rose`. To customize the reflectance color without replacing the preset’s lighting setup, add `tint:`. The native C setter is `UIGlass_SetMetalPreset`; call it before setting a custom tint.
 
-Run `cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/material_workbench.mui` from `mocida-rs` for **Surface Lab**. The four buttons select the large, pointer-reactive alloy preview while all four swatches stay visible. Drag the Liquid Glass lens across the chart to see the actual plotted bars bend at its edges.
+Run `../build/desktop/Release-3d/sdk/bin/mui-dev ../mui/examples/material_workbench.mui` from `mocida-rs` for **Surface Lab**. The four buttons select the large, pointer-reactive alloy preview while all four swatches stay visible. Drag the Liquid Glass lens across the chart to see the actual plotted bars bend at its edges.
 
 ## Matched Chrome check
 

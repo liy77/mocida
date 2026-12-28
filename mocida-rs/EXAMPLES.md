@@ -1,4 +1,7 @@
-# Running the mocida-rs examples
+# Historical Rust widget examples
+
+These examples target the retired renderer. See the [current desktop build](README.md#quick-start) for native MUI examples.
+
 
 This guide walks through every example in `mocida/examples/`, from
 zero to a running window. Read it once, then keep it as a cheat sheet.

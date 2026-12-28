@@ -10,6 +10,7 @@ on:
       - 'mocida/cmake/native.cmake'
       - 'mocida/src/native/**'
       - 'mocida-rs/**'
+      - '!mocida-rs/**/*.md'
 permissions:
   contents: read
 jobs:
@@ -23,7 +24,7 @@ jobs:
             name: windows-x64
           - os: ubuntu-latest
             name: linux-x64
-          - os: macos-latest      # Apple Silicon (arm64)
+          - os: macos-15      # Apple Silicon (arm64)
             name: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
