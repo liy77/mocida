@@ -29,7 +29,7 @@ def desktop(args):
     webview = os.environ.get("MOCIDA_NATIVE_WEBVIEW") == "1"
     variant = cfg + ("-3d" if scene else "") + ("-webview" if webview else "")
     build = ROOT / "build" / "desktop" / variant
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "build" / "desktop-cargo")).resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR", RSDIR / "target")).resolve()
     testing = args.task == "test"
     run("cmake", "-S", CDIR, "-B", build, f"-DCMAKE_BUILD_TYPE={cfg}",
         "-DMOCIDA_SCENE3D=" + ("ON" if scene else "OFF"),
@@ -41,11 +41,12 @@ def desktop(args):
     run("cmake", "--build", build, "--config", cfg, "--parallel", str(args.jobs))
     if testing:
         run("ctest", "--test-dir", build, "-C", cfg, "--output-on-failure", "--no-tests=error")
-    if args.task == "c":
-        return
     # Use the installed layout on single- and multi-configuration generators.
     sdk = build / "sdk"
     run("cmake", "--install", build, "--prefix", sdk, "--config", cfg)
+    if args.task == "c":
+        print(f"Native C SDK: {sdk}")
+        return
     env = dict(os.environ, MOCIDA_INCLUDE_DIR=str(CDIR / "src" / "headers"),
                MOCIDA_LIB_NAME="mocida_native", MOCIDA_LIB_DIR=str(sdk / "lib"),
                CARGO_TARGET_DIR=str(target))
