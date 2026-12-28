@@ -6,7 +6,7 @@ option(MOCIDA_NATIVE_SURFACE_X11 "Enable GTK native graphics child surfaces on X
 option(MOCIDA_NATIVE_SURFACE_WAYLAND "Enable GTK native graphics child surfaces on Wayland" OFF)
 
 function(mocida_add_native_ui target dir)
-    target_sources(${target} PRIVATE "${dir}/native.c" "${dir}/material_region.c")
+    target_sources(${target} PRIVATE "${dir}/native.c" "${dir}/material_region.c" "${dir}/app.c")
     if(NOT WIN32)
         target_link_libraries(${target} PRIVATE m)
     endif()
@@ -55,6 +55,14 @@ function(mocida_add_native_ui target dir)
             target_link_libraries(${target} PRIVATE "-framework WebKit")
         endif()
         message(STATUS "Mocida: native controls via AppKit")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        target_sources(${target} PRIVATE "${dir}/uikit.mm")
+        set_source_files_properties("${dir}/uikit.mm" PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+        target_compile_definitions(${target} PRIVATE MOCIDA_NATIVE_UIKIT=1)
+        target_link_libraries(${target} PRIVATE "-framework UIKit" "-framework Foundation"
+            "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO" "-framework QuartzCore")
+        message(STATUS "Mocida: native controls via UIKit")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)

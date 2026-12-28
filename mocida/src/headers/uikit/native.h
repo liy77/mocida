@@ -189,7 +189,10 @@ enum {
 enum {
     UI_NATIVE_TEXT_CENTER = 1,
     UI_NATIVE_TEXT_RIGHT = 2,
-    UI_NATIVE_TEXT_WORD_WRAP = 4
+    UI_NATIVE_TEXT_WORD_WRAP = 4,
+    /* UIKit only: headings, lists, bold, italic, `code` and links written as Markdown.
+     * Desktop hosts refuse the view. */
+    UI_NATIVE_TEXT_MARKDOWN = 8
 };
 
 /* Radio: minimum is an immutable group id (1..1024); maximum is a bitset

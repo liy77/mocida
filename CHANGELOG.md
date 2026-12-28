@@ -14,6 +14,11 @@ All notable changes to this monorepo.
 - **MUI props** mirroring the above (`STYLE.md`); units `%` / `vw` / `vh` /
   `rem`; `srcset` (`Nx`); `animateIn` presets (`fadeIn` / `popIn` / `slideUp`);
   multi-prop `transition`.
+- Native views on iOS 16 or later (`mocida/src/native/uikit.mm`): UIKit controls, scrolls, dialogs,
+  safe area, keyboard, and Liquid Glass on iOS 26 with lists that scroll under it. `cmake -S mocida/src/native -DCMAKE_SYSTEM_NAME=iOS`
+  builds `libmocida_native.a`. Canvas, surface, gesture, file drop, video and web views are refused.
+- `uikit/native_app.h`: the same native views for a program with its own thread and only numbers
+  and text to pass, such as Mikasa compiled to an object. Works on every native host.
 - Demos: `mui/examples/visual_fx.mui`, `css_polish.mui`, `css_rest.mui`.
 - Docs: `mui/STYLE.md`, `mocida/docs/VISUAL.md`; MUI README/SPEC brought current.
 
