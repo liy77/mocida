@@ -67,6 +67,17 @@ def check(executable, backend, pe_inspector):
         output = run([str(executable), "--native-probe", f"mui/examples/{name}.mui"], env=env)
         if f"mui-native: ui-backend={backend}\n" not in output:
             raise RuntimeError(f"{name}: expected {backend} backend")
+        if name == "native_material_regions":
+            # Animated swatches live on a canvas with no stock button. Also run
+            # the platform region version to exercise its native button callback.
+            if "mui-native: native-probe ok events=0\n" not in output:
+                raise RuntimeError(f"{name}: composed canvas did not render")
+            fixture = ROOT / f"mui/examples/{name}.mui"
+            regions = fixture.read_text(encoding="utf8").replace('effect: "liquid-metal"', 'method: "liquid-metal"')
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "regions.mui"
+                path.write_text(regions, encoding="utf8")
+                output = run([str(executable), "--native-probe", str(path)], env=env)
         if "mui-native: native-probe ok events=1\n" not in output:
             raise RuntimeError(f"{name}: expected one successful button event")
     # Unknown layouts also fail in the future, even when all current SDL names

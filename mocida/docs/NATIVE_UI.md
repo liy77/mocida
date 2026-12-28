@@ -1,33 +1,22 @@
 # Native desktop UI
 
-The native desktop host is **experimental**. Automatic mode prefers it for supported forms, but SDL remains available and handles unsupported views.
-
-A settings panel can use platform widgets without running an SDL render loop. A game viewport, a simulated phone, or a custom glass card still needs a renderer. Mocida selects a host **for the entire view**, rather than dropping unsupported controls.
+The SDK uses the desktop host for the entire view. Win32, AppKit and GTK implement different combinations of system widgets, custom drawing and native surfaces. Unsupported views produce a diagnostic.
 
 On Windows the [composed layout](PARITY.md#composed-layouts-on-windows-and-the-web)
 also supports the material workbench, nested CSS scroll demo and scene inspector.
 Use the mouse wheel or drag the scroll area. The custom slider responds to
 arrow keys, Home and End. Press Space on the focused switch to toggle it.
 
-## Choose a host in MUI
+## Preview a MUI view
 
-Build [the full workspace](../../README.md#quick-start) and run from the repository root. Use the same [Studio controls form](../../mui/examples/native_controls.mui) for both paths.
+After [building the SDK](../../README.md#quick-start), run
 
 ```sh
-./mocida-rs/target/release/mui-dev mui/examples/native_controls.mui
-./mocida-rs/target/release/mui-dev --ui-backend sdl mui/examples/native_controls.mui
-./mocida-rs/target/release/mui-dev --native-probe mui/examples/native_controls.mui
+build/desktop/Release-3d/sdk/bin/mui-dev mui/examples/native_controls.mui
+build/desktop/Release-3d/sdk/bin/mui-native --native-probe mui/examples/native_controls.mui
 ```
 
-On Windows, the binary is `mui-dev.exe`. The desktop Rust build links the full library for fallback. Keep the matching DLLs beside the executable, or make the shared library discoverable by the dynamic loader on Unix.
-
-| `--ui-backend` or `MOCIDA_UI_BACKEND` | Behavior |
-| --- | --- |
-| `auto` (default) | Use native controls when the view and host support them. Otherwise use SDL. |
-| `native` | Require the desktop host. If unavailable or the view cannot be represented, report the problem rather than rendering a different UI. |
-| `sdl` | Use the full renderer, even for a simple form. |
-
-The command-line setting overrides the environment. Check the `ui-backend=` diagnostic rather than guessing from the operating system. Use `--native-probe` on a **test form**: the hidden window activates the first button, including its handler, then exits. It is an interaction test, not a screenshot or a performance measurement.
+The preview accepts `--ui-backend native` and `auto` as equivalent names. The SDK has no fallback renderer. The following sections include historical renderer comparisons for migration.
 
 ### What qualifies as a native form?
 

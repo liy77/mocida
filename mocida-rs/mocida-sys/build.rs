@@ -12,13 +12,7 @@
 //!                       (e.g. <repo>/build).
 //!
 //! Optional:
-//!   MOCIDA_LIB_NAME     Library base name passed to `-l` (default
-//!                       "mocida"). On MSVC the linker looks for
-//!                       <name>.lib; on GNU for lib<name>.a/.so.
-//!   MOCIDA_STATIC       "1" to link statically (`static=`), anything
-//!                       else for dynamic (default dynamic).
-//!   SDL3_INCLUDE_DIR    Additional include path for SDL3 headers, used
-//!                       when the `sdl3-headers` feature is enabled.
+// The desktop and browser distributions both link the native archive.
 
 use std::env;
 use std::path::PathBuf;
@@ -44,8 +38,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MOCIDA_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=MOCIDA_LIB_DIR");
     println!("cargo:rerun-if-env-changed=MOCIDA_LIB_NAME");
-    println!("cargo:rerun-if-env-changed=MOCIDA_STATIC");
-    println!("cargo:rerun-if-env-changed=SDL3_INCLUDE_DIR");
 
     // docs.rs / `--features docs-only`: skip everything, ship the
     // pre-generated bindings shipped in src/bindings_prebuilt.rs.
@@ -75,54 +67,15 @@ fn main() {
     });
 
     let lib_dir = resolve_dir("MOCIDA_LIB_DIR", "lib");
-    let lib_name = env::var("MOCIDA_LIB_NAME").unwrap_or_else(|_| "mocida".to_string());
-    let link_static = env::var("MOCIDA_STATIC").map(|v| v == "1").unwrap_or(false);
-
-    if let Some(lib_dir) = &lib_dir {
-        println!("cargo:rustc-link-search=native={}", lib_dir.display());
-        // Mirror every .dll from the lib dir into the cargo target
-        // dirs that hold binaries/examples/tests, so Windows finds
-        // them at run-time without the user having to copy by hand.
-        // Cargo only refreshes the build script when an input
-        // changes — we register each DLL with `rerun-if-changed`
-        // below so a new mocida release triggers a re-copy.
-        if cfg!(target_os = "windows") && !is_web {
-            stage_runtime_dlls(lib_dir);
-        }
-    } else {
-        println!(
-            "cargo:warning=mocida-sys: MOCIDA_LIB_DIR not set; relying on \
-             the linker's default search paths."
-        );
+    if let Ok(name) = env::var("MOCIDA_LIB_NAME") {
+        assert_eq!(name, "mocida_native", "Build the native archive and set MOCIDA_LIB_NAME=mocida_native");
     }
-
-    // Emit the link directive. We use `link-arg=-l<name>` (bare -l, no kind
-    // prefix) instead of the more idiomatic `rustc-link-lib=dylib=<name>`.
-    // The macOS linker doesn't understand the `dylib=` flavor that Cargo
-    // passes through to `-l`, so we'd see `library 'dylib=mocida' not
-    // found`. The bare `-l<name>` form works on every platform because
-    // clang searches the `-L` (rustc-link-search) dirs for `lib<name>.dylib`
-    // / `.so` / `.a` in that order, preferring the dynamic lib when both
-    // exist.
-    if let Some(lib_dir) = &lib_dir {
-        let _ = lib_dir; // link-search above already tells clang where to look
-        let _ = link_static; // currently unused; the bare -l form wins
-                             // The macOS ld (clang) does NOT understand `-l dylib=mocida`
-                             // (the kind prefix becomes part of the name), so we can't use
-                             // `rustc-link-lib=dylib=mocida` here. The bare -lmocida form
-                             // works because clang's default search order on the
-                             // `link-search` dir is `lib<name>.dylib` first, then `.a`.
-                             // On Linux the same -l<name> form resolves to lib<name>.so
-                             // then lib<name>.a. On Windows (handled separately) the
-                             // build script copies the .dll next to the binary, and
-                             // .lib is in the link-search dir.
-        println!("cargo:rustc-link-lib={}", lib_name);
-    } else {
-        // No lib dir configured — fall back to the bare -l form too
-        // (the lib search path comes from the system's default linker
-        // config, which usually covers /usr/local/lib etc).
-        println!("cargo:rustc-link-lib={}", lib_name);
+    if let Some(dir) = &lib_dir {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        let file = if target.contains("windows-msvc") { "mocida_native.lib" } else { "libmocida_native.a" };
+        println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }
+    println!("cargo:rustc-link-lib=mocida_native");
 
     if env::var_os("CARGO_FEATURE_NATIVE_SCENE3D").is_some() {
         println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_LIB_DIR");
@@ -158,59 +111,7 @@ fn main() {
         }
     }
 
-    // A few SDL symbols are part of the generated bindings (timing helpers in
-    // `profile.rs`: SDL_GetPerformanceCounter / *Frequency / GetTicks). When
-    // mocida is a shared lib, its import lib does NOT re-export SDL — SDL is
-    // linked into mocida.dll privately — so those FFI calls are unresolved
-    // unless we also link SDL3's own import lib. A source/`--shared` build
-    // drops it at `<lib_dir>/SDL/SDL3.lib`; the installer layout keeps SDL3.dll
-    // beside mocida.dll with the import lib next to it. Search both and link
-    // SDL3 by name (harmless if the linker finds the symbols elsewhere).
-    //
-    // For wasm32-unknown-emscripten, SDL is linked through Emscripten flags
-    // rather than a platform import lib, so skip this search entirely.
-    let native_only = lib_name == "mocida_native";
-    if !is_web && !native_only {
-        if let Some(lib_dir) = &lib_dir {
-            let sdl_subdir = lib_dir.join("SDL");
-            let sdl3_direct = lib_dir.join("SDL3.lib");
-            let sdl3_nested = sdl_subdir.join("SDL3.lib");
-            // A missing input invalidates every Cargo build. Watch the
-            // parent for new import libraries on single-layout installs.
-            if target.contains("windows") {
-                if sdl3_direct.is_file() && sdl3_nested.is_file() {
-                    println!("cargo:rerun-if-changed={}", sdl3_direct.display());
-                    println!("cargo:rerun-if-changed={}", sdl3_nested.display());
-                } else {
-                    println!("cargo:rerun-if-changed={}", lib_dir.display());
-                }
-            }
-            if sdl3_nested.exists()
-                || sdl_subdir.join("libSDL3.so").exists()
-                || sdl_subdir.join("libSDL3.dylib").exists()
-            {
-                println!("cargo:rustc-link-search=native={}", sdl_subdir.display());
-            }
-            // A shared Mocida does not re-export SDL's timer functions. The
-            // Rust wrapper calls them directly, so link the matching shared
-            // SDL3 library on Linux/macOS as well as the Windows import lib.
-            let has_shared_sdl3 = if target.contains("linux") {
-                lib_dir.join("libSDL3.so").exists() || sdl_subdir.join("libSDL3.so").exists()
-            } else if target.contains("darwin") {
-                lib_dir.join("libSDL3.dylib").exists()
-                    || sdl_subdir.join("libSDL3.dylib").exists()
-            } else {
-                sdl3_direct.exists() || sdl3_nested.exists()
-            };
-            if !link_static && has_shared_sdl3 {
-                println!("cargo:rustc-link-lib=SDL3");
-            }
-        }
-    }
-
-    // CMake's PRIVATE link dependencies do not travel inside a static
-    // archive. Mirror the system controls dependencies, not the SDL stack.
-    if native_only {
+    if !is_web {
         println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_WEBVIEW");
         println!("cargo:rerun-if-env-changed=MOCIDA_WEBVIEW2_NUGET_DIR");
         if env::var("MOCIDA_NATIVE_WEBVIEW").as_deref() == Ok("1") {
@@ -242,14 +143,6 @@ fn main() {
                 }
             }
         }
-        if let Some(dir) = &lib_dir {
-            let archive = if target.contains("windows-msvc") {
-                "mocida_native.lib"
-            } else {
-                "libmocida_native.a"
-            };
-            println!("cargo:rerun-if-changed={}", dir.join(archive).display());
-        }
         if target.contains("darwin") {
             for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore",
                               "AVFoundation", "CoreMedia", "CoreVideo"] {
@@ -260,12 +153,11 @@ fn main() {
             link_apple_glass_builtins();
         }
     }
-    if target.contains("linux") && (native_only || link_static) {
+    if target.contains("linux") {
         println!("cargo:rerun-if-env-changed=PKG_CONFIG");
         println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
         let pkg_config = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
-        // The C target is a portable stub when GTK development files are
-        // absent, so missing pkg-config is not itself a build failure.
+        // GTK is required by CMake. Link GStreamer when installed.
         let native_packages: &[&[&str]] = &[
             &["gtk+-3.0 >= 3.22", "pangocairo", "pangoft2 >= 1.38", "fontconfig >= 2.12.5"],
             &["gstreamer-app-1.0 >= 1.16", "gstreamer-video-1.0 >= 1.16"],
@@ -286,64 +178,6 @@ fn main() {
                 }
             }
         }
-    }
-
-    // macOS: mocida's static lib bundles SDL3/SDL3_image/SDL3_ttf (also static)
-    // and references WebKit, AVFoundation, CoreMedia, curl, and other OS libs.
-    // Surface them here so consumers don't have to thread them through manually.
-    if cfg!(target_os = "macos") && !is_web && !native_only {
-        if let Some(lib_dir) = &lib_dir {
-            // Every directory that contains one of the .a files below.
-            let extra_dirs = [
-                lib_dir.join("SDL"),
-                lib_dir.join("SDL_image"),
-                lib_dir.join("SDL_image/external/libwebp"),
-                lib_dir.join("SDL_ttf"),
-                lib_dir.join("SDL_ttf/external/freetype"),
-                lib_dir.join("SDL_ttf/external/harfbuzz"),
-                lib_dir.join("SDL_ttf/external/plutosvg"),
-                lib_dir.join("SDL_ttf/external/plutovg"),
-                lib_dir.join("mimalloc"),
-            ];
-            for d in &extra_dirs {
-                if d.exists() {
-                    println!("cargo:rustc-link-search=native={}", d.display());
-                }
-            }
-
-            // Static libs — link those that are present in the build tree.
-            let static_libs = [
-                ("SDL/libSDL3.a",                          "SDL3"),
-                ("SDL/libSDL_uclibc.a",                    "SDL_uclibc"),
-                ("SDL_image/libSDL3_image.a",              "SDL3_image"),
-                ("SDL_image/external/libwebp/libsharpyuv.a","sharpyuv"),
-                ("SDL_ttf/libSDL3_ttf.a",                  "SDL3_ttf"),
-                ("SDL_ttf/external/freetype/libfreetype.a","freetype"),
-                ("SDL_ttf/external/harfbuzz/libharfbuzz.a","harfbuzz"),
-                ("SDL_ttf/external/plutosvg/libplutosvg.a","plutosvg"),
-                ("SDL_ttf/external/plutovg/libplutovg.a",  "plutovg"),
-                ("mimalloc/libmimalloc.a",                 "mimalloc"),
-            ];
-            for (rel, name) in &static_libs {
-                if lib_dir.join(rel).exists() {
-                    println!("cargo:rustc-link-lib=static={}", name);
-                }
-            }
-        }
-
-        // OS frameworks required by mocida (WebView, AV, Metal, etc.)
-        for fw in ["WebKit", "AppKit", "Foundation", "CoreGraphics", "CoreText", "ImageIO",
-                   "IOKit", "CoreFoundation", "Security", "Metal", "QuartzCore",
-                   "UniformTypeIdentifiers", "AVFoundation", "CoreMedia",
-                   "CoreVideo", "CoreAudio", "AudioToolbox", "GameController",
-                   "ForceFeedback", "Carbon", "CoreHaptics", "CoreBluetooth"] {
-            println!("cargo:rustc-link-lib=framework={}", fw);
-        }
-        // System dylibs.
-        println!("cargo:rustc-link-lib=dylib=curl");
-        println!("cargo:rustc-link-lib=dylib=z");
-        println!("cargo:rustc-link-lib=dylib=iconv");
-        println!("cargo:rustc-link-lib=dylib=bz2");
     }
 
     // Mocida pulls in WebView2, Media Foundation, DirectComposition, ...
@@ -431,17 +265,9 @@ fn main() {
         }
     }
 
-    if env::var_os("CARGO_FEATURE_SDL3_HEADERS").is_some() {
-        if let Some(sdl) = env::var_os("SDL3_INCLUDE_DIR") {
-            builder = builder.clang_arg(format!("-I{}", PathBuf::from(sdl).display()));
-        }
-    } else {
-        // No SDL3 on disk: synthesize a tiny `SDL3/` and `SDL3_ttf/`
-        // stub tree and put it on the include path BEFORE the real
-        // mocida headers. The stubs declare just the opaque types the
-        // public API touches (SDL_Window, SDL_Surface, SDL_Scancode,
-        // Uint16, Uint64); enabling `sdl3-headers` swaps them for the
-        // real definitions.
+    {
+        // Legacy Rust declarations need opaque types at bindgen time only.
+        // Keep their ABI independent of system headers.
         let stub_root = out_dir.join("sdl_stub");
         let sdl3_dir = stub_root.join("SDL3");
         let ttf_dir = stub_root.join("SDL3_ttf");
@@ -500,87 +326,6 @@ fn write_if_changed(path: &std::path::Path, contents: &str) {
         }
     }
     fs::write(path, contents).expect("write stub header");
-}
-
-/// Copy every `.dll` from `lib_dir` into the cargo target dirs
-/// (`target/<profile>/`, `target/<profile>/examples/`,
-/// `target/<profile>/deps/`) so Windows finds them next to whichever
-/// `.exe` cargo just built.
-///
-/// Each DLL is registered with `cargo:rerun-if-changed=`, so the
-/// build script re-runs (and the copy re-happens) whenever the user
-/// upgrades the upstream Mocida install — no more "the C side
-/// shipped a fix but my .exe still uses the old DLL" surprises.
-fn stage_runtime_dlls(lib_dir: &PathBuf) {
-    let is_web = env::var("TARGET").unwrap_or_default() == "wasm32-unknown-emscripten";
-    if is_web {
-        return;
-    }
-
-    use std::fs;
-
-    let entries = match fs::read_dir(lib_dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    let dlls: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.eq_ignore_ascii_case("dll"))
-                .unwrap_or(false)
-        })
-        .collect();
-    if dlls.is_empty() {
-        return;
-    }
-
-    // Walk OUT_DIR up to the cargo target root: OUT_DIR is
-    // `<target>/<profile>/build/<crate>-<hash>/out`, so four
-    // ancestors gets us to `<target>/<profile>/`.
-    let out_dir = match env::var_os("OUT_DIR") {
-        Some(v) => PathBuf::from(v),
-        None => return,
-    };
-    let profile_dir = match out_dir.ancestors().nth(3) {
-        Some(p) => p.to_path_buf(),
-        None => return,
-    };
-
-    let dest_dirs = [
-        profile_dir.clone(),
-        profile_dir.join("examples"),
-        profile_dir.join("deps"),
-    ];
-
-    for dest in &dest_dirs {
-        let _ = fs::create_dir_all(dest);
-    }
-
-    for src in &dlls {
-        println!("cargo:rerun-if-changed={}", src.display());
-        let Some(name) = src.file_name() else {
-            continue;
-        };
-        for dest_dir in &dest_dirs {
-            let dest = dest_dir.join(name);
-            // Only copy when the destination is missing or older —
-            // avoids unnecessary writes (cheap modification-time
-            // check on Windows).
-            let needs_copy = match (fs::metadata(&dest), fs::metadata(src)) {
-                (Ok(dm), Ok(sm)) => match (dm.modified(), sm.modified()) {
-                    (Ok(dt), Ok(st)) => st > dt,
-                    _ => true,
-                },
-                _ => true,
-            };
-            if needs_copy {
-                let _ = fs::copy(src, &dest);
-            }
-        }
-    }
 }
 
 /// Resolve a directory used by the build (`include` or `lib`).

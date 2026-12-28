@@ -4,7 +4,6 @@ __pycache__/
 
 # --- Rust workspace (mocida-rs) ---
 /mocida-rs/target/
-/mocida-rs/Cargo.lock
 
 # --- pre-commit framework ---
 # (caches live under the user's home, not the repo, but ignore any local run

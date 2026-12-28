@@ -1,4 +1,4 @@
-# Shared by the full toolkit and the small no-SDL desktop library.
+# Native platform dependencies for the desktop library.
 option(MOCIDA_NATIVE_UI "Enable native desktop controls where available" ON)
 option(MOCIDA_NATIVE_GTK_VIDEO "Enable embedded GTK/GStreamer video when available" ON)
 option(MOCIDA_NATIVE_WEBVIEW "Enable the optional embedded native browser" OFF)
@@ -94,7 +94,7 @@ function(mocida_add_native_ui target dir)
             endif()
             message(STATUS "Mocida: native controls via GTK3")
         else()
-            message(STATUS "Mocida: GTK 3.22+/Pango/Fontconfig unavailable; native controls disabled")
+            message(FATAL_ERROR "Native Linux UI requires GTK 3.22+, Pango and Fontconfig. Install libgtk-3-dev and pkg-config.")
         endif()
     endif()
 endfunction()

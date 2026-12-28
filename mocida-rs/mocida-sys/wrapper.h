@@ -4,13 +4,8 @@
  * bindgen parses this file (with -I <MOCIDA_INCLUDE_DIR>) and emits one
  * Rust declaration per C symbol reachable from it.
  *
- * The mocida headers transitively pull in <SDL3/SDL.h>, <SDL3_ttf/...>,
- * and a couple of Win32 headers. To stay buildable without SDL on PATH,
- * the build.rs `BindgenStubs` pass supplies tiny opaque shims for the
- * SDL types used in the public API (SDL_Surface, SDL_Texture,
- * SDL_Window, SDL_Scancode, Uint16, Uint64). Enable the `sdl3-headers`
- * feature on mocida-sys when you DO have SDL3 on the include path and
- * want bindgen to consume the real definitions.
+ * The legacy widget declarations use opaque compatibility types provided
+ * by build.rs. The desktop binaries only link the native archive.
  */
 
 #ifndef MOCIDA_SYS_WRAPPER_H

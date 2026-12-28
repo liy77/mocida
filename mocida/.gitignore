@@ -2,13 +2,6 @@
 #  Mocida — what NEVER goes into git.
 #
 #  Sections are grouped so adding a new entry has an obvious home.
-#  Things deliberately KEPT in source control: SDL / SDL_image / SDL_ttf
-#  (vendored at pinned commits by setup.bat), assets/{logo,banner,...}.svg,
-#  and the docs theme. If you ever pull a setup.bat-managed dir into the
-#  ignore list, run `git rm -r --cached <dir>` first to drop the cached
-#  index entries.
-# =====================================================================
-
 # ---------------------------------------------------------------------
 # Build outputs
 # ---------------------------------------------------------------------

@@ -1,9 +1,6 @@
 # Native renderer parity: coverage and release gates
 
-Mocida does **not** yet have full SDL-free MUI parity. `auto` prefers platform
-controls for supported forms; `native` rejects unsupported content; `sdl`
-continues to use the full dispatcher. The portable native C and MUI runners
-are useful for forms without shipping the full SDL renderer.
+The desktop SDK ships only native hosts. Both `native` and `auto` use the platform backend and reject unsupported views. References to the retired SDL dispatcher below describe historical comparisons. Component coverage does not imply every property works on every platform.
 
 All 56 recognized component names, including aliases, have at least one
 bounded native route. The opt-in GPU feature and platform dependencies still

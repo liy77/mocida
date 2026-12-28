@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Thin wrapper: all build logic lives in build.py. This just locates a
 # Python 3 interpreter and forwards every argument to it.
-#   ./build.sh [all|c|rust|setup|clean] [--config release] [--force] ...
+#   ./build.sh [all|c|rust|setup|test|package|mui-web] [--ui-only] ...
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
