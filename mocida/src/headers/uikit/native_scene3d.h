@@ -141,6 +141,15 @@ int UINative3D_SetShadowRanges(UINative3D*, const uint32_t* pairs, uint32_t numR
  * No custom shaders. Translucent order is unchanged. The next geometry
  * upload/update or change of opacity boundary restores physical order. */
 int UINative3D_SetOpaqueOrder(UINative3D*, const uint32_t* pairs, uint32_t numRanges);
+/* D3D12, after SetMappedEffects. Sorted, disjoint opaque triangle spans in
+ * vertex units. Each pose is translation XYZ, 1, then (sin,cos) for yaw,
+ * pitch and roll. Positions are pre-scaled. Empty clears all transforms.
+ * Reapply after each geometry or mapped effects update. */
+typedef struct UINative3DRigidRange {
+    uint32_t first, count;
+    float pose[10];
+} UINative3DRigidRange;
+int UINative3D_SetRigidRanges(UINative3D*, const UINative3DRigidRange*, uint32_t numRanges);
 int UINative3D_SetMappedEffects(UINative3D*, const float data[120], const float* material,
     uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
 int UINative3D_SetEffects(UINative3D*, const float data[120], const float* material,

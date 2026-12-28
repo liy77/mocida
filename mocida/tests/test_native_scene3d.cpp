@@ -199,6 +199,20 @@ void exerciseRanges(UINative3D* gpu) {
     auto original=draw(gpu,cubeEye);
     CHECK(countChanged(original)>30000);
     {
+        UINative3DRigidRange pose{0,input.vertexCount,{80,0,0,1,0,1,0,1,0,1}};
+        CHECK(UINative3D_SetRigidRanges(gpu,&pose,1));
+        auto moved=draw(gpu,cubeEye);
+        CHECK(moved!=original);
+        pose.first=1;
+        CHECK(!UINative3D_SetRigidRanges(gpu,&pose,1));
+        pose.first=0;
+        pose.pose[4]=1;
+        CHECK(!UINative3D_SetRigidRanges(gpu,&pose,1));
+        CHECK(draw(gpu,cubeEye)==moved);
+        CHECK(UINative3D_SetRigidRanges(gpu,nullptr,0));
+        CHECK(draw(gpu,cubeEye)==original);
+    }
+    {
         const float bad[]{0,2,0,0}, plane[]{0,-1,0,120};
         float options[8]={1,0,0,0,1,0,0,0};
         std::vector<float> sky(512*256*4,2.f);
@@ -579,6 +593,15 @@ Bytes exercise(UINative3DBackend backend, const char* image) {
         CHECK(upload());
         material[13] = -337.f; // June garment tag
         CHECK(upload());
+        for (float tag:{734.f,738.f,740.f,741.f,742.f,743.f,744.f,745.f,746.f,747.f,748.f,749.f,
+                       1560.f,1562.f,1564.f,1566.f,1568.f,1574.f,1575.f}) {
+            material[13]=-tag;
+            CHECK(upload());
+        }
+        for (float tag:{739.f,740.5f,750.f,1563.f,1576.f}) {
+            material[13]=-tag;
+            CHECK(!upload());
+        }
         material[13] = -338.f;
         CHECK(!upload());
         material[13] = 0.f;
