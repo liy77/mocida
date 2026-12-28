@@ -80,6 +80,8 @@ pub(super) struct Optics {
     refraction: f32,
     spec: f32,
     rim: f32,
+    shadow: f32,
+    appearance: Appearance,
     sat: f32,
     dispersion: f32,
     noise: f32,
@@ -87,6 +89,28 @@ pub(super) struct Optics {
     ripple: f32,
     iris: f32,
     band: f32,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Appearance {
+    Auto,
+    Light,
+    Dark,
+}
+
+// The regular material lifts a dark background without casting blue light
+// on neutral greys. Clear glass keeps the scene's original tonal range.
+fn veil(luma: usize, appearance: Appearance, clear: f32) -> (u32, u32) {
+    // Keep the veil translucent on saturated backgrounds. A fixed appearance
+    // can instead hold light or dark ink legible over a changing scene.
+    let (tint, strength) = match appearance {
+        Appearance::Auto => {
+            let day = smooth((luma as f32 - 88.) / 100.);
+            (mix(0xffffff, 0x989898, day), 0.135 + 0.015 * day)
+        }
+        Appearance::Dark => (0x414141, 0.71),
+        Appearance::Light => (0xf7f7f7, 0.68),
+    };
+    (tint, share(strength * (1. - clear)).into())
 }
 impl Optics {
     pub(super) fn id(&self) -> usize {
@@ -221,7 +245,7 @@ impl Frame {
         opacity: f32,
     ) -> Result<(), String> {
         let start = std::time::Instant::now();
-        if motion.metal <= 0. && opacity > 0. {
+        if motion.metal <= 0. && motion.visible > 0. && opacity > 0. {
             self.glass.extend(shapes.iter().filter(|s| s.r.intersection(clip).w > 0.).copied());
         }
         let k = self.scale;
@@ -240,7 +264,8 @@ impl Frame {
     }
     /// What else decides the pixels of a surface, next to those behind it.
     fn inputs(&self, o: &Optics, patch: [usize; 4], masks: &[(Rect, f32)], studio: u32) -> Vec<u32> {
-        let mut inputs = vec![o.rgb, self.width as u32, self.height as u32, studio];
+        let mut inputs = vec![o.rgb, self.width as u32, self.height as u32, studio,
+                              o.appearance as u32, o.shadow.to_bits()];
         inputs.extend(patch.map(|v| v as u32));
         inputs.extend(
             [
@@ -351,7 +376,12 @@ impl Frame {
             * (1. - 0.82 * clear)
             * presence
             * k;
-        let tint = color(el, "tint").unwrap_or(0xffbfdcff);
+        let prominent = el.name == "Button" && keyword(el, "variant") == "glassprominent";
+        let tint = color(el, "tint").unwrap_or_else(|| if prominent {
+            color(el, "fillColor").or(ev.comfort.accent).unwrap_or(0xff007aff)
+        } else {
+            0xffbfdcff
+        });
         let channel = |key: &str, shift: u32| {
             ev.number(el, key, ((tint >> shift) & 255) as f32)
                 .round()
@@ -364,7 +394,7 @@ impl Frame {
             .iter()
             .any(|k| find_prop(el, k).is_some());
         let amount = ev
-            .number(el, "tintOpacity", if tinted { 0.35 } else { 0. })
+            .number(el, "tintOpacity", if prominent { 0.86 } else if tinted { 0.35 } else { 0. })
             .clamp(0., 1.)
             * (tint >> 24) as f32
             / 255.;
@@ -372,7 +402,14 @@ impl Frame {
         let amount = amount + (1. - amount) * solid;
         let refraction = ev.number(el, "refraction", 0.86).clamp(0., 1.5) * presence;
         let spec = ev.number(el, "specular", 1.).clamp(0., 2.);
-        let rim = ev.number(el, "rimWidth", 1.1).clamp(0., 6.);
+        let rim = ev.number(el, "rimWidth", if metal { 1.1 } else { 1. }).clamp(0., 6.);
+        let shadow = ev.number(el, "glassShadow", 1.).clamp(0., 2.);
+        let appearance = match ev.text(el, "glassAppearance").to_ascii_lowercase().as_str() {
+            "" | "auto" => Appearance::Auto,
+            "light" => Appearance::Light,
+            "dark" => Appearance::Dark,
+            other => return Err(format!("unknown glassAppearance {other}")),
+        };
         let sat = ev
             .number(el, "saturation", 1.32 - 0.28 * clear)
             .clamp(0., 2.5);
@@ -436,6 +473,8 @@ impl Frame {
             refraction,
             spec,
             rim,
+            shadow,
+            appearance,
             sat,
             dispersion,
             noise,
@@ -535,7 +574,12 @@ impl Frame {
             facets.reserve((area.w * area.h).min(220000. * k * k) as usize);
         }
         let t0 = std::time::Instant::now();
-        frost.blur(blur);
+        // Test the entire capture including the halo and printed labels. Never
+        // infer uniformity from a handful of samples on a scrolling backdrop.
+        let flat = !metal && frost.pixels.iter().all(|&p| p == frost.pixels[0]);
+        if !flat {
+            frost.blur(blur);
+        }
         crate::native::composed::profile("glass-blur", t0);
         let t0 = std::time::Instant::now();
         // Count from the surface: one that scrolls along keeps its rays.
@@ -557,7 +601,28 @@ impl Frame {
             let row = |at: usize| blend(frost.pixels[at], frost.pixels[at + usize::from(right > 0)], right.into());
             blend(row(at), row(at + if down > 0 { frost.w } else { 0 }), down.into())
         };
-        let sd = |x: f32, y: f32| field(&own.shapes, x, y, spacing) - swell;
+        // Ease the ends into a long capsule's straight sides. A circular arc
+        // meeting a line abruptly produces a visible kink in the highlight.
+        let single = (own.shapes.len() == 1 && !metal).then(|| own.shapes[0]);
+        let cap = single.filter(|s| s.radius > 0. && s.radius * 2. == s.r.h && s.r.w >= 1.6 * s.r.h);
+        let shoulder = |s: Contour, x: f32| {
+            let a = (x - s.r.x - s.r.w * 0.5).abs() - s.r.w * 0.5 + s.radius;
+            let width = s.radius * 0.54;
+            let t = (0.5 + 0.5 * a / width).clamp(0., 1.);
+            (if a > width { a } else { width * t * t }, t)
+        };
+        let sd = |x: f32, y: f32| {
+            let d = if let Some(s) = cap {
+                let (a, _) = shoulder(s, x);
+                let b = y - s.r.y - s.radius;
+                (if a == 0. { b.abs() } else { (a * a + b * b).sqrt() }) - s.radius
+            } else if let Some(s) = single {
+                distance(s.r, x, y, s.radius)
+            } else {
+                field(&own.shapes, x, y, spacing)
+            };
+            d - swell
+        };
         let has_current = current.is_some();
         // The way of the light at one pixel, counted from the surface, and how the surface leans there (for metal).
         let trace = |x: f32, y: f32| -> (Ray, [f32; 6]) {
@@ -565,11 +630,16 @@ impl Frame {
             if d > 13. * k {
                 return (Ray::default(), [0.; 6]);
             }
-            let shadow = if d > -k {
+            let shadow = if d > -k && optics.shadow > 0. {
                 let drop = sd(x, y - (2.5 + press * 1.5) * k) / k;
                 let d = d / k;
-                (0.28 * smooth(1. - (drop + 1.) / 11.) + 0.09 * smooth(1. - d / 3.))
-                    * if metal { smooth((10. - d) / 3.) } else { 1. }
+                let base = 0.28 * smooth(1. - (drop + 1.) / 11.) + 0.09 * smooth(1. - d / 3.);
+                optics.shadow * if metal {
+                    base * smooth((10. - d) / 3.)
+                } else {
+                    let side = 1. - ((drop - d) / (2.5 + press * 1.5)).abs().min(1.);
+                    base * 0.16 + 0.86 * side * smooth(1. - d / 0.85)
+                }
             } else {
                 0.
             };
@@ -581,7 +651,29 @@ impl Frame {
             let slope = smooth(t);
             let mut nx = 0.;
             let mut ny = 0.;
-            if t > 0. {
+            if let Some(s) = single.filter(|_| t > 0.) {
+                // Analytic normal of a rounded rectangle. Only a merged
+                // contour needs four extra distance-field evaluations.
+                let dx = x - s.r.x - s.r.w * 0.5;
+                let dy = y - s.r.y - s.r.h * 0.5;
+                let a = dx.abs() - s.r.w * 0.5 + s.radius;
+                let b = dy.abs() - s.r.h * 0.5 + s.radius;
+                if cap.is_some() && a.abs() < s.radius * 0.54 {
+                    let (u, slope) = shoulder(s, x);
+                    let ax = u * slope;
+                    let inv = (ax * ax + dy * dy).sqrt().max(0.0001).recip();
+                    nx = (ax * inv).copysign(dx);
+                    ny = dy * inv;
+                } else if a.min(b) > 0. {
+                    let inv = (d + swell + s.radius).max(0.0001).recip();
+                    nx = (a * inv).copysign(dx);
+                    ny = (b * inv).copysign(dy);
+                } else if a > b {
+                    nx = dx.signum();
+                } else {
+                    ny = dy.signum();
+                }
+            } else if t > 0. {
                 nx = sd(x + 0.5, y) - sd(x - 0.5, y);
                 ny = sd(x, y + 0.5) - sd(x, y - 0.5);
                 let length = (nx * nx + ny * ny).sqrt().max(0.01);
@@ -596,21 +688,37 @@ impl Frame {
                 * (1.23 - 0.49 * t * t)
                 * (1. + press * 0.18 + 0.12 * (nx * tilt_x + ny * tilt_y));
             let (sx, sy) = (x - nx * shift, y - ny * shift);
-            let parted = shift > 0.05 && dispersion > 0.;
+            let parted = !flat && shift > 0.05 && dispersion > 0.;
             let offset = if parted { dispersion * shift.min(12. * k) * 0.15 } else { 0. };
-            let (green, red, blue) = (
-                place(sx, sy),
-                place(sx - nx * offset, sy - ny * offset),
-                place(sx + nx * offset, sy + ny * offset),
-            );
+            let green = if flat { (0, 0, 0) } else { place(sx, sy) };
+            let (red, blue) = if parted {
+                (place(sx - nx * offset, sy - ny * offset), place(sx + nx * offset, sy + ny * offset))
+            } else {
+                (green, green)
+            };
             let glow = own.cursor.map_or(0., |(px, py)| {
                 let dist = ((px - x) * (px - x) + (py - y) * (py - y)) / (1900. * k * k);
                 light / ((1. + dist) * (1. + dist))
             });
             let v = ((y - own.area.y) / area.h).clamp(0., 1.);
-            let white = (0.033 - 0.025 * clear) * (1.65 - v) + glow * (0.09 + 0.1 * press);
+            let white = if metal { (0.033 - 0.025 * clear) * (1.65 - v) } else { 0. }
+                + glow * (0.09 + 0.1 * press);
             let (mut dark, mut energy) = (0., 0.);
-            if t > 0. {
+            if t > 0. && !metal {
+                // Broad overhead light and its return below. Integrate the
+                // narrow highlight in logical points, including at 2x/3x.
+                let facing = (ny * (1. - tilt_y) - nx * tilt_x).clamp(-1., 1.);
+                let lobe = facing * facing;
+                let u = depth / k;
+                let edge = (0.5 + (rim - u) * k).clamp(0., 1.)
+                    * (1. - 0.78 * u / rim.max(0.01)).max(0.) * rim.min(1.);
+                let return_light = smooth(1. - depth / (band * 0.49));
+                // A little occlusion under the lip survives even with the
+                // specular light switched off.
+                dark = (1. - lobe) * (0.014 * slope + 0.018 * edge);
+                energy = spec * (lobe * (0.236 * edge + 0.056 * return_light)
+                    + glow * (0.38 * slope + 0.34 * edge));
+            } else if t > 0. {
                 // Two opposed light sources give bright arcs, a thin inner
                 // falloff and a softer return reflection at grazing angles.
                 let facing = (nx * (0.52 - tilt_x) + ny * (0.85 - tilt_y)).clamp(-1., 1.);
@@ -648,40 +756,47 @@ impl Frame {
             };
             (ray, [nx, ny, shift, slope, cover, energy])
         };
-        let (keep, lift) = ((sat * 256.) as i32, (1280. * (1. - clear)) as i32);
+        let (keep, lift) = ((sat * 256.) as i32, if metal { (1280. * (1. - clear)) as i32 } else { 0 });
         // Local contrast compensation leaves bright backdrops readable
         // and gives dark ones a soft lift without flattening clear glass.
-        let veils: Vec<(u32, u32)> = (0..if metal { 0 } else { 256 })
-            .map(|l| {
-                let brightness = smooth((l as f32 / 255. - 0.38) * 2.3);
-                (
-                    mix(0xe2edff, 0x132039, brightness),
-                    share((0.045 + 0.065 * brightness) * (1. - 0.88 * clear)).into(),
-                )
-            })
-            .collect();
+        let veils = (!metal && !flat && clear < 1.).then(|| {
+            std::array::from_fn::<_, 256, _>(|l| veil(l, optics.appearance, clear))
+        });
         let (amount_part, opacity_part) = (u32::from(share(amount)), u32::from(share(opacity)));
+        let transmit = |c: u32| {
+            let l = ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) as i32;
+            let channel = |v: u32| ((l + (((v as i32) << 8) - l) * keep / 256 + lift + 128) >> 8)
+                .clamp(0, 255) as u32;
+            let mut c = channel(c >> 16 & 255) << 16 | channel(c >> 8 & 255) << 8 | channel(c & 255);
+            if !metal && clear < 1. {
+                let index = (l >> 8) as usize;
+                let (veil, part) = veils.as_ref().map_or_else(|| veil(index, optics.appearance, clear), |v| v[index]);
+                c = blend(c, veil, part);
+            }
+            blend(c, rgb, amount_part)
+        };
+        let constant = flat.then(|| transmit(frost.pixels[0]));
         // The colour that a ray brings from the patch.
         let tone = |ray: &Ray, x: f32, y: f32, dst: u32| -> u32 {
-            let shadow = if ray.shadow > 0 { blend(dst, 0x020817, ray.shadow.into()) } else { dst };
+            let shadow = if ray.shadow > 0 { blend(dst, if metal { 0x020817 } else { 0 }, ray.shadow.into()) } else { dst };
             if !ray.on {
                 return if ray.shadow > 0 { blend(dst, shadow, opacity_part) } else { dst };
             }
             let part = |i: usize| pick(ray.from[i], ray.right[i], ray.down[i]);
-            let mut c = part(0);
-            if ray.parted {
-                c = (part(1) & 0xff0000) | (c & 0xff00) | (part(2) & 255);
+            let mut c = constant.unwrap_or_else(|| transmit(if ray.parted {
+                (part(1) & 0xff0000) | (part(0) & 0xff00) | (part(2) & 255)
+            } else {
+                part(0)
+            }));
+            if ray.white > 0 {
+                c = blend(c, 0xffffff, ray.white.into());
             }
-            let light = |c: u32| ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) as i32;
-            let l = light(c);
-            let channel = |v: u32| (l + (((v as i32) << 8) - l) * keep / 256 + lift + 128 >> 8).clamp(0, 255) as u32;
-            c = channel(c >> 16 & 255) << 16 | channel(c >> 8 & 255) << 8 | channel(c & 255);
-            if let Some(&(veil, part)) = veils.get((light(c) >> 8) as usize) {
-                c = blend(c, veil, part);
-            }
-            c = blend(blend(c, rgb, amount_part), 0xffffff, ray.white.into());
             if ray.dark | ray.energy > 0 {
-                c = blend(blend(c, 0x071125, ray.dark.into()), 0xf8fcff, ray.energy.into());
+                c = if metal {
+                    blend(blend(c, 0x071125, ray.dark.into()), 0xf8fcff, ray.energy.into())
+                } else {
+                    blend(blend(c, 0, ray.dark.into()), 0xffffff, ray.energy.into())
+                };
             }
             if noise > 0. {
                 let seed = ((x as u32).wrapping_add((y as u32).wrapping_mul(65537)))
@@ -718,6 +833,10 @@ impl Frame {
                 (base, Some(facet)) => current.shade(facet, base),
                 (base, None) => base,
             });
+        } else if flat {
+            // A constant patch needs no ray map. In particular, never retain
+            // zero UVs when a later frame could scroll detail under the lens.
+            self.raster_par(bounds, clip, |x, y, dst| tone(&trace(x - x0, y - y0).0, x, y, dst));
         } else {
             let wide = ((bounds.x + bounds.w).ceil() - x0) as usize;
             let high = ((bounds.y + bounds.h).ceil() - y0) as usize;

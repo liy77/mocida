@@ -1,12 +1,11 @@
 #include <uikit/web.h>
-#include <SDL3/SDL.h>
 #include <string.h>
 
 static char g_buf[512];
 static char g_ua[512];
 
 static int NameOk(const char* s) {
-    if (!s || !s[0] || SDL_strlen(s) > 64) return 0;
+    if (!s || !s[0] || strlen(s) > 64) return 0;
     for (const char* p = s; *p; p++) {
         if (*p == ';' || *p == '=' || *p == '\r' || *p == '\n' || *p == ' ') return 0;
     }
@@ -163,7 +162,7 @@ const char* UIWeb_UserAgent(void) {
 
 int UIWeb_SetCookie(const char* name, const char* value, int max_age_seconds) {
     if (!NameOk(name) || !value) return 0;
-    if (SDL_strstr(value, ";") || SDL_strstr(value, "\n") || SDL_strstr(value, "\r")) return 0;
+    if (strpbrk(value, ";\n\r")) return 0;
     EM_ASM({
         var name = UTF8ToString($0);
         var value = UTF8ToString($1);

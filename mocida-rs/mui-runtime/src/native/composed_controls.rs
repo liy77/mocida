@@ -4,7 +4,8 @@ use super::paint::alpha;
 use super::*;
 
 pub(super) fn uses_material(el: &Element) -> bool {
-    matches!(
+    (el.name == "Button" && matches!(keyword(el, "variant").as_str(), "glass" | "glassprominent"))
+    || matches!(
         keyword(el, "material").as_str(),
         "liquid-glass" | "liquid-metal" | "liquid" | "metal"
     ) || (el.name != "Glass"
@@ -22,6 +23,13 @@ pub(super) fn uses_material(el: &Element) -> bool {
                 "iridescence",
                 "glassVisibility",
                 "glassEffectID",
+                "glassStyle",
+                "glassShape",
+                "glassGroup",
+                "glassUnion",
+                "glassTransition",
+                "glassShadow",
+                "glassAppearance",
             ]
             .iter()
             .any(|k| find_prop(el, k).is_some()))
@@ -133,7 +141,9 @@ impl<'a> Interaction<'a> {
             return Ok(false);
         }
         let material = motion::material(ev, el);
-        let default_glass = material.is_empty()
+        let glass_button = name == "Button" && !matches!(material.as_str(), "metal" | "liquid-metal")
+            && matches!(keyword(el, "variant").as_str(), "glass" | "glassprominent");
+        let default_glass = material.is_empty() && !glass_button
             && matches!(
                 name,
                 "Button"
@@ -149,7 +159,7 @@ impl<'a> Interaction<'a> {
                     | "ProgressBar"
                     | "SegmentedControl"
             );
-        let painted = default_glass
+        let painted = default_glass || glass_button
             || matches!(
                 material.as_str(),
                 "liquid-glass" | "liquid" | "liquid-metal" | "metal"
@@ -217,7 +227,7 @@ impl<'a> Interaction<'a> {
         } else {
             ev.number(el, "transition", 220.)
         };
-        let mut fx = self.response(el, ev, r, id != 0 && enabled);
+        let mut fx = self.response(el, ev, r, id != 0 && enabled)?;
         if self.active != id && self.pressed {
             fx.press = 0.;
         }
@@ -225,7 +235,7 @@ impl<'a> Interaction<'a> {
             .number(
                 el,
                 "radius",
-                if matches!(name, "Button" | "Input" | "TextField" | "TextInput") {
+                if !glass_button && matches!(name, "Button" | "Input" | "TextField" | "TextInput") {
                     11.
                 } else {
                     r.h * 0.5
@@ -323,6 +333,12 @@ impl<'a> Interaction<'a> {
                     );
                 }
                 show(frame, cap(b, radius), 1.)?;
+                if glass_button {
+                    let foreground = color(el, "textColor").or_else(|| color(el, "color"))
+                        .unwrap_or_else(|| frame.auto_ink(b));
+                    caption(frame, clip, &item.label, r, item.size, alpha(foreground, opacity), true);
+                    return Ok(true);
+                }
                 // Keep a legible baseline across both the studio's white and dark lobes.
                 fill(
                     frame,

@@ -38,6 +38,7 @@ impl Spring {
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    last_frame: u64,
     press: Spring,
     hover: Spring,
     clear: Spring,
@@ -81,7 +82,29 @@ pub(super) fn material(ev: &Eval, el: &Element) -> String {
 pub(super) fn key(el: &Element) -> usize {
     el as *const Element as usize
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Transition {
+    Matched,
+    Materialize,
+    Identity,
+}
+pub(super) fn transition(ev: &Eval, el: &Element) -> Result<Transition, String> {
+    match ev.text(el, "glassTransition").to_ascii_lowercase().as_str() {
+        "" | "matchedgeometry" => Ok(Transition::Matched),
+        "materialize" => Ok(Transition::Materialize),
+        "identity" => Ok(Transition::Identity),
+        other => Err(format!("unknown glassTransition {other}")),
+    }
+}
 impl<'a> Interaction<'a> {
+    pub(super) fn glass_track(&mut self, el: &Element, transition: Transition) -> usize {
+        let id = keyword(el, "glassEffectID");
+        if id.is_empty() || transition != Transition::Matched {
+            return key(el);
+        }
+        let next = self.matched.len() + 1;
+        *self.matched.entry((keyword(el, "glassNamespace"), id)).or_insert(next)
+    }
     pub(super) fn spring(&mut self, el: &Element, lane: u8, target: f32, ms: f32) -> f32 {
         self.springs.entry((key(el), lane)).or_default().advance(
             target,
@@ -96,17 +119,15 @@ impl<'a> Interaction<'a> {
         ev: &Eval,
         area: Rect,
         allow: bool,
-    ) -> Response {
-        let id = keyword(el, "glassEffectID");
-        let track = if id.is_empty() {
-            key(el)
-        } else {
-            self.matched.get(&id).copied().unwrap_or_else(|| key(el))
-        };
+    ) -> Result<Response, String> {
+        let mode = transition(ev, el)?;
+        let track = self.glass_track(el, mode);
         let f = self.feedback.entry(track).or_default();
+        let inserted = f.last_frame == 0 || f.last_frame + 1 < self.frame_no;
+        f.last_frame = self.frame_no;
         let style = ev.text(el, "glassStyle");
         let is_metal = matches!(material(ev, el).as_str(), "metal" | "liquid-metal");
-        let enabled = allow
+        let enabled = allow && style != "identity" && style::bool_prop(el, "interactive") != Some(false)
             && ev.number(
                 el,
                 "interactive",
@@ -153,7 +174,18 @@ impl<'a> Interaction<'a> {
         let hover = sample(&mut f.hover, cursor.is_some(), anim);
         let clear = sample(&mut f.clear, style == "clear", anim).clamp(0., 1.);
         let metal = sample(&mut f.metal, is_metal, anim).clamp(0., 1.);
-        let visible = sample(&mut f.visible, style != "identity", anim).clamp(0., 1.);
+        let visible = if mode == Transition::Materialize {
+            let goal = if style == "identity" { 0. } else {
+                ev.number(el, "glassVisibility", 1.).clamp(0., 1.)
+            };
+            if inserted {
+                f.visible = Spring { initialized: true, ..Spring::default() };
+            }
+            f.visible.advance(goal, anim, self.delta, &mut self.animate).clamp(0., 1.)
+        } else {
+            sample(&mut f.visible, style != "identity", if mode == Transition::Identity { 0. } else { anim })
+                .clamp(0., 1.)
+        };
         if let Some((x, y)) = cursor {
             if let Some((px, py)) = f.last {
                 let movement = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
@@ -226,7 +258,7 @@ impl<'a> Interaction<'a> {
             f.last_drop = None;
         }
         f.down = down;
-        Response {
+        Ok(Response {
             trail: f.trail,
             current,
             press,
@@ -237,7 +269,7 @@ impl<'a> Interaction<'a> {
             cursor: f.last,
             phase: f.phase,
             wake: f.wake,
-        }
+        })
     }
     pub(super) fn surface(
         &mut self,
@@ -251,14 +283,16 @@ impl<'a> Interaction<'a> {
         let Some(s) = shapes.first() else {
             return Ok(());
         };
-        for shape in shapes {
-            frame.settle(shape.r.intersection(clip));
-        }
         let active = shapes
             .iter()
             .find(|s| self.pointer.is_some_and(|(x, y)| s.r.contains(x, y)))
             .unwrap_or(s);
-        let response = self.response(el, ev, active.r, true);
+        let response = self.response(el, ev, active.r, true)?;
+        if response.visible > 0. {
+            for shape in shapes {
+                frame.settle(shape.r.intersection(clip));
+            }
+        }
         frame.liquid(shapes, clip, el, ev, response, opacity)
     }
 }

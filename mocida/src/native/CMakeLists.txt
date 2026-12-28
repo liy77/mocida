@@ -20,6 +20,11 @@ endif()
 # The theme token facade is pure C and required by WindowConfig defaults
 # in the SDL-free Rust launcher. Keep it in the same standalone archive.
 add_library(mocida_native STATIC ../uikit/theme.c screen.c)
+if(EMSCRIPTEN)
+    # Composed views consult browser device, viewport and motion preferences.
+    target_sources(mocida_native PRIVATE ../uikit/web.c)
+    set_source_files_properties(../uikit/web.c PROPERTIES COMPILE_DEFINITIONS MOCIDA_WEB=1)
+endif()
 mocida_add_native_ui(mocida_native "${CMAKE_CURRENT_SOURCE_DIR}")
 
 option(MOCIDA_BUILD_TESTS "Build native control tests" OFF)

@@ -27,6 +27,136 @@ fn pixels(f: &Form<'_>) -> Vec<u32> {
     f.composed.as_ref().unwrap().frame.borrow().pixels.clone()
 }
 
+fn capsule(extra: &str) -> Document {
+    mui_syntax::parse(&format!(r##"
+        App() {{
+            width: 393
+            height: 116
+            background: #151515
+            entry: Test
+        }}
+        view Test() {{
+            Stack(freeLayout: true, width: 393, height: 116) {{
+                Glass(x: 16, y: 32, width: 361, height: 52, glassShape: "capsule",
+                      effect: "liquid-glass", interactive: true, transition: 0 {extra}) {{}}
+            }}
+        }}"##))
+}
+
+#[test]
+fn glass_capsule_is_neutral_and_lit_from_above_and_below() {
+    let sample = |extra: &str| {
+        let doc = capsule(extra);
+        let p = pixels(&form(&doc));
+        let at = |x: usize, y: usize| p[y * 393 + x] & 0xffffff;
+        [at(190, 58), at(190, 32), at(190, 83), at(16, 58), at(190, 85)]
+    };
+    let [center, top, bottom, side, shadow] = sample("");
+    assert!((50..=54).contains(&(center & 255)), "{center:x}");
+    assert_eq!(center, (center & 255) * 0x010101);
+    assert_eq!(top, bottom);
+    assert!((85..=100).contains(&(top & 255)), "{top:x}");
+    assert!(side <= center && shadow < 0x151515);
+    assert_eq!(sample(", glassShadow: 0")[4], 0x151515);
+    assert_eq!(sample(", glassStyle: \"identity\""), [0x151515; 5]);
+    assert_eq!(sample(", glassStyle: \"clear\"")[0], 0x151515);
+    assert!(sample(", glassAppearance: \"light\"")[0] > 0x909090);
+}
+
+#[test]
+fn glass_union_spans_gaps_only_in_its_namespace() {
+    let gap = |ns: &str| {
+        let doc = mui_syntax::parse(&format!(r##"view Test() {{
+            Stack(freeLayout: true, width: 220, height: 100, background: #151515) {{
+                Glass(x: 10, y: 20, width: 60, height: 60, glassUnion: "actions", glassNamespace: "a") {{}}
+                Glass(x: 150, y: 20, width: 60, height: 60, glassUnion: "actions", glassNamespace: "{ns}") {{}}
+            }}
+        }}"##));
+        let mut f = form(&doc);
+        f.layout(220, 100);
+        pixels(&f)[50 * 220 + 110] & 255
+    };
+    assert_eq!(gap("b"), 21);
+    assert_eq!(gap("a"), 52);
+}
+
+#[test]
+fn glass_materializes_without_moving_and_identity_skips_animation() {
+    for mode in ["materialize", "identity", "matchedGeometry"] {
+        let doc = capsule(&format!(", glassTransition: \"{mode}\""));
+        let f = form(&doc);
+        assert_eq!(pixels(&f)[58 * 393 + 190] & 255, 52);
+    }
+    let doc = mui_syntax::parse(r##"
+        view Test() {
+            mut show = signal(0)
+            Stack(freeLayout: true, width: 300, height: 160, background: #151515) {
+                Glass(x: 10, y: 10, width: 250, height: 50, glassShape: "capsule",
+                      glassTransition: "materialize", transition: 300, glassVisibility: show) {}
+                Button("Show", variant: "glass", x: 10, y: 88, width: 120, height: 40, onClick: { show = 1 })
+                Button("Hide", variant: "glassProminent", x: 150, y: 88, width: 120, height: 40, onClick: { show = 0 })
+            }
+        }"##);
+    let mut f = form(&doc);
+    f.layout(300, 160);
+    let sample = |f: &Form<'_>| {
+        let frame = f.composed.as_ref().unwrap().frame.borrow();
+        frame.pixels[35 * frame.width + 55] & 255
+    };
+    assert_eq!(sample(&f), 21);
+    assert_ne!(pixels(&f)[108 * 300 + 32], pixels(&f)[108 * 300 + 172]);
+    f.event(material_button(&f, "Show"), 1, "").unwrap();
+    f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(35);
+    f.refresh_composed().unwrap();
+    assert!((22..52).contains(&sample(&f)));
+    settle(&mut f);
+    assert_eq!(sample(&f), 52);
+    f.event(material_button(&f, "Hide"), 1, "").unwrap();
+    settle(&mut f);
+    assert_eq!(sample(&f), 21);
+}
+
+#[test]
+fn glass_demo_switches_selection() {
+    let doc = mui_syntax::parse(include_str!("../../../../mui/examples/native_glass_capsules.mui"));
+    let mut f = form(&doc);
+    let start = pixels(&f);
+    f.composed.as_mut().unwrap().render_at_scale(&f.env, 393, 166, 3.).unwrap();
+    let triple = pixels(&f);
+    let at = |y: usize| (triple[y * 1179 + 700] & 255) as i32;
+    for (y, value) in [(96, 106), (97, 90), (98, 79), (100, 61), (175, 52), (250, 90), (251, 105)] {
+        assert!((at(y) - value).abs() <= 5, "row {y} was {}", at(y));
+    }
+    if let Some(path) = std::env::var_os("MOCIDA_CAPSULE_PREVIEW") {
+        let mut frame = f.composed.as_ref().unwrap().frame.borrow_mut();
+        let labels = frame.labels.clone();
+        assert!(frame.words_run(&labels, Rect::new(0., 0., 1179., 498.)));
+        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), 1179, 498);
+        encoder.set_color(png::ColorType::Rgb);
+        let bytes = frame.pixels.iter().flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8]).collect::<Vec<_>>();
+        encoder.write_header().unwrap().write_image_data(&bytes).unwrap();
+    }
+    f.event(target(&f, 7), 1, "").unwrap();
+    assert_eq!(f.env.get("tab"), Some("0"));
+    assert_ne!(start[115 * 393 + 50], pixels(&f)[115 * 393 + 50]);
+}
+
+#[test]
+#[ignore = "manual timing of a moving highlight, run with --nocapture"]
+fn glass_pointer_timing() {
+    let doc = capsule("");
+    let mut f = form(&doc);
+    let id = target(&f, 6);
+    let start = Instant::now();
+    for i in 0..500 {
+        f.event(id, 5, &format!("{},58", 60 + i % 270)).unwrap();
+    }
+    eprintln!("500 moves: {:?}", start.elapsed());
+    let p = pixels(&f);
+    f.event(id, 5, "62,58").unwrap();
+    assert!(pixels(&f) != p);
+}
+
 /// Lets time pass until no scroll glides any more.
 fn rest(f: &mut Form<'_>) {
     while !f.composed.as_ref().unwrap().state.glides.is_empty() {

@@ -896,6 +896,11 @@ impl<'a> Item<'a> {
                     "enabled",
                     "label",
                     "glassGroup",
+                    "glassUnion",
+                    "glassNamespace",
+                    "glassTransition",
+                    "glassAppearance",
+                    "glassShadow",
                     "glassStyle",
                     "glassShape",
                     "glassSpacing",
@@ -1422,7 +1427,7 @@ struct Interaction<'a> {
     feedback: HashMap<usize, motion::Feedback>,
     springs: HashMap<(usize, u8), motion::Spring>,
     contours: HashMap<usize, [motion::Spring; 5]>,
-    matched: HashMap<String, usize>,
+    matched: HashMap<(String, String), usize>,
     focus: usize,
     hover: HashMap<usize, f32>,
     /// When each animated element appeared and the last frame that drew it.
@@ -2157,7 +2162,12 @@ impl<'a> Interaction<'a> {
             "rectangle" => 0.,
             other => return Err(format!("unknown glassShape {other}")),
         };
-        let visible = ev.number(el, "glassVisibility", 1.).clamp(0., 1.);
+        let transition = motion::transition(ev, el)?;
+        let visible = if transition == motion::Transition::Materialize {
+            1.
+        } else {
+            ev.number(el, "glassVisibility", 1.).clamp(0., 1.)
+        };
         if visible < 1. {
             r = Rect::new(
                 r.x + r.w * 0.5 * (1. - visible),
@@ -2170,18 +2180,12 @@ impl<'a> Interaction<'a> {
             r,
             radius: radius * visible,
         };
-        let duration = if flag(el, "reduceMotion") || self.pressed {
+        let duration = if flag(el, "reduceMotion") || self.pressed || transition != motion::Transition::Matched {
             0.
         } else {
             ev.number(el, "transition", 0.)
         };
-        let name = keyword(el, "glassEffectID");
-        let id = if name.is_empty() {
-            motion::key(el)
-        } else {
-            let next = self.matched.len() + 1;
-            *self.matched.entry(name).or_insert(next)
-        };
+        let id = self.glass_track(el, transition);
         let coords = [next.r.x, next.r.y, next.r.w, next.r.h, next.radius];
         let springs = self.contours.entry(id).or_default();
         let [x, y, w, h, radius] = std::array::from_fn(|i| {
@@ -2806,11 +2810,13 @@ impl<'a> Interaction<'a> {
         let mut children = item.children.iter().filter(|c| !c.sticky).peekable();
         while let Some(child) = children.next() {
             let group = keyword(child.el, "glassGroup");
-            if child.el.name != "Glass" || group.is_empty() {
+            let union = keyword(child.el, "glassUnion");
+            if child.el.name != "Glass" || (group.is_empty() && union.is_empty()) {
                 self.draw(child, frame, ev, start, sub, top, opacity)?;
                 continue;
             }
             // A contiguous group shares the optical settings of its first member.
+            let namespace = keyword(child.el, "glassNamespace");
             let mut shapes = Vec::new();
             let mut member = child;
             loop {
@@ -2831,11 +2837,26 @@ impl<'a> Interaction<'a> {
                 }
                 if !children
                     .peek()
-                    .is_some_and(|c| c.el.name == "Glass" && keyword(c.el, "glassGroup") == group)
+                    .is_some_and(|c| c.el.name == "Glass"
+                        && keyword(c.el, "glassGroup") == group
+                        && keyword(c.el, "glassUnion") == union
+                        && keyword(c.el, "glassNamespace") == namespace)
                 {
                     break;
                 }
                 member = children.next().unwrap();
+            }
+            // A union spans even separated siblings. Unlike proximity blending
+            // it has one continuous rim with no interior seam.
+            if !union.is_empty() && shapes.len() > 1 {
+                let mut r = shapes[0].r;
+                for s in &shapes[1..] {
+                    let (x, y) = (r.x.min(s.r.x), r.y.min(s.r.y));
+                    r = Rect::new(x, y, (r.x + r.w).max(s.r.x + s.r.w) - x,
+                        (r.y + r.h).max(s.r.y + s.r.h) - y);
+                }
+                shapes[0].r = r;
+                shapes.truncate(1);
             }
             self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
         }
@@ -2885,6 +2906,9 @@ pub(super) struct Composition<'a> {
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
+        self.render_at_scale(env, width, height, content_scale())
+    }
+    fn render_at_scale(&mut self, env: &Env, width: i32, height: i32, scale: f32) -> Result<(), String> {
         // A copy keeps the order of what it was made from, so one walk compares them.
         let same = |copy: &HashMap<String, String>| copy.len() == env.vars.len() && copy.iter().eq(env.vars.iter());
         FRAME_SIGNALS.with(|s| {
@@ -2972,7 +2996,7 @@ impl<'a> Composition<'a> {
         };
         profile("layout", start);
         let mut frame = self.frame.borrow_mut();
-        let scale = if scrolling { 1. } else { content_scale() };
+        let scale = if scrolling { 1. } else { scale };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
         frame.wallpaper(self.material, self.state.dark);
         #[cfg(all(target_os = "linux", feature = "desktop-glass"))]

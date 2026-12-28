@@ -1,0 +1,52 @@
+// Two glass surfaces on a uniform backdrop. The inner controls use flat fills.
+App() {
+  title: "Mocida | Liquid Glass"
+  width: 393
+  height: 166
+  background: #151515
+  entry: Capsules
+}
+
+view Capsules() {
+  mut tab = signal(2)
+  Stack(freeLayout: true, width: 393, height: 166) {
+    Glass(x: 16, y: 32, width: 361, height: 52, effect: "liquid-glass",
+          glassShape: "capsule", interactive: true) {}
+    Rectangle(x: 24, y: 40, width: 36, height: 36, radius: 18, background: #ffffff14)
+    Rectangle(x: 35.5, y: 57.3, width: 13, height: 1.4, radius: 0.7, background: #fafafa)
+    Rectangle(x: 41.3, y: 51.5, width: 1.4, height: 13, radius: 0.7, background: #fafafa)
+    Text("Segure para falar", x: 73, y: 30.5, height: 52, vAlign: "center", size: 18, color: #989791)
+    Rectangle(x: 289, y: 40, width: 36, height: 36, radius: 18, background: #ffffff14)
+    Rectangle(x: 300, y: 49, width: 14, height: 14, radius: 7, borderColor: #c7c6be, borderWidth: 1.2)
+    Rectangle(x: 299, y: 48, width: 16, height: 8, background: #444444)
+    Rectangle(x: 303.5, y: 50, width: 7, height: 10.5, radius: 3.5, borderColor: #c7c6be, borderWidth: 1.2)
+    Rectangle(x: 306.4, y: 62, width: 1.2, height: 4, background: #c7c6be)
+    Rectangle(x: 333, y: 40, width: 36, height: 36, radius: 18, background: #ffffff14)
+    Rectangle(x: 345, y: 52, width: 12, height: 12, radius: 2.5, background: #fafafa)
+
+    Glass(x: 21, y: 92, width: 351, height: 62, effect: "liquid-glass",
+          glassShape: "capsule", glassStyle: "regular") {}
+    Rectangle(x: 25 + tab * 83.5, y: 96, width: 92, height: 54, radius: 27, background: #00000070)
+    Rectangle(x: 62, y: 106.5, width: 19, height: 19, radius: 9.5, borderWidth: 1.5, borderColor: #fafafa)
+    Rectangle(x: 62, y: 122.4, width: 5, height: 1.5, radius: 0.75, rotation: -50, background: #fafafa)
+    Rectangle(x: 62.3, y: 124, width: 10, height: 1.5, radius: 0.75, background: #fafafa)
+    Rectangle(x: 146, y: 114, width: 17, height: 12, radius: 2, borderWidth: 1.5, borderColor: #fafafa)
+    Rectangle(x: 147, y: 110.5, width: 15, height: 1.5, radius: 0.75, background: #fafafa)
+    Rectangle(x: 149.5, y: 106.5, width: 10, height: 1.5, radius: 0.75, background: #fafafa)
+    Rectangle(x: 228, y: 113, width: 7, height: 1.5, rotation: -45, background: #fafafa)
+    Rectangle(x: 228, y: 117.5, width: 7, height: 1.5, rotation: 45, background: #fafafa)
+    Rectangle(x: 241, y: 113, width: 7, height: 1.5, rotation: 45, background: #fafafa)
+    Rectangle(x: 241, y: 117.5, width: 7, height: 1.5, rotation: -45, background: #fafafa)
+    Rectangle(x: 237.25, y: 107.5, width: 1.5, height: 17, rotation: 8, background: #fafafa)
+    Rectangle(x: 320, y: 107, width: 11, height: 15, radius: 2, rotation: 6, borderWidth: 1.5, borderColor: #fafafa)
+    Rectangle(x: 312, y: 111, width: 11, height: 15, radius: 2, rotation: -6, borderWidth: 1.5, borderColor: #fafafa, background: #343434)
+    Text("Conversa", x: 29, y: 130, width: 84, height: 14, align: "center", vAlign: "center", size: 10, color: #fafafa)
+    Button("", x: 29, y: 96, width: 84, height: 54, variant: "row", onClick: { tab = 0 })
+    Text("Projetos", x: 112.5, y: 130, width: 84, height: 14, align: "center", vAlign: "center", size: 10, color: #fafafa)
+    Button("", x: 112.5, y: 96, width: 84, height: 54, variant: "row", onClick: { tab = 1 })
+    Text("Code", x: 196, y: 130, width: 84, height: 14, align: "center", vAlign: "center", size: 10, color: #fafafa)
+    Button("", x: 196, y: 96, width: 84, height: 54, variant: "row", onClick: { tab = 2 })
+    Text("Artefatos", x: 279.5, y: 130, width: 84, height: 14, align: "center", vAlign: "center", size: 10, color: #fafafa)
+    Button("", x: 279.5, y: 96, width: 84, height: 54, variant: "row", onClick: { tab = 3 })
+  }
+}

@@ -185,9 +185,49 @@ Glass(x: 194, y: 31, width: 86, height: 86, effect: "liquid-glass",
 * Up to 32 consecutive leaf Glass siblings sharing a literal `glassGroup`
   render as one optical surface. Set optics and `glassSpacing` on the first
   sibling. Set geometry per member. Spacing controls how close the shapes
-  must be to merge. This is a portable approximation of the
-  [SwiftUI material](https://developer.apple.com/documentation/swiftui/glass).
-  It does not use an Apple compositor or implement SwiftUI namespace matching.
+  must be to merge.
+
+#### Capsules, unions and transitions
+
+Run `mui-native mui/examples/native_glass_capsules.mui` from the repository
+root with the native runner on your path. The [sample](../../mui/examples/native_glass_capsules.mui)
+uses two surfaces. The inner buttons and selected tab use flat fills so
+they don't refract the same backdrop twice.
+
+![Two dark glass capsules at three backing pixels per point](images/materials/glass-capsules.png)
+
+```mui
+Glass(width: 300, height: 52, glassShape: "capsule", glassStyle: "regular",
+      glassAppearance: "auto", glassShadow: 1, interactive: true,
+      glassTransition: "materialize", transition: 240) {}
+Button("Cancel", width: 108, height: 40, variant: "glass")
+Button("Save", width: 108, height: 40, variant: "glassProminent", tint: #007aff)
+```
+
+* `glassAppearance` selects a neutral veil for regular glass. The default
+  `auto` follows local luminance. Use `light` or `dark` to hold a stronger
+  fixed veil. Clear glass omits it. `glassShadow` scales the contact and
+  drop shadows from 0 to 2 (default 1). Both accept signals.
+* The two button variants default to a capsule, retain the button's hit
+  region and choose label contrast from the painted surface. Set `radius`
+  or `textColor` to override. Prominent uses `tint`, then `fillColor`,
+  then the accent. Override its 0.86 tint strength with `tintOpacity`.
+* `glassTransition` on Glass defaults to `matchedGeometry`. A shared literal
+  `glassEffectID` connects alternate shapes within a `glassNamespace`.
+  `identity` snaps geometry and visibility. `materialize` animates optical
+  depth in place on insertion and when `glassVisibility` changes. Set a
+  positive `transition` in ms and keep the node mounted during fade-out.
+  `glassStyle: "identity"` instead removes the material, leaving children.
+* Give adjacent leaf Glass nodes a shared literal `glassUnion` to span
+  their bounding rectangle even across a gap. The first member supplies
+  radius and optics. Up to 32 consecutive members can share a union.
+  Changing the group, union or namespace starts a new surface. Names are
+  case-insensitive and the default namespace is local to the composition.
+
+These are portable compositor controls inspired by Apple's
+[custom view guide](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
+and [transition API](https://developer.apple.com/documentation/swiftui/glasseffecttransition).
+For the system material on supported Macs, see [AppKit](appkit-liquid-glass.md).
 
 On an interactive Windows desktop, hold the pointer still near the center
 of the display and run

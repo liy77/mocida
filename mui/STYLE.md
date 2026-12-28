@@ -49,6 +49,11 @@ cargo run -p mui-dev -- --ui-backend sdl ../mui/examples/appearance.mui
 
 ### Liquid Glass and Liquid Metal
 
+For the Windows and web compositor, try [glass capsules](examples/native_glass_capsules.mui).
+See the [composed glass options](../mocida/docs/MUI_WEBGPU.md#composed-liquid-glass)
+for adaptive appearance, shape unions, transitions and the `glass` and
+`glassProminent` button variants. These options are specific to composed views.
+
 From `mocida-rs`, select `MOCIDA_UI_BACKEND=sdl` and run
 `cargo run -p mui-dev -- ../mui/examples/materials.mui`. The interactive
 scene combines rounded linear gradients, two metals and a live glass lens.
