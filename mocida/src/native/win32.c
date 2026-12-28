@@ -120,14 +120,49 @@ static DWORD WINAPI pace_frames(void *unused) {
     LARGE_INTEGER rate, last, now;
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&last);
+    /* DwmFlush also waits for pending surface updates. On a busy desktop
+     * that can stall an otherwise ready animation for several refreshes.
+     * Schedule one wake against the compositor clock instead. Older Windows
+     * versions without high-resolution timers keep the compositor wait. */
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+    LONGLONG period = 0, epoch = 0, sampled = 0;
+    const LONGLONG minimum = rate.QuadPart * 4 / 1000;
     for (;;) {
         WaitForSingleObject(paceWake, INFINITE);
-        /* At least 4 ms apart, whatever the screen asks for. */
-        do {
-            if (FAILED(DwmFlush())) Sleep(8);
-            QueryPerformanceCounter(&now);
-        } while ((now.QuadPart - last.QuadPart) * 1000 < 4 * rate.QuadPart);
-        last = now;
+        QueryPerformanceCounter(&now);
+        if (timer && (!sampled || now.QuadPart - sampled >= rate.QuadPart)) {
+            DWM_TIMING_INFO info = {0};
+            info.cbSize = sizeof(info);
+            sampled = now.QuadPart;
+            period = 0;
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &info)) && info.qpcRefreshPeriod &&
+                info.qpcRefreshPeriod <= (ULONGLONG)rate.QuadPart / 20) {
+                period = (LONGLONG)info.qpcRefreshPeriod;
+                epoch = (LONGLONG)info.qpcVBlank;
+                /* Keep the original 250 Hz ceiling on very fast monitors. */
+                if (period < minimum) period *= (minimum + period - 1) / period;
+            }
+        }
+        int timed = 0;
+        if (period) {
+            /* Skip missed refreshes. A slow frame never accrues a backlog. */
+            LONGLONG phase = (now.QuadPart - epoch) % period;
+            if (phase < 0) phase += period;
+            LONGLONG delay = period - phase;
+            if (now.QuadPart + delay - last.QuadPart < minimum) delay += period;
+            LARGE_INTEGER due;
+            due.QuadPart = -((delay * 10000000 + rate.QuadPart - 1) / rate.QuadPart);
+            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+                timed = WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+        }
+        if (!timed) {
+            do {
+                if (FAILED(DwmFlush())) Sleep(8);
+                QueryPerformanceCounter(&now);
+            } while (now.QuadPart - last.QuadPart < minimum);
+        }
+        QueryPerformanceCounter(&last);
         HWND w = (HWND)InterlockedExchangePointer((PVOID volatile *)&paceWindow, NULL);
         if (w) PostMessageW(w, WM_FRAME, 0, 0);
     }
