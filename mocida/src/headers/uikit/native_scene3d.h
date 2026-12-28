@@ -114,12 +114,50 @@ int UINative3D_SetPostChain(UINative3D*, uint32_t count, const float* params, co
 /* Extended stream adds four UV pairs for normal, metallic/roughness,
  * occlusion and emissive charts. Zero UV means absent. */
 void UINative3D_SetMediaFrame(UINative3D*, uint32_t frame);
+/* D3D12 sequential lists. Build the next directional shadow map on device.
+ * All opaque vertices are included, plus up to 500000 untextured caster
+ * triangles (nine floats per triangle). Pass NULL,0 for no extras.
+ * On success the NEXT SetMappedEffects expects only the four projection
+ * and filter rows followed immediately by optional reflection records.
+ * On failure submit the normal CPU depth map packet. */
+int UINative3D_SetGpuShadow(UINative3D*, const float* xyz, uint32_t casterTriangleCount);
+/* D3D12 built-in materials. World plane N.xyz, d with the camera on the positive side.
+ * Pass NULL to disable. Material surface codes -901 and -902 denote water and glass. */
+int UINative3D_SetReflectionPlane(UINative3D*, const float* plane);
+/* D3D12. Options: HDR exposure, noise, mist, shutter, rain, warmth, sky
+   rotation (turns), film grain. Map: 512x256 linear RGBA32F equirectangular
+   radiance, or NULL with zero pixels to retain the current panorama. */
+int UINative3D_SetAtmosphere(UINative3D*, const float* options8, const float* map, uint32_t pixels);
+/* D3D12. Optional hint for the NEXT SetMappedEffects on the same scene.
+ * Pass sorted, disjoint (first, count) pairs in float4 rows, with the first
+ * depth sample at row 4. Include all changes since the previous successful
+ * shadow submission. NULL/0 retains the depth plane. Basis, filtering and
+ * reflection records are always updated. The full tree must still be valid:
+ * when the light projection changes the hint is ignored. */
+int UINative3D_SetShadowRanges(UINative3D*, const uint32_t* pairs, uint32_t numRanges);
+/* D3D12, after SetMappedEffects on an identity triangle list. Submit
+ * opaque triangles in this order independent of their resident offsets.
+ * Pairs (first vertex, vertex count) must partition [0, opaque) exactly.
+ * No custom shaders. Translucent order is unchanged. The next geometry
+ * upload/update or change of opacity boundary restores physical order. */
+int UINative3D_SetOpaqueOrder(UINative3D*, const uint32_t* pairs, uint32_t numRanges);
 int UINative3D_SetMappedEffects(UINative3D*, const float data[120], const float* material,
     uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
 int UINative3D_SetEffects(UINative3D*, const float data[120], const float* material,
                           uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
 /* Refresh a triangle list without re-uploading the atlas. */
 int UINative3D_UpdateGeometry(UINative3D* scene, const UINative3DMesh* mesh);
+/* D3D12 identity triangle lists, after a full upload and SetMappedEffects.
+ * Each sorted disjoint pair is (first vertex, vertex count), aligned to
+ * triangles. Include every newly appended vertex. NULL/0 keeps the existing
+ * prefix. The atlas stays resident; index values are implicitly 0..count-1.
+ * Next call SetMappedEffects to refresh the same ranges of the material
+ * stream and the entire light/shadow packet before rendering. Only bytes
+ * inside the ranges are read from vertices and material. */
+int UINative3D_UpdateRanges(UINative3D*, const UINative3DMesh*, const uint32_t* pairs, uint32_t numRanges);
+/* Replace rectangular regions of the resident RGBA atlas. Rectangles are
+ * x, y, width, height texels in a complete source atlas of identical size. */
+int UINative3D_UpdateTexture(UINative3D*, const UINative3DMesh*, const uint32_t* boxes, uint32_t numBoxes);
 int UINative3D_Upload(UINative3D* scene, const UINative3DMesh* mesh);
 /* Select the affine Mode25D mesh projection. Scale is physical pixels per
  * world unit. Zero restores perspective. Uses the same camera pose and a

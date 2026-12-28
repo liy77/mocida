@@ -16,7 +16,27 @@ if(MOCIDA_NATIVE_D3D12)
     if(NOT WIN32)
         message(FATAL_ERROR "D3D12 needs Windows; use -DMOCIDA_NATIVE_VULKAN=ON on Linux")
     endif()
-    # Avoid run-time file lookup. D3DCompile only compiles this library-owned shader.
+    # Compile built-ins at build time when Windows SDK tools are available.
+    find_program(MOCIDA_FXC fxc HINTS "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
+        "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+    if(MOCIDA_FXC)
+        function(mocida_dxbc name file entry model)
+            set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}.h")
+            add_custom_command(OUTPUT "${header}"
+                COMMAND "${MOCIDA_FXC}" /nologo /O3 /T ${model} /E ${entry} ${ARGN}
+                    /Vn ${name} /Fh "${header}" "${CMAKE_CURRENT_SOURCE_DIR}/${file}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${file}" VERBATIM)
+            target_sources(mocida_native_scene3d PRIVATE "${header}")
+        endfunction()
+        mocida_dxbc(meshVS mesh.hlsl vertMain vs_5_1)
+        mocida_dxbc(meshPS mesh.hlsl fragMain ps_5_1)
+        mocida_dxbc(effectsVS effects.hlsl vertMain vs_5_1)
+        mocida_dxbc(effectsPS effects.hlsl fragMain ps_5_1)
+        mocida_dxbc(screenVS effects.hlsl full vs_5_1 /DPOST=1 /DMSAA=0)
+        mocida_dxbc(screenPS effects.hlsl finish ps_5_1 /DPOST=1 /DMSAA=0)
+        mocida_dxbc(screenMS effects.hlsl finish ps_5_1 /DPOST=1 /DMSAA=1)
+        target_compile_definitions(mocida_native_scene3d PRIVATE MOCIDA_BUILTIN_DXBC=1)
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader}")
     file(READ "${shader}" HLSL_SOURCE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/effects.hlsl")

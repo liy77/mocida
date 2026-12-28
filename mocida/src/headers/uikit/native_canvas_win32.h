@@ -23,6 +23,12 @@ int UIWin32Canvas_DrawIcon(const UICanvasPainter *p, const uint32_t *pixels,
 /* Draw opaque 0xFFRRGGBB pixels into logical bounds during a Win32 paint. */
 int UIWin32Canvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixels,
                                  uint32_t w, uint32_t h, float x, float y, float dw, float dh);
+/* A nonzero generation identifies an immutable image until the next frame.
+ * Use zero to upload unconditionally. No pointer is held after the call. */
+int UIWin32Canvas_DrawFrame(const UICanvasPainter *p, const uint32_t *pixels, uint64_t generation,
+                             uint32_t w, uint32_t h, float x, float y, float dw, float dh);
+/* Signal that a worker completed a frame. Coalesces with an existing tick. */
+void UIWin32Canvas_FrameReady(void);
 /* Render a logical 96-DPI frame to a caller-owned top-down BGRA buffer. */
 int UIWin32Canvas_Readback(int w, int h, UICanvasPaint paint, void *context,
                            unsigned char *out, size_t capacity);

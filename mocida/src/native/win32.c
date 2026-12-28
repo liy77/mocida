@@ -106,6 +106,15 @@ static HANDLE paceWake;
 static HWND volatile paceWindow;
 static HWND paceAsked; /* UI thread: a WM_FRAME for this window is on its way */
 
+/* A worker can finish between compositor ticks. Consume the one outstanding
+ * request, never enqueue a second tick. Leave normal pacing to the compositor
+ * when there is no new 3D image, including while the user is in a menu. */
+void UIWin32Canvas_FrameReady(void) {
+    HWND w = (HWND)InterlockedExchangePointer((PVOID volatile *)&paceWindow, NULL);
+    if (w && !PostMessageW(w, WM_FRAME, 0, 0))
+        InterlockedCompareExchangePointer((PVOID volatile *)&paceWindow, w, NULL);
+}
+
 static DWORD WINAPI pace_frames(void *unused) {
     (void)unused;
     LARGE_INTEGER rate, last, now;
@@ -2817,6 +2826,7 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     }
     case WM_NCDESTROY:
         RemoveWindowSubclass(w, canvas_proc, token);
+        InterlockedCompareExchangePointer((PVOID volatile *)&paceWindow, NULL, w);
         if (paceAsked == w) paceAsked = NULL;
         break;
     }

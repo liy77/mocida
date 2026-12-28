@@ -2,6 +2,7 @@
 #include <uikit/native_scene3d.h>
 #include <cstring>
 #include <memory>
+#include <vector>
 #include <stdexcept>
 #include <string>
 
@@ -38,14 +39,28 @@ public:
 // Only call with a validated sample count in {1, 2, 4}.
 constexpr unsigned sampleSlot(uint32_t count) { return count >> 1; }
 
+struct UploadSpan { uint32_t first, count; };
+using Changes = std::vector<UploadSpan>;
+
 struct Backend {
+    float reflectionPlane[4]{};
+    virtual void atmosphere(const float*,const float*) {}
     std::string adapter;
     virtual ~Backend() = default;
     virtual void postChain(uint32_t,const float*,const char* const*) {
         throw std::runtime_error("Post-processing requires D3D12");
     }
-    virtual void effects(const float*,const float*,uint32_t,uint32_t,const float*,uint32_t) {
+    virtual void updateRanges(const UINative3DMesh&,const Changes&) {
+        throw std::runtime_error("Incremental triangle lists require D3D12");
+    }
+    virtual void gpuShadow(const float*,uint32_t) {
+        throw std::runtime_error("Device shadow maps require D3D12");
+    }
+    virtual void effects(const float*,const float*,uint32_t,uint32_t,const float*,uint32_t,const Changes*,const Changes*,bool) {
         throw std::runtime_error("Scene effects require D3D12");
+    }
+    virtual void opaqueOrder(const uint32_t*,uint32_t) {
+        throw std::runtime_error("Ordered triangle lists require D3D12");
     }
     virtual void materialPasses(uint32_t,const UINative3DMaterialPass*) {
         throw std::runtime_error("Per-material shaders require D3D12");
@@ -53,6 +68,7 @@ struct Backend {
     virtual void shaderPass(const char*, const char*) {
         throw std::runtime_error("Custom graphics stages unavailable on this driver");
     }
+    virtual bool updateTexture(const UINative3DMesh&,const uint32_t*,uint32_t){return false;}
     virtual void updateGeometry(const UINative3DMesh& mesh) { upload(mesh); }
     virtual void upload(const UINative3DMesh&) = 0;
     virtual void draw(const Frame&, uint8_t*) = 0;

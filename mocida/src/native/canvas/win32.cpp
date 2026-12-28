@@ -179,6 +179,7 @@ struct CanvasFrame {
     TextLines *lines;
     /* Where the picture of the whole frame goes, when the target keeps one. */
     ComPtr<ID2D1Bitmap> *ground;
+    uint64_t *groundGeneration;
 };
 
 struct UIWin32Canvas {
@@ -208,6 +209,7 @@ struct UIWin32Canvas {
     float flipDpi = 0;
     ComPtr<ID2D1SolidColorBrush> flipBrush;
     ComPtr<ID2D1Bitmap> ground;
+    uint64_t groundGeneration = 0;
     ComPtr<ID3D11Texture2D> staging;
     RECT staged[32] = {};
     int stagedCount = 0;
@@ -378,7 +380,7 @@ static int drawText(void *context, const char *text, const char *family,
 }
 
 static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
-                float x, float y, float dw, float dh, bool alpha = false) {
+                float x, float y, float dw, float dh, bool alpha = false, uint64_t generation = 0) {
     if (!(dw > 0 && dh > 0) || !std::isfinite(x) || !std::isfinite(y) ||
         !std::isfinite(x + dw) || !std::isfinite(y + dh)) return 0;
     if (!pixels || !w || !h || w > 8192 || h > 8192) return 0;
@@ -386,9 +388,14 @@ static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
     /* The first picture that covers the target goes to the same place every frame. */
     const auto size = s.target->GetPixelSize();
     ComPtr<ID2D1Bitmap> *ground = !alpha && size.width == w && size.height == h ? s.ground : nullptr;
-    if (ground) s.ground = nullptr;
+    bool same = ground && generation && *s.groundGeneration == generation;
+    if (ground) {
+        s.ground = nullptr;
+        *s.groundGeneration = 0;
+    }
     if (ground && *ground && (*ground)->GetPixelSize().width == w && (*ground)->GetPixelSize().height == h &&
-        SUCCEEDED((*ground)->CopyFromMemory(nullptr, pixels, 4 * w))) {
+        (same || SUCCEEDED((*ground)->CopyFromMemory(nullptr, pixels, 4 * w)))) {
+        *s.groundGeneration = generation;
         s.target->DrawBitmap(ground->Get(), D2D1::RectF(x, y, x + dw, y + dh));
         return 1;
     }
@@ -398,7 +405,7 @@ static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
     if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props,
                                       bitmap.GetAddressOf()))) return 0;
     s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(x, y, x + dw, y + dh));
-    if (ground) *ground = bitmap;
+    if (ground) { *ground = bitmap; *s.groundGeneration = generation; }
     return 1;
 }
 
@@ -412,6 +419,12 @@ int UIWin32Canvas_DrawPixelsRect(const UICanvasPainter *p, const uint32_t *pixel
                                  uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
     return p && p->ops == &operations && p->context &&
            blit(p->context, pixels, w, h, x, y, dw, dh);
+}
+
+int UIWin32Canvas_DrawFrame(const UICanvasPainter *p, const uint32_t *pixels, uint64_t generation,
+                             uint32_t w, uint32_t h, float x, float y, float dw, float dh) {
+    return p && p->ops == &operations && p->context &&
+           blit(p->context, pixels, w, h, x, y, dw, dh, false, generation);
 }
 
 int UIWin32Canvas_DrawIcon(const UICanvasPainter *p, const uint32_t *pixels,
@@ -663,7 +676,7 @@ static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
             i = c->lines.frame - i->second.used > 128 ? c->lines.kept.erase(i) : std::next(i);
     CanvasFrame frame = {c->factory.Get(), c->write.Get(), target, brush.Get(),
                          &c->path, &c->points, &c->format, &c->text, c->font,
-                         &c->fontSize, &c->lines, ground};
+                         &c->fontSize, &c->lines, ground, &c->groundGeneration};
     UICanvasPainter painter = {extent.width, extent.height, &frame, &operations};
     target->BeginDraw();
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
