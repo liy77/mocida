@@ -708,6 +708,8 @@ struct Item<'a> {
     hug: bool,
     /// Width given by the column it fills (`fillWidth`).
     fill: Option<f32>,
+    /// Safe vertical extent of a passive row, relative to its origin.
+    paint_span: Option<(f32, f32)>,
 }
 impl<'a> Item<'a> {
     fn new(el: &'a Element, ev: &Eval) -> Result<Self, String> {
@@ -1003,6 +1005,7 @@ impl<'a> Item<'a> {
             rich: None,
             hug: false,
             fill: None,
+            paint_span: None,
             ticks: ev.number(el, "ticks", 0.).clamp(0., 5.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
             sticky: keyword(el, "position") == "sticky",
@@ -1010,6 +1013,31 @@ impl<'a> Item<'a> {
                 .or_else(|| color(el, "focusRing"))
                 .unwrap_or(0),
         })
+    }
+    /// Compute these bounds once per layout. Never skip a subtree that owns
+    /// input, runs an animation, or could draw outside the measured extent.
+    fn measure_rows(&mut self) -> Option<(f32, f32)> {
+        let mut span = (0.0_f32, self.rect.h);
+        let mut passive = matches!(self.el.name.as_str(),
+            "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer")
+            && !self.sticky
+            && !self.el.props.iter().any(|p| matches!(p.name.as_str(),
+                "onEscape" | "onClick" | "hoverBackground" | "hoverScale" | "interactive" |
+                "scale" | "rotation" | "shadow" | "reflection" | "animateIn" | "fadeIn" |
+                "onEnd" | "pointerLight" | "material" | "effect" | "spin"));
+        for child in &mut self.children {
+            let extent = child.measure_rows();
+            if self.el.name == "Scroll" {
+                child.paint_span = extent;
+            }
+            if let Some((top, bottom)) = extent {
+                span.0 = span.0.min(child.rect.y + top);
+                span.1 = span.1.max(child.rect.y + bottom);
+            } else {
+                passive = false;
+            }
+        }
+        passive.then_some(span)
     }
     /// How wide the note is, with its delivery marks.
     fn note_width(&self, ev: &Eval) -> f32 {
@@ -1418,6 +1446,7 @@ struct Interaction<'a> {
     turn: i32,
     /// Last wheel step. Frames right after one render at logical resolution.
     wheeled: Option<Instant>,
+    wheel_at: (f32, f32),
     pointer: Option<(f32, f32)>,
     previous: Option<(f32, f32)>,
     /// Pointer travel since a MouseArea press; a short one is a click.
@@ -1508,8 +1537,8 @@ fn has_occluding_glass(nodes: &[Node]) -> bool {
         _ => false,
     })
 }
-fn record_self(name: &str, own: Instant) {
-    if profiling() {
+fn record_self(name: &str, own: Option<Instant>) {
+    if let Some(own) = own {
         let ms = own.elapsed().as_secs_f64() * 1000.;
         SELF_TIME.with(|m| {
             let mut m = m.borrow_mut();
@@ -1518,6 +1547,10 @@ fn record_self(name: &str, own: Instant) {
             e.1 += 1;
         });
     }
+}
+fn detailed_profile() -> bool {
+    static DETAIL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DETAIL.get_or_init(|| profiling() && std::env::var("MOCIDA_PROFILE").as_deref() != Ok("frames"))
 }
 pub(in crate::native) fn profiling() -> bool {
     use std::sync::OnceLock;
@@ -1743,7 +1776,7 @@ impl<'a> Interaction<'a> {
         }
         let clip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
         let small = !clip && stamp.is_some_and(|s| s.1 <= paint::loading::SMALL_FILE);
-        let read = if small && self.decoding < paint::loading::FRAME_SHARE {
+        let read = if !self.moving && small && self.decoding < paint::loading::FRAME_SHARE {
             let start = Instant::now();
             let read = paint::Picture::decode(path);
             self.decoding += start.elapsed().as_secs_f32() * 1000.;
@@ -2097,6 +2130,7 @@ impl<'a> Interaction<'a> {
     /// A wheel step: the areas under the pointer glide there, the inner one first.
     fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
+        self.wheel_at = (x, y);
         // A touchpad sends many small steps and is smooth by itself.
         let resting = self.glides.is_empty();
         let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
@@ -2213,7 +2247,7 @@ impl<'a> Interaction<'a> {
         sticky_y: f32,
         mut opacity: f32,
     ) -> Result<(), String> {
-        let own = Instant::now();
+        let own = detailed_profile().then(Instant::now);
         let el = item.el;
         opacity *= ev.number(el, "opacity", 1.).clamp(0., 1.);
         let mut r = item.rect.offset(origin.0, origin.1);
@@ -2816,6 +2850,12 @@ impl<'a> Interaction<'a> {
         }
         let mut children = item.children.iter().filter(|c| !c.sticky).peekable();
         while let Some(child) = children.next() {
+            if let Some((top, bottom)) = child.paint_span {
+                let y = start.1 + child.rect.y;
+                if y + bottom < sub.y - 2. || y + top > sub.y + sub.h + 2. {
+                    continue;
+                }
+            }
             let group = keyword(child.el, "glassGroup");
             let union = keyword(child.el, "glassUnion");
             if child.el.name != "Glass" || (group.is_empty() && union.is_empty()) {
@@ -2904,6 +2944,7 @@ pub(super) struct Composition<'a> {
     tweens: HashMap<String, (f32, f32, f32)>,
     tweened: Instant,
     design: (f32, f32),
+    has_scroll: bool,
     /// The last layout, for the size of the window it was made for.
     laid: Option<((i32, i32), Item<'a>)>,
     /// When the disk was last asked about the files on view.
@@ -2998,6 +3039,7 @@ impl<'a> Composition<'a> {
                 let mut root = Item::new(self.root, &ev)?;
                 ev.expand(&self.root.children, &mut root.children, 0)?;
                 root.measure(&ev, w, h, false);
+                if self.has_scroll { root.measure_rows(); }
                 root
             }
         };
@@ -3012,6 +3054,9 @@ impl<'a> Composition<'a> {
         }
         let s = &mut self.state;
         let now = self.clock.elapsed().as_secs_f32() * 1000.;
+        if profiling() && scrolling && s.moving {
+            profile("interval", self.clock + std::time::Duration::from_secs_f32(s.elapsed / 1000.));
+        }
         s.delta = (now - s.elapsed).clamp(1., 64.);
         s.elapsed = now;
         s.frame_no += 1;
@@ -3020,6 +3065,14 @@ impl<'a> Composition<'a> {
         s.animate = sliding;
         s.still = ev.comfort.still;
         s.moving = scrolling;
+        frame.scrolling.clear();
+        if scrolling && !s.still {
+            for ((r, _, max), id) in s.scroll.iter().zip(&s.scroll_ids) {
+                if *max > 0. && (s.glides.contains_key(id) || r.contains(s.wheel_at.0, s.wheel_at.1)) {
+                    frame.scrolling.push(*r);
+                }
+            }
+        }
         s.hits.clear();
         s.menus.clear();
         s.escapes.clear();
@@ -3029,7 +3082,7 @@ impl<'a> Composition<'a> {
         // resize removes the overflow. DOM/HWND identity must stay stable.
         let implicit = self.root.name == "Stack" && !flag(self.root, "freeLayout");
         // The wheel reaches nested Scroll areas only through this surface.
-        if implicit || self.root.name == "Scroll" || has_scroll(&self.root.children) {
+        if implicit || self.has_scroll {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
@@ -3083,7 +3136,7 @@ impl<'a> Composition<'a> {
             super::desktop_glass::present_pill(&mut frame.pixels, w, h, scale);
             frame.spoiled = true;
         }
-        if profiling() {
+        if detailed_profile() {
             use std::io::Write;
             let path = std::env::temp_dir().join("mocida-profile.log");
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -3153,6 +3206,7 @@ impl<'a> Form<'a> {
             tweened: Instant::now(),
             design: (cfg.width as f32, cfg.height as f32),
             laid: None,
+            has_scroll: root.name == "Scroll" || has_scroll(&root.children),
             looked: Instant::now(),
             values: style::ReactiveEnv { signals: HashMap::new() },
         };

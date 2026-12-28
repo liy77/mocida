@@ -34,6 +34,7 @@ fn field(shapes: &[Contour], x: f32, y: f32, spacing: f32) -> f32 {
 // An idle surface can be reused only on exactly the same backing pixels.
 // Include the blur halo so moving content outside the rim invalidates it.
 pub(super) struct Resolved {
+    origin_y: usize,
     inputs: Vec<u32>,
     source: Vec<u32>,
     result: Vec<u32>,
@@ -59,6 +60,7 @@ impl Resolved {
 #[derive(Clone, PartialEq)]
 pub(super) struct Optics {
     id: usize,
+    scroll_sample: bool,
     shapes: Vec<Contour>,
     clip: Rect,
     area: Rect,
@@ -124,6 +126,7 @@ impl Optics {
         }
         o.cursor = o.cursor.map(|(cx, cy)| (cx - x, cy - y));
         o.clip = Rect::default();
+        o.scroll_sample = false; // Sampling resolution does not change the lens geometry.
         o
     }
 }
@@ -265,18 +268,34 @@ impl Frame {
     /// What else decides the pixels of a surface, next to those behind it.
     fn inputs(&self, o: &Optics, patch: [usize; 4], masks: &[(Rect, f32)], studio: u32) -> Vec<u32> {
         let mut inputs = vec![o.rgb, self.width as u32, self.height as u32, studio,
-                              o.appearance as u32, o.shadow.to_bits()];
-        inputs.extend(patch.map(|v| v as u32));
+                              o.appearance as u32, o.shadow.to_bits(), o.scroll_sample as u32];
+        // A vertical scroll can translate the entire capture by whole pixels.
+        // Reuse only after comparing the complete source, including the halo.
+        // Screen-space grain, reflections and clipped edges stay anchored.
+        let inside = |r: Rect, pad: f32| {
+            o.bounds.x >= r.x + pad && o.bounds.y >= r.y + pad
+                && o.bounds.x + o.bounds.w <= r.x + r.w - pad
+                && o.bounds.y + o.bounds.h <= r.y + r.h - pad
+        };
+        let local = o.metal.is_none() && o.noise == 0. && inside(o.clip, 0.)
+            && masks.iter().all(|&(r, radius)| inside(r, radius + 1.));
+        let dy = if local { patch[1] as f32 } else { 0. };
+        inputs.extend([local as u32, patch[0] as u32, if local { 0 } else { patch[1] as u32 },
+                       patch[2] as u32, patch[3] as u32, o.shapes.len() as u32]);
+        if !local {
+            inputs.extend([o.clip.x, o.clip.y, o.clip.w, o.clip.h].map(f32::to_bits));
+        }
         inputs.extend(
             [
                 o.opacity, o.clear, o.reflect, o.blur, o.amount, o.refraction, o.spec, o.rim, o.sat, o.dispersion,
-                o.noise, o.ripple, o.iris, o.band, o.spacing, o.bounds.x, o.bounds.y, o.bounds.w, o.bounds.h,
+                o.noise, o.ripple, o.iris, o.band, o.spacing, o.bounds.x, o.bounds.y - dy, o.bounds.w, o.bounds.h,
             ]
             .map(f32::to_bits),
         );
         for s in &o.shapes {
-            inputs.extend([s.r.x, s.r.y, s.r.w, s.r.h, s.radius].map(f32::to_bits));
+            inputs.extend([s.r.x, s.r.y - dy, s.r.w, s.r.h, s.radius].map(f32::to_bits));
         }
+        if local { return inputs; }
         for (m, radius) in masks {
             inputs.extend([m.x, m.y, m.w, m.h, *radius].map(f32::to_bits));
         }
@@ -290,7 +309,7 @@ impl Frame {
         }
         let saved = self.resolves.get(&o.id)?;
         let (x, y, w, h) = Patch::span(self, o.inner, o.blur);
-        (saved.inputs == self.inputs(o, [x, y, w, h], masks, 0)).then_some((saved, [x, y, w, h]))
+        (saved.origin_y == y && saved.inputs == self.inputs(o, [x, y, w, h], masks, 0)).then_some((saved, [x, y, w, h]))
     }
     /// Puts the kept pixels back where the frame is being repainted. False when there are none.
     pub(super) fn liquid_again(&mut self, o: &Optics) -> bool {
@@ -453,6 +472,10 @@ impl Frame {
         self.metal_index += usize::from(metal && slot < 32);
         let optics = Optics {
             id: motion::key(el),
+            scroll_sample: !metal && blur >= 6. && self.scrolling.iter().any(|r| {
+                let hit = r.intersection(cover);
+                hit.w > 0. && hit.h > 0.
+            }),
             shapes: shapes.to_vec(),
             clip,
             area,
@@ -528,7 +551,11 @@ impl Frame {
         let swell = press * (size * 0.058).min(2.5 * k);
         let t0 = std::time::Instant::now();
         let mut frost = Patch::capture(self, inner, blur);
-        let printed = frost.print(behind, k);
+        let printed = if optics.scroll_sample {
+            frost.scroll_ink(behind, k)
+        } else {
+            frost.print(behind, k)
+        };
         crate::native::composed::profile("glass-print", t0);
         let patch = Rect::new(frost.x as f32, frost.y as f32, frost.w as f32, frost.h as f32);
         // Everything the surface can paint lies inside the patch, so its result is a
@@ -549,6 +576,7 @@ impl Frame {
             if let Some(saved) = self.resolves.get_mut(&id) {
                 saved.used = tick;
                 if saved.inputs == inputs && saved.source == frost.pixels {
+                    saved.origin_y = frost.y;
                     // Borrow the stored copy independently while writing the frame.
                     for (j, row) in saved.result.chunks_exact(frost.w).enumerate() {
                         let offset = (j + frost.y) * self.width + frost.x;
@@ -577,7 +605,9 @@ impl Frame {
         // Test the entire capture including the halo and printed labels. Never
         // infer uniformity from a handful of samples on a scrolling backdrop.
         let flat = !metal && frost.pixels.iter().all(|&p| p == frost.pixels[0]);
-        if !flat {
+        if !flat && optics.scroll_sample {
+            frost.scroll_blur(blur);
+        } else if !flat {
             frost.blur(blur);
         }
         crate::native::composed::profile("glass-blur", t0);
@@ -880,6 +910,7 @@ impl Frame {
             self.resolves.insert(
                 id,
                 Resolved {
+                    origin_y: frost.y,
                     inputs,
                     source,
                     result,

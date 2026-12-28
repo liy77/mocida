@@ -5,7 +5,7 @@
 
 #include <d2d1_1.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_6.h>
 #include <dwrite_3.h>
 #include <appmodel.h>
 #include <string>
@@ -203,9 +203,14 @@ struct UIWin32Canvas {
     ComPtr<ID3D11DeviceContext> gpu;
     ComPtr<IDXGISwapChain1> chain;
     ComPtr<ID2D1DeviceContext> flipTarget;
+    ComPtr<ID2D1Bitmap1> flipBitmap;
+    ComPtr<ID3D11Texture2D> flipBuffer;
+    float flipDpi = 0;
     ComPtr<ID2D1SolidColorBrush> flipBrush;
     ComPtr<ID2D1Bitmap> ground;
     ComPtr<ID3D11Texture2D> staging;
+    RECT staged[32] = {};
+    int stagedCount = 0;
     UINT flipW = 0, flipH = 0, stagingW = 0, stagingH = 0;
 };
 
@@ -761,7 +766,10 @@ static void drop_flip(UIWin32Canvas *c) {
     if (c->flipTarget) c->flipTarget->SetTarget(nullptr);
     c->ground.Reset();
     c->flipBrush.Reset();
+    c->flipBitmap.Reset();
+    c->flipBuffer.Reset();
     c->flipTarget.Reset();
+    c->stagedCount = 0;
     c->staging.Reset();
     c->chain.Reset();
     /* A window takes a new swap chain only once the old one is really gone. */
@@ -776,7 +784,24 @@ static void drop_flip(UIWin32Canvas *c) {
 
 static HRESULT make_flip(UIWin32Canvas *c, HWND window, UINT w, UINT h) {
     HRESULT hr = E_FAIL;
+    // Prefer a hardware adapter for this window without changing system policy.
+    // Older drivers can still let D3D choose, then fall back to WARP.
+    ComPtr<IDXGIFactory6> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        for (UINT i = 0; ; ++i) {
+            ComPtr<IDXGIAdapter1> candidate;
+            if (FAILED(factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                          IID_PPV_ARGS(&candidate)))) break;
+            DXGI_ADAPTER_DESC1 desc = {};
+            if (FAILED(candidate->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+            hr = D3D11CreateDevice(candidate.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                   c->device.ReleaseAndGetAddressOf(), nullptr, c->gpu.ReleaseAndGetAddressOf());
+            if (SUCCEEDED(hr)) break;
+        }
+    }
     for (const auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+        if (SUCCEEDED(hr)) break;
         hr = D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                c->device.ReleaseAndGetAddressOf(), nullptr, c->gpu.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr)) break;
@@ -806,7 +831,7 @@ static HRESULT make_flip(UIWin32Canvas *c, HWND window, UINT w, UINT h) {
 }
 
 /* Copies parts of the finished frame out of the GPU into `under`. */
-static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *reads, int count, HDC under) {
+static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *reads, int count, HDC under, bool moving) {
     const auto cut = [&](RECT r) {
         r.left = std::max(r.left, 0L);
         r.top = std::max(r.top, 0L);
@@ -821,6 +846,9 @@ static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *re
         w = std::max(w, UINT(r.right - r.left));
         h += UINT(r.bottom - r.top);
     }
+    const bool pipelined = moving && count > 0 && count == c->stagedCount &&
+                           !std::memcmp(reads, c->staged, sizeof(RECT) * count);
+    c->stagedCount = 0;
     if (!w || !h) return S_OK;
     HRESULT hr;
     if (!c->staging || c->stagingW < w || c->stagingH < h) {
@@ -833,16 +861,27 @@ static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *re
         want.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         if (FAILED(hr = c->device->CreateTexture2D(&want, nullptr, c->staging.ReleaseAndGetAddressOf()))) return hr;
     }
-    UINT top = 0;
-    for (int i = 0; i < count; ++i) {
-        const RECT r = cut(reads[i]);
-        if (r.left >= r.right || r.top >= r.bottom) continue;
-        const D3D11_BOX box = {UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1};
-        c->gpu->CopySubresourceRegion(c->staging.Get(), 0, 0, top, 0, back, 0, &box);
-        top += box.bottom - box.top;
-    }
+    const auto enqueue = [&] {
+        UINT top = 0;
+        for (int i = 0; i < count; ++i) {
+            const RECT r = cut(reads[i]);
+            if (r.left >= r.right || r.top >= r.bottom) continue;
+            const D3D11_BOX box = {UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1};
+            c->gpu->CopySubresourceRegion(c->staging.Get(), 0, 0, top, 0, back, 0, &box);
+            top += box.bottom - box.top;
+        }
+    };
+    // Only native edit controls need CPU pixels. During animation, consume the
+    // previous copy before scheduling the current one. Never wait on a busy
+    // adapter while the DC still has a valid background at these coordinates.
+    if (!pipelined) enqueue();
     D3D11_MAPPED_SUBRESOURCE map;
-    if (FAILED(hr = c->gpu->Map(c->staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return hr;
+    hr = c->gpu->Map(c->staging.Get(), 0, D3D11_MAP_READ, pipelined ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0, &map);
+    if (pipelined && hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        c->stagedCount = count;
+        return S_OK;
+    }
+    if (FAILED(hr)) return hr;
     BITMAPINFO info = {};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = LONG(map.RowPitch / 4);
@@ -859,37 +898,56 @@ static HRESULT read_flip(UIWin32Canvas *c, ID3D11Texture2D *back, const RECT *re
         bits += size_t(rows) * map.RowPitch;
     }
     c->gpu->Unmap(c->staging.Get(), 0);
+    if (pipelined) enqueue();
+    if (count <= 32) {
+        std::memcpy(c->staged, reads, sizeof(RECT) * count);
+        c->stagedCount = count;
+    }
     return S_OK;
 }
 
 static HRESULT present(UIWin32Canvas *c, UINT w, UINT h, float dpi, UICanvasPaint paint, void *context,
-                       const RECT *reads, int count, HDC under) {
+                       const RECT *reads, int count, HDC under, bool moving) {
     HRESULT hr;
     c->flipTarget->SetTarget(nullptr);
     if (c->flipW != w || c->flipH != h) {
+        c->flipBitmap.Reset();
+        c->flipBuffer.Reset();
         if (FAILED(hr = c->chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return hr;
         c->flipW = w;
         c->flipH = h;
+        c->stagedCount = 0;
         c->ground.Reset();
     }
-    ComPtr<ID3D11Texture2D> back;
-    ComPtr<IDXGISurface> surface;
-    ComPtr<ID2D1Bitmap1> target;
-    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
-    if (FAILED(hr = c->chain->GetBuffer(0, IID_PPV_ARGS(&back))) || FAILED(hr = back.As(&surface)) ||
-        FAILED(hr = c->flipTarget->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target))) return hr;
-    c->flipTarget->SetTarget(target.Get());
+    // D3D11 keeps buffer zero stable across Present. Release both references
+    // before ResizeBuffers and rebuild the D2D view when the DPI changes.
+    if (!c->flipBitmap || c->flipDpi != dpi) {
+        ComPtr<IDXGISurface> surface;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
+        c->flipBitmap.Reset();
+        if (FAILED(hr = c->chain->GetBuffer(0, IID_PPV_ARGS(c->flipBuffer.ReleaseAndGetAddressOf()))) ||
+            FAILED(hr = c->flipBuffer.As(&surface)) ||
+            FAILED(hr = c->flipTarget->CreateBitmapFromDxgiSurface(surface.Get(), &props, &c->flipBitmap))) return hr;
+        c->flipDpi = dpi;
+    }
+    c->flipTarget->SetTarget(c->flipBitmap.Get());
     c->flipTarget->SetDpi(dpi, dpi);
     hr = draw(c, c->flipTarget.Get(), c->flipBrush, paint, context, &c->ground);
     c->flipTarget->SetTarget(nullptr);
-    if (SUCCEEDED(hr) && count > 0 && under) hr = read_flip(c, back.Get(), reads, count, under);
+    if (SUCCEEDED(hr) && count > 0 && under) hr = read_flip(c, c->flipBuffer.Get(), reads, count, under, moving);
+    else c->stagedCount = 0;
     /* No waiting here: a frame that comes before the refresh takes the place of the one before. */
     return FAILED(hr) ? hr : c->chain->Present(0, 0);
 }
 
 int UIWin32Canvas_Present(UIWin32Canvas *c, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
                           const RECT *reads, int count, HDC under) {
+    return UIWin32Canvas_PresentPaced(c, window, dpi, paint, context, reads, count, under, 0);
+}
+
+int UIWin32Canvas_PresentPaced(UIWin32Canvas *c, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
+                               const RECT *reads, int count, HDC under, int moving) {
     RECT client;
     if (!c || c->inFrame || !paint || dpi < 1 || dpi > 3072 || !GetClientRect(window, &client) ||
         client.right <= 0 || client.bottom <= 0) return 0;
@@ -902,7 +960,7 @@ int UIWin32Canvas_Present(UIWin32Canvas *c, HWND window, unsigned dpi, UICanvasP
             drop_flip(c);
             return first ? -1 : 0;
         }
-        const HRESULT hr = present(c, w, h, float(dpi), paint, context, reads, count, under);
+        const HRESULT hr = present(c, w, h, float(dpi), paint, context, reads, count, under, moving != 0);
         if (SUCCEEDED(hr)) return 1;
         if (hr == E_FAIL) return 0; /* the paint callback gave up */
         drop_flip(c);

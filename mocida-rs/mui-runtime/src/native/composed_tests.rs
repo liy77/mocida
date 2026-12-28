@@ -749,6 +749,60 @@ fn a_scroll_runs_under_the_glass_that_follows_it_and_rests_above() {
 }
 
 #[test]
+fn moving_glass_matches_a_fresh_paint_through_both_scroll_edges() {
+    let doc = mui_syntax::parse(r##"view Test(){
+      Stack(freeLayout: true,width: 300,height: 300,background: #262626){
+        Scroll(width: 280,height: 220){
+          Rectangle(width: 240,height: 170,fill: #00000000)
+          Glass(width: 150,height: 40,effect: "liquid-glass",blur: 8,noise: 0){}
+          Rectangle(width: 240,height: 260,fill: #00000000)
+        }
+      }
+    }"##);
+    let mut f = form(&doc);
+    for y in [40., 55., 65., 150., 190., 80., 0.] {
+        let paint = |form: &mut Form<'_>| {
+            form.composed.as_mut().unwrap().state.scroll[0].1 = y;
+            form.refresh_composed().unwrap();
+            pixels(form)
+        };
+        let moved = paint(&mut f);
+        let reference = paint(&mut form(&doc));
+        assert!(moved == reference, "translated glass differs at offset {y}");
+    }
+}
+
+#[test]
+fn scrolling_under_glass_restores_the_full_detail_frame() {
+    let rows = (0..24).map(|i| format!(
+        r#"ZStack(width: 277,height: 37) {{
+            Rectangle(width: 277,height: 37,fill: {},radius: 10)
+            Text("Message {i}",width: 230,height: 24)
+        }}"#, if i % 2 == 0 { "#18436a" } else { "#67143d" }
+    )).collect::<Vec<_>>().join("\n");
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ Stack(freeLayout: true,width: 301,height: 257,background: #141414){{
+          Scroll(x: 0,y: 0,width: 281,height: 250){{ {rows} }}
+          Glass(x: 1,y: 190,width: 275,height: 49,effect: "liquid-glass",blur: 12,occlude: true){{}}
+        }} }}"#
+    ));
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,120").unwrap();
+    assert!(!f.composed.as_ref().unwrap().frame.borrow().scrolling.is_empty());
+    rest(&mut f);
+    f.composed.as_mut().unwrap().state.wheeled = None;
+    f.refresh_composed().unwrap();
+    let settled = pixels(&f);
+    assert!(f.composed.as_ref().unwrap().frame.borrow().scrolling.is_empty());
+    // A separate first paint of the same scroll position has no retained lens or sample.
+    let mut reference = form(&doc);
+    reference.composed.as_mut().unwrap().state.scroll[0].1 = 120.;
+    reference.refresh_composed().unwrap();
+    assert_eq!(settled.iter().zip(pixels(&reference)).filter(|(a, b)| **a != *b).count(), 0);
+}
+
+#[test]
 fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
     let doc = mui_syntax::parse(&format!(

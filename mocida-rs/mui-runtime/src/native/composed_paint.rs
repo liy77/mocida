@@ -19,6 +19,7 @@ pub(in crate::native) struct Frame {
     /// Backing pixels per logical pixel, 1 or more.
     pub(super) scale: f32,
     pub(super) pixels: Vec<u32>,
+    pub(super) scrolling: Vec<Rect>,
     pub(super) labels: Vec<Label>,
     /// Moving pictures, drawn over the pixels each time the frame is painted.
     sprites: Vec<Sprite>,
@@ -1295,7 +1296,10 @@ impl Frame {
             return;
         }
         // A part needs enough pixels to pay for handing it over.
-        let parts = crew::hands().min((i1 - i0) * (j1 - j0) / 800);
+        // Small controls over a moving viewport reuse their rays. A thread
+        // hand-off costs more than shading the few rows of a button.
+        let batch = if self.scrolling.is_empty() { 800 } else { 2400 };
+        let parts = crew::hands().min((i1 - i0) * (j1 - j0) / batch);
         if parts < 2 {
             return self.raster(r, clip, sample);
         }
@@ -2106,6 +2110,98 @@ impl Patch {
             .collect();
         patch.print(&labels, 1.);
     }
+    /// While a list is moving, the blur needs ink density, not a synchronous
+    /// readback of the platform text canvas. Use the measured line boxes, including
+    /// the short last line of a paragraph. Visible text still uses the native painter.
+    fn scroll_ink(&mut self, labels: &[Label], scale: f32) -> bool {
+        for label in labels {
+            let b = label.bounds();
+            let x = (b.x * scale - self.x as f32).round() as usize;
+            let end = ((b.x + b.w) * scale - self.x as f32).round() as usize;
+            let y = (b.y * scale - self.y as f32).round() as usize;
+            let bottom = ((b.y + b.h) * scale - self.y as f32).round() as usize;
+            let mut tail = (bottom, end);
+            if let (Some((rich, _)), Some((r, _, _))) = (&label.rich, label.layout) {
+                tail = (((r.y + rich.end.1) * scale - self.y as f32).round() as usize,
+                        ((r.x + rich.end.0) * scale - self.x as f32).round() as usize);
+            }
+            let density = if label.bold { 0.24 } else { 0.16 };
+            let ink = (density * (label.color >> 24) as f32) as u32;
+            for j in y..bottom.min(self.h) {
+                let right = if j < tail.0 { end } else { end.min(tail.1) }.min(self.w);
+                if right > x {
+                    for p in &mut self.pixels[j * self.w + x..j * self.w + right] {
+                        *p = blend(*p, label.color, ink);
+                    }
+                }
+            }
+        }
+        !labels.is_empty()
+    }
+
+    /// Low-pass a moving backdrop on a coarse grid, then reconstruct at pixel
+    /// centres. A box, a [1,2,1] kernel and linear interpolation have combined
+    /// variance 3/4 in grid units. Match the normal blur's sigma of 0.57 * blur.
+    /// Small controls finish on the UI thread without waiting for worker threads.
+    fn scroll_blur(&mut self, blur: f32) {
+        if blur > 24. {
+            return self.blur(blur);
+        }
+        let step = (blur * 0.66).round().clamp(1., 16.) as usize;
+        let (w, h) = (self.w.div_ceil(step), self.h.div_ceil(step));
+        let mut cells = vec![0u32; w * h];
+        let mut sums = vec![0u64; w];
+        for (y, band) in self.pixels.chunks(self.w * step).enumerate() {
+            sums.fill(0);
+            for row in band.chunks_exact(self.w) {
+                for (sum, group) in sums.iter_mut().zip(row.chunks(step)) {
+                    // Up to 256 pixels, so each colour fits in a separate 16-bit lane.
+                    *sum += group.iter().map(|&p| {
+                        let p = u64::from(p);
+                        (p & 255) | ((p & 0xff00) << 8) | ((p & 0xff0000) << 16)
+                    }).sum::<u64>();
+                }
+            }
+            for (x, &sum) in sums.iter().enumerate() {
+                let count = ((self.w - x * step).min(step) * (band.len() / self.w)) as u64;
+                let channel = |shift: u32| (((sum >> shift) & 65535) / count) as u32;
+                cells[y * w + x] = channel(0) | (channel(16) << 8) | (channel(32) << 16);
+            }
+        }
+        let filter = |a, b, c| blend(b, blend(a, c, 128), 128);
+        let mut line = vec![0; w];
+        for row in cells.chunks_exact_mut(w) {
+            line.copy_from_slice(row);
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = filter(line[x.saturating_sub(1)], line[x], line[(x + 1).min(w - 1)]);
+            }
+        }
+        line.copy_from_slice(&cells[..w]);
+        for y in 0..h {
+            for (x, previous) in line.iter_mut().enumerate() {
+                let i = y * w + x;
+                let current = cells[i];
+                cells[i] = filter(*previous, current, cells[(y + 1).min(h - 1) * w + x]);
+                *previous = current;
+            }
+        }
+        let axis = |i: usize, n: usize| {
+            let pos = ((i as f32 + 0.5) / step as f32 - 0.5).clamp(0., (n - 1) as f32);
+            let lo = pos as usize;
+            (lo, (lo + 1).min(n - 1), ((pos - lo as f32) * 256.) as u32)
+        };
+        let columns: Vec<_> = (0..self.w).map(|x| axis(x, w)).collect();
+        for (y, row) in self.pixels.chunks_exact_mut(self.w).enumerate() {
+            let (a, b, t) = axis(y, h);
+            for (x, p) in line.iter_mut().enumerate() {
+                *p = blend(cells[a * w + x], cells[b * w + x], t);
+            }
+            for (p, &(l, r, t)) in row.iter_mut().zip(&columns) {
+                *p = blend(line[l], line[r], t);
+            }
+        }
+    }
+
     fn halo(blur: f32) -> f32 {
         let high = (((1. + 4. * (blur * 0.57).powi(2)).sqrt() - 1.) * 0.5).floor() + 1.;
         high * 3. + 2.
@@ -2649,6 +2745,30 @@ impl Frame {
 }
 
 /// What the window shows of a frame, moving pictures and text included, as 0xAARRGGBB.
+#[test]
+fn scroll_blur_handles_partial_cells_and_keeps_uniform_colours() {
+    for (w, h) in [(1, 1), (1, 17), (19, 3), (73, 31), (811, 95)] {
+        for blur in [6., 12., 24.] {
+            let mut patch = Patch {
+                x: 0, y: 0, w, h, pixels: vec![0xff23aa51; w * h], printed: false,
+            };
+            patch.scroll_blur(blur);
+            assert!(patch.pixels.iter().all(|&c| c == 0x23aa51));
+        }
+    }
+    let mut gradient = Patch {
+        x: 0, y: 0, w: 151, h: 45,
+        pixels: (0..151 * 45).map(|i| if i % 151 < 75 { 0 } else { 0xffffff }).collect(),
+        printed: false,
+    };
+    gradient.scroll_blur(12.);
+    for line in gradient.pixels.chunks_exact(151) {
+        assert_eq!((line[0], line[150]), (0, 0xffffff));
+        assert!(line[75] > 0 && line[75] < 0xffffff);
+        assert!(line.windows(2).all(|p| p[0] <= p[1]));
+    }
+}
+
 #[cfg(all(test, windows))]
 pub(super) mod shown {
     use super::*;

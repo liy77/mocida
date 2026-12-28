@@ -325,7 +325,7 @@ struct NativeHost {
     HDC under;
     HBITMAP underBitmap;
     HGDIOBJ underPrevious;
-    int underW, underH, underValid;
+    int underW, underH, underValid, underPaced;
     int flip; /* the composed canvas presents by itself: 1 yes, -1 this system cannot */
     HDWP batch[8];
     HWND batchParent[8];
@@ -1121,7 +1121,10 @@ static int composed_present(NativeHost *h) {
          * them out. */
         SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) | WS_CLIPSIBLINGS);
     }
-    const int ok = UIWin32Canvas_Present(base->canvas, base->hwnd, h->dpi, canvas_frame, base, reads, count, under);
+    const int moving = h->view->controls[0].value == 1 && h->underValid == 2;
+    const int ok = UIWin32Canvas_PresentPaced(base->canvas, base->hwnd, h->dpi, canvas_frame, base,
+                                             reads, count, under, moving);
+    h->underPaced = ok > 0 && count && moving;
     if (ok < 0) SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) & ~WS_CLIPSIBLINGS);
     if (ok) h->flip = ok;
     h->underValid = ok > 0 && count ? 2 : 0;
@@ -1566,7 +1569,8 @@ static void pace_canvas(NativeItem *item) {
  * it asked. */
 static int repaint_canvas(NativeItem *item) {
     const int frame = composed_view(item->host) ? item->host->view->controls[item->index].fontSize : 0;
-    if (frame && frame == item->canvasSeen) {
+    const int settle = frame && item->host->underPaced && item->host->view->controls[0].value != 1;
+    if (frame && frame == item->canvasSeen && !settle) {
         pace_canvas(item);
         return 0;
     }
@@ -2831,6 +2835,11 @@ static void pointer_payload(void *context, int kind, const char *text) {
     h->syncing = 0;
     if (h->done) return;
     if (still && canvas->value == 2 && canvas->fontSize == still) return; /* no picture moved */
+    /* On the first wheel step, start pacing before placing the hit areas.
+     * Otherwise a long list moves every transparent child HWND synchronously
+     * just this once, before the first paint can switch to paced placement. */
+    if (kind == 9 && composed_view(h) && h->view->controls[0].value == 1)
+        pace_canvas(&h->items[0]);
     sync_controls(h);
     if (!h->failed && composed_view(h)) place_composed(h);
 }
@@ -3372,7 +3381,11 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     snprintf(payload, sizeof(payload), "%d,%d,%d", MulDiv(pt.x, 96, h.dpi),
                         MulDiv(pt.y, 96, h.dpi), -delta);
                     pointer_payload(&h.items[1], 9, payload);
-                    sync_composed_pointer(&h);
+                    /* pointer_payload already synchronized and invalidated the canvas.
+                     * Present it now, before the next batch of wheel events. */
+                    HWND canvas = h.items[0].hwnd;
+                    if (!h.done && !h.failed && GetUpdateRect(canvas, NULL, FALSE) && IsWindowVisible(canvas))
+                        UpdateWindow(canvas);
                     continue;
                 }
                 NativeItem *item = find_viewport(&h, WindowFromPoint(screen));

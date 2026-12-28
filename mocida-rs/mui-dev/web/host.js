@@ -360,11 +360,19 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   if (composed) {
     labels.style.pointerEvents='none';
     if (initial.nodes[1]?.kind===71 && initial.nodes[1].min===1) {
+      let fraction=0;
       view.onwheel=e=>{
-        e.preventDefault();
+        if(e.ctrlKey || !e.deltaY) return;
         const b=view.getBoundingClientRect();
-        const unit=e.deltaMode===1?16:e.deltaMode===2?model.height:1;
-        send(1)(9,[e.clientX-b.left,e.clientY-b.top,e.deltaY*unit].map(Math.round).join(','));
+        if(!b.width || !b.height) return;
+        e.preventDefault();
+        const unit=e.deltaMode===1?16:e.deltaMode===2?model.height:model.height/b.height;
+        // Precision trackpads can deliver a fraction of a point per event.
+        fraction+=e.deltaY*unit;
+        const delta=Math.trunc(fraction);
+        fraction-=delta;
+        if(delta) send(1)(9,[Math.round((e.clientX-b.left)*model.width/b.width),
+          Math.round((e.clientY-b.top)*model.height/b.height),delta].join(','));
       };
     }
   }
@@ -449,7 +457,9 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       }
       flushMove();
     }
-    if(composed&&i!==0) paintedAt=performance.now();
+    // A wheel burst can update only the destination. Keep the animation
+    // clock advancing even when a new wheel event precedes every refresh.
+    if(composed&&i!==0&&value!==9) paintedAt=performance.now();
     render(event(i,value,text));
   };
   function nextFrame(timestamp) {

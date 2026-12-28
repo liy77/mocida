@@ -64,6 +64,11 @@ int UIWin32Canvas_PaintWindowDpi(UIWin32Canvas *canvas, HWND window, unsigned dp
 int UIWin32Canvas_Present(UIWin32Canvas *canvas, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
                           const RECT *reads, int count, HDC under);
 
+/* When moving, an unchanged read rectangle can use the previous frame's
+ * background. Finish each animation with a synchronous presentation. */
+int UIWin32Canvas_PresentPaced(UIWin32Canvas *canvas, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
+                               const RECT *reads, int count, HDC under, int moving);
+
 /* Render to the top-left pixel region of a BGRA-compatible memory DC or
  * device context at 96 DPI. Useful for capture/testing without a visible
  * window. Caller keeps the DC valid for the entire frame. */
