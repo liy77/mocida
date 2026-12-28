@@ -114,7 +114,7 @@ pub fn present_pill(pixels: &mut [u32], width: i32, height: i32, scale: f32) {
             back.height = height;
         }
         make_legible(&mut back.pixels, light);
-        paint(pixels, &back, &regions(), scale);
+        paint_composed(pixels, &back, &regions(), scale);
         return;
     }
     // No picture of the desktop (yet): a plain fill under the text instead of a hole.
@@ -328,6 +328,16 @@ pub(super) fn soft_blur(src: &[u32], w: usize, h: usize, radius: usize) -> Vec<[
 /// under `layer`: the window's premultiplied BGRA pixels, as large as `back`, which stay on
 /// top of the glass.
 pub fn paint(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32) {
+    paint_regions(layer, back, regions, scale, false);
+}
+
+/// Fill an already lit, premultiplied MUI layer with the refracted desktop.
+/// The composed surface supplies its own adaptive veil and specular rim.
+pub fn paint_composed(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32) {
+    paint_regions(layer, back, regions, scale, true);
+}
+
+fn paint_regions(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32, composed: bool) {
     let (w, h) = (back.width, back.height);
     if regions.is_empty() || w <= 0 || h <= 0 || layer.len() != (w * h) as usize || back.pixels.len() != layer.len() {
         return;
@@ -390,6 +400,11 @@ pub fn paint(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32)
                 if cover <= 0. {
                     continue;
                 }
+                let i = y as usize * wu + x as usize;
+                let top = pixels[i];
+                if top >> 24 == 255 {
+                    continue;
+                }
                 // Outward normal of the rounded box.
                 let (nx, ny) = if qx > 0. && qy > 0. {
                     (qx * px.signum() / outside.max(1e-3), qy * py.signum() / outside.max(1e-3))
@@ -403,26 +418,27 @@ pub fn paint(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32)
                 // A circular bezel profile: the bend grows steeply towards the edge.
                 let slope = 1. - (1. - (1. - t) * (1. - t)).sqrt();
                 let shift = bend * slope;
-                let (sx, sy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let red = sample(sx - nx * shift * 1.18, sy - ny * shift * 1.18)[0];
-                let mid = sample(sx - nx * shift, sy - ny * shift);
-                let blue = sample(sx - nx * shift * 0.82, sy - ny * shift * 0.82)[2];
-                let mut rgb = [red, mid[1], blue];
-                // A little more vivid and lifted, as the material is.
-                let grey = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
-                for v in rgb.iter_mut() {
-                    *v = (grey + (*v - grey) * 1.25) * 0.94 + 12.;
+                let mut rgb = if composed && shift == 0. {
+                    blurred[i]
+                } else {
+                    let offset = if composed { 0. } else { 0.5 };
+                    let (sx, sy) = (x as f32 + offset, y as f32 + offset);
+                    let red = sample(sx - nx * shift * 1.18, sy - ny * shift * 1.18)[0];
+                    let mid = sample(sx - nx * shift, sy - ny * shift);
+                    let blue = sample(sx - nx * shift * 0.82, sy - ny * shift * 0.82)[2];
+                    [red, mid[1], blue]
+                };
+                if !composed {
+                    let grey = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+                    let facing = (nx * lx + ny * ly).abs();
+                    let edge = (1. - depth / rim).clamp(0., 1.);
+                    let glow = (1. - t) * 0.10 * (-ny).max(0.);
+                    let shine = edge * (0.22 + 0.6 * facing * facing) + glow + slope * 0.08 * facing;
+                    for v in rgb.iter_mut() {
+                        *v = (grey + (*v - grey) * 1.25) * 0.94 + 12.;
+                        *v = *v + (255. - *v) * shine.min(1.);
+                    }
                 }
-                // Light from the top left; the far corner catches its reflection.
-                let facing = (nx * lx + ny * ly).abs();
-                let edge = (1. - depth / rim).clamp(0., 1.);
-                let glow = (1. - t) * 0.10 * (-ny).max(0.);
-                let shine = edge * (0.22 + 0.6 * facing * facing) + glow + slope * 0.08 * facing;
-                for v in rgb.iter_mut() {
-                    *v = *v + (255. - *v) * shine.min(1.);
-                }
-                let i = y as usize * wu + x as usize;
-                let top = pixels[i];
                 let ta = ((top >> 24) & 0xff) as f32 / 255.;
                 let keep = cover * (1. - ta);
                 let mix = |k: u32, v: f32| -> u32 {
@@ -434,6 +450,20 @@ pub fn paint(layer: &mut [u32], back: &Backdrop, regions: &[Region], scale: f32)
             }
         }
     }
+}
+
+#[test]
+fn composed_desktop_preserves_the_existing_rim_and_opaque_ink() {
+    let back = Backdrop { pixels: vec![0x151515; 64 * 32], width: 64, height: 32, generation: 101 };
+    let pill = Region { x: 0., y: 0., width: 64., height: 32., radius: 16. };
+    let mut layer = vec![0x22222222; back.pixels.len()];
+    layer[32] = 0x50505050;
+    layer[16 * 64 + 32] = 0xff010203;
+    paint_composed(&mut layer, &back, &[pill], 1.);
+    assert_eq!(layer[0], 0x22222222);
+    assert_eq!(layer[32], 0xff5e5e5e);
+    assert_eq!(layer[16 * 64 + 31], 0xff343434);
+    assert_eq!(layer[16 * 64 + 32], 0xff010203);
 }
 
 
