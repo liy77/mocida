@@ -69,6 +69,16 @@ static int event(void *user, int32_t index, int32_t code, const char *text) {
     Probe *p = user;
     (void)text;
     if (index != 0 || code != 10) return 0;
+    /* BitBlt reads the composed desktop. Keep only this short-lived test
+     * window above other windows without taking keyboard focus. */
+    if (p->frames == 1) {
+        HWND window = FindWindowW(L"Mocida.Native.Controls.v1", TITLE);
+        DWORD owner = 0;
+        if (window) GetWindowThreadProcessId(window, &owner);
+        if (owner == GetCurrentProcessId())
+            SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
     if (p->frames > 10) look(p);
     ++p->controls[0].fontSize; /* another frame to draw, always */
     ++p->frames;
