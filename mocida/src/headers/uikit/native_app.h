@@ -70,7 +70,8 @@ void UINativeApp_Family(int32_t control, const char *family);
 void UINativeApp_Color(int32_t control, int64_t argb);
 /* A picture and how it fits. Or the placeholder of an input, of a text area (drawn on iOS)
  * or the address of a link. On iOS a picture whose value is 1 is also a button, and
- * "system:NAME" is an SF Symbol, which takes UINativeApp_Color. */
+ * "system:NAME" is an SF Symbol. UINativeApp_Color paints either in one color, which keeps
+ * only the shape of a picture from a file. */
 void UINativeApp_Asset(int32_t control, const char *path, int32_t fit);
 /* A rectangle: UI_NATIVE_FILL_* with two ARGB colors and a corner radius. */
 void UINativeApp_Fill(int32_t control, int32_t mode, int64_t first, int64_t second, int32_t radius);

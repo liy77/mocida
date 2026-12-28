@@ -6,7 +6,7 @@
  * when it touches that edge, and a top-level scroll that touches one shows its document there
  * while it moves, so bars of glass can float over it. Pictures may change while a view runs, and so may the document height of a scroll. An
  * image with value 1 is a button: it reports a tap like one, and "system:NAME" is an SF
- * Symbol in textColor. Rectangles, mouse areas and materials also go inside a scroll. A
+ * Symbol in textColor. A picture with a textColor shows its shape in it. Rectangles, mouse areas and materials also go inside a scroll. A
  * mouse area with a minimum shows the touch in a shape with that corner radius. A scroll
  * whose maximum is not 0 starts at the end and stays there while the document grows, unless
  * the person has moved away; another maximum takes it to the end again. */
@@ -323,16 +323,17 @@ extern "C" void mocida_uikit_measure(const UINativeControl *c, int32_t width, in
 
 @interface MocidaImage : UIView
 @property(nonatomic, strong) UIImage *image;
-@property(nonatomic, strong) UIColor *tint; /* of a symbol */
+@property(nonatomic, strong) UIColor *tint; /* of a symbol, or of a picture shown as one color */
 @property(nonatomic, copy) NSString *path;
 @property(nonatomic) int32_t fit;
+@property(nonatomic) BOOL symbol;
 @end
 @implementation MocidaImage
 - (void)drawRect:(CGRect)dirty {
     (void)dirty;
     const CGSize size = self.bounds.size;
     if (!self.image || size.width <= 0 || size.height <= 0) return;
-    if (self.tint) {
+    if (self.symbol && self.tint) {
         UIImage *symbol = [[self.image imageByApplyingSymbolConfiguration:
             [UIImageSymbolConfiguration configurationWithPointSize:size.height weight:UIImageSymbolWeightMedium]]
             imageWithTintColor:self.tint renderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -343,7 +344,9 @@ extern "C" void mocida_uikit_measure(const UINativeControl *c, int32_t width, in
     }
     const MocidaAssetRect r = mocida_asset_rect(self.fit, size.width, size.height,
         self.image.size.width * self.image.scale, self.image.size.height * self.image.scale);
-    [self.image drawInRect:CGRectMake(r.x, r.y, r.width, r.height)];
+    UIImage *shown = self.tint ? [self.image imageWithTintColor:self.tint renderingMode:UIImageRenderingModeAlwaysOriginal]
+                              : self.image;
+    [shown drawInRect:CGRectMake(r.x, r.y, r.width, r.height)];
 }
 @end
 
@@ -965,15 +968,13 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
                 image.path = path;
                 NSString *symbol = symbolName(c->assetPath);
                 image.image = symbol ? [UIImage systemImageNamed:symbol] : loadImage(c->assetPath);
-                if (!symbol) image.tint = nil;
+                image.symbol = symbol != nil;
                 [image setNeedsDisplay];
             }
-            if (symbolName(c->assetPath)) {
-                UIColor *tint = c->textColor ? argbColor(c->textColor) : ink;
-                if (![image.tint isEqual:tint]) {
-                    image.tint = tint;
-                    [image setNeedsDisplay];
-                }
+            UIColor *tint = c->textColor ? argbColor(c->textColor) : image.symbol ? ink : nil;
+            if (image.tint != tint && ![image.tint isEqual:tint]) {
+                image.tint = tint;
+                [image setNeedsDisplay];
             }
             if (image.fit != c->imageFit) {
                 image.fit = c->imageFit;
