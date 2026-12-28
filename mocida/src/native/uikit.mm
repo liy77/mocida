@@ -321,6 +321,128 @@ extern "C" void mocida_uikit_measure(const UINativeControl *c, int32_t width, in
 }
 @end
 
+/* A light that turns along the inside of the edge, as the phone does for its own assistant. */
+@interface MocidaGlow : UIView
+@property(nonatomic) CGFloat depth, radius;
+@end
+@implementation MocidaGlow {
+    CAGradientLayer *_colors;
+    CALayer *_edge;
+    CGSize _size;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = YES;
+    _colors = [CAGradientLayer layer];
+    _colors.type = kCAGradientLayerConic;
+    _colors.startPoint = CGPointMake(0.5, 0.5);
+    _colors.endPoint = CGPointMake(0.5, 0);
+    NSMutableArray *stops = [NSMutableArray array];
+    for (NSNumber *color in @[ @0xFF4C62FFu, @0xFF9E5CFAu, @0xFFFA5C9Eu, @0xFFFF9E52u, @0xFF3DCCF5u, @0xFF4C62FFu ])
+        [stops addObject:(id)argbColor(color.unsignedIntValue).CGColor];
+    _colors.colors = stops;
+    _edge = [CALayer layer];
+    CALayer *holder = [CALayer layer]; /* the colors turn under a mask that does not */
+    [holder addSublayer:_colors];
+    holder.mask = _edge;
+    [self.layer addSublayer:holder];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(turn)
+                                               name:UIApplicationWillEnterForegroundNotification object:nil];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGSize size = self.bounds.size;
+    if (CGSizeEqualToSize(size, _size)) return;
+    _size = size;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    const CGFloat side = hypot(size.width, size.height);
+    _colors.superlayer.frame = self.bounds;
+    _edge.frame = self.bounds;
+    _colors.bounds = CGRectMake(0, 0, side, side);
+    _colors.position = CGPointMake(size.width / 2, size.height / 2);
+    /* Strokes over one another, each wider and fainter, fade like a blur without its cost. */
+    _edge.sublayers = nil;
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.radius];
+    enum { STROKES = 14 };
+    for (int i = 1; i <= STROKES; ++i) {
+        CAShapeLayer *stroke = [CAShapeLayer layer];
+        stroke.path = path.CGPath;
+        stroke.fillColor = nil;
+        stroke.strokeColor = [UIColor colorWithWhite:0 alpha:i == 1 ? 0.9 : 0.13].CGColor;
+        stroke.lineWidth = 2 * self.depth * i / STROKES;
+        [_edge addSublayer:stroke];
+    }
+    [CATransaction commit];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self turn];
+}
+/* iOS drops the animations of an app that leaves the screen. */
+- (void)turn {
+    [_colors removeAllAnimations];
+    [self.layer removeAllAnimations];
+    if (!self.window || UIAccessibilityIsReduceMotionEnabled()) return;
+    CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    turn.toValue = @(2 * M_PI);
+    turn.duration = 5;
+    turn.repeatCount = HUGE_VALF;
+    [_colors addAnimation:turn forKey:@"turn"];
+    CABasicAnimation *breathe = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    breathe.fromValue = @0.72;
+    breathe.toValue = @1;
+    breathe.duration = 1.4;
+    breathe.autoreverses = YES;
+    breathe.repeatCount = HUGE_VALF;
+    breathe.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [self.layer addAnimation:breathe forKey:@"breathe"];
+}
+@end
+
+/* A progress as a ring. */
+@interface MocidaRing : UIView
+- (void)show:(CGFloat)part color:(UIColor *)color;
+@end
+@implementation MocidaRing {
+    CAShapeLayer *_track, *_arc;
+    CGFloat _part;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    _track = [CAShapeLayer layer];
+    _arc = [CAShapeLayer layer];
+    for (CAShapeLayer *layer in @[ _track, _arc ]) {
+        layer.fillColor = nil;
+        layer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:layer];
+    }
+    self.isAccessibilityElement = YES;
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat side = self.bounds.size.width, line = MAX(2, side / 8);
+    UIBezierPath *circle = [UIBezierPath bezierPathWithArcCenter:CGPointMake(side / 2, side / 2) radius:(side - line) / 2
+                                                      startAngle:-M_PI_2 endAngle:3 * M_PI_2 clockwise:YES];
+    for (CAShapeLayer *layer in @[ _track, _arc ]) {
+        layer.path = circle.CGPath;
+        layer.lineWidth = line;
+    }
+}
+- (void)show:(CGFloat)part color:(UIColor *)color {
+    _track.strokeColor = [color colorWithAlphaComponent:0.22].CGColor;
+    _arc.strokeColor = color.CGColor;
+    _arc.strokeEnd = part;
+    /* A round end would show even with nothing done. */
+    _arc.hidden = part <= 0;
+    self.accessibilityValue = [NSString stringWithFormat:@"%d%%", (int)lround(part * 100)];
+}
+@end
+
 @interface MocidaImage : UIView
 @property(nonatomic, strong) UIImage *image;
 @property(nonatomic, strong) UIColor *tint; /* of a symbol, or of a picture shown as one color */
@@ -454,6 +576,8 @@ static Made described(const UINativeView *view, const UINativeContainerInfo *inf
         case UI_NATIVE_TEXT: made.a = c->value & UI_NATIVE_TEXT_WORD_WRAP; break;
         case UI_NATIVE_INPUT: made.a = c->value; made.b = c->maximum; break;
         case UI_NATIVE_IMAGE: made.a = c->value == 1; break;
+        case UI_NATIVE_PROGRESS: made.a = c->width == c->height; break;
+        case UI_NATIVE_RECTANGLE: made.a = c->imageFit == UI_NATIVE_FILL_GLOW; break;
         case UI_NATIVE_SLIDER: made.a = c->minimum; made.b = c->maximum; break;
         case UI_NATIVE_SPINNER: made.a = c->width > 28; break;
         case UI_NATIVE_MATERIAL_REGION: made.a = c->value; break;
@@ -733,6 +857,7 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
             return image;
         }
         case UI_NATIVE_PROGRESS:
+            if (c->width == c->height) return [[MocidaRing alloc] init];
             return [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
         case UI_NATIVE_SPINNER: {
             UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
@@ -757,6 +882,7 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
             return bar;
         }
         case UI_NATIVE_RECTANGLE: {
+            if (c->imageFit == UI_NATIVE_FILL_GLOW) return [[MocidaGlow alloc] init];
             MocidaFill *fill = [[MocidaFill alloc] init];
             fill.userInteractionEnabled = NO;
             return fill;
@@ -987,10 +1113,15 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
             break;
         }
         case UI_NATIVE_PROGRESS: {
-            UIProgressView *bar = (UIProgressView *)view;
-            bar.progressTintColor = rgbColor(_palette.accent);
-            bar.progress = (float)((double)(c->value - (int64_t)c->minimum) / (double)((int64_t)c->maximum - c->minimum));
-            bar.accessibilityLabel = nativeString(c->text);
+            const float part = (float)((double)(c->value - (int64_t)c->minimum) / (double)((int64_t)c->maximum - c->minimum));
+            UIColor *color = c->textColor ? argbColor(c->textColor) : rgbColor(_palette.accent);
+            view.accessibilityLabel = nativeString(c->text);
+            if ([view isKindOfClass:[MocidaRing class]]) {
+                [(MocidaRing *)view show:part color:color];
+                break;
+            }
+            ((UIProgressView *)view).progressTintColor = color;
+            ((UIProgressView *)view).progress = part;
             break;
         }
         case UI_NATIVE_SCROLL: {
@@ -1024,6 +1155,12 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
             break;
         }
         case UI_NATIVE_RECTANGLE:
+            if ([view isKindOfClass:[MocidaGlow class]]) {
+                ((MocidaGlow *)view).depth = c->textColor;
+                ((MocidaGlow *)view).radius = c->minimum;
+                [view setNeedsLayout];
+                break;
+            }
             [(MocidaFill *)view applyControl:c];
             if (view.superview == self && c->width >= (int32_t)_size.width) {
                 const UIEdgeInsets outside = [self around:c];

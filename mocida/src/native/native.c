@@ -188,8 +188,8 @@ static int in_touch_scroll(const UINativeView *v, const UINativeContainerInfo *i
     return TOUCH_HOST && parent >= 0 && parent < i && v->controls[parent].kind == UI_NATIVE_SCROLL;
 }
 
-static int tinted_picture(const UINativeControl *c) {
-    return TOUCH_HOST && c->kind == UI_NATIVE_IMAGE;
+static int tinted(const UINativeControl *c) {
+    return TOUCH_HOST && (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS);
 }
 
 static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
@@ -240,11 +240,12 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && !tinted_picture(c) && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_INPUT && c->kind != UI_NATIVE_POPUP) ||
+            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && !tinted(c) && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_INPUT && c->kind != UI_NATIVE_POPUP) ||
                               (c->textColor >> 24) != 255)) ||
             (layer && info && info[i].parent != -1 && (canvas || !in_touch_scroll(v, info, i))) ||
             (c->kind == UI_NATIVE_RECTANGLE &&
-                (c->imageFit < 0 || c->imageFit > UI_NATIVE_FILL_CONIC ||
+                (c->imageFit < 0 || c->imageFit > (TOUCH_HOST ? UI_NATIVE_FILL_GLOW : UI_NATIVE_FILL_CONIC) ||
+                 (c->imageFit == UI_NATIVE_FILL_GLOW && (c->textColor < 1 || c->textColor > 200)) ||
                  c->minimum < 0 || c->minimum > (c->imageFit ? 512 : 32) ||
                  c->maximum < 0 || c->maximum > 8192 ||
                  (!c->imageFit && (c->maximum || c->textColor >> 24 != 255)))) ||

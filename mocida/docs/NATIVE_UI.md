@@ -239,6 +239,7 @@ This host also draws what a chat or a settings screen on a phone needs, and the 
 - rectangles, mouse areas and material regions inside a scroll;
 - `UI_NATIVE_TEXT_MARKDOWN`, for headings, lists, bold, italic, code and links;
 - pictures named `system:NAME`, which are SF Symbols, and pictures painted in the color of the control;
+- a square progress, which is a ring, and `UI_NATIVE_FILL_GLOW`, a light that turns along the edge of a rectangle;
 - rectangles and any other control over a material region.
 
 `UINativeApp_Renew` keeps the system controls, so the keyboard, the focus and the scroll position stay.

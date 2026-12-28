@@ -64,6 +64,7 @@ void UINativeApp_Place(int32_t control, int32_t x, int32_t y, int32_t width, int
 void UINativeApp_Text(int32_t control, const char *text);
 void UINativeApp_Value(int32_t control, int32_t value);
 void UINativeApp_Range(int32_t control, int32_t minimum, int32_t maximum);
+/* On iOS a progress as wide as it is tall is a ring, in the color of UINativeApp_Color. */
 void UINativeApp_Font(int32_t control, int32_t size, int32_t bold);
 /* The name of an installed font family. */
 void UINativeApp_Family(int32_t control, const char *family);
@@ -73,7 +74,8 @@ void UINativeApp_Color(int32_t control, int64_t argb);
  * "system:NAME" is an SF Symbol. UINativeApp_Color paints either in one color, which keeps
  * only the shape of a picture from a file. */
 void UINativeApp_Asset(int32_t control, const char *path, int32_t fit);
-/* A rectangle: UI_NATIVE_FILL_* with two ARGB colors and a corner radius. */
+/* A rectangle: UI_NATIVE_FILL_* with two ARGB colors and a corner radius. On iOS
+ * UI_NATIVE_FILL_GLOW is a light that turns along the edge, with first as its depth in points. */
 void UINativeApp_Fill(int32_t control, int32_t mode, int64_t first, int64_t second, int32_t radius);
 /* Glass over what was added before it, for a UI_NATIVE_MATERIAL_REGION. tint is 0 or 0xRRGGBB.
  * It takes no touches. On iOS 26 it is the system's Liquid Glass, before that its blur; there
