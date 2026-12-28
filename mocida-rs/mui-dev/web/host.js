@@ -280,10 +280,15 @@ function sync(el,c,send) {
 }
 
 // Each mount owns an isolated WASM module, signal environment and GPU device.
+export const assetVersion = new URL(import.meta.url).search;
+
 export async function mount(root, source, {painters={},onSignals,documentFlow=false}={}) {
   if (source.includes('\0') || new TextEncoder().encode(source).length>512*1024)
     throw Error('Expected a UTF-8 MUI document up to 512 KiB without NUL bytes');
-  const module=await createModule();
+  // Pages gives all parts of the renderer one content revision.
+  const module=await createModule({
+    locateFile: file => new URL(file, import.meta.url).href + assetVersion
+  });
   const call=(name,args)=>{
     const invoke=module.cwrap('mui_'+name,'string',args);
     return (...values)=>{

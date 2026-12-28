@@ -15,7 +15,8 @@ view Lens() {
               radius: 88, gradientFrom: #ffbc85,
               gradientTo: #fa455e, gradientDir: diagonal)
     Glass(x: 60, y: 100, width: 320, height: 100,
-          radius: 50, effect: "liquid-glass",
+          effect: "liquid-glass", glassShape: "capsule",
+          glassStyle: "regular",
           interactive: true, blur: 9, refraction: 0.9) {}
   }
 }

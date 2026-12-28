@@ -91,7 +91,9 @@ python build.py mui-web
 python -m http.server 8765 --directory build/mui-web/dist
 ```
 
-Open [localhost](http://localhost:8765). The [WebGPU host](mocida/docs/MUI_WEBGPU.md)
+Open [localhost](http://localhost:8765). To publish renderer changes, use
+`python build.py mui-web --update-site` and commit the matching JavaScript
+and WebAssembly files in `site/runtime/` together. The [WebGPU host](mocida/docs/MUI_WEBGPU.md)
 uses the same form model and runs in a browser.
 The [3D studio](http://localhost:8765/?studio) connects a WebGPU scene and
 a custom Canvas to the same slider. The Windows launcher can open

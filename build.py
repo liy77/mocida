@@ -133,9 +133,14 @@ def task_mui_web(opts):
                         "--features", "webgpu", "--target", target, "--profile", "native"],
                        cwd=RSDIR, check=True, env=env)
         artifacts = build / "cargo" / target / "native"
-        shutil.copy2(artifacts / "mui-web.js", out)
+        # Emscripten emits CRLF on Windows. Keep the checked-in runtime portable.
+        js = (artifacts / "mui-web.js").read_bytes().replace(b"\r\n", b"\n")
+        (out / "mui-web.js").write_bytes(js)
         # Emscripten uses rustc's crate identifier for the companion file.
         shutil.copy2(artifacts / "mui_web.wasm", out)
+        if opts.update_site:
+            for name in ("mui-web.js", "mui_web.wasm"):
+                shutil.copy2(out / name, ROOT / "site/runtime" / name)
         shutil.copy2(ROOT / "LICENSE.md", out)
         shutil.copy2(CDIR / "licenses" / "Rune-MIT.txt", out)
         for file in (RSDIR / "mui-dev" / "web").glob("*"):
@@ -152,10 +157,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", nargs="?", default="all",
                         choices=["all", "c", "rust", "setup", "test", "package", "mui-web"])
+    parser.add_argument("--update-site", action="store_true", help="publish the built browser runtime to site/runtime")
     parser.add_argument("--ui-only", action="store_true", help="omit the platform 3D library")
     parser.add_argument("--config", choices=["release", "debug"], default="release")
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 2, 6))
     args = parser.parse_args()
+    if args.update_site and args.task != "mui-web":
+        parser.error("--update-site requires mui-web")
     if args.jobs < 1:
         parser.error("jobs must be positive")
     try:

@@ -128,3 +128,10 @@ body { margin:0; background:#e7ecf2; }
   }
 }
 @keyframes mui-panel-in {from{opacity:.3;transform:translateY(4px) scale(.985)}}
+
+.fixed-demo { display:grid; min-height:100svh; place-items:center; }
+.fixed-demo #app { max-width:none; }
+.capsule-demo { position:relative; overflow:hidden; isolation:isolate; background:#151515;
+  border-radius:20px; aspect-ratio:480/186; width:100%; }
+.capsule-demo > div { position:absolute; left:0; bottom:0; width:393px; height:166px; transform-origin:left bottom; }
+.capsule-demo > a:not([hidden]) { display:grid; place-items:center; height:100%; color:#d9d1ff; }

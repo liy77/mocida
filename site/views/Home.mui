@@ -48,9 +48,9 @@ view Page() {
             Text("Write one .mui file. Mix native controls, interactive glass and 3D scenes, then try it in your browser.")
           }
           HStack(class: "actions") {
-            Link(class: "cta", href: "play/?example=native_liquid_controls") {
-              Span(data_hpt: "Abrir o Órbita") {
-                Text("Launch playground")
+            Link(class: "cta", href: "play/?example=native_glass_capsules") {
+              Span(data_hpt: "Testar Liquid Glass") {
+                Text("Try Liquid Glass")
               }
               Text(" ↗")
             }
@@ -117,19 +117,22 @@ view Page() {
               Text("Press the metal to send a ripple through it. Try chrome, gold, gunmetal and rose, then change how quickly the surface flows.")
             }
           }
-          Link(href: "play/?example=native_surface_lab") {
-            Picture() {
-              Source(media: "(prefers-reduced-motion:reduce)", srcset: "media/glass.webp")
-              Image(loading: "lazy", src: "media/glass.gif", width: "480", height: "186", alt: "")
-            }
-            Subtitle() {
-              Text("LiquidGlass ")
-              Span() {
-                Text("↗")
+          VStack(class: "glass-card") {
+            VStack(id: "glass-preview", class: "capsule-demo") {
+              Link(href: "play/?example=native_glass_capsules", data_hpt: "Abrir cápsulas ↗") {
+                Text("Open glass capsules ↗")
               }
             }
-            Paragraph(data_hpt: "Arraste a lente pelo gráfico. Veja as barras se curvarem nas bordas e ajuste cor, desfoque e refração.") {
-              Text("Drag the lens across the chart and watch the bars bend at its edges. Tune tint, blur and refraction as you go.")
+            Link(href: "play/?example=native_glass_capsules") {
+              Subtitle() {
+                Text("Liquid Glass ")
+                Span() {
+                  Text("↗")
+                }
+              }
+            }
+            Paragraph(data_hpt: "Toque nas abas para mudar a seleção. Veja os reflexos na borda das cápsulas sobre um fundo escuro.") {
+              Text("Select a tab and watch the highlight move. Look for the thin reflections along each capsule on the dark backdrop.")
             }
           }
         }

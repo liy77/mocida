@@ -4,21 +4,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Exemplos · MocidaUI</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="./mui.css">
 <style>
-  body { margin:0; color:#dce6f4; background:#0f1723; font:16px system-ui,sans-serif }
+  body { margin:0; color:#f5f5f7; background:#0a0a0e; font:16px system-ui,sans-serif }
   main { max-width:920px; margin:auto; padding:36px 24px 60px }
   h1 { font-size:30px; letter-spacing:-.8px; margin:0 0 24px }
   nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(245px,1fr)); gap:8px }
-  a { text-decoration:none; padding:14px 16px; background:#1b293b; color:inherit; border-radius:8px }
-  a:hover,a:focus-visible { background:#204771; outline:1px solid #82aeed }
-  a:first-child { color:#0f1723; background:#4be2bd; font-weight:600 }
+  a { text-decoration:none; color:inherit }
+  nav a { padding:14px 16px; background:#19191f; color:inherit; border-radius:8px }
+  nav a:hover,nav a:focus-visible { background:#303045; outline:1px solid #82aeed }
+  nav a:first-child { color:#111119; background:#d8ceff; font-weight:600 }
+  section { display:grid;grid-template-columns:1fr 1.4fr;gap:28px;align-items:center;margin:0 0 36px; }
+  h2 { font-size:25px;letter-spacing:-.7px;margin:0; }
+  p { font-size:15px;color:#c4c1d0;line-height:1.5;margin:10px 0 15px; }
+  section a { color:#d8ceff; }
+  nav a:first-child:hover { background:#eee9ff; }
+  @media(max-width:700px){section{grid-template-columns:1fr;gap:16px} main{padding:24px 16px}}
 </style>
 <main>
   <h1>Exemplos do MocidaUI</h1>
+  <section>
+    <div>
+      <h2>Liquid Glass</h2>
+      <p>Troque de aba na prévia para ver a seleção mudar dentro da cápsula.</p>
+      <a href="./?example=native_glass_capsules">Abrir exemplo ↗</a>
+    </div>
+    <div class="capsule-demo"><a href="./?example=native_glass_capsules">Abrir cápsulas ↗</a></div>
+  </section>
   <nav aria-label="Exemplos"></nav>
 </main>
 <script type="module">
+  import {previewCapsules} from './capsules.js';
+  previewCapsules(document.querySelector('.capsule-demo'));
   const titles={
+    native_glass_capsules:'Liquid Glass · cápsulas e abas',
+    native_liquid_controls:'Controles de vidro e metal',
+    native_moving_glass:'Vidro em movimento',
     native_menu:'Campos e menu de vidro',
     native_dialog:'Diálogo de confirmação',
     native_nacre:'N\u00e1car \u00b7 morph e materiais',

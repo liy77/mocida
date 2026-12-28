@@ -1,3 +1,4 @@
+import {previewCapsules} from './play/capsules.js';
 const $=selector=>document.querySelector(selector);
 const pt=(localStorage.getItem('mocida-lang')||navigator.language).startsWith('pt');
 const tr=(en,ptBr)=>pt?ptBr:en;
@@ -10,6 +11,7 @@ if(pt){
   $('#language').ariaLabel='Switch to English';
 }
 $('#language').onclick=()=>{localStorage.setItem('mocida-lang',pt?'en':'pt');location.reload()};
+previewCapsules($('#glass-preview'));
 const hero=$('#hero'),art=$('.art'),run=$('#run'),status=$('#status');
 new ResizeObserver(()=>hero.style.transform='scale('+art.clientWidth/640+')').observe(art);
 let visible=false,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,instance,loading=false;

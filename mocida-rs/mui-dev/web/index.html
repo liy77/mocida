@@ -8,16 +8,26 @@
 <main id="app" aria-busy="true"></main>
 <pre id="error" role="alert" hidden></pre>
 <script type="module">
-  import {mount} from './host.js';
+  import {mount,assetVersion} from './host.js';
   import {studioMeter,lagoonGrid} from './studio.js';
   const app = document.querySelector('#app');
   try {
     const name=new URLSearchParams(location.search).get('example');
     if (name && !/^[a-z0-9_]+$/.test(name)) throw Error('Exemplo inválido');
-    const file=name?name+'.mui':location.search==='?studio'?'studio.mui':'app.mui';
-    const response = await fetch('./'+file);
+    const file=name?name+'.mui'+assetVersion:location.search==='?studio'?'studio.mui':'app.mui';
+    const response = await fetch('./'+file, {cache:'no-cache'});
     if (!response.ok) throw Error(file+' HTTP ' + response.status);
+    if (name==='native_glass_capsules' || name==='lens') {
+      // These demos have fixed coordinates, including the tab hit targets.
+      document.body.classList.add('fixed-demo');
+      document.body.style.background=name==='lens'?'#10141e':'#151515';
+    }
     await mount(app, await response.text(),{painters:{studioMeter,lagoonGrid}});
+    if (document.body.classList.contains('fixed-demo')) {
+      new ResizeObserver(() => {
+        app.style.zoom=Math.min(1,document.documentElement.clientWidth/app.offsetWidth);
+      }).observe(document.documentElement);
+    }
   } catch (error) {
     const alert = document.querySelector('#error');
     alert.textContent = error.message;
