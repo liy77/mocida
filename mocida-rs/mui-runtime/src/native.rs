@@ -2696,7 +2696,21 @@ pub unsafe fn try_run(
     cfg: &WindowConfig,
     options: Options<'_>,
 ) -> Result<Outcome, String> {
-    unsafe { try_run_inner(doc, cfg, options, None) }
+    unsafe { try_run_inner(doc, cfg, options, None, false) }
+}
+
+/// Like [`try_run`], for hosts that switch to per-pixel alpha with UpdateLayeredWindow.
+/// On Windows, keep the composed canvas printable from the first frame. Other platforms
+/// use their ordinary presentation path.
+///
+/// # Safety
+/// The same main-thread and callback requirements as [`try_run`] apply.
+pub unsafe fn try_run_layered(
+    doc: &Document,
+    cfg: &WindowConfig,
+    options: Options<'_>,
+) -> Result<Outcome, String> {
+    unsafe { try_run_inner(doc, cfg, options, None, true) }
 }
 
 /// Dedicated IPC-enabled native renderer. Requests are handled on the OS UI
@@ -2711,7 +2725,7 @@ pub unsafe fn try_run_signal_bridge(
     if options.probe || options.on_poll.is_some() || options.on_tick.is_some() {
         return Err("signal bridge requires an ordinary native renderer session".into());
     }
-    unsafe { try_run_inner(doc, cfg, options, Some(signal_ipc::Pipe::open())) }
+    unsafe { try_run_inner(doc, cfg, options, Some(signal_ipc::Pipe::open()), false) }
 }
 
 unsafe fn try_run_inner(
@@ -2719,6 +2733,7 @@ unsafe fn try_run_inner(
     cfg: &WindowConfig,
     options: Options<'_>,
     signal_pipe: Option<signal_ipc::Pipe>,
+    layered: bool,
 ) -> Result<Outcome, String> {
     let backend = compiled_backend();
     if backend == "none" {
@@ -2750,6 +2765,9 @@ unsafe fn try_run_inner(
     report_native_painter(cfg, backend);
     let title = CString::new(cfg.title.as_str()).map_err(|_| "NUL in title")?;
     let mut flags = 0;
+    if cfg!(windows) && layered {
+        flags |= ffi::UI_NATIVE_HOST_COMPOSITED.0 as i32;
+    }
     if options.hidden {
         flags |= ffi::UI_NATIVE_HIDDEN.0 as i32;
     }

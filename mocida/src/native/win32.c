@@ -1090,7 +1090,10 @@ static int composed_present(NativeHost *h) {
     NativeItem *base = &h->items[0];
     RECT reads[MOST], full;
     int count = 0;
-    if (h->flip < 0 || (h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) || !GetClientRect(base->hwnd, &full))
+    /* A child flip chain can cover UpdateLayeredWindow even after release. Keep
+     * the canvas on the DC path from its first frame if the host takes over. */
+    if (h->flip < 0 || (h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE | UI_NATIVE_HOST_COMPOSITED)) ||
+        !GetClientRect(base->hwnd, &full))
         return -1;
     for (int i = 1; i < h->view->count; ++i) {
         NativeItem *item = &h->items[i];

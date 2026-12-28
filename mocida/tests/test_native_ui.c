@@ -250,6 +250,7 @@ int main(void) {
         controls[CHECKBOX].value = 0;
         view.material = materials[i];
         view.flags = UI_NATIVE_PROBE | (i == 1 ? UI_NATIVE_DARK : 0);
+        if (view.material == UI_NATIVE_MATERIAL_GLASS) view.flags |= UI_NATIVE_HOST_COMPOSITED;
         int status = UINative_Run(&view);
         if (strcmp(backend, "none") == 0) {
             CHECK(status == UI_NATIVE_UNAVAILABLE);
