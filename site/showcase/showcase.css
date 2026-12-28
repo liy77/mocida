@@ -19,10 +19,10 @@ nav,footer{font-size:15px;color:#d4d2db}
 .eyebrow{color:var(--accent);display:flex;gap:12px;align-items:center;text-transform:uppercase;letter-spacing:.105em}
 .eyebrow i{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 13px #b49effa6}
 h1,h2,h3,p,figure{margin:0}
-h1,h2,h3{font-weight:500;line-height:1.03;letter-spacing:-.06em}
-h1{font-size:clamp(68px,8.3vw,116px);margin:32px 0;line-height:.97}
-h1 em{font:italic 1.05em/.95 Georgia,"Times New Roman",serif;color:var(--accent);letter-spacing:-.07em}
-:lang(pt) h1 em{font-size:.72em;white-space:nowrap}
+h1,h2,h3{font-weight:600;line-height:1.03;letter-spacing:-.06em}
+h1{font-size:clamp(62px,7.6vw,108px);margin:32px 0;line-height:.97}
+h1 em{font:inherit;color:var(--accent);letter-spacing:inherit}
+:lang(pt) h1 em{font-size:.63em;white-space:nowrap}
 p{color:var(--muted);font-size:18px;line-height:1.6;max-width:46ch;margin-top:18px}
 .copy p{font-size:clamp(17px,1.45vw,20px);line-height:1.55;max-width:41ch;margin:0}
 .actions{margin-top:40px;flex-wrap:wrap;gap:28px}
@@ -32,7 +32,7 @@ p{color:var(--muted);font-size:18px;line-height:1.6;max-width:46ch;margin-top:18
 .watch{gap:10px}
 .watch small{font-size:13px;color:var(--muted)}
 .triangle{font-size:11px;color:var(--accent)}
-.art{aspect-ratio:640/552;position:relative;isolation:isolate}
+.art{overflow:hidden;aspect-ratio:640/552;position:relative;isolation:isolate}
 .poster,#hero{position:absolute;top:0;left:0;transform-origin:0 0}
 .poster{width:100%;height:auto}
 #hero{width:640px;height:552px}
@@ -51,7 +51,7 @@ picture img{width:100%;height:auto;object-fit:cover;display:block;aspect-ratio:4
 h3{font-size:36px;margin-top:28px;display:flex;justify-content:space-between}
 h3 span{color:var(--accent);font-size:27px}
 .materials p{max-width:49ch}
-.studio,.code{display:grid;grid-template-columns:5fr 6fr;gap:7%;align-items:center}
+.studio,.code,.platforms{display:grid;grid-template-columns:5fr 6fr;gap:7%;align-items:center}
 .links{margin-top:26px;flex-wrap:wrap;gap:15px 28px}
 video{border:1px solid var(--line);border-radius:20px;display:block;width:100%;height:auto;margin-top:44px}
 .sample{background:#131319;border:1px solid #32313c;border-radius:18px;min-width:0}
@@ -60,6 +60,22 @@ pre{overflow:auto;padding:22px;margin:0;color:#ddd9ee;font:14px/1.65 Consolas,mo
 code span{color:#c1aeff}
 footer{border-top:1px solid var(--line);padding:40px 0 70px;flex-wrap:wrap}
 footer .brand{margin-right:auto;font-size:22px}
+.lesson,.instrument,.copy,.studio>*,.platforms>*{min-width:0}
+.lesson h2{margin-top:18px}
+.finishes{display:inline-flex;gap:4px;padding:4px;margin:24px 0;background:#1c1c24;border:1px solid #393942;border-radius:32px}
+.finishes button{min-width:100px;padding:7px 19px;border-radius:26px;font-size:15px;font-weight:550}
+.finishes [aria-pressed=true]{color:#13111b;background:#eeeafc}
+.stage{position:relative;width:min(100%,440px);aspect-ratio:44/30;border-radius:22px;overflow:hidden;background:#10141e}
+#surface{transform-origin:0 0;width:440px;height:300px}
+#surface-link{position:absolute;inset:0;place-content:center;text-align:center;color:var(--accent)}
+#surface-link:not([hidden]){display:grid}
+.sample pre{max-height:520px;scrollbar-color:#555565 transparent;tab-size:2}
+.sample code{font:inherit}
+.systems>div{display:flex;justify-content:space-between;gap:12px;align-items:baseline;border-bottom:1px solid var(--line);padding:20px 0}
+.systems strong{font-size:clamp(20px,2vw,30px);letter-spacing:-.04em;font-weight:500}
+.systems span{font-size:14px;color:var(--muted);text-align:right}
+.materials img{transition:transform .4s ease}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){.materials a:hover img{transform:scale(1.04)}}
 @media(max-width:1000px){
   .intro{padding-block:60px;min-height:auto}
   .actions{gap:18px}
@@ -76,7 +92,7 @@ footer .brand{margin-right:auto;font-size:22px}
   .brand img{width:28px}
   .git{border:0;padding:0}
   .git span{margin:0}
-  .intro,.studio,.code,.materials{grid-template-columns:1fr;gap:36px}
+  .intro,.studio,.code,.platforms,.materials{grid-template-columns:minmax(0,1fr);gap:36px}
   h1{font-size:clamp(58px,15.5vw,94px);margin:22px 0}
   .intro{padding:50px 0}
   .eyebrow{font-size:11px}
@@ -91,7 +107,7 @@ footer .brand{margin-right:auto;font-size:22px}
   pre{font-size:12px}
 }
 @media(max-width:560px){
-  nav>a:first-child{display:none}
+  nav>a:first-child,.start-link{display:none}
   .intro{padding-top:42px}
   :lang(pt) nav{gap:12px}
   :lang(pt) nav [data-doc]{font-size:12px}

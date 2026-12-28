@@ -1,0 +1,21 @@
+App() {
+  title: "Lens"
+  width: 440
+  height: 300
+  background: #10141e
+  entry: Lens
+}
+
+view Lens() {
+  Stack(freeLayout: true, width: 440, height: 300) {
+    Rectangle(x: 34, y: 25, width: 248, height: 248,
+              radius: 124, gradientFrom: #90e7ef,
+              gradientTo: #2946e6, gradientDir: diagonal)
+    Rectangle(x: 217, y: 81, width: 175, height: 175,
+              radius: 88, gradientFrom: #ffbc85,
+              gradientTo: #fa455e, gradientDir: diagonal)
+    Glass(x: 60, y: 100, width: 320, height: 100,
+          radius: 50, effect: "liquid-glass",
+          interactive: true, blur: 9, refraction: 0.9) {}
+  }
+}

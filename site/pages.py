@@ -1,4 +1,5 @@
 """Assemble the Pages site from the documented toolkit and its examples."""
+import re
 import json
 import shutil
 import sys
@@ -14,15 +15,22 @@ sys.stdout.reconfigure(encoding='utf-8')
 generate.OUT = out
 generate.generate()
 shutil.copytree(root / 'site' / 'showcase', out, dirs_exist_ok=True)
-shutil.copy2(out / 'drop.mui', web)
+samples = ('lens', 'drop')
+for name in samples:
+    shutil.copy2(out / f'{name}.mui', web)
 shutil.copy2(root / 'mocida' / 'licenses' / 'Rune-MIT.txt', out)
 shutil.copy2(root / 'LICENSE.md', out)
 index = out / 'index.html'
 total = len(json.loads((web / 'examples.json').read_text(encoding='utf8')))
-sample = highlight((out / 'drop.mui').read_text(encoding='utf8').strip(), 'mui')
 compile_views(out, home_only=True)
 page = index.read_text(encoding='utf8').replace('{{count}}', str(total))
-index.write_text(page.replace('<code></code>', f'<code>{sample}</code>'), encoding='utf8')
+for name in samples:
+    sample = highlight((out / f'{name}.mui').read_text(encoding='utf8').strip(), 'mui')
+    page, found = re.subn(r'(<code [^>]*id="' + name + r'"[^>]*>)</code>',
+                          lambda m: m[1] + sample + '</code>', page)
+    if found != 1:
+        raise RuntimeError(f'Missing sample slot for {name}')
+index.write_text(page, encoding='utf8')
 (out / '.nojekyll').touch()
 
 compile_views(out)

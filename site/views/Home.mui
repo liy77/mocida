@@ -9,6 +9,9 @@ view Page() {
         Link(href: "\x23explore", data_hpt: "Exemplos") {
           Text("Examples")
         }
+        Link(class: "start-link", href: "\x23start", data_hpt: "Começar") {
+          Text("Get started")
+        }
         Link(href: "en/", data_hdoc: "index.html", data_hpt: "Documentação") {
           Text("Docs")
         }
@@ -28,8 +31,8 @@ view Page() {
         VStack(class: "copy") {
           VStack(class: "eyebrow") {
             Italic()
-            Span(data_hpt: "Toolkit de UI para desktop e web") {
-              Text("Desktop & web UI toolkit")
+            Span(data_hpt: "MocidaUI para desktop e web") {
+              Text("MocidaUI for desktop and web")
             }
           }
           Heading() {
@@ -41,8 +44,8 @@ view Page() {
               Text("in motion.")
             }
           }
-          Paragraph(data_hpt: "Crie interfaces para desktop e web com Mocida. Combine controles nativos, materiais líquidos e cenas 3D no mesmo arquivo .mui.") {
-            Text("Build for desktop and web with Mocida. Combine native controls, liquid materials and 3D scenes in one .mui file.")
+          Paragraph(data_hpt: "Crie uma interface em um arquivo .mui. Combine controles nativos, vidro interativo e cenas 3D e teste no navegador.") {
+            Text("Write one .mui file. Mix native controls, interactive glass and 3D scenes, then try it in your browser.")
           }
           HStack(class: "actions") {
             Link(class: "cta", href: "play/?example=native_liquid_controls") {
@@ -203,47 +206,71 @@ view Page() {
           }
         }
       }
-      Section(class: "wrap block code") {
-        VStack() {
+      Section(id: "start", class: "wrap block code") {
+        VStack(class: "lesson") {
           VStack(class: "eyebrow") {
             Text("MocidaUI · .mui")
           }
-          Title(data_hpt: "Sua primeira superfície.") {
-            Text("Your first surface.")
+          Title(data_hpt: "Do código à tela.") {
+            Text("From code to canvas.")
           }
-          Paragraph(data_hpt: "Comece com um arquivo .mui. Altere o acabamento, adicione um slider e conecte o valor dele a uma propriedade.") {
-            Text("Start with a .mui file. Change the finish, add a slider and bind its value to a material property.")
+          Paragraph(data_hpt: "Escolha um material e pressione a superfície. Copie o código para um arquivo .mui ou abra o exemplo no navegador.") {
+            Text("Choose a material and press the surface. Copy the code into a .mui file or run the example in your browser.")
           }
-          Paragraph(data_hpt: "O MocidaUI usa a sintaxe do Mikasa para expressões, sinais e eventos. Veja como ligar um botão ao estado de uma tela.") {
-            Text("MocidaUI uses Mikasa syntax for expressions, signals and event handlers. See how a button updates a view.")
-          }
-          HStack(class: "links") {
-            Link(href: "en/index.html\x23mikasa", data_hdoc: "index.html\x23mikasa") {
-              Text("MocidaUI × Mikasa ↗")
+          HStack(class: "finishes", role: "group", aria_hlabel: "Material") {
+            Button(data_hsample: "lens", aria_hpressed: "true", data_hpt: "Vidro") {
+              Text("Glass")
             }
-            Link(href: "https://github.com/liy77/mocida\x23quick-start") {
-              Span(data_hpt: "Primeiros passos") {
-                Text("Quick start")
-              }
-              Text(" ↗")
+            Button(data_hsample: "drop", aria_hpressed: "false", data_hpt: "Metal") {
+              Text("Metal")
             }
-            Link(href: "en/api.html", data_hdoc: "api.html") {
-              Text("C API")
+          }
+          VStack(class: "stage") {
+            VStack(id: "surface")
+            Link(id: "surface-link", href: "play/?example=lens", data_hpt: "Abrir demonstração ↗") {
+              Text("Open interactive demo ↗")
             }
           }
         }
         VStack(class: "sample") {
           HStack(class: "row") {
-            Link(href: "play/?example=drop") {
-              Text("drop.mui ↗")
+            Link(id: "source-link", href: "play/?example=lens") {
+              Text("lens.mui ↗")
             }
-            Button(id: "copy", data_hpt: "Copiar") {
-              Text("Copy")
+            Button(id: "copy", data_hpt: "Copiar código") {
+              Text("Copy code")
             }
           }
-          CodeBlock() {
-            Code()
+          CodeBlock(tabindex: "0") {
+            Code(id: "lens")
+            Code(id: "drop", hidden: "")
           }
+        }
+      }
+      Section(class: "wrap block platforms") {
+        VStack() {
+          Title(data_hpt: "No seu desktop.") {
+            Text("On your desktop.")
+          }
+          Paragraph(data_hpt: "Compile o SDK com CMake e Rust. Abra o arquivo no mui-dev para ver as alterações ao salvar.") {
+            Text("Build the SDK with CMake and Rust. Open your file in mui-dev to see changes as you save.")
+          }
+          HStack(class: "links") {
+            Link(href: "https://github.com/liy77/mocida\x23quick-start", data_hpt: "Guia de instalação ↗") {
+              Text("Installation guide ↗")
+            }
+            Link(href: "en/index.html\x23mikasa", data_hdoc: "index.html\x23mikasa") {
+              Text("Mikasa ↗")
+            }
+            Link(href: "en/api.html", data_hdoc: "api.html") {
+              Text("C API ↗")
+            }
+          }
+        }
+        VStack(class: "systems") {
+          HStack() { Strong() { Text("Windows") } Span() { Text("Win32 · Direct2D") } }
+          HStack() { Strong() { Text("macOS") } Span() { Text("AppKit · Core Graphics") } }
+          HStack() { Strong() { Text("Linux") } Span() { Text("GTK 3 · Cairo") } }
         }
       }
     }
