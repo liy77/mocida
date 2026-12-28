@@ -623,12 +623,12 @@ fn escape_closes_only_what_is_on_top() {
 #[test]
 fn a_picture_takes_a_click_where_its_scroll_shows_it() {
     let doc = mui_syntax::parse(
-        r#"view Test(){ mut seen = signal("")
+        r#"view Test(){ mut seen = signal(0)
         mut photo = signal("a.png")
         Stack(freeLayout: true,width: 300,height: 300,background: #141414){
         Scroll(x: 0,y: 0,width: 300,height: 100){
             Rectangle(width: 200, height: 60)
-            Image(photo, width: 200, height: 90, onClick: { seen = "${photo}" })
+            Image(photo, width: 200, height: 90, onClick: { seen += 1 })
             Rectangle(width: 200, height: 200)
         }
     }}"#,
@@ -638,7 +638,17 @@ fn a_picture_takes_a_click_where_its_scroll_shows_it() {
     assert_eq!((f.controls[at].y, f.controls[at].height), (60, 40), "cut by the Scroll");
     f.event(at, 2, "10,70").unwrap();
     f.event(at, 1, "10,70").unwrap();
-    assert_eq!(f.env.get("seen"), Some("a.png"));
+    assert_eq!(f.env.get("seen"), Some("1"));
+
+    // Now bring the whole photo into the viewport. Its hit area must move too.
+    let surface = target(&f, 1);
+    f.event(surface, 9, "10,70,60").unwrap();
+    rest(&mut f);
+    let at = target(&f, 5);
+    assert_eq!((f.controls[at].y, f.controls[at].height), (0, 90));
+    f.event(at, 2, "10,15").unwrap();
+    f.event(at, 1, "10,15").unwrap();
+    assert_eq!(f.env.get("seen"), Some("2"));
 }
 
 #[test]
