@@ -257,6 +257,34 @@ inspect a [custom stage pair](NATIVE_SCENE3D_HOST.md#animated-meshes-and-custom-
 The example WGSL uses vertex entry point vert and fragment entry point frag.
 Supply same-origin shaders up to 64 KiB each. Mesh buffers update on pose changes.
 
+## API bridge
+
+A composed document can talk to its own server through a bridge declared
+after its signals:
+
+```
+mut email = signal("")
+mut api = bridge("/ui/sync", "email")
+Button("Send", onClick: { api_cmd = 1 })
+```
+
+The declaration adds `api_cmd` (int), `api_busy` (int) and `api_error` (str).
+The host sends command 0 when the document mounts and sends again whenever
+`api_cmd` becomes nonzero. Each request is a same-origin POST of
+`{"cmd": n, "state": {...}}` with the `x-mui-bridge: 1` header and same-origin
+cookies. The server answers `{"state": {...}}` with new values for declared
+signals. The reply is applied as a whole; an unknown signal rejects it and
+sets `api_error`.
+
+The path must be an absolute path on the same origin. Up to 64 input signals
+of 64 KiB each are sent, replies are limited to 256 KiB and requests time out
+after 30 seconds. A reply to a nonzero command may include `"redirect"` with
+an HTTPS address, such as a hosted checkout, and the page navigates there.
+Servers should still check the `Origin` header.
+
+Pass `{viewport: true}` to `mount` to lay the document out at the size of the
+browser window, so `Window.width` and `Window.height` follow it.
+
 ## Browser differences
 
 With WebGPU disabled, ordinary forms use CSS and custom painters use a
@@ -278,7 +306,7 @@ The document limit is 512 KiB. Existing SDL builds keep their own renderer.
 With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
-It needs a WebGPU-capable adapter. It checks rendered pixels, signal events,
+It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client. It checks rendered pixels, signal events,
 responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)

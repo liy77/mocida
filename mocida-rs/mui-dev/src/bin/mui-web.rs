@@ -33,6 +33,19 @@ mod exports {
     }
 
     #[no_mangle]
+    extern "C" fn mui_bridge_take() -> *const c_char {
+        web::bridge_take()
+    }
+
+    #[no_mangle]
+    unsafe extern "C" fn mui_bridge_reply(body: *const c_char, error: *const c_char) -> *const c_char {
+        web::bridge_reply(
+            unsafe { CStr::from_ptr(body) }.to_string_lossy().as_ref(),
+            unsafe { CStr::from_ptr(error) }.to_string_lossy().as_ref(),
+        )
+    }
+
+    #[no_mangle]
     extern "C" fn mui_resize(width: i32, height: i32) -> *const c_char {
         web::resize(width, height)
     }

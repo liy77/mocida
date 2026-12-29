@@ -13274,6 +13274,14 @@ fn resolve_operand_with(s: &str, env: &Env, host: &impl Fn(&str) -> Option<Strin
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         return s[1..s.len() - 1].to_string();
     }
+    // The parser space-joins condition tokens: `Window . width`, `1 . 5`, `- 1`.
+    let joined;
+    let s = if s.contains(" . ") || s.starts_with("- ") {
+        joined = s.replace(" . ", ".").replacen("- ", "-", usize::from(s.starts_with("- ")));
+        joined.as_str()
+    } else {
+        s
+    };
     // Bool literals normalize to 0/1 so `is_admin == false` matches a bool
     // signal — which rides an INT signal (false=0, true=1), and so resolves to
     // "0"/"1", not "false"/"true". Without this, "0" == "false" is never true.

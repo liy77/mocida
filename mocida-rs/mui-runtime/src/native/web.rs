@@ -95,6 +95,9 @@ pub fn mount(source: &str) -> *const c_char {
             })
             .collect::<Vec<_>>());
         model["title"] = json!(config.title);
+        if let Some(b) = &form.bridge {
+            model["bridge"] = json!({"path": b.path, "cmd": b.cmd()});
+        }
         *state.borrow_mut() = Some(form);
         Ok(model)
     }))
@@ -131,6 +134,52 @@ pub fn event(index: usize, value: i32, text: &str) -> *const c_char {
     })
 }
 
+/// Starts a bridge request. The snapshot carries the request body.
+pub fn bridge_take() -> *const c_char {
+    output(FORM.with(|state| {
+        let mut state = state.borrow_mut();
+        let form = state.as_mut().ok_or("missing web document")?;
+        let (cmd, values) = form.bridge_take()?;
+        let mut inputs = serde_json::Map::new();
+        for (name, value, integer) in values {
+            let value = match value.parse::<i32>() {
+                Ok(n) if integer => json!(n),
+                _ => json!(value),
+            };
+            inputs.insert(name, value);
+        }
+        let mut model = snapshot(form);
+        model["request"] = json!({"cmd": cmd, "state": inputs});
+        Ok(model)
+    }))
+}
+
+/// Applies a bridge reply `{"state": {...}}`, or records a transport error.
+pub fn bridge_reply(body: &str, error: &str) -> *const c_char {
+    update(|form| {
+        if !error.is_empty() {
+            return form.bridge_reply(Vec::new(), error);
+        }
+        let parsed = (body.len() <= 256 * 1024)
+            .then(|| serde_json::from_str::<Value>(body).ok())
+            .flatten();
+        let Some(Value::Object(state)) = parsed.as_ref().and_then(|v| v.get("state")) else {
+            return form.bridge_reply(Vec::new(), "invalid bridge reply");
+        };
+        let mut values = Vec::with_capacity(state.len());
+        for (name, value) in state {
+            let value = match value {
+                Value::String(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
+                Value::Bool(b) => i32::from(*b).to_string(),
+                Value::Number(n) if n.is_i64() => n.to_string(),
+                _ => return form.bridge_reply(Vec::new(), "invalid bridge reply"),
+            };
+            values.push((name.clone(), value));
+        }
+        form.bridge_reply(values, "")
+    })
+}
+
 pub fn resize(width: i32, height: i32) -> *const c_char {
     update(|form| {
         form.layout(
@@ -144,6 +193,13 @@ pub fn resize(width: i32, height: i32) -> *const c_char {
 pub fn resources(source: &str) -> *const c_char {
     fn walk(nodes: &[Node], paths: &mut HashSet<String>) -> Result<(), String> {
         for node in nodes {
+            if let Node::If { then, els, .. } = node {
+                walk(then, paths)?;
+                if let Some(els) = els {
+                    walk(els, paths)?;
+                }
+                continue;
+            }
             let Node::Element(el) = node else { continue };
             if matches!(el.name.as_str(), "ShaderPass" | "PostProcess" | "PostFX") {
                 for key in ["vertex", "fragment", "vert", "frag"] {
@@ -194,10 +250,22 @@ pub fn resources(source: &str) -> *const c_char {
         crate::validate_source(source)?;
         let doc = mui_syntax::parse(source);
         let mut paths = HashSet::new();
-        walk(
-            &entry_view(&doc).ok_or("missing entry view")?.body,
-            &mut paths,
-        )?;
+        let body = &entry_view(&doc).ok_or("missing entry view")?.body;
+        walk(body, &mut paths)?;
+        if matches!(body.last(), Some(Node::Element(root)) if composed::needed(root)) {
+            let mut pictures = Vec::new();
+            composed::picture_paths(body, &mut pictures);
+            for path in pictures {
+                Assets::supported(&path, &["png"])?;
+                if path.contains(['\\', '%', '?', '#']) {
+                    return Err("invalid web image path".into());
+                }
+                paths.insert(path);
+                if paths.len() > 64 {
+                    return Err("too many web assets".into());
+                }
+            }
+        }
         Ok(json!(paths))
     })())
 }
