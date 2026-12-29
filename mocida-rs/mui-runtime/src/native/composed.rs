@@ -712,6 +712,14 @@ struct Item<'a> {
     paint_span: Option<(f32, f32)>,
 }
 impl<'a> Item<'a> {
+    // Conditions have already been expanded. Only the uppermost modal owns
+    // pointer feedback, even in the first frame of its entrance animation.
+    fn modal_start(&self) -> Option<usize> {
+        self.children.iter().rev().find_map(Item::modal_start).or_else(|| {
+            (self.el.name == "Button" && flag(self.el, "modal")).then(|| element_key(self.el))
+        })
+    }
+
     fn new(el: &'a Element, ev: &Eval) -> Result<Self, String> {
         if el.name == "Canvas" {
             only(el, &["id", "x", "y", "width", "height"])?;
@@ -854,6 +862,8 @@ impl<'a> Item<'a> {
                     "animateIn",
                     "animateOrigin",
                     "occlude",
+                    "modal",
+                    "modalInput",
                     "fadeIn",
                     "size",
                     "fontSize",
@@ -1452,6 +1462,8 @@ struct Interaction<'a> {
     wheeled: Option<Instant>,
     wheel_at: (f32, f32),
     pointer: Option<(f32, f32)>,
+    modal_pointer: Option<(f32, f32)>,
+    modal_start: Option<usize>,
     previous: Option<(f32, f32)>,
     /// Pointer travel since a MouseArea press; a short one is a click.
     travel: f32,
@@ -2289,6 +2301,26 @@ impl<'a> Interaction<'a> {
     ) -> Result<(), String> {
         let own = detailed_profile().then(Instant::now);
         let el = item.el;
+        if self.modal_start == Some(element_key(el)) {
+            self.pointer = self.modal_pointer.take();
+            let keep = style::string_prop(el, "modalInput").unwrap_or_default();
+            self.park(frame, ev, |h| keep.is_empty() || signal(h.el, "value") != keep);
+            for h in &mut self.hits {
+                // Keep the root wheel surface so the popup itself can scroll.
+                if h.kind > 1 { h.visible = Rect::default(); }
+            }
+            for (area, _, _) in self.scroll.iter_mut().take(self.scroll_count) {
+                *area = Rect::default();
+            }
+            for id in self.scroll_ids.iter().take(self.scroll_count) {
+                self.glides.remove(id);
+            }
+            frame.links.clear();
+            self.menus.clear();
+            self.escapes.clear();
+            if self.focus <= self.hits.len() { self.focus = 0; }
+            if self.active <= self.hits.len() { self.active = 0; self.pressed = false; }
+        }
         opacity *= ev.number(el, "opacity", 1.).clamp(0., 1.);
         let mut r = item.rect.offset(origin.0, origin.1);
         // Rows and pictures far outside the view cost nothing.
@@ -3162,7 +3194,10 @@ impl<'a> Composition<'a> {
             root.rect.h = root.rect.h.max(root.content);
         }
         let start = Instant::now();
+        s.modal_start = root.modal_start();
+        s.modal_pointer = if s.modal_start.is_some() { s.pointer.take() } else { None };
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        if let Some(pointer) = s.modal_pointer.take() { s.pointer = Some(pointer); }
         if implicit && root.content > h {
             let size = h * h / root.content;
             frame.shape(

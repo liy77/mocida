@@ -329,7 +329,11 @@ impl Frame {
             .was
             .iter()
             .filter_map(|op| match &op.act {
-                Act::Probe { r: b, dark: d, read: f, used } if (b.w, b.h, *d) == (r.w, r.h, dark) && *f as usize == read as usize => {
+                // A segmented label crossing the viewport edge is clipped to
+                // a different height on every tick. As with a translated probe,
+                // replay samples the true backdrop and invalidates stale ink.
+                Act::Probe { r: b, dark: d, read: f, used } if *d == dark && *f as usize == read as usize
+                    && b.w == r.w && (b.h == r.h || (!self.scrolling.is_empty() && b.x == r.x && far(b) < 64.)) => {
                     Some((far(b), *used))
                 }
                 _ => None,

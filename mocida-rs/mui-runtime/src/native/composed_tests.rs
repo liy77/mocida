@@ -1076,6 +1076,32 @@ fn short_model_actions_fit_and_shimmer_animates_only_on_request() {
 }
 
 #[test]
+fn modal_buttons_park_background_targets_but_keep_their_own_controls() {
+    let doc = mui_syntax::parse(r#"view Test(){
+        mut opened = signal(1)
+        mut hit = signal(0)
+        Stack(freeLayout: true, width: 300, height: 200) {
+            Button("Behind", x: 20, y: 16, width: 140, height: 36, onClick: { hit = 1 })
+            if opened == 1 {
+                Button("", variant: "row", modal: true, width: 300, height: 200, onClick: { opened = 0 })
+                Button("Front", x: 20, y: 16, width: 140, height: 36, onClick: { hit = 2 })
+            }
+        }
+    }"#);
+    let mut f = form(&doc);
+    let s = &f.composed.as_ref().unwrap().state;
+    assert_eq!(s.hits[0].visible.w, 0.);
+    assert!(!s.map.contains(&1));
+    let front = s.map.iter().position(|&id| id == 3).unwrap();
+    f.event(front, 1, "26,20").unwrap();
+    assert_eq!(f.env.get("hit"), Some("2"));
+    let shield = target(&f, 7);
+    f.event(shield, 1, "240,150").unwrap();
+    assert_eq!(f.env.get("opened"), Some("0"));
+    assert!(f.composed.as_ref().unwrap().state.hits[0].visible.w > 0.);
+}
+
+#[test]
 fn button_hover_shares_one_hit_and_focus_does_not_follow_a_reused_menu_slot() {
     let doc = mui_syntax::parse(r#"view Test(){
         mut page = signal(0)

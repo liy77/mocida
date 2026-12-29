@@ -392,6 +392,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "mikasa-syntax"
 version = "0.0.1-pre-alpha"
 dependencies = [
+ "memchr",
  "once_cell",
  "regex",
  "serde",
