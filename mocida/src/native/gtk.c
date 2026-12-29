@@ -99,7 +99,8 @@ struct NativeGtk {
     gboolean highContrast;
     gboolean syncing;
     gboolean closing, failed;
-    guint frameTimer; /* the next frame of a composed view in motion */
+    guint frameTimer; /* low-rate sprite updates */
+    guint frameTick;  /* GDK frame clock while a view is moving */
 };
 
 static gboolean high_contrast(void);
@@ -1632,6 +1633,17 @@ static gboolean next_frame(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+/* Request just one update before the next paint. draw_canvas renews the
+ * request only if the view still has motion, including after remapping. */
+static gboolean motion_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
+    (void)clock;
+    NativeGtk *host = data;
+    host->frameTick = 0;
+    if (!host->closing && !host->failed && gtk_widget_get_mapped(widget))
+        dispatch(host, 0, 10, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
     GtkSlot *slot = data;
     NativeGtk *host = slot->host;
@@ -1649,8 +1661,20 @@ static gboolean draw_canvas(GtkWidget *widget, cairo_t *cr, gpointer data) {
     }
     const UINativeControl *c = &host->view->controls[slot->index];
     /* 1 animates the whole frame; 2 only advances moving pictures, at their slower pace. */
-    if (slot->index == 0 && c->minimum == 1 && c->value && !host->frameTimer && !host->closing)
-        host->frameTimer = g_timeout_add(c->value == 2 ? 40 : 16, next_frame, host);
+    if (slot->index == 0 && c->minimum == 1 && !host->closing) {
+        if (c->value != 2 && host->frameTimer) {
+            g_source_remove(host->frameTimer);
+            host->frameTimer = 0;
+        }
+        if (c->value != 1 && host->frameTick) {
+            gtk_widget_remove_tick_callback(host->window, host->frameTick);
+            host->frameTick = 0;
+        }
+        if (c->value == 1 && !host->frameTick)
+            host->frameTick = gtk_widget_add_tick_callback(host->window, motion_tick, host, NULL);
+        if (c->value == 2 && !host->frameTimer)
+            host->frameTimer = g_timeout_add(40, next_frame, host);
+    }
     return FALSE;
 }
 
@@ -2351,6 +2375,8 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
         if (view->onPoll) pollingHost = &host;
         if (!host.closing) g_main_loop_run(host.loop);
         pollingHost = outerPolling;
+        if (host.frameTick) gtk_widget_remove_tick_callback(host.window, host.frameTick);
+        host.frameTick = 0;
         if (host.frameTimer) g_source_remove(host.frameTimer);
         host.frameTimer = 0;
         if (timer) g_source_remove(timer);

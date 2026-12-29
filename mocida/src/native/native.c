@@ -6,6 +6,11 @@
 #include "material_region.h"
 #include <string.h>
 
+#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK) || \
+    defined(MOCIDA_NATIVE_UIKIT)
+#define MOCIDA_NATIVE_HOST 1
+#endif
+
 /* The only public native entry points are always available, including
  * configurations built without a native host. They never initialize SDL. */
 const char *UINative_Backend(void) {
@@ -15,6 +20,8 @@ const char *UINative_Backend(void) {
     return "appkit";
 #elif defined(MOCIDA_NATIVE_GTK)
     return "gtk3";
+#elif defined(MOCIDA_NATIVE_UIKIT)
+    return "uikit";
 #else
     return "none";
 #endif
@@ -100,10 +107,12 @@ int UINative_Monitor(int32_t index, UINativeRect *work, UINativeRect *bounds, in
     return 0;
 }
 int32_t UINative_MonitorAt(int32_t x, int32_t y) { (void)x; (void)y; return -1; }
+#ifndef MOCIDA_NATIVE_UIKIT
 uint32_t UINative_ContentScalePercent(void) { return 100; }
+void UINative_RequestPoll(void) {}
+#endif
 uintptr_t UINative_WindowHandle(void) { return 0; }
 int UINative_WindowContentRect(UINativeRect *rect) { (void)rect; return 0; }
-void UINative_RequestPoll(void) {}
 int UINative_WindowSeeThrough(int32_t on) { (void)on; return 0; }
 void UINative_DesktopFollow(void) {}
 void UINative_DesktopStop(void) {}
@@ -133,7 +142,7 @@ int UINativeCanvas_Readback(int32_t w, int32_t h, int (*paint)(const UICanvasPai
 int UINative_ImageSize(const char *path, int32_t *width, int32_t *height) {
     if (!width || !height || width == height) return 0;
     *width = *height = 0;
-#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+#ifdef MOCIDA_NATIVE_HOST
     int32_t w = 0, h = 0;
     if (!path || !*path || !valid_utf8(path) ||
         !mocida_native_image_size(path, &w, &h) ||
@@ -167,6 +176,22 @@ enum { MOCIDA_VIDEOS_MAX = 8 };
 #else
 enum { MOCIDA_VIDEOS_MAX = 1 };
 #endif
+/* What only the UIKit host draws. A desktop host refuses the view instead of showing it wrong. */
+#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+enum { TOUCH_HOST = 0 };
+#else
+enum { TOUCH_HOST = 1 };
+#endif
+
+static int in_touch_scroll(const UINativeView *v, const UINativeContainerInfo *info, int i) {
+    const int parent = info[i].parent;
+    return TOUCH_HOST && parent >= 0 && parent < i && v->controls[parent].kind == UI_NATIVE_SCROLL;
+}
+
+static int tinted(const UINativeControl *c) {
+    return TOUCH_HOST && (c->kind == UI_NATIVE_IMAGE || c->kind == UI_NATIVE_PROGRESS);
+}
+
 static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
                       const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
     if (!v || !v->controls || v->count < 1 || v->count > 1024 ||
@@ -209,21 +234,22 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
              (c->kind < UI_NATIVE_TEXT ||
                c->kind > (info ? UI_NATIVE_SEGMENTED_SYSTEM_GLASS : UI_NATIVE_CHECKBOX))) ||
             (region && (++regions > UI_NATIVE_MATERIAL_REGION_LIMIT ||
-                        !mocida_native_valid_region(c) || !mocida_native_valid_region_underlay(v, i) ||
-                        (info && info[i].parent != -1))) ||
+                        !mocida_native_valid_region(c) || (!TOUCH_HOST && !mocida_native_valid_region_underlay(v, i)) ||
+                        (info && info[i].parent != -1 && !in_touch_scroll(v, info, i)))) ||
             c->x < 0 || c->x > 32767 || c->y < 0 || c->y > 32767 ||
             c->width < 1 || c->width > 32767 || c->height < 1 || c->height > 32767 ||
             c->fontSize < 0 || c->fontSize > 512 || !valid_utf8(c->text) ||
             !valid_utf8(c->fontFamily) || (c->fontFamily && !*c->fontFamily) ||
-            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_INPUT && c->kind != UI_NATIVE_POPUP) ||
+            (c->textColor && c->kind != UI_NATIVE_RECTANGLE && !tinted(c) && ((!region && c->kind != UI_NATIVE_TEXT && c->kind != UI_NATIVE_INPUT && c->kind != UI_NATIVE_POPUP) ||
                               (c->textColor >> 24) != 255)) ||
-            (layer && info && info[i].parent != -1) ||
+            (layer && info && info[i].parent != -1 && (canvas || !in_touch_scroll(v, info, i))) ||
             (c->kind == UI_NATIVE_RECTANGLE &&
-                (c->imageFit < 0 || c->imageFit > UI_NATIVE_FILL_CONIC ||
+                (c->imageFit < 0 || c->imageFit > (TOUCH_HOST ? UI_NATIVE_FILL_GLOW : UI_NATIVE_FILL_CONIC) ||
+                 (c->imageFit == UI_NATIVE_FILL_GLOW && (c->textColor < 1 || c->textColor > 200)) ||
                  c->minimum < 0 || c->minimum > (c->imageFit ? 512 : 32) ||
                  c->maximum < 0 || c->maximum > 8192 ||
                  (!c->imageFit && (c->maximum || c->textColor >> 24 != 255)))) ||
-            (c->kind == UI_NATIVE_TEXT && ((c->value & ~7) || (c->value & 3) == 3)) ||
+            (c->kind == UI_NATIVE_TEXT && ((c->value & ~(TOUCH_HOST ? 7 | UI_NATIVE_TEXT_MARKDOWN : 7)) || (c->value & 3) == 3)) ||
             (c->kind == UI_NATIVE_MOUSE_AREA && ((c->maximum & ~UI_NATIVE_MOUSE_EVENTS_MASK) ||
                 (c->value != 0 && c->value != UI_NATIVE_MOUSE_COORDINATES))) ||
             (video && (++videos > MOCIDA_VIDEOS_MAX || !c->assetPath ||
@@ -242,7 +268,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
             c->value != 0 && c->value != 1) return 0;
         if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) &&
             c->maximum != 0 && c->maximum != 1) return 0;
-        if (c->kind == UI_NATIVE_INPUT && c->assetPath &&
+        if ((c->kind == UI_NATIVE_INPUT || c->kind == UI_NATIVE_TEXTAREA) && c->assetPath &&
             (!valid_utf8(c->assetPath) || strpbrk(c->assetPath, "\r\n"))) return 0;
         if (c->kind == UI_NATIVE_LINK &&
             (!c->text || !*c->text || strpbrk(c->text, "\r\n") ||
@@ -324,7 +350,7 @@ static int valid_view(const UINativeView *v, const UINativeContainerInfo *info,
 
 static int check_assets(const UINativeView *view, const UINativeContainerInfo *info,
                         const UINativeSurface *surface, const UINativeCanvasBinding *canvases) {
-#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+#ifdef MOCIDA_NATIVE_HOST
     if (!valid_view(view, info, surface, canvases)) return 0;
     if (!UINative_VideoAvailable())
         for (int i = 0; i < view->count; ++i)
@@ -358,7 +384,7 @@ static int run_view(const UINativeView *view, const UINativeContainerInfo *info,
     for (int i = 0; i < view->count; ++i)
         if (view->controls[i].kind == UI_NATIVE_WEBVIEW && !UINative_WebViewAvailable())
             return UI_NATIVE_UNAVAILABLE;
-#if defined(MOCIDA_NATIVE_WIN32) || defined(MOCIDA_NATIVE_APPKIT) || defined(MOCIDA_NATIVE_GTK)
+#ifdef MOCIDA_NATIVE_HOST
     if (!UINative_VideoAvailable()) {
         for (int i = 0; i < view->count; ++i)
             if (view->controls[i].kind == UI_NATIVE_VIDEO) return UI_NATIVE_UNAVAILABLE;

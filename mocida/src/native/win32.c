@@ -120,14 +120,65 @@ static DWORD WINAPI pace_frames(void *unused) {
     LARGE_INTEGER rate, last, now;
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&last);
+    /* DwmFlush also waits for pending surface updates. On a busy desktop
+     * that can stall an otherwise ready animation for several refreshes.
+     * Schedule one wake against the compositor clock instead. Older Windows
+     * versions without high-resolution timers keep the compositor wait. */
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+    LONGLONG period = 0, epoch = 0, sampled = 0;
+    const LONGLONG minimum = rate.QuadPart * 4 / 1000;
     for (;;) {
         WaitForSingleObject(paceWake, INFINITE);
-        /* At least 4 ms apart, whatever the screen asks for. */
-        do {
-            if (FAILED(DwmFlush())) Sleep(8);
-            QueryPerformanceCounter(&now);
-        } while ((now.QuadPart - last.QuadPart) * 1000 < 4 * rate.QuadPart);
-        last = now;
+        QueryPerformanceCounter(&now);
+        if (timer && (!sampled || now.QuadPart - sampled >= rate.QuadPart)) {
+            DWM_TIMING_INFO info = {0};
+            info.cbSize = sizeof(info);
+            sampled = now.QuadPart;
+            period = 0;
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &info)) && info.qpcRefreshPeriod &&
+                info.qpcRefreshPeriod <= (ULONGLONG)rate.QuadPart / 20) {
+                period = (LONGLONG)info.qpcRefreshPeriod;
+                epoch = (LONGLONG)info.qpcVBlank;
+                /* Keep the original 250 Hz ceiling on very fast monitors. */
+                if (period < minimum) period *= (minimum + period - 1) / period;
+            }
+        }
+        int timed = 0;
+        if (period) {
+            /* Skip missed refreshes. A slow frame never accrues a backlog. */
+            LONGLONG phase = (now.QuadPart - epoch) % period;
+            if (phase < 0) phase += period;
+            LONGLONG delay = period - phase;
+            if (now.QuadPart + delay - last.QuadPart < minimum) delay += period;
+            /* High-refresh timers can overshoot the vblank by a scheduler
+             * quantum. Sleep for the bulk of the period and reserve at most
+             * 350us for the final alignment, only for a requested frame. */
+            const LONGLONG deadline = now.QuadPart + delay;
+            const LONGLONG lead = period * 120 <= rate.QuadPart ? rate.QuadPart * 350 / 1000000 : 0;
+            LARGE_INTEGER due;
+            LONGLONG sleepTicks = delay > lead ? delay - lead : 0;
+            if (!sleepTicks) {
+                timed = 1;
+            } else {
+                due.QuadPart = -((sleepTicks * 10000000 + rate.QuadPart - 1) / rate.QuadPart);
+                if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+                    timed = WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+            }
+            if (timed && lead) {
+                do {
+                    YieldProcessor();
+                    QueryPerformanceCounter(&now);
+                } while (now.QuadPart < deadline && paceWindow);
+            }
+        }
+        if (!timed) {
+            do {
+                if (FAILED(DwmFlush())) Sleep(8);
+                QueryPerformanceCounter(&now);
+            } while (now.QuadPart - last.QuadPart < minimum);
+        }
+        QueryPerformanceCounter(&last);
         HWND w = (HWND)InterlockedExchangePointer((PVOID volatile *)&paceWindow, NULL);
         if (w) PostMessageW(w, WM_FRAME, 0, 0);
     }
@@ -333,6 +384,7 @@ struct NativeHost {
     /* Last composed frame, behind native overlays; editors crop their backgrounds from it. */
     HDC under;
     HBITMAP underBitmap;
+    void *underPixels;
     HGDIOBJ underPrevious;
     int underW, underH, underValid, underPaced;
     int flip; /* the composed canvas presents by itself: 1 yes, -1 this system cannot */
@@ -1052,6 +1104,7 @@ static void drop_under(NativeHost *h) {
     if (h->underBitmap) DeleteObject(h->underBitmap);
     h->under = NULL;
     h->underBitmap = NULL;
+    h->underPixels = NULL;
     h->underPrevious = NULL;
     h->underW = h->underH = h->underValid = 0;
 }
@@ -1067,7 +1120,24 @@ static HDC composed_under(NativeHost *h) {
         HDC screen = GetDC(base->hwnd);
         if (!screen) return NULL;
         h->under = CreateCompatibleDC(screen);
-        h->underBitmap = h->under ? CreateCompatibleBitmap(screen, full.right, full.bottom) : NULL;
+        /* Use one top-down CPU surface for all editor backgrounds. The flip
+         * path already copies the requested strips from its staging texture.
+         * A device bitmap here would upload those bytes and download them
+         * again just to detect which editors need painting. */
+        BITMAPINFO info = {0};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = full.right;
+        info.bmiHeader.biHeight = -full.bottom;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        if (h->under) {
+            h->underBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &h->underPixels, NULL, 0);
+            if (!h->underBitmap) {
+                h->underPixels = NULL;
+                h->underBitmap = CreateCompatibleBitmap(screen, full.right, full.bottom);
+            }
+        }
         ReleaseDC(base->hwnd, screen);
         if (!h->underBitmap) {
             drop_under(h);
@@ -1146,6 +1216,20 @@ static uint64_t composed_under_hash(NativeHost *h, HWND child) {
     POINT at = {0, 0};
     if (!h->under || !GetClientRect(child, &box) || box.right < 1 || box.bottom < 1) return 0;
     MapWindowPoints(child, h->items[0].hwnd, &at, 1);
+    if (h->underPixels && at.x >= 0 && at.y >= 0 &&
+        at.x <= h->underW - box.right && at.y <= h->underH - box.bottom) {
+        GdiFlush();
+        uint64_t hash = 1469598103934665603ull;
+        const uint32_t *bits = (const uint32_t *)h->underPixels;
+        for (int y = 0; y < box.bottom; ++y) {
+            const uint32_t *row = bits + (size_t)(at.y + y) * h->underW + at.x;
+            for (int x = 0; x < box.right; ++x) {
+                hash ^= row[x];
+                hash *= 1099511628211ull;
+            }
+        }
+        return hash | 1;
+    }
     BITMAPINFO info = {0};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = box.right;
@@ -3381,15 +3465,25 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
                     view->controls[1].minimum == 1 && msg.message == WM_MOUSEWHEEL) {
                     POINT pt = screen;
                     ScreenToClient(h.window, &pt);
-                    /* One frame for every queued step: a frame slower than the wheel must not lag it. */
+                    /* A burst of touchpad samples can add up to a full detent.
+                     * Preserve the input mode and never merge different targets,
+                     * modifiers or directions into the first sample. */
                     int delta = GET_WHEEL_DELTA_WPARAM(msg.wParam);
+                    const int precise = delta > -WHEEL_DELTA && delta < WHEEL_DELTA;
                     MSG next;
                     while (delta > -32000 && delta < 32000 &&
-                           PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE))
+                           PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_NOREMOVE)) {
+                        const int step = GET_WHEEL_DELTA_WPARAM(next.wParam);
+                        if (next.message != WM_MOUSEWHEEL || next.hwnd != msg.hwnd || next.lParam != msg.lParam ||
+                            LOWORD(next.wParam) != LOWORD(msg.wParam) || (step < 0) != (delta < 0) ||
+                            (step > -WHEEL_DELTA && step < WHEEL_DELTA) != precise)
+                            break;
+                        if (!PeekMessageW(&next, msg.hwnd, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE)) break;
                         delta += GET_WHEEL_DELTA_WPARAM(next.wParam);
+                    }
                     char payload[64];
-                    snprintf(payload, sizeof(payload), "%d,%d,%d", MulDiv(pt.x, 96, h.dpi),
-                        MulDiv(pt.y, 96, h.dpi), -delta);
+                    snprintf(payload, sizeof(payload), precise ? "%d,%d,%d,1" : "%d,%d,%d",
+                        MulDiv(pt.x, 96, h.dpi), MulDiv(pt.y, 96, h.dpi), -delta);
                     pointer_payload(&h.items[1], 9, payload);
                     /* pointer_payload already synchronized and invalidated the canvas.
                      * Present it now, before the next batch of wheel events. */

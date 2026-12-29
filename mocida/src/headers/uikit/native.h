@@ -178,18 +178,24 @@ enum {
 /* UI_NATIVE_RECTANGLE keeps its original solid rendering when imageFit = 0.
  * For styled fills imageFit is the mode below. Colors are straight ARGB:
  * textColor = first stop, value = second stop, bold = border. minimum is
- * corner radius in DIPs, maximum is inside stroke width in sixteenths. */
+ * corner radius in DIPs, maximum is inside stroke width in sixteenths.
+ * UI_NATIVE_FILL_GLOW is UIKit only; desktop hosts refuse the view. It leaves the middle clear:
+ * colors turn along the edge and fade inwards over textColor points (1..200). */
 enum {
     UI_NATIVE_FILL_SOLID = 1, UI_NATIVE_FILL_VERTICAL, UI_NATIVE_FILL_HORIZONTAL,
     UI_NATIVE_FILL_DIAGONAL, UI_NATIVE_FILL_DIAGONAL_ALT, UI_NATIVE_FILL_RADIAL,
-    UI_NATIVE_FILL_CONIC
+    UI_NATIVE_FILL_CONIC,
+    UI_NATIVE_FILL_GLOW
 };
 
 /* UI_NATIVE_TEXT.value. The default remains a single, left-aligned line. */
 enum {
     UI_NATIVE_TEXT_CENTER = 1,
     UI_NATIVE_TEXT_RIGHT = 2,
-    UI_NATIVE_TEXT_WORD_WRAP = 4
+    UI_NATIVE_TEXT_WORD_WRAP = 4,
+    /* UIKit only: headings, lists, bold, italic, `code` and links written as Markdown.
+     * Desktop hosts refuse the view. */
+    UI_NATIVE_TEXT_MARKDOWN = 8
 };
 
 /* Radio: minimum is an immutable group id (1..1024); maximum is a bitset

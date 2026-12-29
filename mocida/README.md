@@ -24,3 +24,11 @@ Enable the browser with `-DMOCIDA_NATIVE_WEBVIEW=ON` in CMake or the environment
 ## Licensing
 
 See [LICENSE.md](../LICENSE.md) and the [third-party notices](licenses).
+
+## Cross compilation
+
+Set a CMake toolchain file for the target and pass the matching Cargo target, SDK and pkg-config sysroot. The Windows loader follows the target architecture (x86, x64 or ARM64). Emscripten header discovery follows Cargo's host triple. Android builds skip desktop GTK linkage. iOS links UIKit and its graphics frameworks.
+
+The GTK 3 backend can be selected on FreeBSD, NetBSD, OpenBSD and DragonFly BSD. These configurations are experimental. Desktop portals, capture, foreign windows and video depend on the local desktop services and need testing on each OS.
+
+For a compile-only check, run `python mocida/tests/cross_core.py` with Zig 0.14 on PATH. This checks the five portable C sources for Linux x86, x86-64, Arm, Arm64, RISC-V 64, PowerPC64 LE and s390x. It does not link a graphical host or run native controls. Run `cmake -P mocida/tests/webview_arch.cmake` to check Windows SDK selection.

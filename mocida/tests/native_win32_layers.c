@@ -117,7 +117,14 @@ static int composed_input(void *user, int32_t i, int32_t code, const char *text)
     Probe *p = user;
     if (i == 2 && code == 12 && text && !strcmp(text, "Home")) p->events |= 1;
     if (i == 3 && code == 1) p->events |= 2;
-    if (i == 1 && code == 9 && text && strstr(text, ",120")) p->events |= 4;
+    if (i == 1 && code == 9 && text) {
+        const char *y = strchr(text, ',');
+        const char *delta = y ? strchr(y + 1, ',') : NULL;
+        if (delta && !strcmp(delta, ",120") && !(p->events & 4)) p->events |= 4;
+        else if (delta && !strcmp(delta, ",120,1") && (p->events & 12) == 4) p->events |= 8;
+        else if (delta && !strcmp(delta, ",-12,1") && (p->events & 24) == 8) p->events |= 16;
+        else ++p->errors;
+    }
     return 0;
 }
 
@@ -135,7 +142,13 @@ static int composed_poll(void *user) {
     ClientToScreen(window, &point);
     PostMessageW(slider, WM_KEYDOWN, VK_HOME, 0);
     PostMessageW(toggle, WM_KEYDOWN, VK_SPACE, 0);
-    PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(point.x, point.y));
+    const LPARAM at = MAKELPARAM(point.x, point.y);
+    PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), at);
+    /* Same distance as the detent, delivered as a single precision gesture.
+     * Reversing direction must then produce a distinct event. */
+    for (int j = 0; j < 10; ++j)
+        PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, -12), at);
+    PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, 12), at);
     return 0;
 }
 
@@ -153,7 +166,7 @@ static int composed_test(void) {
     UINativeCanvasBinding binds[4] = {{.paint=draw, .userData=&p}};
     UINativeContainerInfo info[4] = {{.parent=-1},{.parent=-1},{.parent=-1},{.parent=-1}};
     VERIFY(UINative_RunCanvasTree(&view, info, binds) == UI_NATIVE_COMPLETE);
-    VERIFY(p.didPoll == 2 && p.errors == 0 && p.events == 7);
+    VERIFY(p.didPoll == 2 && p.errors == 0 && p.events == 31);
     return 0;
 }
 

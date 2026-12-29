@@ -32,6 +32,7 @@ pub(super) struct Rich {
     pub end: (f32, f32, f32),
     /// Boxes of each link, relative to the text, and its address.
     pub links: Vec<(Vec<Rect>, String)>,
+    pub blocks: Vec<(f32, f32)>,
 }
 impl Drop for Rich {
     fn drop(&mut self) {
@@ -54,12 +55,23 @@ impl Rich {
         if raw.is_null() {
             return None;
         }
-        let mut out = Self { raw, width: 0., height: 0., end: (0., 0., 0.), links: Vec::new() };
+        let mut out = Self { raw, width: 0., height: 0., end: (0., 0., 0.), blocks: Vec::new(), links: Vec::new() };
         let mut m = [0f32; 5];
         if unsafe { UIRich_Metrics(raw, length, m.as_mut_ptr()) } == 0 {
             return None;
         }
         (out.width, out.height, out.end) = (m[0].ceil(), m[1].ceil(), (m[2].ceil(), m[3], m[4]));
+        // Measure after line wrapping, including a fence still being streamed.
+        for (first, last) in parsed.blocks {
+            let mut a = [0f32; 4];
+            let mut b = [0f32; 4];
+            if first < length && last > first && unsafe {
+                UIRich_Range(raw, first, 1, a.as_mut_ptr(), 1) > 0
+                    && UIRich_Range(raw, last.min(length) - 1, 1, b.as_mut_ptr(), 1) > 0
+            } {
+                out.blocks.push((a[1], b[1] + b[3] - a[1]));
+            }
+        }
         for (start, length, url) in parsed.links {
             let mut boxes = [0f32; 64];
             let n = unsafe { UIRich_Range(raw, start, length, boxes.as_mut_ptr(), 16) } as usize;
@@ -112,6 +124,7 @@ pub(super) fn layout(text: &str, size: f32, max: f32) -> Option<Rc<Rich>> {
 
 struct Parsed {
     text: String,
+    blocks: Vec<(u32, u32)>,
     spans: Vec<Span>,
     links: Vec<(u32, u32, String)>,
     /// One to three emoji and nothing else, shown larger.
@@ -149,10 +162,41 @@ fn parse(source: &str) -> Parsed {
     let mut style = vec![0u32; c.len()];
     let mut hidden = vec![false; c.len()];
     let mut links = Vec::new();
+    let mut blocks = Vec::new();
+    let mut open = None;
+    let mut start = 0;
+    while start < c.len() {
+        let end = start + c[start..].iter().position(|&v| v == '\n').unwrap_or(c.len() - start);
+        let p = start + c[start..end].iter().take_while(|&&v| v == ' ').take(3).count();
+        let mark = c.get(p).copied().unwrap_or(' ');
+        let run = c[p..end].iter().take_while(|&&v| v == mark).count();
+        if let Some((marker, width, first)) = open {
+            if marker == mark && run >= width && c[p + run..end].iter().all(|v| v.is_whitespace()) {
+                hidden[start..end].fill(true);
+                blocks.push((first, start.saturating_sub(1).max(first)));
+                open = None;
+            } else {
+                style[start..end].fill(MONO);
+            }
+        } else if (mark == '`' || mark == '~') && run >= 3 {
+            hidden[start..p + run].fill(true);
+            style[p + run..end].fill(BOLD | MONO);
+            open = Some((mark, run, p + run));
+        } else if mark == '#' && run <= 6 && c.get(p + run) == Some(&' ') {
+            hidden[p..p + run + 1].fill(true);
+            style[p + run + 1..end].fill(BOLD);
+        } else if mark == '>' && c.get(p + 1) == Some(&' ') {
+            style[p..end].fill(ITALIC);
+        }
+        start = end + 1;
+    }
+    if let Some((_, _, first)) = open {
+        blocks.push((first, c.len()));
+    }
     // Links first: their own _ and ~ are not markup.
     let mut i = 0;
     while i < c.len() {
-        if c[i].is_whitespace() {
+        if c[i].is_whitespace() || style[i] & MONO != 0 || hidden[i] {
             i += 1;
             continue;
         }
@@ -167,6 +211,26 @@ fn parse(source: &str) -> Parsed {
         while end > i && matches!(c[end - 1], '*' | '_' | '~' | ')' | ']' | '"' | '\'' | '>' | '.' | ',' | ';' | ':' | '!' | '?') {
             end -= 1;
         }
+        if i > 0 && c[i - 1] == '[' {
+            let label = i - 1;
+            if let Some(mid) = c[i..].iter().take(512).take_while(|&&v| v != '\n' && v != '[').position(|&v| v == ']') {
+                let mid = i + mid;
+                if c.get(mid + 1) == Some(&'(') {
+                    let first = mid + 2;
+                    if let Some(n) = c[first..].iter().take(4096).take_while(|v| !v.is_whitespace()).position(|&v| v == ')') {
+                        let url: String = c[first..first + n].iter().collect();
+                        if url.starts_with("https://") || url.starts_with("http://") {
+                            hidden[label] = true;
+                            hidden[mid..=first + n].fill(true);
+                            style[i..mid].fill(LINK);
+                            links.push((i, mid, url));
+                            i = first + n + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         let word: String = c[i..end].iter().collect();
         if let Some(url) = address(&word) {
             style[i..end].fill(LINK);
@@ -178,7 +242,7 @@ fn parse(source: &str) -> Parsed {
     let mut i = 0;
     while i < c.len() {
         let line_start = i == 0 || c[i - 1] == '\n';
-        if line_start && matches!(c[i], '*' | '-') && c.get(i + 1) == Some(&' ') {
+        if line_start && style[i] & MONO == 0 && matches!(c[i], '*' | '-') && c.get(i + 1) == Some(&' ') {
             style[i] |= 1 << 30;
             i += 1;
             continue;
@@ -188,6 +252,8 @@ fn parse(source: &str) -> Parsed {
             continue;
         }
         let (mark, kind) = match c[i] {
+            '*' | '_' if c.get(i + 1) == Some(&c[i]) => (2, BOLD),
+            '~' if c.get(i + 1) == Some(&c[i]) => (2, STRIKE),
             '*' => (1, BOLD),
             '_' => (1, ITALIC),
             '~' => (1, STRIKE),
@@ -249,7 +315,8 @@ fn parse(source: &str) -> Parsed {
         && shown.saturating_sub(joined) <= 3
         && c.iter().all(|k| is_emoji(*k) || matches!(*k, '\u{200D}' | '\u{FE0F}' | ' '));
     let links = links.into_iter().map(|(a, b, url)| (at[a], at[b] - at[a], url)).collect();
-    Parsed { text, spans, links, emoji }
+    let blocks = blocks.into_iter().map(|(a, b)| (at[a], at[b])).collect();
+    Parsed { text, spans, links, emoji, blocks }
 }
 
 /// Opens a link the user clicked, with the default application.
@@ -295,4 +362,12 @@ mod tests {
         assert!(!parse("😂 oi").emoji);
         assert!(!parse("😂😂😂😂").emoji);
     }
+}
+
+#[test]
+fn markdown_fences_are_literal_and_incremental() {
+    let p = parse("## Title\n**bold** and [the docs](https://example.org)\n```py\n- *a* https://test.org\n```\n~~~rs\nfoo()");
+    assert_eq!(p.blocks.len(), 2);
+    assert_eq!(p.links.len(), 1);
+    assert!(p.text.starts_with("Title\nbold and the docs\npy\n- *a* https://test.org"));
 }

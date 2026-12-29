@@ -56,13 +56,16 @@ pub(super) fn slider_key(el: &Element) -> &'static str {
 }
 /// `variant: "capsule"` draws a thick track with the knob inside it.
 pub(super) fn capsule(el: &Element) -> bool {
-    el.name == "Slider" && keyword(el, "variant") == "capsule"
+    el.name == "Slider" && (keyword(el, "variant") == "capsule" || keyword(el, "variant") == "stepped")
 }
 /// The knob's diameter and the distance from each end to its center at either extreme. The
 /// pointer math must use the same numbers as the drawing, or the knob runs away from it.
 pub(super) fn slider_geometry(el: &Element, r: Rect) -> (f32, f32) {
     if el.name == "Waveform" {
         return (0., 0.);
+    }
+    if keyword(el, "variant") == "stepped" {
+        return (r.h, r.h * 0.5);
     }
     if capsule(el) {
         let knob = (r.h - 6.).max(2.);
@@ -294,13 +297,17 @@ impl<'a> Interaction<'a> {
                         layout: Some((r, r.intersection(clip), 1)),
                     });
                     r.x + 34.
-                } else if item.label.chars().count() <= 2 {
-                    r.x + ((r.w - line_width(&item.label, item.size, false)) * 0.5).max(0.)
                 } else {
-                    r.x + 34.
+                    // Compact action buttons have no leading checkmark gutter.
+                    let width = line_width(&item.label, item.size, item.bold);
+                    if item.label.chars().count() <= 2 || width + 48. > r.w {
+                        r.x + ((r.w - width) * 0.5).max(0.)
+                    } else {
+                        r.x + 34.
+                    }
                 };
                 {
-                    let area = Rect::new(lead, r.y, (r.x + r.w - lead - 10.).max(1.), r.h);
+                    let area = Rect::new(lead, r.y, (r.x + r.w - lead).max(1.), r.h);
                     frame.labels.push(Label { rich: None,
                         text: item.label.clone(),
                         x: lead,
@@ -360,11 +367,41 @@ impl<'a> Interaction<'a> {
                 }
                 let t = ((ev.number(el, slider_key(el), min) - min) / (max - min)).clamp(0., 1.);
                 // A held knob follows the pointer exactly and settles on the step once released.
+                let stepped = kind == 2 && keyword(el, "variant") == "stepped";
+                let duration = ms;
                 let t = match self.fluid {
+                    Some((f, held)) if stepped && f == id && id != 0 =>
+                        self.spring(el, 0, held, duration.min(95.)),
                     Some((f, held)) if f == id && id != 0 => self.spring(el, 0, held, 0.),
                     _ => self.spring(el, 0, t, ms),
                 }
                 .clamp(0., 1.);
+                if stepped {
+                    // The knob and the lit part of the track share the spring and hit geometry.
+                    let (d, pad) = slider_geometry(el, r);
+                    let span = (r.w - 2. * pad).max(0.);
+                    let x = r.x + pad + t * span;
+                    let track = Rect::new(r.x, r.y + d * 0.11, r.w, d * 0.78);
+                    fill(frame, track, clip, d, transparent);
+                    fill(frame, Rect::new(track.x, track.y, x - track.x + track.h * 0.5, track.h), clip, d, accent);
+                    let steps = (max - min).round().clamp(1., 16.) as usize;
+                    for i in 0..=steps {
+                        let px = r.x + pad + span * i as f32 / steps as f32;
+                        if (px - x).abs() > pad {
+                            let dot = Rect::new(px - 2., r.y + pad - 2., 4., 4.);
+                            fill(frame, dot, clip, 2., if px < x { 0xafffffff } else { 0x688fa5ca });
+                        }
+                    }
+                    show(frame, cap(track, d), 0.55)?;
+                    let k = Rect::new(x - pad, r.y, d, d);
+                    fill(frame, k, clip, d, 0xcde5f3ff);
+                    fill(frame, k.inset(1.5), clip, d, color(el, "knobColor").unwrap_or(0xf6acceff));
+                    show(frame, cap(k, d), 0.72)?;
+                    // Preserve the thumb's colour over the filled and the unfilled track.
+                    fill(frame, k.inset(1.5), clip, d, 0x90bfdeff);
+                    fill(frame, Rect::new(x - d * 0.22, r.y + d * 0.13, d * 0.44, d * 0.09), clip, d, 0x96ffffff);
+                    return Ok(true);
+                }
                 if kind == 2 && capsule(el) {
                     let (knob, pad) = slider_geometry(el, r);
                     let x = r.x + pad + t * (r.w - 2. * pad).max(0.);

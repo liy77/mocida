@@ -239,7 +239,8 @@ const FOCUS_GLIDE: f32 = 360.;
 const FOCUS_GLOW: f32 = 1700.;
 
 fn color(el: &Element, key: &str) -> Option<u32> {
-    if let Some(PropValue::Expr(e)) = find_prop(el, key).map(|p| &p.value) {
+    let value = &find_prop(el, key)?.value;
+    if let PropValue::Expr(e) = value {
         if matches!(&e.kind, ExprKind::Ident(n) if n == "auto") {
             return Some(AUTO_INK);
         }
@@ -247,7 +248,7 @@ fn color(el: &Element, key: &str) -> Option<u32> {
     if let Some(c) = style::color_prop(el, key) {
         return Some(packed(c));
     }
-    let PropValue::Expr(e) = &find_prop(el, key)?.value else {
+    let PropValue::Expr(e) = value else {
         return None;
     };
     let ExprKind::Ident(name) = &e.kind else {
@@ -683,7 +684,43 @@ impl Eval<'_> {
     }
 }
 
+// Layout is discarded on signal, tween and viewport changes. Reuse the
+// resolved paint inputs over a glide, never the animated output or its clip.
+struct DrawStyle {
+    ink: Ink,
+    opacity: f32,
+    scale: f32,
+    hover: Option<u32>,
+    tracks_hover: bool,
+    flow: f32,
+    animate_in: String,
+}
+impl DrawStyle {
+    fn resolve(el: &Element, ev: &Eval<'_>) -> Self {
+        let mut ink = Ink::from(el, 1.);
+        // `solid` (percent) makes a translucent surface that much more opaque.
+        let solid = ev.number(el, "solid", 0.).clamp(0., 100.) / 100.;
+        if solid > 0. {
+            let firm = |c: u32| firm(c, solid);
+            ink.fill = firm(ink.fill);
+            ink.end = ink.end.map(firm);
+        }
+        if el.name == "Divider" {
+            ink.fill = color(el, "color").unwrap_or(0xff777777);
+        }
+        Self {
+            ink,
+            opacity: ev.number(el, "opacity", 1.).clamp(0., 1.),
+            scale: lit(el, "scale", 1.),
+            hover: color(el, "hoverBackground"),
+            tracks_hover: find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some(),
+            flow: lit(el, "borderFlow", 0.),
+            animate_in: keyword(el, "animateIn"),
+        }
+    }
+}
 struct Item<'a> {
+    paint: std::cell::OnceCell<DrawStyle>,
     el: &'a Element,
     children: Vec<Item<'a>>,
     rect: Rect,
@@ -712,6 +749,14 @@ struct Item<'a> {
     paint_span: Option<(f32, f32)>,
 }
 impl<'a> Item<'a> {
+    // Conditions have already been expanded. Only the uppermost modal owns
+    // pointer feedback, even in the first frame of its entrance animation.
+    fn modal_start(&self) -> Option<usize> {
+        self.children.iter().rev().find_map(Item::modal_start).or_else(|| {
+            (self.el.name == "Button" && flag(self.el, "modal")).then(|| element_key(self.el))
+        })
+    }
+
     fn new(el: &'a Element, ev: &Eval) -> Result<Self, String> {
         if el.name == "Canvas" {
             only(el, &["id", "x", "y", "width", "height"])?;
@@ -799,6 +844,7 @@ impl<'a> Item<'a> {
                     "overflow",
                     "clipRadius",
                     "fadeEdges",
+                    "wheelPace",
                     "runUnder",
                     "anchor",
                     "fillWidth",
@@ -833,6 +879,8 @@ impl<'a> Item<'a> {
                     "borderFlow",
                     "shadow",
                     "textShadow",
+                    "shimmer",
+                    "shimmerColor",
                     "scale",
                     "rotation",
                     "hoverRotate",
@@ -852,6 +900,8 @@ impl<'a> Item<'a> {
                     "animateIn",
                     "animateOrigin",
                     "occlude",
+                    "modal",
+                    "modalInput",
                     "fadeIn",
                     "size",
                     "fontSize",
@@ -1006,6 +1056,7 @@ impl<'a> Item<'a> {
             hug: false,
             fill: None,
             paint_span: None,
+            paint: Default::default(),
             ticks: ev.number(el, "ticks", 0.).clamp(0., 5.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
             sticky: keyword(el, "position") == "sticky",
@@ -1397,6 +1448,8 @@ struct Glide {
     pos: f32,
     goal: f32,
     at: Option<f32>,
+    // Programmatic end jumps have a bounded duration even for very tall rows.
+    end_jump: Option<(f32, f32)>,
 }
 /// Time in ms after which about a third of a glide is left.
 const GLIDE_PACE: f32 = 92.;
@@ -1440,6 +1493,8 @@ struct Interaction<'a> {
     still: bool,
     /// The wheel is moving something, so more frames are sure to follow this one.
     moving: bool,
+    /// Only the final full-detail frame is outstanding. Input still repaints immediately.
+    settling: bool,
     /// Numbers the frames that look different, 1 to 512.
     shown: i32,
     /// The same for paints in which only moving pictures changed.
@@ -1448,6 +1503,8 @@ struct Interaction<'a> {
     wheeled: Option<Instant>,
     wheel_at: (f32, f32),
     pointer: Option<(f32, f32)>,
+    modal_pointer: Option<(f32, f32)>,
+    modal_start: Option<usize>,
     previous: Option<(f32, f32)>,
     /// Pointer travel since a MouseArea press; a short one is a click.
     travel: f32,
@@ -1458,7 +1515,8 @@ struct Interaction<'a> {
     contours: HashMap<usize, [motion::Spring; 5]>,
     matched: HashMap<(String, String), usize>,
     focus: usize,
-    hover: HashMap<usize, f32>,
+    focus_owner: usize,
+    hover: HashMap<(usize, usize), f32>,
     /// When each animated element appeared and the last frame that drew it.
     appeared: HashMap<usize, (f32, u64)>,
     frame_no: u64,
@@ -1558,7 +1616,7 @@ pub(in crate::native) fn profiling() -> bool {
     *ON.get_or_init(|| std::env::var_os("MOCIDA_PROFILE").is_some())
 }
 pub(in crate::native) fn profile(tag: &str, start: Instant) {
-    if !profiling() {
+    if !profiling() || (!detailed_profile() && !matches!(tag, "interval" | "render" | "paint" | "event" | "draw" | "layout" | "place")) {
         return;
     }
     use std::io::Write;
@@ -1602,6 +1660,11 @@ fn target_kind(name: &str) -> i32 {
         _ => 7,
     }
 }
+// A composed button already subscribes to enter, leave and move (kind 7).
+// Reuse its hit instead of creating a second native window over each menu row.
+fn button_tracks_hover(el: &Element) -> bool {
+    el.name == "Button" && find_prop(el, "material").is_none()
+}
 fn native_kind(el: &Element) -> Option<i32> {
     match el.name.as_str() {
         "TextField" | "Input" | "TextInput" => Some(-5),
@@ -1638,8 +1701,8 @@ fn reserve_targets<'a>(
                     || name == "Image" && find_prop(el, "onClick").is_some();
                 let mut n = usize::from(target);
                 n += usize::from(
-                    find_prop(el, "hoverScale").is_some()
-                        || find_prop(el, "hoverBackground").is_some(),
+                    !button_tracks_hover(el) && (find_prop(el, "hoverScale").is_some()
+                        || find_prop(el, "hoverBackground").is_some()),
                 );
                 n += usize::from(
                     flag(el, "pointerLight")
@@ -1900,11 +1963,15 @@ impl<'a> Interaction<'a> {
                 .and_then(|_| ev.env.get(&signal(el, "value")))
                 .unwrap_or("");
             let (text, color) = if value.is_empty() {
-                (ev.text(el, "placeholder"), if self.dark { 0x73ffffff } else { 0x73000000 })
+                // A parked editor replaces the native control during motion. Literal
+                // hints are display strings, never case-insensitive enum keywords.
+                let hint = style::string_prop(el, "placeholder")
+                    .unwrap_or_else(|| ev.text(el, "placeholder"));
+                (hint, if self.dark { 0xffa3b3cd } else { 0xff566580 })
             } else if flag(el, "password") {
-                ("•".repeat(value.chars().count().min(64)), if self.dark { 0xffffffff } else { 0xff15171b })
+                ("•".repeat(value.chars().count().min(64)), if self.dark { 0xfff1f5fb } else { 0xff182436 })
             } else {
-                (value.to_owned(), if self.dark { 0xffffffff } else { 0xff15171b })
+                (value.to_owned(), if self.dark { 0xfff1f5fb } else { 0xff182436 })
             };
             if text.is_empty() {
                 continue;
@@ -1967,6 +2034,10 @@ impl<'a> Interaction<'a> {
         });
     }
     fn target(&mut self, item: &Item<'a>, area: Rect, kind: i32) -> usize {
+        // A navigation change may reuse a control slot for an unrelated button.
+        if self.focus == self.hits.len() + 1 && self.focus_owner != std::ptr::from_ref(item.el) as usize {
+            self.focus = 0;
+        }
         self.hits.push(Hit {
             el: item.el,
             area,
@@ -1982,17 +2053,21 @@ impl<'a> Interaction<'a> {
         find_prop(el, "holdTick")?;
         let id = std::ptr::from_ref(el) as usize;
         let tick = ev.number(el, "holdTick", 0.);
-        let tops: Vec<f32> = item.children.iter().filter(|c| !c.sticky).map(|c| c.rect.y).collect();
-        let (last, before) = self.scroll_hold.insert(id, (tick, tops))?;
-        if last == tick {
+        let (last, tops) = self.scroll_hold.entry(id).or_insert_with(|| (tick, Vec::new()));
+        let changed = *last != tick;
+        let place = |key: &str| (ev.number(el, key, 0.) as usize).checked_sub(1);
+        let before = if changed { place("holdFrom").and_then(|i| tops.get(i)).copied() } else { None };
+        // Reuse the geometry buffer across frames, including during a page swap.
+        *last = tick;
+        tops.clear();
+        tops.extend(item.children.iter().filter(|c| !c.sticky).map(|c| c.rect.y));
+        if !changed {
             return None;
         }
         for (_, _, told) in self.reach.iter_mut().filter(|(_, of, _)| *of == id) {
             *told = [false; 2];
         }
-        let place = |key: &str| (ev.number(el, key, 0.) as usize).checked_sub(1);
-        let now = self.scroll_hold[&id].1.get(place("holdItem")?)?;
-        Some(now - before.get(place("holdFrom")?)?)
+        Some(*tops.get(place("holdItem")?)? - before?)
     }
     /// Notes the Scrolls that want to know, and lets them say it again once they left that end.
     fn scroll_reach(&mut self, el: &'a Element, id: usize) {
@@ -2027,7 +2102,7 @@ impl<'a> Interaction<'a> {
             self.reached.push((*el, dy < 0.));
         }
     }
-    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool, held: Option<f32>) -> f32 {
+    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool, held: Option<f32>, wheel_pace: f32) -> f32 {
         let i = self.scroll_count;
         self.scroll_count += 1;
         // A panel that opens or closes must not hand its position to the next area.
@@ -2055,6 +2130,22 @@ impl<'a> Interaction<'a> {
         let (_, old, old_max) = self.scroll[i];
         let mut y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
         if let Some(glide) = self.glides.get_mut(&id) {
+            if let Some((start, from)) = glide.end_jump {
+                // Track the current end, including newly measured images and the
+                // composer inset. Never spend seconds replaying wheel travel.
+                let t = ((self.elapsed - start) / FOCUS_GLIDE).clamp(0., 1.);
+                if self.still || t >= 1. || max <= y {
+                    y = max;
+                    self.glides.remove(&id);
+                } else {
+                    glide.goal = max;
+                    glide.pos = (from + (max - from) * (1. - (1. - t).powi(3))).clamp(y, max);
+                    y = glide.pos.round().min(max);
+                    self.animate = true;
+                }
+                self.scroll[i] = (r, y, max);
+                return y;
+            }
             glide.goal = if bottom && glide.goal >= old_max - 0.5 { max } else { glide.goal.clamp(0., max) };
             if self.lift {
                 self.animate = true;
@@ -2067,7 +2158,7 @@ impl<'a> Interaction<'a> {
             let was = glide.goal - glide.pos;
             // Slower than this the last points would come one by one, each some frames after the other.
             let pace = (was.abs() - passed * GLIDE_SLOWEST).max(0.);
-            let left = (was * (-passed / GLIDE_PACE).exp()).clamp(-pace, pace);
+            let left = (was * (-passed / wheel_pace).exp()).clamp(-pace, pace);
             if self.still || left.abs() < 0.6 {
                 y = glide.goal;
                 self.glides.remove(&id);
@@ -2097,7 +2188,7 @@ impl<'a> Interaction<'a> {
             if ev.number(el, "focusItem", 0.) < 0. {
                 entry.1 = None;
                 let goal = self.scroll[self.scroll_count - 1].2;
-                self.glides.insert(std::ptr::from_ref(el) as usize, Glide { pos: y, goal, at: None });
+                self.glides.insert(std::ptr::from_ref(el) as usize, Glide { pos: y, goal, at: None, end_jump: Some((self.elapsed, y)) });
                 self.animate = true;
                 return (y, f32::MAX);
             }
@@ -2128,14 +2219,14 @@ impl<'a> Interaction<'a> {
         (y, age)
     }
     /// A wheel step: the areas under the pointer glide there, the inner one first.
-    fn wheel(&mut self, x: f32, y: f32, mut dy: f32) {
+    fn wheel(&mut self, x: f32, y: f32, mut dy: f32, precise: bool) {
         self.wheeled = Some(Instant::now());
         self.wheel_at = (x, y);
         // A touchpad sends many small steps and is smooth by itself.
         let resting = self.glides.is_empty();
         let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
         let lift = !self.still && resting && self.editors.values().any(|(r, _, shows)| *shows && over(r));
-        if self.still || dy.abs() < 16. && resting && !lift {
+        if self.still || (precise || dy.abs() < 16. && resting) && !lift {
             return self.drag(x, y, dy);
         }
         self.lift |= lift;
@@ -2145,13 +2236,13 @@ impl<'a> Interaction<'a> {
                 continue;
             }
             // Reversing the wheel cancels travel still queued in the old direction.
-            if self.glides.get(&id).is_some_and(|g| (g.goal - g.pos) * dy < 0.) {
+            if self.glides.get(&id).is_some_and(|g| g.end_jump.is_some() || (g.goal - g.pos) * dy < 0.) {
                 self.glides.remove(&id);
             }
             let from = self.glides.get(&id).map_or(off, |g| g.goal);
             let goal = (from + dy).clamp(0., max);
             if goal != from {
-                self.glides.entry(id).or_insert(Glide { pos: off, goal, at: None }).goal = goal;
+                self.glides.entry(id).or_insert(Glide { pos: off, goal, at: None, end_jump: None }).goal = goal;
             }
             self.note_reach(i, goal, dy);
             dy -= goal - from;
@@ -2160,10 +2251,12 @@ impl<'a> Interaction<'a> {
     /// Moves the areas under the pointer right away.
     fn drag(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
-        self.glides.clear();
         for i in (0..self.scroll.len()).rev() {
             let (area, old, max) = self.scroll[i];
             if area.contains(x, y) {
+                if let Some(id) = self.scroll_ids.get(i) {
+                    self.glides.remove(id);
+                }
                 let goal = (old + dy).clamp(0., max);
                 self.scroll[i].1 = goal;
                 self.note_reach(i, goal, dy);
@@ -2249,7 +2342,28 @@ impl<'a> Interaction<'a> {
     ) -> Result<(), String> {
         let own = detailed_profile().then(Instant::now);
         let el = item.el;
-        opacity *= ev.number(el, "opacity", 1.).clamp(0., 1.);
+        if self.modal_start == Some(element_key(el)) {
+            self.pointer = self.modal_pointer.take();
+            let keep = style::string_prop(el, "modalInput").unwrap_or_default();
+            self.park(frame, ev, |h| keep.is_empty() || signal(h.el, "value") != keep);
+            for h in &mut self.hits {
+                // Keep the root wheel surface so the popup itself can scroll.
+                if h.kind > 1 { h.visible = Rect::default(); }
+            }
+            for (area, _, _) in self.scroll.iter_mut().take(self.scroll_count) {
+                *area = Rect::default();
+            }
+            for id in self.scroll_ids.iter().take(self.scroll_count) {
+                self.glides.remove(id);
+            }
+            frame.links.clear();
+            self.menus.clear();
+            self.escapes.clear();
+            if self.focus <= self.hits.len() { self.focus = 0; }
+            if self.active <= self.hits.len() { self.active = 0; self.pressed = false; }
+        }
+        let style = item.paint.get_or_init(|| DrawStyle::resolve(el, ev));
+        opacity *= style.opacity;
         let mut r = item.rect.offset(origin.0, origin.1);
         // Rows and pictures far outside the view cost nothing.
         if (el.name == "Text" || el.name == "Image") && !clip.contains(r.x, r.y) && r.intersection(clip).h <= 0. {
@@ -2264,13 +2378,17 @@ impl<'a> Interaction<'a> {
         if item.sticky {
             r.y = r.y.max(sticky_y + lit(el, "top", 0.));
         }
-        let mut scale = lit(el, "scale", 1.);
+        let mut scale = style.scale;
         let mut hover = 0.;
-        if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
-            let id = self.target(item, r, 4);
+        if style.tracks_hover {
+            let id = if button_tracks_hover(el) {
+                self.hits.len() + 1
+            } else {
+                self.target(item, r, 4)
+            };
             let active = self.pointer.is_some_and(|(x, y)| r.contains(x, y));
             let goal = if active { 1. } else { 0. };
-            let progress = self.hover.entry(id).or_default();
+            let progress = self.hover.entry((std::ptr::from_ref(el) as usize, id)).or_default();
             let step = if ev.comfort.still { 1. } else { (self.delta / lit(el, "transition", 1.).max(1.)).min(1.) };
             *progress += (goal - *progress).clamp(-step, step);
             self.animate |= *progress != goal;
@@ -2280,7 +2398,7 @@ impl<'a> Interaction<'a> {
             }
             scale += (lit(el, "hoverScale", 1.) - scale) * hover;
         }
-        let animate_in = keyword(el, "animateIn");
+        let animate_in = style.animate_in.as_str();
         let pop = animate_in == "popin";
         let menu = animate_in == "menu";
         // Rises a little into place while fading in; `delay` staggers a list.
@@ -2350,17 +2468,8 @@ impl<'a> Interaction<'a> {
             ink.rotation = lit(el, "rotation", 0.) % 360.;
             frame.shape(r.offset(s.dx, s.dy).inset(-s.spread), clip, &ink);
         }
-        let mut ink = Ink::from(el, opacity);
-        // `solid` (percent) makes a translucent surface that much more opaque.
-        let solid = ev.number(el, "solid", 0.).clamp(0., 100.) / 100.;
-        if solid > 0. {
-            let firm = |c: u32| firm(c, solid);
-            ink.fill = firm(ink.fill);
-            ink.end = ink.end.map(firm);
-        }
-        if el.name == "Divider" {
-            ink.fill = color(el, "color").unwrap_or(0xff777777);
-        }
+        let mut ink = style.ink.clone();
+        ink.opacity = opacity;
         if el.name != "Text" || ink.fill != 0 {
             if ink.opacity > 0. && (ink.fill >> 24 != 0 || ink.end.is_some_and(|c| c >> 24 != 0)) {
                 let cover = r.intersection(clip);
@@ -2369,7 +2478,7 @@ impl<'a> Interaction<'a> {
             }
             // `borderFlow`: the dashes go around, in points a second. A border alone is drawn as its
             // four sides, so what it surrounds is not painted again each time.
-            let flow = lit(el, "borderFlow", 0.);
+            let flow = style.flow;
             if ink.dashed && ink.width > 0. && flow != 0. && !ev.comfort.still && r.intersection(clip).w > 0. {
                 ink.dash[2] = self.elapsed / 1000. * flow;
                 self.animate = true;
@@ -2399,7 +2508,7 @@ impl<'a> Interaction<'a> {
         }
         // A container lays its hover tint over its children, so an opaque child keeps it visible.
         let mut hover_tint = None;
-        if let Some(c) = color(el, "hoverBackground") {
+        if let Some(c) = style.hover {
             ink.opacity = hover;
             ink.end = None;
             ink.fill = c;
@@ -2422,6 +2531,11 @@ impl<'a> Interaction<'a> {
             "Text" if flag(el, "rich") => {
                 let ink = self.legible(ev, color(el, "color").unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b }));
                 if let Some(rich) = &item.rich {
+                    for &(top, height) in &rich.blocks {
+                        let block = Rect::new(r.x - 8., r.y + top - 2., r.w + 16., height + 4.);
+                        let fill = if self.dark { 0x80060913 } else { 0x16182748 };
+                        frame.shape(block, clip, &Ink::flat(paint::alpha(fill, opacity), 8.));
+                    }
                     frame.labels.push(Label {
                         text: String::new(),
                         x: r.x,
@@ -2508,6 +2622,29 @@ impl<'a> Interaction<'a> {
                                 0xff15171b
                             })),
                         );
+                        // Keep glyph shaping intact. Only the narrow highlight moves,
+                        // using the same run and its original viewport clip.
+                        if !ev.comfort.still && !line.is_empty() && flag(el, "shimmer") {
+                            self.animate = true;
+                            let phase = (self.elapsed / 1650.).fract();
+                            let radius = (item.size * 1.7).round();
+                            let center = (x - radius + phase * (w + 2. * radius)).round();
+                            let base = frame.labels.len() - 1;
+                            let (bounds, viewport, align) = frame.labels[base].layout.unwrap();
+                            let glow = color(el, "shimmerColor").unwrap_or(if self.dark { 0xffffffff } else { 0xff14243c });
+                            for band in -5..=5 {
+                                let offset = band as f32 / 6.;
+                                let strip = Rect::new(center + band as f32 * 4., y, 4., step);
+                                let visible = viewport.intersection(strip);
+                                if visible.w <= 0. || visible.h <= 0. || strip.x + 4. < x || strip.x > x + w {
+                                    continue;
+                                }
+                                let mut beam = frame.labels[base].clone();
+                                beam.layout = Some((bounds, visible, align));
+                                beam.color = paint::alpha(glow, opacity * (1. - offset * offset).powi(2));
+                                frame.labels.push(beam);
+                            }
+                        }
                     }
                 }
             }
@@ -2823,7 +2960,9 @@ impl<'a> Interaction<'a> {
         let offset = if scroll {
             let id = std::ptr::from_ref(el) as usize;
             let held = self.scroll_hold(el, ev, item);
-            let y = self.scroll_offset(id, r, content, keyword(el, "anchor") == "bottom", held);
+            // Time constant in ms for wheel detents. Precision input bypasses the glide.
+            let wheel_pace = ev.number(el, "wheelPace", GLIDE_PACE).clamp(24., 240.);
+            let y = self.scroll_offset(id, r, content, keyword(el, "anchor") == "bottom", held, wheel_pace);
             self.scroll_reach(el, id);
             y
         } else {
@@ -3086,7 +3225,7 @@ impl<'a> Composition<'a> {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
-            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false, None)
+            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false, None, GLIDE_PACE)
         } else {
             0.
         };
@@ -3095,7 +3234,10 @@ impl<'a> Composition<'a> {
             root.rect.h = root.rect.h.max(root.content);
         }
         let start = Instant::now();
+        s.modal_start = root.modal_start();
+        s.modal_pointer = if s.modal_start.is_some() { s.pointer.take() } else { None };
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        if let Some(pointer) = s.modal_pointer.take() { s.pointer = Some(pointer); }
         if implicit && root.content > h {
             let size = h * h / root.content;
             frame.shape(
@@ -3111,6 +3253,7 @@ impl<'a> Composition<'a> {
         if frame.differs() {
             s.shown = s.shown % 512 + 1;
         }
+        s.settling = scrolling && !s.animate && !again && s.glides.is_empty();
         s.animate |= scrolling || again;
         s.sprites = frame.has_sprites();
         s.links = std::mem::take(&mut frame.links);
@@ -3521,15 +3664,25 @@ impl<'a> Form<'a> {
         }
         Ok(())
     }
+    // The wheel handler only changes scroll and pointer state. Reach actions
+    // run later in refresh_composed, after the frame-key comparison.
+    pub(super) fn wheel_target(&self, index: usize) -> bool {
+        let Some(layer) = self.composed.as_ref() else { return false; };
+        let s = &layer.state;
+        s.map.get(index).and_then(|id| id.checked_sub(1))
+            .and_then(|idx| s.hits.get(idx)).is_some_and(|hit| hit.kind == 1)
+    }
     /// Everything an input event can change that affects the next frame. Equal
     /// keys before and after an event mean its repaint can be skipped.
-    pub(super) fn frame_key(&self) -> u64 {
+    pub(super) fn frame_key(&self, wheel: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut signals = 0u64;
-        for entry in &self.env.vars {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            entry.hash(&mut h);
-            signals = signals.wrapping_add(h.finish());
+        if !wheel {
+            for entry in &self.env.vars {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                entry.hash(&mut h);
+                signals = signals.wrapping_add(h.finish());
+            }
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         signals.hash(&mut h);
@@ -3741,6 +3894,15 @@ impl<'a> Form<'a> {
             if code != 10 {
                 return Err("invalid animation event");
             }
+            // A precision wheel moves the document directly. The timer between
+            // two samples need not rebuild that same frame. Do not skip the
+            // end of motion, actual animations or a due sprite.
+            if s.settling && s.glides.is_empty()
+                && s.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180)
+                && (!s.sprites || layer.frame.borrow().sprites_due() == 0)
+            {
+                return Ok(true);
+            }
             if !s.animate && s.sprites {
                 let due = layer.frame.borrow().sprites_due();
                 if due < 2 {
@@ -3762,6 +3924,7 @@ impl<'a> Form<'a> {
             let el = hit.el;
             if code == 11 {
                 s.focus = if text == "1" { id } else { 0 };
+                s.focus_owner = std::ptr::from_ref(el) as usize;
             } else if hit.kind == -5 && code == 0 {
                 self.slots[index].text = CString::new(text).map_err(|_| "invalid input")?;
                 self.controls[index].text = self.slots[index].text.as_ptr();
@@ -3843,7 +4006,11 @@ impl<'a> Form<'a> {
                     }
                     (1, 9) => {
                         let gliding = !s.glides.is_empty();
-                        s.wheel(x, y, coords.next().unwrap_or(0.));
+                        let delta = coords.next().unwrap_or(0.);
+                        // Win32 marks coalesced partial detents. Older hosts and
+                        // other platforms still send the original three fields.
+                        let precise = coords.next() == Some(1.);
+                        s.wheel(x, y, delta, precise);
                         // The frames of the glide are on their way: no extra one per step.
                         if gliding && !s.glides.is_empty() {
                             return Ok(false);

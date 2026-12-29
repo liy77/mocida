@@ -240,6 +240,7 @@ mod sidecar {
         autostart: bool,
         resident: bool,
         seen: Option<String>,
+        sent_values: Vec<String>,
         run: u64,
         child: Option<Child>,
         stdin: Option<ChildStdin>,
@@ -384,6 +385,7 @@ mod sidecar {
                     autostart,
                     resident,
                     seen: None,
+                    sent_values: Vec::new(),
                     run: 0,
                     child: None,
                     stdin: None,
@@ -429,10 +431,13 @@ mod sidecar {
                 let mut names = b.names();
                 self.kept.0 = names.len();
                 names.retain(|n| wanted(&self.save, n));
+                names.sort_unstable(); // Same order as the saved BTreeMap.
                 self.kept.1 = names;
             }
             let same = self.kept.1.len() == self.saved.len()
-                && self.kept.1.iter().all(|n| self.saved.get(n).map(String::as_str) == Some(b.get(n).unwrap_or("")));
+                && self.kept.1.iter().zip(&self.saved).all(|(n, (key, old))| {
+                    n == key && old == b.get(n).unwrap_or("")
+                });
             if same {
                 return;
             }
@@ -519,6 +524,12 @@ mod sidecar {
     /// Resident jobs: (re)start when not running, then send the inputs whenever they change.
     fn feed(dir: &Path, tx: &Sender<Line>, index: usize, job: &mut Job, b: &SignalBridge<'_>) {
         let names = std::iter::once(&job.signal).chain(job.inputs.iter().filter(|i| **i != job.signal));
+        // A scroll can tick hundreds of times without changing a resident
+        // job's inputs. Compare the original strings before building its wire batch.
+        let values = names.clone().map(|name| b.get(name).unwrap_or(""));
+        if values.clone().eq(job.sent_values.iter().map(String::as_str)) {
+            return;
+        }
         let mut now = String::new();
         for name in names {
             now.push_str(name);
@@ -527,9 +538,7 @@ mod sidecar {
             now.push('\n');
         }
         now.push('\n');
-        if job.seen.as_deref() == Some(now.as_str()) {
-            return;
-        }
+        let sent_values: Vec<String> = values.map(str::to_owned).collect();
         let exited = match job.child.as_mut() {
             Some(child) => !matches!(child.try_wait(), Ok(None)),
             None => true,
@@ -540,7 +549,7 @@ mod sidecar {
         }
         let sent = job.stdin.as_mut().is_some_and(|s| s.write_all(now.as_bytes()).and_then(|_| s.flush()).is_ok());
         if sent {
-            job.seen = Some(now);
+            job.sent_values = sent_values;
         } else {
             stop(job);
         }

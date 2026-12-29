@@ -274,6 +274,7 @@ view Page() {
           HStack() { Strong() { Text("Windows") } Span() { Text("Win32 · Direct2D") } }
           HStack() { Strong() { Text("macOS") } Span() { Text("AppKit · Core Graphics") } }
           HStack() { Strong() { Text("Linux") } Span() { Text("GTK 3 · Cairo") } }
+          HStack() { Strong() { Text("BSD") } Span(data_hpt: "GTK 3 · experimental") { Text("GTK 3 · experimental") } }
         }
       }
     }

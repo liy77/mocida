@@ -206,6 +206,56 @@ int main(void) {
 - Leave `onPoll` null unless a file watcher or background updates are needed. On a composed canvas, returning `UI_NATIVE_CANVAS_REDRAW` repaints the view; any other nonzero return closes the host. `UI_NATIVE_HIDDEN` runs the normal event loop without showing the window; `UI_NATIVE_PROBE` runs the one-shot button check instead.
 - Compare status explicitly: `UI_NATIVE_COMPLETE` is success, `UI_NATIVE_UNAVAILABLE` allows fallback, `UI_NATIVE_INVALID` signals bad input, and `UI_NATIVE_ERROR` must not replay callbacks. A Boolean test would treat negative errors as success.
 
+### A program on its own thread
+
+[`uikit/native_app.h`](../src/headers/uikit/native_app.h) wraps the same views for a program that
+waits for events instead of taking callbacks, and that passes only numbers and text, such as Mikasa
+compiled to an object. `UINativeApp_Main` keeps the calling thread for the system and runs the program
+on another one. The program describes a view with `Begin`, `Add` and `Show`, changes it at any time and
+reads what happens with `Next`. `Post` queues an event from any thread. The header has an example.
+`Renew` shows the next state of the same view, such as a chat with one more message: the controls that
+were already there keep their text and the events that wait. `Tag` gives a control a number of the
+program's own, which `EventTag` tells, so that a view whose controls come and go needs no list of them.
+`Glass` styles a material region.
+
+### iOS
+
+iOS 16 or later uses `src/native/uikit.mm`. On a Mac with Xcode:
+
+```sh
+cmake -S mocida/src/native -B build/ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/ios --target mocida_native
+```
+
+Link `libmocida_native.a` with UIKit, QuartzCore, CoreGraphics, CoreText and ImageIO, and start with
+`UINativeApp_Main`. The content area leaves out the notch and the home indicator and shrinks while the
+keyboard is open; `UI_NATIVE_APP_LAYOUT` tells the program to place its controls again. An image whose
+value is 1 can be tapped. An address that opens the app is posted as the notification `MocidaOpenURL`
+with its `NSURL`.
+
+This host also draws what a chat or a settings screen on a phone needs, and the desktop hosts refuse:
+
+- rectangles, mouse areas and material regions inside a scroll;
+- `UI_NATIVE_TEXT_MARKDOWN`, for headings, lists, bold, italic, code and links;
+- pictures named `system:NAME`, which are SF Symbols, and pictures painted in the color of the control;
+- a square progress, which is a ring, and `UI_NATIVE_FILL_GLOW`, a light that turns along the edge of a rectangle;
+- rectangles and any other control over a material region.
+
+`UINativeApp_Renew` keeps the system controls, so the keyboard, the focus and the scroll position stay.
+`UINativeApp_Animate` gives a duration to the next changes, and `UINativeApp_TextHeight` and `TextWidth`
+measure text before it is placed. A scroll with a `maximum` other than 0 follows its end. A mouse area with
+a `minimum` shows the touch with that corner radius. A text area shows its `assetPath` while it is empty.
+
+Glass regions are `UIGlassEffect` in an app built with the iOS 26 SDK and running on iOS 26, and the
+system's thin blur elsewhere. A region shows what was added before it. For bars of glass that float over a
+list, make the scroll as tall as the content area, leave room for the bars inside its document and add them
+after it: a scroll or a full-width rectangle that touches the top or the bottom of the content area goes on
+to the edge of the screen, and the document still starts and ends inside the safe area. A text area inside
+a region has no background.
+
+Canvas, surface, gesture, file drop, video and web views are refused.
+
 ## Standalone MUI runner
 
 Use `mui-native` to launch a native view without a reload watcher.

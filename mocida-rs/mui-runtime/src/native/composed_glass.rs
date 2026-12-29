@@ -550,7 +550,10 @@ impl Frame {
         let (tilt_x, tilt_y) = (ux * light * 0.55, uy * light * 0.46);
         let swell = press * (size * 0.058).min(2.5 * k);
         let t0 = std::time::Instant::now();
-        let mut frost = Patch::capture(self, inner, blur);
+        let span = Patch::span(self, inner, blur);
+        let reuse = span.2 * span.3 <= 262_144;
+        let scratch = if reuse { std::mem::take(&mut self.glass_pixels) } else { Vec::new() };
+        let mut frost = Patch::capture_into(self, span, scratch);
         let printed = if optics.scroll_sample {
             frost.scroll_ink(behind, k)
         } else {
@@ -588,6 +591,7 @@ impl Frame {
                     if let Some((cache, true)) = environment {
                         self.metals[self.metal_index - 1] = cache;
                     }
+                    if reuse { self.glass_pixels = frost.pixels; }
                     return Ok(printed);
                 }
             }
@@ -605,8 +609,31 @@ impl Frame {
         // Test the entire capture including the halo and printed labels. Never
         // infer uniformity from a handful of samples on a scrolling backdrop.
         let flat = !metal && frost.pixels.iter().all(|&p| p == frost.pixels[0]);
-        if !flat && optics.scroll_sample {
-            frost.scroll_blur(blur);
+        let (keep, lift) = ((sat * 256.) as i32, if metal { (1280. * (1. - clear)) as i32 } else { 0 });
+        // Local contrast compensation leaves bright backdrops readable
+        // and gives dark ones a soft lift without flattening clear glass.
+        let veils = (!metal && !flat && clear < 1.).then(|| {
+            std::array::from_fn::<_, 256, _>(|l| veil(l, optics.appearance, clear))
+        });
+        let (amount_part, opacity_part) = (u32::from(share(amount)), u32::from(share(opacity)));
+        let transmit = |c: u32| {
+            let l = ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) as i32;
+            let channel = |v: u32| ((l + (((v as i32) << 8) - l) * keep / 256 + lift + 128) >> 8)
+                .clamp(0, 255) as u32;
+            let mut c = channel(c >> 16 & 255) << 16 | channel(c >> 8 & 255) << 8 | channel(c & 255);
+            if !metal && clear < 1. {
+                let index = (l >> 8) as usize;
+                let (veil, part) = veils.as_ref().map_or_else(|| veil(index, optics.appearance, clear), |v| v[index]);
+                c = blend(c, veil, part);
+            }
+            blend(c, rgb, amount_part)
+        };
+        let constant = flat.then(|| transmit(frost.pixels[0]));
+        // During motion tint the filtered grid once before interpolation.
+        // Highlights, dispersion and coverage still use the full lens.
+        let tinted_grid = !flat && optics.scroll_sample && blur <= 24.;
+        if tinted_grid {
+            frost.scroll_blur(blur, transmit);
         } else if !flat {
             frost.blur(blur);
         }
@@ -627,6 +654,10 @@ impl Frame {
             let at = at as usize;
             if right | down == 0 {
                 return frost.pixels[at];
+            }
+            if tinted_grid && blur >= 10. {
+                // The grid has already been bilinearly expanded at pixel centres.
+                return frost.pixels[at + usize::from(right >= 128) + if down >= 128 { frost.w } else { 0 }];
             }
             let row = |at: usize| blend(frost.pixels[at], frost.pixels[at + usize::from(right > 0)], right.into());
             blend(row(at), row(at + if down > 0 { frost.w } else { 0 }), down.into())
@@ -786,26 +817,6 @@ impl Frame {
             };
             (ray, [nx, ny, shift, slope, cover, energy])
         };
-        let (keep, lift) = ((sat * 256.) as i32, if metal { (1280. * (1. - clear)) as i32 } else { 0 });
-        // Local contrast compensation leaves bright backdrops readable
-        // and gives dark ones a soft lift without flattening clear glass.
-        let veils = (!metal && !flat && clear < 1.).then(|| {
-            std::array::from_fn::<_, 256, _>(|l| veil(l, optics.appearance, clear))
-        });
-        let (amount_part, opacity_part) = (u32::from(share(amount)), u32::from(share(opacity)));
-        let transmit = |c: u32| {
-            let l = ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) as i32;
-            let channel = |v: u32| ((l + (((v as i32) << 8) - l) * keep / 256 + lift + 128) >> 8)
-                .clamp(0, 255) as u32;
-            let mut c = channel(c >> 16 & 255) << 16 | channel(c >> 8 & 255) << 8 | channel(c & 255);
-            if !metal && clear < 1. {
-                let index = (l >> 8) as usize;
-                let (veil, part) = veils.as_ref().map_or_else(|| veil(index, optics.appearance, clear), |v| v[index]);
-                c = blend(c, veil, part);
-            }
-            blend(c, rgb, amount_part)
-        };
-        let constant = flat.then(|| transmit(frost.pixels[0]));
         // The colour that a ray brings from the patch.
         let tone = |ray: &Ray, x: f32, y: f32, dst: u32| -> u32 {
             let shadow = if ray.shadow > 0 { blend(dst, if metal { 0x020817 } else { 0 }, ray.shadow.into()) } else { dst };
@@ -813,11 +824,14 @@ impl Frame {
                 return if ray.shadow > 0 { blend(dst, shadow, opacity_part) } else { dst };
             }
             let part = |i: usize| pick(ray.from[i], ray.right[i], ray.down[i]);
-            let mut c = constant.unwrap_or_else(|| transmit(if ray.parted {
-                (part(1) & 0xff0000) | (part(0) & 0xff00) | (part(2) & 255)
-            } else {
-                part(0)
-            }));
+            let mut c = constant.unwrap_or_else(|| {
+                let source = if ray.parted {
+                    (part(1) & 0xff0000) | (part(0) & 0xff00) | (part(2) & 255)
+                } else {
+                    part(0)
+                };
+                if tinted_grid { source } else { transmit(source) }
+            });
             if ray.white > 0 {
                 c = blend(c, 0xffffff, ray.white.into());
             }
@@ -863,9 +877,11 @@ impl Frame {
                 (base, Some(facet)) => current.shade(facet, base),
                 (base, None) => base,
             });
-        } else if flat {
-            // A constant patch needs no ray map. In particular, never retain
-            // zero UVs when a later frame could scroll detail under the lens.
+        } else if flat && !self.lenses.get(&id).is_some_and(|l| {
+            !l.rays.is_empty() && l.optics == own && l.patch == at
+        }) {
+            // A blank gap between messages can reuse an existing lens. Never
+            // build a map with zero UVs for the next detailed frame.
             self.raster_par(bounds, clip, |x, y, dst| tone(&trace(x - x0, y - y0).0, x, y, dst));
         } else {
             let wide = ((bounds.x + bounds.w).ceil() - x0) as usize;
@@ -922,6 +938,7 @@ impl Frame {
         if let Some((cache, true)) = environment {
             self.metals[self.metal_index - 1] = cache;
         }
+        if reuse { self.glass_pixels = frost.pixels; }
         Ok(printed)
     }
 }
