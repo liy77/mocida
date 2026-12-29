@@ -150,6 +150,11 @@ typedef struct UINative3DRigidRange {
     float pose[10];
 } UINative3DRigidRange;
 int UINative3D_SetRigidRanges(UINative3D*, const UINative3DRigidRange*, uint32_t numRanges);
+// After mapped effects and rigid ranges, optionally overlay one disjoint opaque
+// triangle span. Packet: count uint32 indices, then points records of six
+// float32 values (world XYZ, encoded smooth normal XYZ). Copied synchronously.
+// Replaced by the next geometry, effects or rigid range submission.
+int UINative3D_SetIndexedPose(UINative3D* scene,uint32_t first,uint32_t count,const uint32_t* data,uint32_t points);
 int UINative3D_SetMappedEffects(UINative3D*, const float data[120], const float* material,
     uint32_t vertexCount, uint32_t opaqueIndexCount, const float* tree, uint32_t rows);
 int UINative3D_SetEffects(UINative3D*, const float data[120], const float* material,

@@ -144,6 +144,24 @@ int UINative3D_SetRigidRanges(UINative3D* scene,const UINative3DRigidRange* rang
     catch (const std::exception& e) { return fail(e.what()); }
 }
 
+int UINative3D_SetIndexedPose(UINative3D* scene,uint32_t first,uint32_t count,const uint32_t* data,uint32_t points) {
+    lastError[0]=0;
+    if (!scene || !scene->driver || !scene->identity || !scene->hasMapped || scene->patch ||
+        !data || !count || count%3 || first%3 || first>=scene->vertexCount ||
+        count>scene->vertexCount-first || !points || points>UI_NATIVE_3D_MAX_VERTICES)
+        return fail("Invalid indexed pose span");
+    for (uint32_t i=0;i<count;++i)
+        if (data[i]>=points) return fail("Invalid pose index");
+    for (uint32_t i=0;i<points;++i) {
+        float p[6];
+        std::memcpy(p,data+count+i*6,sizeof(p));
+        for (float f:p) if (!std::isfinite(f)) return fail("Invalid pose attribute");
+        for (int j=3;j<6;++j) if (p[j]<0 || p[j]>1) return fail("Invalid pose normal");
+    }
+    try { scene->driver->indexedPose(first,count,data,points); return 1; }
+    catch (const std::exception& e) { return fail(e.what()); }
+}
+
 int UINative3D_SetOpaqueOrder(UINative3D* scene,const uint32_t* pairs,uint32_t n) {
     lastError[0]=0;
     if (!scene || !scene->driver || !scene->identity || !scene->hasMapped || scene->patch ||

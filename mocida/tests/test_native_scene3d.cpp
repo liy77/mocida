@@ -211,6 +211,21 @@ void exerciseRanges(UINative3D* gpu) {
         CHECK(draw(gpu,cubeEye)==moved);
         CHECK(UINative3D_SetRigidRanges(gpu,nullptr,0));
         CHECK(draw(gpu,cubeEye)==original);
+        const auto n=input.vertexCount;
+        std::vector<uint32_t> packet(n*7);
+        for (uint32_t i=0;i<n;++i) {
+            const auto& v=mesh.vertices[i];
+            packet[i]=n-1-i;
+            float p[]={v.x+80.f,v.y,v.z,0.f,.5f,1.f};
+            std::memcpy(packet.data()+n+6*packet[i],p,sizeof(p));
+        }
+        CHECK(!UINative3D_SetIndexedPose(gpu,0,n,packet.data(),n-1));
+        CHECK(!UINative3D_SetIndexedPose(gpu,1,n-3,packet.data(),n));
+        CHECK(UINative3D_SetIndexedPose(gpu,0,n,packet.data(),n));
+        CHECK(draw(gpu,cubeEye)==moved);
+        CHECK(!UINative3D_SetIndexedPose(gpu,0,n,packet.data(),n));
+        CHECK(commit());
+        CHECK(draw(gpu,cubeEye)==original);
     }
     {
         const float bad[]{0,2,0,0}, plane[]{0,-1,0,120};

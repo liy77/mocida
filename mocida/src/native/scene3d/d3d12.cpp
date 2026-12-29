@@ -164,7 +164,24 @@ class Direct3D final : public Backend {
         explicit operator bool() const { return gpu!=nullptr; }
         ID3D12Resource* operator->() const { return gpu.Get(); }
     };
-    Stream linear, materials, shadowTree, skyBuffer;
+    Stream linear, materials, shadowTree, skyBuffer, poseBuffer;
+    bool indexed=false;
+    void poseView() {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format=DXGI_FORMAT_R32_TYPELESS;
+        srv.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+        srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Buffer.NumElements=indexed ? poseBuffer.bytes/4 : 1;
+        srv.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;
+        auto slot=samples->GetCPUDescriptorHandleForHeapStart();
+        slot.ptr+=2*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        dev->CreateShaderResourceView(indexed ? poseBuffer.gpu.Get() : nullptr,&srv,slot);
+    }
+    void bindPose() {
+        auto slot=samples->GetGPUDescriptorHandleForHeapStart();
+        slot.ptr+=2*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        commands->SetGraphicsRootDescriptorTable(10,slot);
+    }
     float optics[24]{0,0,0,0,1,0,0,0};
     void atmosphere(const float* options,const float* map) override {
         if(map)stage(skyBuffer,map,512*256,16);
@@ -274,7 +291,7 @@ class Direct3D final : public Backend {
         D3D12_DESCRIPTOR_RANGE image{};
         image.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         image.NumDescriptors = 1;
-        D3D12_ROOT_PARAMETER bindings[10]{};
+        D3D12_ROOT_PARAMETER bindings[11]{};
         bindings[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         bindings[0].Constants.Num32BitValues = 16;
         // Pixel reflections reconstruct the eye from the current view on camera replay.
@@ -318,7 +335,12 @@ class Direct3D final : public Backend {
         bindings[9].Constants.ShaderRegister=5;
         bindings[9].Constants.Num32BitValues=10;
         bindings[9].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
-        desc.NumParameters = 10;
+        auto deformation=image;
+        deformation.BaseShaderRegister=4;
+        bindings[10]=bindings[1];
+        bindings[10].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+        bindings[10].DescriptorTable.pDescriptorRanges=&deformation;
+        desc.NumParameters = 11;
         desc.pParameters = bindings;
         desc.NumStaticSamplers = 1;
         desc.pStaticSamplers = &sampler;
@@ -836,9 +858,9 @@ float4 projectLight(float3 p, uint id, uint stride) {
     // twice the local light volume. Every corner makes the same test.
     if (options.x>0) {
         uint first=(id/3)*3*stride;
-        float d0=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first))));
-        float d1=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+stride))));
-        float d2=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+2*stride))));
+        float d0=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first)),(id/3)*3+0));
+        float d1=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+stride)),(id/3)*3+1));
+        float d2=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+2*stride)),(id/3)*3+2));
         if (max(max(d0,d1),d2)-min(min(d0,d1),d2)>2.) return float4(0,0,-1,1);
     }
     float4 q=float4(p,1.);
@@ -851,7 +873,7 @@ struct Shadow {
 };
 Shadow masked(float3 p:POSITION, float2 uv:TEXCOORD0, float2 opacity:TEXCOORD1, uint id:SV_VertexID) {
     Shadow o;
-    o.clipPosition=opacity.y<=-2200.?float4(0,0,-1,1):projectLight(posedPoint(p),id,32);
+    o.clipPosition=opacity.y<=-2200.?float4(0,0,-1,1):projectLight(posedPoint(p,id),id,32);
     o.uv=uv;
     o.opacity=opacity;
     return o;
@@ -962,6 +984,7 @@ void cutout(Shadow input) {
         clearPose();
         ID3D12DescriptorHeap* heaps[]={samples.Get()};
         commands->SetDescriptorHeaps(1,heaps);
+        bindPose();
         commands->SetGraphicsRootDescriptorTable(1,samples->GetGPUDescriptorHandleForHeapStart());
         commands->SetGraphicsRoot32BitConstants(0,16,lightRows.data(),0);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1011,10 +1034,10 @@ struct Output {
     nointerpolation float4 chart:TEXCOORD2;
     float side:SV_ClipDistance0;
 };
-Output reflectedVertex(float3 xyz:POSITION,float3 tint:COLOR0,float2 uv:TEXCOORD0,float2 opacity:TEXCOORD1,float4 chart:TEXCOORD2){
+Output reflectedVertex(float3 xyz:POSITION,float3 tint:COLOR0,float2 uv:TEXCOORD0,float2 opacity:TEXCOORD1,float4 chart:TEXCOORD2,uint vertexId:SV_VertexID){
     Output o;
     o.chart=chart;
-    xyz=posedPoint(xyz);
+    xyz=posedPoint(xyz,vertexId);
     float d=dot(float4(xyz,1),plane);
     float4 p=float4(xyz-2.*d*plane.xyz,1.);
     o.position=float4(dot(rows[0],p),-dot(rows[1],p),dot(rows[2],p),dot(rows[3],p));
@@ -1094,6 +1117,7 @@ float4 reflectedPixel(Output input):SV_Target {
         commands->SetPipelineState(reflectionPSO.Get());
         ID3D12DescriptorHeap* heaps[]={samples.Get()};
         commands->SetDescriptorHeaps(1,heaps);
+        bindPose();
         commands->SetGraphicsRootDescriptorTable(1,samples->GetGPUDescriptorHandleForHeapStart());
         commands->SetGraphicsRoot32BitConstants(0,16,frame.rows,0);
         commands->SetGraphicsRoot32BitConstants(6,4,reflectionPlane,0);
@@ -1109,6 +1133,7 @@ float4 reflectedPixel(Output input):SV_Target {
         if (sequential) flush(linear,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         flush(materials,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        if (indexed) flush(poseBuffer,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         if (deviceMap) {
             if(mapDirty) renderShadowMap();
         } else flush(shadowTree,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1131,6 +1156,7 @@ float4 reflectedPixel(Output input):SV_Target {
         clearPose();
         ID3D12DescriptorHeap* heaps[] = {samples.Get()};
         commands->SetDescriptorHeaps(1, heaps);
+        bindPose();
         commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
         commands->SetGraphicsRoot32BitConstant(5,frame.mediaFrame,0);
         commands->SetGraphicsRootShaderResourceView(7,skyBuffer?skyBuffer->GetGPUVirtualAddress():vertices.BufferLocation);
@@ -1204,7 +1230,8 @@ public:
                                      IID_PPV_ARGS(&commands)), "command list");
         check(commands->Close(), "initial close");
         check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence");
-        samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,2);
+        samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,3);
+        poseView(); // Null SRV until the first indexed pose.
         colors = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         depths = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         findSampleCounts();
@@ -1300,6 +1327,25 @@ public:
             throw std::runtime_error("Rigid transforms require opaque built-in geometry");
         if (n) rigid.assign(spans,spans+n);
         else rigid.clear();
+        indexed=false;
+        if (deviceMap) mapDirty=true;
+        reuse.invalidate();
+    }
+
+    void indexedPose(UINT first,UINT count,const uint32_t* data,UINT points) override {
+        if (!sequential || custom || !ranges.empty() || indexed || first+count>opaque)
+            throw std::runtime_error("Indexed pose requires opaque built-in geometry");
+        auto it=std::lower_bound(rigid.begin(),rigid.end(),first,
+            [](const UINative3DRigidRange& r,UINT p){return r.first+r.count<=p;});
+        if (it!=rigid.end() && it->first<first+count)
+            throw std::runtime_error("Overlapping poses");
+        // Repeated Present calls can overlap. Only rewrite the descriptor
+        // when submitting new data and after prior readers have finished.
+        if (window) waitFor(tick);
+        stage(poseBuffer,data,count+points*6,4);
+        rigid.insert(it,UINative3DRigidRange{first,count,{float(first),float(count),0,-1}});
+        indexed=true;
+        poseView();
         if (deviceMap) mapDirty=true;
         reuse.invalidate();
     }
@@ -1383,7 +1429,7 @@ public:
         if (gpuMap) configureMap(data,tree,rows);
         else stage(shadowTree,tree,rows,16,shadowPatch);
         deviceMap=gpuMap;
-        rigid.clear();
+        rigid.clear(); indexed=false;
         if (opaque!=solid) { ranges.clear(); orderedOpaque.clear(); }
         opaque=solid;
         if (post!=(data[115]>0)) {
@@ -1403,7 +1449,7 @@ public:
 
     void linearGeometry(const UINative3DMesh& mesh,const Changes* patch) {
         sequential=true;
-        orderedOpaque.clear(); rigid.clear();
+        orderedOpaque.clear(); rigid.clear(); indexed=false;
         ranges.clear();
         stage(linear,mesh.vertices,mesh.vertexCount,UINT(sizeof(UINative3DVertex)),patch);
         vertices={linear->GetGPUVirtualAddress(),linear.bytes,sizeof(UINative3DVertex)};
@@ -1420,7 +1466,7 @@ public:
         // This upload buffer stays alive until the last draw has completed.
         if (window) waitFor(tick);
         ranges.clear();
-        orderedOpaque.clear(); rigid.clear();
+        orderedOpaque.clear(); rigid.clear(); indexed=false;
         if (!mesh.indices) return linearGeometry(mesh,nullptr);
         sequential=false;
         const UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
@@ -1485,7 +1531,7 @@ public:
             linearGeometry(mesh,nullptr);
         } else {
             sequential=false;
-            orderedOpaque.clear(); rigid.clear();
+            orderedOpaque.clear(); rigid.clear(); indexed=false;
             reuse.uploaded();
             ranges.clear();
             cpu = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);

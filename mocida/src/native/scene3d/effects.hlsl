@@ -11,7 +11,14 @@ float3 rigidRotate(float3 p) {
     float z=-yawPitch.z*y+yawPitch.w*p.z;
     return float3(yawPitch.y*x+yawPitch.x*z, yawPitch.w*y+yawPitch.z*p.z, yawPitch.y*z-yawPitch.x*x);
 }
-float3 posedPoint(float3 p) {
+// Negative placement selects a compact indexed deformation. first/count
+// fit exactly in float (the scene limit is 2^22). SV_VertexID includes first.
+ByteAddressBuffer poseData : register(t4);
+uint poseOffset(uint id) {
+    return 4u*(uint)placement.y+24u*poseData.Load(4u*(id-(uint)placement.x));
+}
+float3 posedPoint(float3 p, uint id) {
+    [branch] if (placement.w<0) return asfloat(poseData.Load3(poseOffset(id)));
     return placement.w==0 ? p : rigidRotate(p)+placement.xyz;
 }
 // END_RIGID
@@ -55,10 +62,12 @@ struct Varyings {
     centroid float4 extra : TEXCOORD4;
     nointerpolation uint materialMode : TEXCOORD5;
 };
-Varyings vertMain(float3 xyz:POSITION, float3 rgb:COLOR0, float2 uv:TEXCOORD0, float4 surface:TEXCOORD1, float4 detail:TEXCOORD2, float4 extra:TEXCOORD3) {
-    xyz=posedPoint(xyz);
-    if(placement.w!=0 && extra.w==1 && surface.y!=1.)
-        extra.xyz=rigidRotate(extra.xyz*2.-1.)*.5+.5;
+Varyings vertMain(float3 xyz:POSITION, float3 rgb:COLOR0, float2 uv:TEXCOORD0, float4 surface:TEXCOORD1, float4 detail:TEXCOORD2, float4 extra:TEXCOORD3, uint idIn:SV_VertexID) {
+    xyz=posedPoint(xyz,idIn);
+    if(placement.w!=0 && extra.w==1 && surface.y!=1.) {
+        [branch] if (placement.w<0) extra.xyz=asfloat(poseData.Load3(poseOffset(idIn)+12));
+        else extra.xyz=rigidRotate(extra.xyz*2.-1.)*.5+.5;
+    }
     float4 p = float4(xyz,1);
     Varyings o;
     o.position = float4(dot(rows[0],p),-dot(rows[1],p),dot(rows[2],p),dot(rows[3],p));
