@@ -2211,19 +2211,45 @@ impl Patch {
                 *previous = current;
             }
         }
+        Self::expand_grid(&mut self.pixels, self.w, &cells, w, step);
+    }
+
+    // Adjacent pixels share both input columns. Group them once for every
+    // scanline and keep the original fixed-point weights, even at the edges.
+    fn expand_grid(pixels: &mut [u32], width: usize, cells: &[u32], w: usize, step: usize) {
+        let h = cells.len() / w;
         let axis = |i: usize, n: usize| {
             let pos = ((i as f32 + 0.5) / step as f32 - 0.5).clamp(0., (n - 1) as f32);
             let lo = pos as usize;
             (lo, (lo + 1).min(n - 1), ((pos - lo as f32) * 256.) as u32)
         };
-        let columns: Vec<_> = (0..self.w).map(|x| axis(x, w)).collect();
-        for (y, row) in self.pixels.chunks_exact_mut(self.w).enumerate() {
-            let (a, b, t) = axis(y, h);
-            for (x, p) in line.iter_mut().enumerate() {
-                *p = blend(cells[a * w + x], cells[b * w + x], t);
+        let mut spans = Vec::with_capacity(w);
+        let mut weights = Vec::with_capacity(width);
+        let mut start = 0;
+        for x in 0..width {
+            let (l, _, t) = axis(x, w);
+            if l != spans.len() {
+                spans.push(start..x);
+                start = x;
             }
-            for (p, &(l, r, t)) in row.iter_mut().zip(&columns) {
-                *p = blend(line[l], line[r], t);
+            weights.push(t);
+        }
+        spans.push(start..width);
+        for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+            let (a, b, t) = axis(y, h);
+            let source = |i| blend(cells[a * w + i], cells[b * w + i], t);
+            let mut left = source(0);
+            for (i, span) in spans.iter().enumerate() {
+                let right = source((i + 1).min(w - 1));
+                let dst = &mut row[span.clone()];
+                if left == right {
+                    dst.fill(left);
+                } else {
+                    for (p, &weight) in dst.iter_mut().zip(&weights[span.clone()]) {
+                        *p = blend(left, right, weight);
+                    }
+                }
+                left = right;
             }
         }
     }
@@ -2774,7 +2800,37 @@ impl Frame {
     }
 }
 
-/// What the window shows of a frame, moving pictures and text included, as 0xAARRGGBB.
+#[test]
+fn glass_grid_matches_bilinear_expansion_pixel_for_pixel() {
+    for step in 1usize..=16 {
+        for (width, height) in [(1usize, 1usize), (7, 37), (48, 6), (813, 93)] {
+            let (w, h) = (width.div_ceil(step), height.div_ceil(step));
+            let cells: Vec<u32> = (0..w*h).map(|i| if i % 9 < 4 { 0xffab219f }
+                else { (i as u32).wrapping_mul(0x47124d91) }).collect();
+            let mut reference = vec![0; width * height];
+            let mut actual = reference.clone();
+            Patch::expand_grid(&mut actual, width, &cells, w, step);
+            let mut line = vec![0; w];
+            let axis = |i: usize, n: usize| {
+                let pos = ((i as f32 + 0.5) / step as f32 - 0.5).clamp(0., (n - 1) as f32);
+                let lo = pos as usize;
+                (lo, (lo + 1).min(n - 1), ((pos - lo as f32) * 256.) as u32)
+            };
+            let columns: Vec<_> = (0..width).map(|x| axis(x, w)).collect();
+            for (y, row) in reference.chunks_exact_mut(width).enumerate() {
+                let (a, b, t) = axis(y, h);
+                for (x, p) in line.iter_mut().enumerate() {
+                    *p = blend(cells[a * w + x], cells[b * w + x], t);
+                }
+                for (p, &(l, r, t)) in row.iter_mut().zip(&columns) {
+                    *p = blend(line[l], line[r], t);
+                }
+            }
+            assert_eq!(actual, reference, "step {step}, {width}x{height}");
+        }
+    }
+}
+
 #[test]
 fn scroll_blur_handles_partial_cells_and_keeps_uniform_colours() {
     for (w, h) in [(1, 1), (1, 17), (19, 3), (73, 31), (811, 95)] {

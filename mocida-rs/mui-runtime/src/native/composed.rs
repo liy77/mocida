@@ -1908,11 +1908,15 @@ impl<'a> Interaction<'a> {
                 .and_then(|_| ev.env.get(&signal(el, "value")))
                 .unwrap_or("");
             let (text, color) = if value.is_empty() {
-                (ev.text(el, "placeholder"), if self.dark { 0x73ffffff } else { 0x73000000 })
+                // A parked editor replaces the native control during motion. Literal
+                // hints are display strings, never case-insensitive enum keywords.
+                let hint = style::string_prop(el, "placeholder")
+                    .unwrap_or_else(|| ev.text(el, "placeholder"));
+                (hint, if self.dark { 0xffa3b3cd } else { 0xff566580 })
             } else if flag(el, "password") {
-                ("•".repeat(value.chars().count().min(64)), if self.dark { 0xffffffff } else { 0xff15171b })
+                ("•".repeat(value.chars().count().min(64)), if self.dark { 0xfff1f5fb } else { 0xff182436 })
             } else {
-                (value.to_owned(), if self.dark { 0xffffffff } else { 0xff15171b })
+                (value.to_owned(), if self.dark { 0xfff1f5fb } else { 0xff182436 })
             };
             if text.is_empty() {
                 continue;

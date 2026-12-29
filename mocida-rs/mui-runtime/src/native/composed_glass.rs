@@ -877,9 +877,11 @@ impl Frame {
                 (base, Some(facet)) => current.shade(facet, base),
                 (base, None) => base,
             });
-        } else if flat {
-            // A constant patch needs no ray map. In particular, never retain
-            // zero UVs when a later frame could scroll detail under the lens.
+        } else if flat && !self.lenses.get(&id).is_some_and(|l| {
+            !l.rays.is_empty() && l.optics == own && l.patch == at
+        }) {
+            // A blank gap between messages can reuse an existing lens. Never
+            // build a map with zero UVs for the next detailed frame.
             self.raster_par(bounds, clip, |x, y, dst| tone(&trace(x - x0, y - y0).0, x, y, dst));
         } else {
             let wide = ((bounds.x + bounds.w).ceil() - x0) as usize;
