@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cstdio>
 #include "backend.hpp"
+#include "temporal.hpp"
 #include "mesh_source.h"
 #ifdef MOCIDA_BUILTIN_DXBC
 #include "meshVS.h"
@@ -79,6 +80,37 @@ class Direct3D final : public Backend {
     std::map<Program,std::array<Pipeline,2>> shaderCache;
     std::vector<Range> ranges;
     Changes orderedOpaque;
+    std::vector<UINative3DRigidRange> rigid;
+
+    static std::string poseSource() {
+        const std::string source(kEffectsShader);
+        const auto end=source.find("// END_RIGID");
+        if (end==std::string::npos) throw std::runtime_error("Missing rigid shader prelude");
+        return source.substr(0,end);
+    }
+
+    void clearPose() {
+        static constexpr float identity[10]{};
+        commands->SetGraphicsRoot32BitConstants(9,10,identity,0);
+    }
+
+    // Draw ordering is independent of physical storage. Split spans at
+    // pose boundaries without reordering coplanar or transparent surfaces.
+    void drawPosed(UINT first,UINT count) {
+        const UINT end=first+count;
+        auto it=std::lower_bound(rigid.begin(),rigid.end(),first,
+            [](const UINative3DRigidRange& r,UINT p){return r.first+r.count<=p;});
+        for (;it!=rigid.end() && it->first<end;++it) {
+            if (first<it->first) commands->DrawInstanced(it->first-first,1,first,0);
+            first=std::max(first,it->first);
+            const UINT stop=std::min(end,it->first+it->count);
+            commands->SetGraphicsRoot32BitConstants(9,10,it->pose,0);
+            commands->DrawInstanced(stop-first,1,first,0);
+            clearPose();
+            first=stop;
+        }
+        if (first<end) commands->DrawInstanced(end-first,1,first,0);
+    }
     struct Stage {
         std::string fragment;
         std::array<float,12> params{};
@@ -107,12 +139,49 @@ class Direct3D final : public Backend {
     // callers fence the previous draw before reusing staging memory.
     struct Stream {
         Resource gpu, upload;
+        // The staging allocation stays write-only and fenced by the same
+        // command queue. Map once per allocation, including UMA/direct heaps.
+        uint8_t* mapped=nullptr;
+        Stream()=default;
+        Stream(const Stream&)=delete;
+        Stream& operator=(const Stream&)=delete;
+        ~Stream() { unmap(); }
+        void unmap() {
+            if (mapped) upload->Unmap(0,nullptr);
+            mapped=nullptr;
+        }
+        uint8_t* writer() {
+            if (!mapped) {
+                const D3D12_RANGE noRead{0,0};
+                void* address=nullptr;
+                check(upload->Map(0,&noRead,&address),"map streamed buffer");
+                mapped=static_cast<uint8_t*>(address);
+            }
+            return mapped;
+        }
         UINT bytes=0;
         Changes dirty;
         explicit operator bool() const { return gpu!=nullptr; }
         ID3D12Resource* operator->() const { return gpu.Get(); }
     };
-    Stream linear, materials, shadowTree, skyBuffer;
+    Stream linear, materials, shadowTree, skyBuffer, poseBuffer;
+    bool indexed=false;
+    void poseView() {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format=DXGI_FORMAT_R32_TYPELESS;
+        srv.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+        srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Buffer.NumElements=indexed ? poseBuffer.bytes/4 : 1;
+        srv.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;
+        auto slot=samples->GetCPUDescriptorHandleForHeapStart();
+        slot.ptr+=2*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        dev->CreateShaderResourceView(indexed ? poseBuffer.gpu.Get() : nullptr,&srv,slot);
+    }
+    void bindPose() {
+        auto slot=samples->GetGPUDescriptorHandleForHeapStart();
+        slot.ptr+=2*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        commands->SetGraphicsRootDescriptorTable(10,slot);
+    }
     float optics[24]{0,0,0,0,1,0,0,0};
     void atmosphere(const float* options,const float* map) override {
         if(map)stage(skyBuffer,map,512*256,16);
@@ -222,7 +291,7 @@ class Direct3D final : public Backend {
         D3D12_DESCRIPTOR_RANGE image{};
         image.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         image.NumDescriptors = 1;
-        D3D12_ROOT_PARAMETER bindings[9]{};
+        D3D12_ROOT_PARAMETER bindings[11]{};
         bindings[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         bindings[0].Constants.Num32BitValues = 16;
         // Pixel reflections reconstruct the eye from the current view on camera replay.
@@ -262,7 +331,16 @@ class Direct3D final : public Backend {
         bindings[8].Constants.ShaderRegister=4;
         bindings[8].Constants.Num32BitValues=24;
         bindings[8].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
-        desc.NumParameters = 9;
+        bindings[9]=bindings[6];
+        bindings[9].Constants.ShaderRegister=5;
+        bindings[9].Constants.Num32BitValues=10;
+        bindings[9].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+        auto deformation=image;
+        deformation.BaseShaderRegister=4;
+        bindings[10]=bindings[1];
+        bindings[10].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+        bindings[10].DescriptorTable.pDescriptorRanges=&deformation;
+        desc.NumParameters = 11;
         desc.pParameters = bindings;
         desc.NumStaticSamplers = 1;
         desc.pStaticSamplers = &sampler;
@@ -411,15 +489,14 @@ class Direct3D final : public Backend {
                 commands->CopyBufferRegion(gpu.Get(),0,stream.gpu.Get(),0,stream.bytes);
                 submit();
             }
+            stream.unmap();
             stream.gpu=std::move(gpu);
             stream.upload=std::move(upload);
             stream.dirty.clear();
         }
         stream.bytes=bytes;
         if (patch && patch->empty()) return;
-        const D3D12_RANGE noRead{0,0};
-        void* ptr=nullptr;
-        check(stream.upload->Map(0,&noRead,&ptr),"map streamed buffer");
+        auto* ptr=stream.writer();
         auto& dirty=stream.dirty;
         if (patch) {
             const bool pending=!dirty.empty();
@@ -445,7 +522,6 @@ class Direct3D final : public Backend {
             std::memcpy(ptr,source,bytes);
             dirty.assign(1,{0,bytes});
         }
-        stream.upload->Unmap(0,nullptr);
         // Directly mapped resources stay in GENERIC_READ. No transfer/barrier.
         if (stream.gpu.Get()==stream.upload.Get()) dirty.clear();
     }
@@ -710,6 +786,7 @@ class Direct3D final : public Backend {
             commands->DrawInstanced(3,1,0,0);
             if(!last) transition(temp,D3D12_RESOURCE_STATE_RENDER_TARGET,read);
         }
+        transition(depth.Get(),read,D3D12_RESOURCE_STATE_DEPTH_WRITE);
         transition(postSource.Get(),read,dst);
     }
 
@@ -781,9 +858,9 @@ float4 projectLight(float3 p, uint id, uint stride) {
     // twice the local light volume. Every corner makes the same test.
     if (options.x>0) {
         uint first=(id/3)*3*stride;
-        float d0=dot(lz.xyz,asfloat(coords.Load3(first)));
-        float d1=dot(lz.xyz,asfloat(coords.Load3(first+stride)));
-        float d2=dot(lz.xyz,asfloat(coords.Load3(first+2*stride)));
+        float d0=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first)),(id/3)*3+0));
+        float d1=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+stride)),(id/3)*3+1));
+        float d2=dot(lz.xyz,posedPoint(asfloat(coords.Load3(first+2*stride)),(id/3)*3+2));
         if (max(max(d0,d1),d2)-min(min(d0,d1),d2)>2.) return float4(0,0,-1,1);
     }
     float4 q=float4(p,1.);
@@ -796,7 +873,7 @@ struct Shadow {
 };
 Shadow masked(float3 p:POSITION, float2 uv:TEXCOORD0, float2 opacity:TEXCOORD1, uint id:SV_VertexID) {
     Shadow o;
-    o.clipPosition=opacity.y<=-2200.?float4(0,0,-1,1):projectLight(p,id,32);
+    o.clipPosition=opacity.y<=-2200.?float4(0,0,-1,1):projectLight(posedPoint(p,id),id,32);
     o.uv=uv;
     o.opacity=opacity;
     return o;
@@ -819,9 +896,10 @@ void cutout(Shadow input) {
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,24,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"TEXCOORD",1,DXGI_FORMAT_R32G32_FLOAT,1,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}
         };
-        auto vertex=compile("masked","vs_5_1",code);
-        auto pixel=compile("cutout","ps_5_1",code);
-        auto solid=compile("plain","vs_5_1",code);
+        const auto posed=poseSource()+code;
+        auto vertex=compile("masked","vs_5_1",posed.c_str());
+        auto pixel=compile("cutout","ps_5_1",posed.c_str());
+        auto solid=compile("plain","vs_5_1",posed.c_str());
         D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
         state.pRootSignature=root.Get();
         state.InputLayout={attrs,3};
@@ -903,8 +981,10 @@ void cutout(Shadow input) {
         commands->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
         commands->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1.f,0,0,nullptr);
         commands->SetGraphicsRootSignature(root.Get());
+        clearPose();
         ID3D12DescriptorHeap* heaps[]={samples.Get()};
         commands->SetDescriptorHeaps(1,heaps);
+        bindPose();
         commands->SetGraphicsRootDescriptorTable(1,samples->GetGPUDescriptorHandleForHeapStart());
         commands->SetGraphicsRoot32BitConstants(0,16,lightRows.data(),0);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -913,7 +993,7 @@ void cutout(Shadow input) {
             commands->SetPipelineState(maskedDepth.Get());
             commands->IASetVertexBuffers(0,2,streams);
             commands->SetGraphicsRootShaderResourceView(4,vertices.BufferLocation);
-            commands->DrawInstanced(opaque,1,0,0);
+            drawPosed(0,opaque);
         }
         if (extraCount) {
             D3D12_VERTEX_BUFFER_VIEW stream{extraCasters->GetGPUVirtualAddress(),extraCasters.bytes,12};
@@ -954,9 +1034,10 @@ struct Output {
     nointerpolation float4 chart:TEXCOORD2;
     float side:SV_ClipDistance0;
 };
-Output reflectedVertex(float3 xyz:POSITION,float3 tint:COLOR0,float2 uv:TEXCOORD0,float2 opacity:TEXCOORD1,float4 chart:TEXCOORD2){
+Output reflectedVertex(float3 xyz:POSITION,float3 tint:COLOR0,float2 uv:TEXCOORD0,float2 opacity:TEXCOORD1,float4 chart:TEXCOORD2,uint vertexId:SV_VertexID){
     Output o;
     o.chart=chart;
+    xyz=posedPoint(xyz,vertexId);
     float d=dot(float4(xyz,1),plane);
     float4 p=float4(xyz-2.*d*plane.xyz,1.);
     o.position=float4(dot(rows[0],p),-dot(rows[1],p),dot(rows[2],p),dot(rows[3],p));
@@ -974,8 +1055,9 @@ float4 reflectedPixel(Output input):SV_Target {
     return float4(lerp(tex.rgb*input.color*float3(.58,.61,.66),float3(.25,.29,.34),haze),1.);
 }
 )reflect";
-        auto vert=compile("reflectedVertex","vs_5_1",code);
-        auto frag=compile("reflectedPixel","ps_5_1",code);
+        const auto posed=poseSource()+code;
+        auto vert=compile("reflectedVertex","vs_5_1",posed.c_str());
+        auto frag=compile("reflectedPixel","ps_5_1",posed.c_str());
         const D3D12_INPUT_ELEMENT_DESC attrs[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
@@ -1031,24 +1113,27 @@ float4 reflectedPixel(Output input):SV_Target {
         commands->ClearRenderTargetView(target,clear,0,nullptr);
         commands->ClearDepthStencilView(z,D3D12_CLEAR_FLAG_DEPTH,1.f,0,0,nullptr);
         commands->SetGraphicsRootSignature(root.Get());
+        clearPose();
         commands->SetPipelineState(reflectionPSO.Get());
         ID3D12DescriptorHeap* heaps[]={samples.Get()};
         commands->SetDescriptorHeaps(1,heaps);
+        bindPose();
         commands->SetGraphicsRootDescriptorTable(1,samples->GetGPUDescriptorHandleForHeapStart());
         commands->SetGraphicsRoot32BitConstants(0,16,frame.rows,0);
         commands->SetGraphicsRoot32BitConstants(6,4,reflectionPlane,0);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const D3D12_VERTEX_BUFFER_VIEW streams[]={vertices,{materials->GetGPUVirtualAddress(),materials.bytes,48}};
         commands->IASetVertexBuffers(0,2,streams);
-        commands->DrawInstanced(opaque,1,0,0);
+        drawPosed(0,opaque);
         transition(reflection.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         commands->SetPipelineState(getPipeline());
     }
 
-    void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+    void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv, bool jitter=false) {
         if (sequential) flush(linear,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         flush(materials,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        if (indexed) flush(poseBuffer,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         if (deviceMap) {
             if(mapDirty) renderShadowMap();
         } else flush(shadowTree,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1057,7 +1142,10 @@ float4 reflectedPixel(Output input):SV_Target {
         flush(skyBuffer,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if(planar) recordReflection(frame);
         if(!window) timestamp(1);
-        D3D12_VIEWPORT port{0, 0, float(frame.width), float(frame.height), 0, 1};
+        // Apply the subpixel offset only to rasterization. The shaders recover
+        // the physical eye from orthogonal camera rows, including mirror rays.
+        D3D12_VIEWPORT port{jitter?temporal.jx:0.f, jitter?temporal.jy:0.f,
+                            float(frame.width), float(frame.height), 0, 1};
         D3D12_RECT rect{0, 0, LONG(frame.width), LONG(frame.height)};
         commands->RSSetViewports(1, &port);
         commands->RSSetScissorRects(1, &rect);
@@ -1065,8 +1153,10 @@ float4 reflectedPixel(Output input):SV_Target {
         commands->ClearRenderTargetView(rtv, frame.clear, 0, nullptr);
         commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         commands->SetGraphicsRootSignature(root.Get());
+        clearPose();
         ID3D12DescriptorHeap* heaps[] = {samples.Get()};
         commands->SetDescriptorHeaps(1, heaps);
+        bindPose();
         commands->SetGraphicsRoot32BitConstants(0, 16, frame.rows, 0);
         commands->SetGraphicsRoot32BitConstant(5,frame.mediaFrame,0);
         commands->SetGraphicsRootShaderResourceView(7,skyBuffer?skyBuffer->GetGPUVirtualAddress():vertices.BufferLocation);
@@ -1081,7 +1171,7 @@ float4 reflectedPixel(Output input):SV_Target {
         commands->IASetVertexBuffers(0, 1, &vertices);
         if (!sequential) commands->IASetIndexBuffer(&indices);
         auto drawList=[&](UINT first,UINT count) {
-            if (sequential) commands->DrawInstanced(count,1,first,0);
+            if (sequential) drawPosed(first,count);
             else commands->DrawIndexedInstanced(count,1,first,0,0);
         };
         if (!materials) {
@@ -1140,7 +1230,8 @@ public:
                                      IID_PPV_ARGS(&commands)), "command list");
         check(commands->Close(), "initial close");
         check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence");
-        samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,2);
+        samples = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,3);
+        poseView(); // Null SRV until the first indexed pose.
         colors = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         depths = descriptor(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         findSampleCounts();
@@ -1220,6 +1311,7 @@ public:
     }
 
     void shaderPass(const char* vertex, const char* fragment) override {
+        if (!rigid.empty()) throw std::runtime_error("Clear rigid poses before installing a custom shader");
         auto nextVS = vertex ? compile("vertMain", "vs_5_1", vertex) : vs;
         auto nextPS = fragment ? compile("fragMain", "ps_5_1", fragment) : ps;
         if (window) waitFor(tick);
@@ -1228,6 +1320,34 @@ public:
         ps = nextPS;
         for (auto& pipeline : pipelines) pipeline.Reset();
         getPipeline();
+    }
+
+    void rigidRanges(const UINative3DRigidRange* spans,uint32_t n) override {
+        if (n && (!sequential || custom || !ranges.empty() || spans[n-1].first+spans[n-1].count>opaque))
+            throw std::runtime_error("Rigid transforms require opaque built-in geometry");
+        if (n) rigid.assign(spans,spans+n);
+        else rigid.clear();
+        indexed=false;
+        if (deviceMap) mapDirty=true;
+        reuse.invalidate();
+    }
+
+    void indexedPose(UINT first,UINT count,const uint32_t* data,UINT points) override {
+        if (!sequential || custom || !ranges.empty() || indexed || first+count>opaque)
+            throw std::runtime_error("Indexed pose requires opaque built-in geometry");
+        auto it=std::lower_bound(rigid.begin(),rigid.end(),first,
+            [](const UINative3DRigidRange& r,UINT p){return r.first+r.count<=p;});
+        if (it!=rigid.end() && it->first<first+count)
+            throw std::runtime_error("Overlapping poses");
+        // Repeated Present calls can overlap. Only rewrite the descriptor
+        // when submitting new data and after prior readers have finished.
+        if (window) waitFor(tick);
+        stage(poseBuffer,data,count+points*6,4);
+        rigid.insert(it,UINative3DRigidRange{first,count,{float(first),float(count),0,-1}});
+        indexed=true;
+        poseView();
+        if (deviceMap) mapDirty=true;
+        reuse.invalidate();
     }
 
     void opaqueOrder(const uint32_t* pairs,uint32_t n) override {
@@ -1257,8 +1377,8 @@ public:
     }
 
     void materialPasses(uint32_t count,const UINative3DMaterialPass* passes) override {
-        if (count && !orderedOpaque.empty())
-            throw std::runtime_error("Material passes cannot override an opaque draw order");
+        if (count && (!orderedOpaque.empty() || !rigid.empty()))
+            throw std::runtime_error("Material passes cannot override opaque order or rigid poses");
         if (window) waitFor(tick);
         if (!materials) throw std::runtime_error("SetEffects must precede material passes");
         std::vector<Range> next;
@@ -1309,6 +1429,7 @@ public:
         if (gpuMap) configureMap(data,tree,rows);
         else stage(shadowTree,tree,rows,16,shadowPatch);
         deviceMap=gpuMap;
+        rigid.clear(); indexed=false;
         if (opaque!=solid) { ranges.clear(); orderedOpaque.clear(); }
         opaque=solid;
         if (post!=(data[115]>0)) {
@@ -1328,7 +1449,7 @@ public:
 
     void linearGeometry(const UINative3DMesh& mesh,const Changes* patch) {
         sequential=true;
-        orderedOpaque.clear();
+        orderedOpaque.clear(); rigid.clear(); indexed=false;
         ranges.clear();
         stage(linear,mesh.vertices,mesh.vertexCount,UINT(sizeof(UINative3DVertex)),patch);
         vertices={linear->GetGPUVirtualAddress(),linear.bytes,sizeof(UINative3DVertex)};
@@ -1345,7 +1466,7 @@ public:
         // This upload buffer stays alive until the last draw has completed.
         if (window) waitFor(tick);
         ranges.clear();
-        orderedOpaque.clear();
+        orderedOpaque.clear(); rigid.clear(); indexed=false;
         if (!mesh.indices) return linearGeometry(mesh,nullptr);
         sequential=false;
         const UINT vb = mesh.vertexCount * UINT(sizeof(UINative3DVertex));
@@ -1410,7 +1531,7 @@ public:
             linearGeometry(mesh,nullptr);
         } else {
             sequential=false;
-            orderedOpaque.clear();
+            orderedOpaque.clear(); rigid.clear(); indexed=false;
             reuse.uploaded();
             ranges.clear();
             cpu = buffer(vb + ib, D3D12_HEAP_TYPE_UPLOAD);
@@ -1453,8 +1574,12 @@ public:
             dev->CreateShaderResourceView(texture.Get(), nullptr, samples->GetCPUDescriptorHandleForHeapStart());
     }
 
-    void draw(const Frame& frame, uint8_t* out) override {
-        if (reuse.matches(frame, sampleCount)) {
+    Temporal temporal;
+    void draw(const Frame& target, uint8_t* out) override {
+        intermediate.clear();
+        Frame frame=target;
+        const bool upscale=post && temporal.prepare(dev.Get(),target,frame);
+        if (!upscale && reuse.matches(frame, sampleCount)) {
             packReadback(out);
             return;
         }
@@ -1469,10 +1594,38 @@ public:
         initTiming();
         begin(getPipeline());
         timestamp(0);
-        recordScene(frame, rtv, dsv);
+        recordScene(frame, rtv, dsv, upscale);
+        if(upscale) {
+            D3D12_VIEWPORT full{0,0,float(frame.width),float(frame.height),0,1};
+            commands->RSSetViewports(1,&full);
+        }
         timestamp(2);
         if (post) {
             finishScene(frame,postRtv->GetCPUDescriptorHandleForHeapStart());
+            if(upscale) {
+                const TemporalInput input{commands.Get(),postResult.Get(),depth.Get(),
+                    target.width,target.height,target.rows,temporal.jx,temporal.jy,resetHistory};
+                resetHistory=false;
+                const int count=temporal.api.dispatch(temporal.ctx,&input);
+                if(timings) {
+                    timestamp(3);
+                    timestamp(4);
+                    commands->ResolveQueryData(timings.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,5,timingReadback.Get(),0);
+                }
+                submit();
+                reportTiming();
+                reuse.invalidate();
+                if(count>0) {
+                    if(count==2) intermediate.resize(size_t(target.width)*target.height);
+                    temporal.api.read(temporal.ctx,out,count==2?intermediate.data():nullptr);
+                    return;
+                }
+                std::fprintf(stderr,"Mocida: temporal dispatch failed, retrying natively\n");
+                temporal.close();
+                width=height=0;
+                draw(target,out);
+                return;
+            }
             timestamp(3);
             transition(postResult.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
             copy(postResult.Get(),readback.Get(),resultLayout,false);

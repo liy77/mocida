@@ -123,6 +123,45 @@ int UINative3D_SetShaderPass(UINative3D* scene, const char* vertex, const char* 
     } catch (const std::exception& e) { return fail(e.what()); }
 }
 
+int UINative3D_SetRigidRanges(UINative3D* scene,const UINative3DRigidRange* ranges,uint32_t n) {
+    lastError[0]=0;
+    if (!scene || !scene->driver || !scene->identity || !scene->hasMapped || scene->patch ||
+        n>scene->vertexCount/3 || (n && !ranges))
+        return fail("Rigid transforms require sequential geometry and mapped effects");
+    uint32_t end=0;
+    for (uint32_t i=0;i<n;++i) {
+        const auto& r=ranges[i];
+        if (!r.count || r.first%3 || r.count%3 || r.first<end || r.first>=scene->vertexCount ||
+            r.count>scene->vertexCount-r.first || r.pose[3]!=1.f)
+            return fail("Invalid rigid triangle span");
+        for (float f:r.pose) if (!std::isfinite(f)) return fail("Non-finite rigid transform");
+        for (int k=4;k<10;k+=2)
+            if (std::abs(r.pose[k]*r.pose[k]+r.pose[k+1]*r.pose[k+1]-1.f)>.0001f)
+                return fail("Invalid rigid rotation");
+        end=r.first+r.count;
+    }
+    try { scene->driver->rigidRanges(ranges,n); return 1; }
+    catch (const std::exception& e) { return fail(e.what()); }
+}
+
+int UINative3D_SetIndexedPose(UINative3D* scene,uint32_t first,uint32_t count,const uint32_t* data,uint32_t points) {
+    lastError[0]=0;
+    if (!scene || !scene->driver || !scene->identity || !scene->hasMapped || scene->patch ||
+        !data || !count || count%3 || first%3 || first>=scene->vertexCount ||
+        count>scene->vertexCount-first || !points || points>UI_NATIVE_3D_MAX_VERTICES)
+        return fail("Invalid indexed pose span");
+    for (uint32_t i=0;i<count;++i)
+        if (data[i]>=points) return fail("Invalid pose index");
+    for (uint32_t i=0;i<points;++i) {
+        float p[6];
+        std::memcpy(p,data+count+i*6,sizeof(p));
+        for (float f:p) if (!std::isfinite(f)) return fail("Invalid pose attribute");
+        for (int j=3;j<6;++j) if (p[j]<0 || p[j]>1) return fail("Invalid pose normal");
+    }
+    try { scene->driver->indexedPose(first,count,data,points); return 1; }
+    catch (const std::exception& e) { return fail(e.what()); }
+}
+
 int UINative3D_SetOpaqueOrder(UINative3D* scene,const uint32_t* pairs,uint32_t n) {
     lastError[0]=0;
     if (!scene || !scene->driver || !scene->identity || !scene->hasMapped || scene->patch ||
@@ -194,6 +233,8 @@ static bool validVertices(const UINative3DVertex* v, uint32_t count) {
 }
 
 static bool validMaterial(const float* src, uint32_t count, bool campaign) {
+    // A tag is constant across each surface. Always validate every other lane.
+    float lastTag = 0.f;
     for (uint32_t i=0;i<count;++i,src+=12) {
 #if defined(_M_X64) || defined(__SSE2__)
         auto bounded=[](__m128 p) {
@@ -214,7 +255,12 @@ static bool validMaterial(const float* src, uint32_t count, bool campaign) {
 #endif
         // The campaign uses the cutoff slot for OBJ surface/animated character tags.
         const float tag=-src[1];
-        if (!(tag==901 || tag==902 || tag==903 || tag==2200 || tag==2201 || tag==2202 || tag==2210 || tag==2211 || tag==2212 || (tag>=1210 && tag<=1217 && tag==std::floor(tag)) || tag==745 || tag==746 || tag==101 || tag==123 || tag==124 || tag==333 || tag==334 || tag==335 || tag==336 || tag==337 || tag==387 || tag==393 ||
+        if (tag==lastTag) continue;
+        lastTag=tag;
+        const bool vehicle=(tag>=740 && tag<=749 && tag==std::floor(tag)) ||
+            tag==734 || tag==738 || tag==1560 || tag==1562 || tag==1564 ||
+            tag==1566 || tag==1568 || tag==1574 || tag==1575;
+        if (!(tag==901 || tag==902 || tag==903 || tag==2200 || tag==2201 || tag==2202 || tag==2210 || tag==2211 || tag==2212 || (tag>=1210 && tag<=1217 && tag==std::floor(tag)) || vehicle || tag==101 || tag==123 || tag==124 || tag==333 || tag==334 || tag==335 || tag==336 || tag==337 || tag==904 || tag==387 || tag==393 ||
               tag==654 || tag==655 || tag==656 || tag==658 || tag==694 || tag==695))
             return false;
     }

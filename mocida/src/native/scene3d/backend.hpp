@@ -59,6 +59,12 @@ struct Backend {
     virtual void effects(const float*,const float*,uint32_t,uint32_t,const float*,uint32_t,const Changes*,const Changes*,bool) {
         throw std::runtime_error("Scene effects require D3D12");
     }
+    virtual void indexedPose(uint32_t,uint32_t,const uint32_t*,uint32_t) {
+        throw std::runtime_error("Indexed poses require D3D12");
+    }
+    virtual void rigidRanges(const UINative3DRigidRange*,uint32_t) {
+        throw std::runtime_error("Rigid triangle lists require D3D12");
+    }
     virtual void opaqueOrder(const uint32_t*,uint32_t) {
         throw std::runtime_error("Ordered triangle lists require D3D12");
     }
