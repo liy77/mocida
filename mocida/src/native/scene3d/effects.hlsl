@@ -12,10 +12,11 @@ float3 rigidRotate(float3 p) {
     return float3(yawPitch.y*x+yawPitch.x*z, yawPitch.w*y+yawPitch.z*p.z, yawPitch.y*z-yawPitch.x*x);
 }
 // Negative placement selects a compact indexed deformation. first/count
-// fit exactly in float (the scene limit is 2^22). SV_VertexID includes first.
+// fit exactly in float. SV_VertexID is draw-local for DrawInstanced.
+// placement.x is the first corner of this draw within the pose packet.
 ByteAddressBuffer poseData : register(t4);
 uint poseOffset(uint id) {
-    return 4u*(uint)placement.y+24u*poseData.Load(4u*(id-(uint)placement.x));
+    return 4u*(uint)placement.y+24u*poseData.Load(4u*(id+(uint)placement.x));
 }
 float3 posedPoint(float3 p, uint id) {
     [branch] if (placement.w<0) return asfloat(poseData.Load3(poseOffset(id)));
