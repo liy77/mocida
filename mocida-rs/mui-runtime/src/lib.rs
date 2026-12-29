@@ -1548,11 +1548,31 @@ fn renderer_sdl_name(r: &str) -> Option<&'static str> {
 /// renderer to a window), so this sets the `SDL_RENDER_DRIVER` env var that SDL
 /// reads when it creates the renderer. Call before `App::new`.
 ///
-/// On Windows: Direct3D 12 for opaque windows (ray tracing / DXR). Direct3D 11
-/// is allowed when the config explicitly asks for it — used for acrylic /
-/// transparent windows (`request_transparent` + composition swap chain). The C
-/// window layer still OVERRIDE-picks D3D11 when transparent was requested.
+/// Also prepares the native transparent window when a backdrop is requested.
+/// Call this before `App::new`, then call [`apply_backdrop`] after creation.
+/// Windows prefers Direct3D 12, with Direct3D 11 available as a glass fallback.
 pub fn prefer_renderer(cfg: &WindowConfig) {
+    // Native glass needs a composition-capable window before App::new.
+    // Keep unset/none opaque, and let unsupported platforms use their fallback.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let Some(effect) = cfg.backdrop.as_deref() {
+        let token = effect.trim();
+        if !token.is_empty() && !token.eq_ignore_ascii_case("none") && !token.eq_ignore_ascii_case("off") {
+            mocida::app::request_transparent(true);
+        }
+    }
+    // KDE's X11 blur protocol needs an alpha window. Wayland and non-KDE
+    // compositors do not yet expose this path; keep their opaque fallback.
+    #[cfg(target_os = "linux")]
+    if let Some(effect) = cfg.backdrop.as_deref() {
+        let token = effect.trim();
+        if !token.is_empty() && !token.eq_ignore_ascii_case("none") && !token.eq_ignore_ascii_case("off")
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && unsafe { msys::UIBackdrop_NativeAvailable() != 0 }
+        {
+            mocida::app::request_transparent(true);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let requested = cfg
@@ -5014,8 +5034,8 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
 /// `selectionColor`, `borderColor`/`borderColorFocused`/`borderWidth` (or the
 /// combined border), `radius`, `padding`, `size`/`fontSize`, `weight`/
 /// `fontStyle`, `font`/`fontFamily`, `password`, `maxLength`, `caretBlink`,
-/// `placeholderAnimated`, `cursor`, `width`/`height`, `anchor`. Two-way signal
-/// binding (writing the bound signal on input) is still M3+.
+/// `placeholderAnimated`, `cursor`, `width`/`height`, `anchor`.
+/// Use `onChange` to update a bound signal when the user edits the field.
 fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let initial = prop_string_value(ctx, el, "value")
         .or_else(|| prop_string_value(ctx, el, "text"))

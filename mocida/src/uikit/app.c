@@ -1944,7 +1944,11 @@ void UIApp_SetName(UIApp* app, const char* name) {
 }
 
 void UIApp_SetRunInBackground(UIApp* app, int enabled) {
-    if (app) app->runInBackground = enabled ? 1 : 0;
+    if (!app) return;
+    app->runInBackground = enabled ? 1 : 0;
+    // SDL otherwise follows the last window's close request with SDL_EVENT_QUIT,
+    // which would immediately terminate an app that just hid to the tray.
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, enabled ? "0" : "1");
 }
 
 // --------------------------------------------------------------------

@@ -3,6 +3,7 @@
 #include <uikit/container.h>
 #include <uikit/stack.h>
 #include <uikit/glass.h>
+#include <uikit/theme.h>
 #include <stdlib.h>
 #include <string.h>
 

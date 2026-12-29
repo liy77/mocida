@@ -9,6 +9,7 @@
 #include <uikit/container.h>
 #include <uikit/rect.h>
 #include <uikit/font.h>
+#include <uikit/theme.h>
 #include <stdlib.h>
 #include <string.h>
 

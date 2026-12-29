@@ -16,10 +16,10 @@ use crate::widget::Widget;
 /// [`Window::set_backdrop`](crate::window::Window::set_backdrop)); the rest are
 /// *region* materials usable on a [`Glass`] widget.
 ///
-/// Passing a material that the current platform does not support results in a
-/// **silent no-op** — the C layer ignores unsupported variants at runtime. Use
-/// [`Auto`](Self::Auto) to let mocida pick the best available effect, or check
-/// `cfg!(target_os = …)` before passing a platform-specific variant.
+/// Window backdrops map unsupported glass families to the closest native
+/// material where available. Region-level effects retain their own fallback.
+/// Compositor capabilities differ: use a readable fallback when native blur
+/// is unavailable, and do not assume identical appearance across systems.
 ///
 /// # Platform availability
 ///
