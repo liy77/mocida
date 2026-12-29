@@ -2,6 +2,7 @@ import createModule from './mui-web.js';
 import {createRenderer} from './gpu.js';
 
 import {createGraphics} from './graphics.js';
+import {createBridge} from './bridge.js';
 
 const color = n => '#' + ((n << 8 | n >>> 24) >>> 0).toString(16).padStart(8,'0');
 const px = n => n + 'px';
@@ -45,9 +46,11 @@ function paintBoxes(model) {
   return boxes;
 }
 
-function pointer(el,c,send) {
+function pointer(el,initial,send) {
   let down=null,dragging=false,held=false,timer;
-  const gesture=c.kind===35;
+  const gesture=initial.kind===35;
+  // Pooled composed targets change their accepted events between frames.
+  const c={get value(){return (el.pointerModel||initial).value},get max(){return (el.pointerModel||initial).max},get min(){return (el.pointerModel||initial).min}};
   const accepts=n=>gesture?(c.value&(1<<(n-1))):((c.max||2)&(1<<n));
   const delta=e=>down?[Math.round(e.clientX-down.clientX),Math.round(e.clientY-down.clientY)]:[0,0];
   function emit(n,e,dir=0) {
@@ -279,10 +282,44 @@ function sync(el,c,send) {
   }
 }
 
+// Composed targets are pooled and reused as branches appear and disappear.
+function composedTarget(el,c,send) {
+  const hidden=c.w<=1&&c.h<=1;
+  if (c.kind===5) {
+    el.classList.add('painted');
+    el.hidden=hidden;
+    if (c.color) el.style.color=color(c.color);
+    return;
+  }
+  if (c.kind!==71) return;
+  el.pointerModel=c;
+  const action=['','scroll','slider','toggle','hover','drag','light','button','segments'][c.min]||'';
+  el.dataset.action=action;
+  el.style.cursor=[2,3,5,7,8].includes(c.min)?(c.min===5?'grab':'pointer'):'';
+  el.hidden=hidden;
+  if (c.accessibility) {
+    el.tabIndex=0;
+    el.onfocus=()=>send(11,'1');
+    el.onblur=()=>send(11,'0');
+    el.onkeydown=e=>{
+      const kind=el.dataset.action;
+      if (['slider','segments'].includes(kind)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) {
+        e.preventDefault(); send(12,e.key);
+      } else if (['toggle','button'].includes(kind)&&(e.key===' '||e.key==='Enter')) {
+        e.preventDefault(); send(1);
+      }
+    };
+  } else {
+    el.removeAttribute('tabindex');
+    for (const name of ['role','aria-label','aria-disabled','aria-checked','aria-valuemin','aria-valuemax','aria-valuenow']) el.removeAttribute(name);
+    el.onfocus=el.onblur=el.onkeydown=null;
+  }
+}
+
 // Each mount owns an isolated WASM module, signal environment and GPU device.
 export const assetVersion = new URL(import.meta.url).search;
 
-export async function mount(root, source, {painters={},onSignals,documentFlow=false}={}) {
+export async function mount(root, source, {painters={},onSignals,documentFlow=false,viewport=false}={}) {
   if (source.includes('\0') || new TextEncoder().encode(source).length>512*1024)
     throw Error('Expected a UTF-8 MUI document up to 512 KiB without NUL bytes');
   // Pages gives all parts of the renderer one content revision.
@@ -359,10 +396,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   let tick,motion,paintedAt=-Infinity;
   if (composed) {
     labels.style.pointerEvents='none';
-    if (initial.nodes[1]?.kind===71 && initial.nodes[1].min===1) {
+    if (initial.nodes[1]?.kind===71) {
       let fraction=0;
       view.onwheel=e=>{
-        if(e.ctrlKey || !e.deltaY) return;
+        if(e.ctrlKey || !e.deltaY || model.nodes[1]?.min!==1) return;
         const b=view.getBoundingClientRect();
         if(!b.width || !b.height) return;
         e.preventDefault();
@@ -472,12 +509,13 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     if(timestamp-paintedAt<5) tick=requestAnimationFrame(nextFrame);
     else send(0)(10);
   }
-  let synced=false;
+  let synced=false, bridge;
   function render(next) {
     const previous=synced?model:null;
     model=next;
     synced=true;
     if (onSignals) onSignals({...model.signals});
+    bridge?.observe(model);
     if (!motion&&(model.nodes.some(n=>n.scene?.moving)||model.layers.some(l=>l.scene?.moving))) {
       motion=requestAnimationFrame(()=>{motion=0;send(0)(14);});
     }
@@ -491,11 +529,12 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     model.nodes.forEach((c,i)=>{
       const el=controls[i];
       const prev=previous?.nodes[i];
-      if (composed&&prev&&c.kind===71&&prev.x===c.x&&prev.y===c.y&&prev.w===c.w&&prev.h===c.h&&
+      if (composed&&prev&&c.kind===71&&prev.min===c.min&&prev.max===c.max&&prev.value===c.value&&prev.x===c.x&&prev.y===c.y&&prev.w===c.w&&prev.h===c.h&&
           prev.accessibility?.name===c.accessibility?.name&&prev.accessibility?.value===c.accessibility?.value&&
           prev.accessibility?.min===c.accessibility?.min&&prev.accessibility?.max===c.accessibility?.max&&
           prev.accessibility?.disabled===c.accessibility?.disabled) return;
       sync(el,c,send(i));
+      if (composed&&el&&(c.kind===71||c.kind===5)) composedTarget(el,c,send(i));
       if (c.kind===64) {
         const key=[model.width,model.height,c.x,c.y,c.w,c.h,devicePixelRatio].join(',');
         if (el.dataset.geometry!==key) {
@@ -518,24 +557,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           el.onfocus=()=>send(i)(11,'1');
           el.onblur=()=>send(i)(11,'0');
         }
-        if (composed&&c.kind===71) {
-          if (c.accessibility) {
-            el.tabIndex=0;
-            el.setAttribute('role',c.accessibility.role);
-            el.setAttribute('aria-label',c.accessibility.name);
-            el.onfocus=()=>send(i)(11,'1');
-            el.onblur=()=>send(i)(11,'0');
-            el.onkeydown=e=>{
-              if ([2,8].includes(c.min)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) {
-                e.preventDefault(); send(i)(12,e.key);
-              } else if ([3,7].includes(c.min)&&(e.key===' '||e.key==='Enter')) {
-                e.preventDefault(); send(i)(1);
-              }
-            };
-          }
-          el.dataset.action=['','scroll','slider','toggle','hover','drag','light','button','segments'][c.min];
-          if ([2,3,5,7,8].includes(c.min)) el.style.cursor=c.min===5?'grab':'pointer';
-        }
+        if (composed&&c.kind===71) composedTarget(el,c,send(i));
         if (c.kind===64&&c.bold) {
           el.onpointermove=e=>tile(el,i,e.offsetX/el.clientWidth,e.offsetY/el.clientHeight);
           el.onpointerleave=()=>tile(el,i);
@@ -553,14 +575,24 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       graphics=await createGraphics(gpu,module,initial.nodes,controls,painters,invalidate,initial.layers,()=>send(0)(13));
     root.replaceChildren(view);
     if (root.id==='app') document.title=initial.title;
-    root.style.width=px(initial.width);
-    const layout=()=>render(resize(Math.round(root.clientWidth)||initial.width,initial.height));
+    if (!viewport) root.style.width=px(initial.width);
+    const layout=viewport
+      ? ()=>render(resize(Math.round(innerWidth),Math.round(innerHeight)))
+      : ()=>render(resize(Math.round(root.clientWidth)||initial.width,initial.height));
     const observer=new ResizeObserver(()=>{
-      if (Math.max(initial.minWidth,Math.round(root.clientWidth))!==model.width) layout();
+      if (!viewport&&Math.max(initial.minWidth,Math.round(root.clientWidth))!==model.width) layout();
     });
     layout();
     observer.observe(root);
     window.addEventListener('resize',layout);
+    if (initial.bridge) {
+      bridge=createBridge(initial.bridge,{
+        take:call('bridge_take',[]),
+        reply:call('bridge_reply',['string','string']),
+        render,
+      });
+      bridge.start();
+    }
     return {resize:(w,h)=>render(resize(w,h)), destroy(){
       disposed=true; observer.disconnect(); window.removeEventListener('resize',layout);
       view.querySelectorAll('video').forEach(video=>{video.pause();video.removeAttribute('src');video.load();});
@@ -572,6 +604,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   }
   function cleanup() {
     disposed=true;
+    bridge?.stop();
     cancelAnimationFrame(motion);
     cancelAnimationFrame(tick);
     cancelAnimationFrame(raf);

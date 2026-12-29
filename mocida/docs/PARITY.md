@@ -51,6 +51,11 @@ also contribute pixels. Labels and editors are separate.
 Timers, wheel routing and keyboard focus for the composed layer are integrated
 on Win32 and the browser. Other desktop hosts need independent validation.
 
+`variant: "flat"` on Button and text inputs keeps the authored background and
+border without the glass material. Conditions may compare `Window.width` and
+`Window.height`, and the browser host loads PNG images used in composed
+layouts. The browser host also supports the [API bridge](MUI_WEBGPU.md#api-bridge).
+
 ## What the inventory measures
 
 [`mui-parity.json`](mui-parity.json) inventories the concrete widget branches

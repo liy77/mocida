@@ -22,6 +22,7 @@ pub mod program;
 pub mod script;
 mod assets;
 mod canvases;
+mod bridge;
 mod composed;
 pub use composed::set_auto_ink;
 pub mod desktop;
@@ -253,6 +254,7 @@ struct Slot<'a> {
 /// vectors stay fixed after preflight; each slot owns the corresponding text.
 struct Form<'a> {
     parameters: HashSet<String>,
+    bridge: Option<bridge::Bridge>,
     conditional: HashMap<usize, (&'a str, [&'a Expr; 2], [u32; 2])>,
     background: Option<usize>,
     controls: Vec<ffi::UINativeControl>,
@@ -542,6 +544,7 @@ impl<'a> Form<'a> {
         }
         let mut form = Form {
             parameters: defaults.vars.keys().cloned().collect(),
+            bridge: None,
             conditional: HashMap::new(),
             background: None,
             controls: Vec::new(),
@@ -619,6 +622,10 @@ impl<'a> Form<'a> {
             {
                 return Err(format!("duplicate or platform signal: {name}"));
             }
+            if let Some(bridge) = bridge::Bridge::parse(name, e) {
+                form.declare_bridge(bridge?)?;
+                continue;
+            }
             if !matches!(&e.kind, ExprKind::Call { args, .. } if args.len() == 1 &&
                 (matches!(args[0].kind, ExprKind::Literal(_)) ||
                     matches!(&args[0].kind, ExprKind::Ident(name) if form.parameters.contains(name))))
@@ -639,6 +646,7 @@ impl<'a> Form<'a> {
                 initial.replace("\r\n", "\n").replace('\r', "\n"),
             );
         }
+        form.check_bridge()?;
         if popup.is_none() && composed::needed(stack) {
             form.mount_composed(stack, cfg)?;
             return Ok(form);

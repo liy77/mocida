@@ -328,7 +328,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
       while (latest&&!disposed) {
         const current=latest;
         latest=null;
-        const images=await Promise.all(embedded.map((s,i)=>s.draw(current.layers[i],current.signals)));
+        const images=await Promise.all(embedded.map((s,i)=>current.layers[i].w&&current.layers[i].h?s.draw(current.layers[i],current.signals):null));
         if (disposed) return;
         let changed=false;
         images.forEach((bytes,i)=>{

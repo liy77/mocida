@@ -1790,6 +1790,35 @@ fn literal_label(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Literal(Literal::Str(t))
         if t.parts.iter().all(|part| matches!(part, StrPart::Lit(_))))
 }
+/// Authored Image paths, so a browser host can fetch them before mounting.
+#[cfg_attr(not(feature = "webgpu"), allow(dead_code))]
+pub(super) fn picture_paths(nodes: &[Node], out: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                if el.name == "Image" {
+                    let label = match &el.positional {
+                        Some(expr) if literal_label(expr) => render_label(expr, &Env::default()),
+                        _ => String::new(),
+                    };
+                    let src = image_source(el, &label);
+                    if !src.is_empty() && !out.contains(&src) {
+                        out.push(src);
+                    }
+                }
+                picture_paths(&el.children, out);
+            }
+            Node::If { then, els, .. } => {
+                picture_paths(then, out);
+                if let Some(els) = els {
+                    picture_paths(els, out);
+                }
+            }
+            Node::For { body, .. } => picture_paths(body, out),
+            _ => {}
+        }
+    }
+}
 /// Decodes every authored Image once, before the first frame, so a missing file fails the mount.
 fn collect_pictures(
     nodes: &[Node],
@@ -3236,6 +3265,8 @@ impl<'a> Composition<'a> {
         let start = Instant::now();
         s.modal_start = root.modal_start();
         s.modal_pointer = if s.modal_start.is_some() { s.pointer.take() } else { None };
+        #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
+        viewports::Layer::hide(&mut s.layers);
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
         if let Some(pointer) = s.modal_pointer.take() { s.pointer = Some(pointer); }
         if implicit && root.content > h {
@@ -3701,6 +3732,12 @@ impl<'a> Form<'a> {
             }
         }
         h.finish()
+    }
+
+    #[cfg(test)]
+    pub(super) fn composed_labels(&self) -> Vec<String> {
+        let frame = self.composed.as_ref().unwrap().frame.borrow();
+        frame.labels.iter().map(|l| l.text.clone()).collect()
     }
 
     pub(super) fn refresh_composed(&mut self) -> Result<(), &'static str> {

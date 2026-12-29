@@ -77,13 +77,32 @@ impl Layer {
                 backend,
             });
         } else {
-            for n in &root.children {
-                if let Node::Element(e) = n {
-                    Self::collect(e, form, layers)?;
+            Self::collect_all(&root.children, form, layers)?;
+        }
+        Ok(())
+    }
+    /// Scenes inside either branch of an `if` are prepared once, so a page
+    /// can show its scene only while it is open.
+    fn collect_all(nodes: &[Node], form: &mut Form, layers: &mut Vec<Self>) -> Result<(), String> {
+        for n in nodes {
+            match n {
+                Node::Element(e) => Self::collect(e, form, layers)?,
+                Node::If { then, els, .. } => {
+                    Self::collect_all(then, form, layers)?;
+                    if let Some(els) = els {
+                        Self::collect_all(els, form, layers)?;
+                    }
                 }
+                _ => {}
             }
         }
         Ok(())
+    }
+    /// Forgets the size of layers that the next frame does not draw.
+    pub(super) fn hide(layers: &mut [Layer]) {
+        for layer in layers {
+            layer.size = [0, 0];
+        }
     }
     pub(super) fn draw(
         layers: &mut [Layer],
@@ -97,6 +116,10 @@ impl Layer {
             .iter_mut()
             .find(|l| l.element == el as *const _ as usize)
             .ok_or("dynamic scene topology is not supported")?;
+        let shown = r.intersection(clip);
+        if shown.w <= 0. || shown.h <= 0. {
+            return Ok(false);
+        }
         let w = r.w.round().clamp(1., 4096.) as usize;
         let h = r.h.round().clamp(1., 4096.) as usize;
         layer.size = [w, h];
@@ -123,7 +146,12 @@ impl Form<'_> {
             match &layer.backend{
                 Backend::Browser{scene,pixels,canvas}=>{
                     let [w,h]=layer.size;
-                    Some(serde_json::json!({"scene":scene.as_ref().map(|s|s.web_packet().1),"canvas":canvas.as_ref().map(|id|serde_json::json!({"id":id})),"w":w,"h":h,"target":pixels.as_ptr() as usize}))
+                    let packet = scene.as_ref().map(|s| {
+                        let mut p = s.web_packet().1;
+                        if w == 0 || h == 0 { p["moving"] = false.into(); }
+                        p
+                    });
+                    Some(serde_json::json!({"scene":packet,"canvas":canvas.as_ref().map(|id|serde_json::json!({"id":id})),"w":w,"h":h,"target":pixels.as_ptr() as usize}))
                 }
                 #[cfg(feature="native-scene3d")]
                 _=>None,

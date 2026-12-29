@@ -143,6 +143,48 @@ impl<'a> Interaction<'a> {
         if matches!(name, "Glass" | "Canvas" | "Scene3D" | "Scene25D") {
             return Ok(false);
         }
+        // `variant: "flat"` keeps the authored background and border without glass.
+        if keyword(el, "variant") == "flat"
+            && matches!(name, "Button" | "Input" | "TextField" | "TextInput")
+        {
+            let kind = if name == "Button" { 7 } else { -5 };
+            let id = self.target(item, r, kind);
+            self.hits[id - 1].visible = r.intersection(clip);
+            if kind == -5 && find_prop(el, "value").is_some() {
+                self.hits[id - 1].label = ev.text(el, "value");
+            }
+            let enabled = enabled(el, ev.env);
+            let radius = ev.number(el, "radius", 0.).clamp(0., r.h * 0.5);
+            if self.focus == id {
+                let mut ring = Ink::flat(0, radius + 3.);
+                ring.stroke = if item.focus == 0 {
+                    ev.comfort.accent.map_or(0xcca2d5ff, |c| alpha(c, 0.8))
+                } else {
+                    item.focus
+                };
+                ring.width = 1.6;
+                frame.shape(r.inset(-3.), clip, &ring);
+            }
+            if kind == 7 {
+                let fx = self.response(el, ev, r, enabled)?;
+                let ink = color(el, "textColor")
+                    .or_else(|| color(el, "color"))
+                    .unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b });
+                let lit = (0.08 * fx.hover + 0.08 * fx.press).clamp(0., 0.16);
+                if lit > 0. && find_prop(el, "hoverBackground").is_none() {
+                    fill(frame, r, clip, radius, alpha(ink, opacity * lit));
+                }
+                let text = alpha(ink, opacity * if enabled { 1. } else { 0.48 });
+                if keyword(el, "align") == "left" {
+                    let lead = ev.number(el, "paddingLeft", 12.);
+                    let area = Rect::new(r.x + lead, r.y, (r.w - lead).max(1.), r.h);
+                    caption(frame, clip, &item.label, area, item.size, text, false);
+                } else {
+                    caption(frame, clip, &item.label, r, item.size, text, true);
+                }
+            }
+            return Ok(true);
+        }
         let material = motion::material(ev, el);
         let glass_button = name == "Button" && !matches!(material.as_str(), "metal" | "liquid-metal")
             && matches!(keyword(el, "variant").as_str(), "glass" | "glassprominent");
