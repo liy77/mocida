@@ -226,6 +226,23 @@ void exerciseRanges(UINative3D* gpu) {
         CHECK(!UINative3D_SetIndexedPose(gpu,0,n,packet.data(),n));
         CHECK(commit());
         CHECK(draw(gpu,cubeEye)==original);
+        // Attribute fetch must stay local to an overlay following other
+        // triangles, including draws split by the logical opaque order.
+        const auto offset=n/2/3*3;
+        pose.first=offset;
+        pose.count=n-offset;
+        pose.pose[4]=0;
+        CHECK(UINative3D_SetRigidRanges(gpu,&pose,1));
+        const auto partial=draw(gpu,cubeEye);
+        CHECK(UINative3D_SetRigidRanges(gpu,nullptr,0));
+        CHECK(UINative3D_SetIndexedPose(gpu,offset,n-offset,packet.data()+offset,n));
+        CHECK(draw(gpu,cubeEye)==partial);
+        const uint32_t order[]={offset,3,0,offset,offset+3,n-offset-3};
+        CHECK(UINative3D_SetOpaqueOrder(gpu,order,3));
+        CHECK(draw(gpu,cubeEye)==partial);
+        const uint32_t reset[]={0,n};
+        CHECK(UINative3D_SetOpaqueOrder(gpu,reset,1));
+        CHECK(commit());
     }
     {
         const float bad[]{0,2,0,0}, plane[]{0,-1,0,120};

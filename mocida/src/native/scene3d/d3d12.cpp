@@ -104,7 +104,11 @@ class Direct3D final : public Backend {
             if (first<it->first) commands->DrawInstanced(it->first-first,1,first,0);
             first=std::max(first,it->first);
             const UINT stop=std::min(end,it->first+it->count);
-            commands->SetGraphicsRoot32BitConstants(9,10,it->pose,0);
+            if (it->pose[3]<0) {
+                // Opaque order may split one overlay across multiple draws.
+                const float local[10]={float(first-it->first),float(it->count),0,-1};
+                commands->SetGraphicsRoot32BitConstants(9,10,local,0);
+            } else commands->SetGraphicsRoot32BitConstants(9,10,it->pose,0);
             commands->DrawInstanced(stop-first,1,first,0);
             clearPose();
             first=stop;
@@ -1343,7 +1347,7 @@ public:
         // when submitting new data and after prior readers have finished.
         if (window) waitFor(tick);
         stage(poseBuffer,data,count+points*6,4);
-        rigid.insert(it,UINative3DRigidRange{first,count,{float(first),float(count),0,-1}});
+        rigid.insert(it,UINative3DRigidRange{first,count,{0,0,0,-1}});
         indexed=true;
         poseView();
         if (deviceMap) mapDirty=true;
