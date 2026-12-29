@@ -602,6 +602,10 @@ Bytes exercise(UINative3DBackend backend, const char* image) {
             material[13]=-tag;
             CHECK(!upload());
         }
+        material[13] = -904.f; // Backlit display
+        CHECK(upload());
+        material[13] = -904.5f;
+        CHECK(!upload());
         material[13] = -338.f;
         CHECK(!upload());
         material[13] = 0.f;

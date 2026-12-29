@@ -1664,8 +1664,13 @@ float3 rainOnGlass(float3 col,float2 p,float t,float scale,float flow,bool wiped
           +float3(.69,.83,.98)*(bead*(.018+.58*glint+.15*rim)+trail*.102);
 }
 float3 wetMirror(float3 col,float2 uv){
-    float2 p=uv*float2(31.,21.);
-    return rainOnGlass(rainOnGlass(col,p,cabinClock(),.47,.045,false),p,cabinClock(),.21,.58,false);
+    // A side mirror spans few pixels. Keep the contact rim wider than a
+    // sample and anchor it to the pane rather than the reflected scenery.
+    float2 p=uv*float2(20.,15.);
+    float t=cabinClock();
+    float3 wet=rainOnGlass(col,p,t,.43,.08,false);
+    wet=rainOnGlass(wet,p,t,.24,.74,false);
+    return lerp(col,wet,1.28);
 }
 float driveRain(float2 uv,float time,float depth,float seed){
     float2 pos=uv*depth;
@@ -1882,7 +1887,15 @@ float4 fragMain(Varyings input):SV_Target {
         float lamp=pow(max(0.,cos(.003927*(p.z+1000.))),8.);
         float3 light=input.shade+float3(.15,.10,.05)*lamp*smoothstep(80.,420.,abs(p.x))*(1.-smoothstep(460.,990.,abs(p.x)));
         float3 glass=lerp(light,float3(.19,.23,.27),smoothstep(600.,5100.,input.detail.z));
-        if(id!=0)glass=wetMirror(glass,.5+.5*st);
+        // Rain behind the vehicle belongs in all three projections. Only
+        // exterior lenses accumulate beads on their own reflective surface.
+        float2 lens=.5+.5*st;
+        float2 film=lens*float2(id==0?2.9:1.35,1.);
+        float time=cabinClock();
+        float streak=driveRain(film,time*.76,6.8,11.+id)
+                    +.62*driveRain(film,time*.91,10.4,21.+id);
+        glass+=float3(.36,.49,.64)*streak*(.38+.48*smoothstep(45.,470.,input.detail.z));
+        if(id!=0)glass=wetMirror(glass,lens);
         return float4(glass,1);
     }
     // Filmstrip material: atlas bounds in detail, local UV and page in extra.
@@ -1925,6 +1938,8 @@ float4 fragMain(Varyings input):SV_Target {
                         +atlas.SampleLevel(linearClamp,c,0)+atlas.SampleLevel(linearClamp,d,0))*.25;
         t=lerp(t,filtered,.88*smoothstep(1.1,2.2,footprint));
     }
+    // Backlit panels display the authored UI, independently of room lighting.
+    if(input.surface.y==-904.) return float4(t.rgb*input.shade.rgb,t.a*input.surface.x);
     bool hebe=input.surface.y==-333.;
     float alpha=(hebe?1.:t.a)*input.surface.x;
     float3 n=unit(cross(ddx(input.world),ddy(input.world)));
@@ -2385,8 +2400,13 @@ float3 campaignVisibility(float3 color, float3 ray, bool sky) {
     float aboveBank = smoothstep(97.,455.,-vWorld.y);
     float farLight = clearAir*smoothstep(350.,1250.,distance);
     falloff *= 1.+farLight*(.24+.18*aboveBank)*(1.-.84*nightAir);
+    // Keep a layered skyline above the street fog. Ramp back to full
+    // extinction before the streaming boundary so distant cells never pop.
+    float skyline=clearAir*smoothstep(115.,410.,-vWorld.y)*smoothstep(540.,1550.,distance);
+    falloff*=1.+.52*skyline;
     float depth = max(0.,distance - lerp(132.,230.,indoors))/falloff;
     float transmission = exp(-depth * depth * lerp(1.45,1.17,openAir));
+    transmission *= 1.-openAir*smoothstep(2930.,3400.,distance);
     transmission *= 1.-bank * openAir * smoothstep(140.,610.,distance)*(.61-.12*nightAir-.135*farLight);
     color=lerp(color,dot(color,float3(.26,.65,.09)).xxx,openAir*(.058+(.34-.145*farLight)*smoothstep(146.,1020.,distance))*(1.-.42*fairAir-.43*nightAir));
     float ambient = lerp(lerp(.77 + .06*daylight, .81, indoors), .87, underground) + .042*nightAir;

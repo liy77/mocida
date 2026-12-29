@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cstdio>
 #include "backend.hpp"
+#include "temporal.hpp"
 #include "mesh_source.h"
 #ifdef MOCIDA_BUILTIN_DXBC
 #include "meshVS.h"
@@ -763,6 +764,7 @@ class Direct3D final : public Backend {
             commands->DrawInstanced(3,1,0,0);
             if(!last) transition(temp,D3D12_RESOURCE_STATE_RENDER_TARGET,read);
         }
+        transition(depth.Get(),read,D3D12_RESOURCE_STATE_DEPTH_WRITE);
         transition(postSource.Get(),read,dst);
     }
 
@@ -1103,7 +1105,7 @@ float4 reflectedPixel(Output input):SV_Target {
         commands->SetPipelineState(getPipeline());
     }
 
-    void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+    void recordScene(const Frame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv, bool jitter=false) {
         if (sequential) flush(linear,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
                                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         flush(materials,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
@@ -1115,7 +1117,10 @@ float4 reflectedPixel(Output input):SV_Target {
         flush(skyBuffer,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if(planar) recordReflection(frame);
         if(!window) timestamp(1);
-        D3D12_VIEWPORT port{0, 0, float(frame.width), float(frame.height), 0, 1};
+        // Apply the subpixel offset only to rasterization. The shaders recover
+        // the physical eye from orthogonal camera rows, including mirror rays.
+        D3D12_VIEWPORT port{jitter?temporal.jx:0.f, jitter?temporal.jy:0.f,
+                            float(frame.width), float(frame.height), 0, 1};
         D3D12_RECT rect{0, 0, LONG(frame.width), LONG(frame.height)};
         commands->RSSetViewports(1, &port);
         commands->RSSetScissorRects(1, &rect);
@@ -1523,8 +1528,12 @@ public:
             dev->CreateShaderResourceView(texture.Get(), nullptr, samples->GetCPUDescriptorHandleForHeapStart());
     }
 
-    void draw(const Frame& frame, uint8_t* out) override {
-        if (reuse.matches(frame, sampleCount)) {
+    Temporal temporal;
+    void draw(const Frame& target, uint8_t* out) override {
+        intermediate.clear();
+        Frame frame=target;
+        const bool upscale=post && temporal.prepare(dev.Get(),target,frame);
+        if (!upscale && reuse.matches(frame, sampleCount)) {
             packReadback(out);
             return;
         }
@@ -1539,10 +1548,38 @@ public:
         initTiming();
         begin(getPipeline());
         timestamp(0);
-        recordScene(frame, rtv, dsv);
+        recordScene(frame, rtv, dsv, upscale);
+        if(upscale) {
+            D3D12_VIEWPORT full{0,0,float(frame.width),float(frame.height),0,1};
+            commands->RSSetViewports(1,&full);
+        }
         timestamp(2);
         if (post) {
             finishScene(frame,postRtv->GetCPUDescriptorHandleForHeapStart());
+            if(upscale) {
+                const TemporalInput input{commands.Get(),postResult.Get(),depth.Get(),
+                    target.width,target.height,target.rows,temporal.jx,temporal.jy,resetHistory};
+                resetHistory=false;
+                const int count=temporal.api.dispatch(temporal.ctx,&input);
+                if(timings) {
+                    timestamp(3);
+                    timestamp(4);
+                    commands->ResolveQueryData(timings.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,5,timingReadback.Get(),0);
+                }
+                submit();
+                reportTiming();
+                reuse.invalidate();
+                if(count>0) {
+                    if(count==2) intermediate.resize(size_t(target.width)*target.height);
+                    temporal.api.read(temporal.ctx,out,count==2?intermediate.data():nullptr);
+                    return;
+                }
+                std::fprintf(stderr,"Mocida: temporal dispatch failed, retrying natively\n");
+                temporal.close();
+                width=height=0;
+                draw(target,out);
+                return;
+            }
             timestamp(3);
             transition(postResult.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
             copy(postResult.Get(),readback.Get(),resultLayout,false);

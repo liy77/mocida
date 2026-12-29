@@ -190,6 +190,12 @@ const char* UINative3D_Adapter(const UINative3D* scene);
  * active mode unchanged and return 0. */
 int UINative3D_SupportsSampleCount(const UINative3D* scene, uint32_t count);
 int UINative3D_SetSampleCount(UINative3D* scene, uint32_t count);
+/* D3D12 only. Call on the rendering thread before/after an offscreen frame.
+ * Intermediate pixels are optional packed ARGB, consumed at most once. */
+#ifdef _WIN32
+void UINative3D_BeginTemporalFrame(int reset);
+int UINative3D_TakeIntermediate(uint32_t* argb, size_t count);
+#endif
 void UINative3D_Destroy(UINative3D* scene);
 
 #ifdef __cplusplus

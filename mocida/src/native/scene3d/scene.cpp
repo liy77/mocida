@@ -242,7 +242,7 @@ static bool validMaterial(const float* src, uint32_t count, bool campaign) {
         const bool vehicle=(tag>=740 && tag<=749 && tag==std::floor(tag)) ||
             tag==734 || tag==738 || tag==1560 || tag==1562 || tag==1564 ||
             tag==1566 || tag==1568 || tag==1574 || tag==1575;
-        if (!(tag==901 || tag==902 || tag==903 || tag==2200 || tag==2201 || tag==2202 || tag==2210 || tag==2211 || tag==2212 || (tag>=1210 && tag<=1217 && tag==std::floor(tag)) || vehicle || tag==101 || tag==123 || tag==124 || tag==333 || tag==334 || tag==335 || tag==336 || tag==337 || tag==387 || tag==393 ||
+        if (!(tag==901 || tag==902 || tag==903 || tag==2200 || tag==2201 || tag==2202 || tag==2210 || tag==2211 || tag==2212 || (tag>=1210 && tag<=1217 && tag==std::floor(tag)) || vehicle || tag==101 || tag==123 || tag==124 || tag==333 || tag==334 || tag==335 || tag==336 || tag==337 || tag==904 || tag==387 || tag==393 ||
               tag==654 || tag==655 || tag==656 || tag==658 || tag==694 || tag==695))
             return false;
     }
