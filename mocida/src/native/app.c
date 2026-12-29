@@ -2,6 +2,9 @@
  *
  * The program writes to `stage` under the lock. The UI thread copies it to `live`, which is
  * the one the host reads, when the host polls. No host is called with the lock held. */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <uikit/native_app.h>
 #include "platform.h"
 #ifdef MOCIDA_NATIVE_UIKIT

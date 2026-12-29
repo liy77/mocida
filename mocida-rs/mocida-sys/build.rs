@@ -19,6 +19,8 @@ use std::path::PathBuf;
 
 fn main() {
     let target = env::var("TARGET").unwrap_or_default();
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let gtk_target = matches!(target_os.as_str(), "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly");
     let is_web = target == "wasm32-unknown-emscripten";
 
     println!("cargo:rerun-if-changed=wrapper.h");
@@ -100,8 +102,9 @@ fn main() {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             println!("cargo:rustc-link-lib=c++");
-        } else if target.contains("linux") {
-            for lib in ["vulkan", "X11", "stdc++"] {
+        } else if gtk_target {
+            let cpp = if target_os == "linux" { "stdc++" } else { "c++" };
+            for lib in ["vulkan", "X11", cpp] {
                 println!("cargo:rustc-link-lib={lib}");
             }
             println!("cargo:rerun-if-env-changed=MOCIDA_NATIVE_SCENE3D_WAYLAND");
@@ -120,15 +123,19 @@ fn main() {
             } else if target.contains("windows-msvc") {
                 let sdk = env::var("MOCIDA_WEBVIEW2_NUGET_DIR")
                     .expect("MOCIDA_NATIVE_WEBVIEW=1 requires MOCIDA_WEBVIEW2_NUGET_DIR on Windows");
-                let arch = if target.starts_with("aarch64") { "arm64" }
-                    else if target.starts_with("x86_64") { "x64" } else { "x86" };
+                let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+                    Ok("aarch64") => "arm64",
+                    Ok("x86_64") => "x64",
+                    Ok("x86") => "x86",
+                    _ => panic!("No WebView2 loader for {target}"),
+                };
                 let loader = std::path::Path::new(&sdk).join("build/native").join(arch);
                 assert!(loader.join("WebView2LoaderStatic.lib").is_file(),
                     "Official WebView2 loader is missing from the configured SDK");
                 println!("cargo:rustc-link-search=native={}", loader.display());
                 println!("cargo:rustc-link-lib=WebView2LoaderStatic");
                 println!("cargo:rustc-link-lib=shlwapi");
-            } else if target.contains("linux") {
+            } else if gtk_target {
                 let pkg = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
                 let flags = ["webkit2gtk-4.1", "webkit2gtk-4.0"].into_iter()
                     .filter_map(|name| std::process::Command::new(&pkg).args(["--libs", name]).output().ok())
@@ -143,6 +150,13 @@ fn main() {
                 }
             }
         }
+        if target_os == "ios" {
+            for framework in ["UIKit", "Foundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+            println!("cargo:rustc-link-lib=objc");
+            println!("cargo:rustc-link-lib=c++");
+        }
         if target.contains("darwin") {
             for framework in ["Cocoa", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore",
                               "AVFoundation", "CoreMedia", "CoreVideo"] {
@@ -154,7 +168,7 @@ fn main() {
             link_apple_glass_builtins();
         }
     }
-    if target.contains("linux") {
+    if gtk_target {
         println!("cargo:rerun-if-env-changed=PKG_CONFIG");
         println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
         let pkg_config = env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into());
@@ -184,7 +198,7 @@ fn main() {
     // Mocida pulls in WebView2, Media Foundation, DirectComposition, ...
     // Surface the most common Win32 system libs so consumers don't have
     // to repeat them. Harmless when unused (the linker drops them).
-    if cfg!(target_os = "windows") && !is_web {
+    if target_os == "windows" {
         for lib in [
             "user32",
             "gdi32",
@@ -253,17 +267,9 @@ fn main() {
                     }
                 }
             }
-            let host = if cfg!(target_arch = "aarch64") {
-                "aarch64-apple-darwin"
-            } else {
-                "x86_64-apple-darwin"
-            };
-            builder = builder.clang_arg(format!("--target={host}"));
-        } else if cfg!(target_os = "linux") {
-            builder = builder.clang_arg("--target=x86_64-unknown-linux-gnu");
-        } else if cfg!(target_os = "windows") {
-            builder = builder.clang_arg("--target=x86_64-pc-windows-msvc");
         }
+        let host = env::var("HOST").expect("Cargo host triple");
+        builder = builder.clang_arg(format!("--target={host}"));
     }
 
     {
