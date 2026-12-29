@@ -55,16 +55,49 @@ static BOOL imageDimensions(NSData *data, int32_t *width, int32_t *height) {
     return YES;
 }
 
-/* The bytes, only when the picture is within the limits of every host. */
-static NSData *imageData(const char *path, int32_t *width, int32_t *height) {
-    NSData *data = readAsset(path, MOCIDA_IMAGE_MAX_BYTES, NO);
-    return data && imageDimensions(data, width, height) ? data : nil;
-}
+// Animation frames inside the signed bundle are immutable. Cache a successful
+// validation and its image together so the view check and paint share the read.
+// Downloaded media and paths outside the bundle still go through readAsset.
+@interface MocidaBundleImage : NSObject
+@property(nonatomic, strong) UIImage *image;
+@property(nonatomic) int32_t width;
+@property(nonatomic) int32_t height;
+@end
+@implementation MocidaBundleImage
+@end
 
-static UIImage *loadImage(const char *path) {
+static MocidaBundleImage *checkedImage(const char *path) {
+    static NSCache<NSString *, MocidaBundleImage *> *images;
+    static NSString *prefix, *resolvedPrefix;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        images = [NSCache new];
+        images.countLimit = 128;
+        images.totalCostLimit = 24 * 1024 * 1024;
+        prefix = [NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
+        resolvedPrefix = [NSBundle.mainBundle.bundlePath.stringByResolvingSymlinksInPath stringByAppendingString:@"/"];
+    });
+    NSString *key = nativeString(path);
+    BOOL bundled = [key hasPrefix:prefix] && ![key containsString:@"/../"];
+    if (bundled) {
+        MocidaBundleImage *cached = [images objectForKey:key];
+        if (cached) return cached;
+    }
+    NSData *data = readAsset(path, MOCIDA_IMAGE_MAX_BYTES, NO);
     int32_t width = 0, height = 0;
-    NSData *data = imageData(path, &width, &height);
-    return data ? [UIImage imageWithData:data] : nil;
+    if (!data || !imageDimensions(data, &width, &height)) return nil;
+    UIImage *image = [UIImage imageWithData:data];
+    if (!image) return nil;
+    MocidaBundleImage *result = [MocidaBundleImage new];
+    result.image = image;
+    result.width = width;
+    result.height = height;
+    NSUInteger cost = (NSUInteger)width * height * 4 + data.length;
+    if (bundled && cost <= 1024 * 1024 &&
+        [key.stringByResolvingSymlinksInPath hasPrefix:resolvedPrefix]) {
+        [images setObject:result forKey:key cost:cost];
+    }
+    return result;
 }
 
 static NSString *symbolName(const char *path) {
@@ -83,7 +116,11 @@ static CGFontRef loadFont(const char *path) {
 
 extern "C" int mocida_native_image_size(const char *path, int32_t *width, int32_t *height) {
     @autoreleasepool {
-        return imageData(path, width, height) != nil;
+        MocidaBundleImage *checked = checkedImage(path);
+        if (!checked) return 0;
+        *width = checked.width;
+        *height = checked.height;
+        return 1;
     }
 }
 
@@ -119,9 +156,9 @@ extern "C" int mocida_native_check_assets(const UINativeView *view) {
                 if (![UIImage systemImageNamed:symbol]) return 0;
                 continue;
             }
-            int32_t width = 0, height = 0;
-            if (!imageData(view->controls[i].assetPath, &width, &height)) return 0;
-            left -= (int64_t)width * height;
+            MocidaBundleImage *checked = checkedImage(view->controls[i].assetPath);
+            if (!checked) return 0;
+            left -= (int64_t)checked.width * checked.height;
             if (left < 0) return 0;
         }
         return 1;
@@ -999,12 +1036,15 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
                 label.attributedText = markdownText(text, font, color);
                 break;
             }
+            // A streaming reply can sync the entire drawer. Avoid invalidating
+            // unchanged labels; a previous markdown run must still be cleared.
+            if (label.source || ![label.text isEqualToString:text]) label.text = text;
             label.source = nil;
-            if (![label.text isEqualToString:text]) label.text = text;
-            label.font = font;
-            label.textColor = color;
-            label.textAlignment = (c->value & UI_NATIVE_TEXT_CENTER) ? NSTextAlignmentCenter
+            if (![label.font isEqual:font]) label.font = font;
+            if (![label.textColor isEqual:color]) label.textColor = color;
+            const NSTextAlignment alignment = (c->value & UI_NATIVE_TEXT_CENTER) ? NSTextAlignmentCenter
                 : (c->value & UI_NATIVE_TEXT_RIGHT) ? NSTextAlignmentRight : NSTextAlignmentLeft;
+            if (label.textAlignment != alignment) label.textAlignment = alignment;
             break;
         }
         case UI_NATIVE_BUTTON: {
@@ -1093,7 +1133,7 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
             if (![image.path isEqualToString:path]) {
                 image.path = path;
                 NSString *symbol = symbolName(c->assetPath);
-                image.image = symbol ? [UIImage systemImageNamed:symbol] : loadImage(c->assetPath);
+                image.image = symbol ? [UIImage systemImageNamed:symbol] : checkedImage(c->assetPath).image;
                 image.symbol = symbol != nil;
                 [image setNeedsDisplay];
             }
@@ -1135,7 +1175,8 @@ extern "C" void mocida_uikit_animate(int32_t milliseconds) { nextAnimation = mil
                 frame = UIEdgeInsetsInsetRect(frame, UIEdgeInsetsMake(-outside.top, 0, -outside.bottom, 0));
             }
             [scroll place:frame outside:outside document:document follow:c->maximum];
-            scroll.alwaysBounceVertical = (axes & UI_NATIVE_SCROLL_VERTICAL) != 0;
+            const BOOL vertical = (axes & UI_NATIVE_SCROLL_VERTICAL) != 0;
+            if (scroll.alwaysBounceVertical != vertical) scroll.alwaysBounceVertical = vertical;
             break;
         }
         case UI_NATIVE_TABS:

@@ -151,10 +151,26 @@ static DWORD WINAPI pace_frames(void *unused) {
             if (phase < 0) phase += period;
             LONGLONG delay = period - phase;
             if (now.QuadPart + delay - last.QuadPart < minimum) delay += period;
+            /* High-refresh timers can overshoot the vblank by a scheduler
+             * quantum. Sleep for the bulk of the period and reserve at most
+             * 350us for the final alignment, only for a requested frame. */
+            const LONGLONG deadline = now.QuadPart + delay;
+            const LONGLONG lead = period * 120 <= rate.QuadPart ? rate.QuadPart * 350 / 1000000 : 0;
             LARGE_INTEGER due;
-            due.QuadPart = -((delay * 10000000 + rate.QuadPart - 1) / rate.QuadPart);
-            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
-                timed = WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+            LONGLONG sleepTicks = delay > lead ? delay - lead : 0;
+            if (!sleepTicks) {
+                timed = 1;
+            } else {
+                due.QuadPart = -((sleepTicks * 10000000 + rate.QuadPart - 1) / rate.QuadPart);
+                if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+                    timed = WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+            }
+            if (timed && lead) {
+                do {
+                    YieldProcessor();
+                    QueryPerformanceCounter(&now);
+                } while (now.QuadPart < deadline && paceWindow);
+            }
         }
         if (!timed) {
             do {

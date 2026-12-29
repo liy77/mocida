@@ -975,6 +975,9 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
     BOOL _syncing;
     BOOL _closing, _failed;
     NSTimer *_frameTimer;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    CADisplayLink *_motionLink API_AVAILABLE(macos(14.0));
+#endif
 }
 
 - (BOOL)prepareAssets {
@@ -1613,18 +1616,36 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
 /* Asks for the next frame while a composed view is in motion: 1 animates the whole frame;
  * 2 only advances moving pictures, at their slower pace. */
 - (void)keepMoving {
-    if (_closing || _frameTimer || _spec->count < 1 || !_spec->onEvent) return;
+    if (_closing || _spec->count < 1 || !_spec->onEvent) return;
     const UINativeControl *c = &_spec->controls[0];
-    if (c->kind != UI_NATIVE_CANVAS || c->minimum != 1 || !c->value) return;
+    if (c->kind != UI_NATIVE_CANVAS || c->minimum != 1) return;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *)) {
+        // The view's display link follows it across screens and refresh rates.
+        if (c->value == 1 && !_motionLink) {
+            _motionLink = [_window.contentView displayLinkWithTarget:self selector:@selector(nextFrame:)];
+            [_motionLink addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+            [_motionLink addToRunLoop:NSRunLoop.currentRunLoop forMode:NSModalPanelRunLoopMode];
+        }
+        if (_motionLink) {
+            _motionLink.paused = c->value != 1;
+            if (c->value == 1) {
+                [_frameTimer invalidate];
+                _frameTimer = nil;
+                return;
+            }
+        }
+    }
+#endif
+    if (!c->value || _frameTimer) return;
     _frameTimer = [NSTimer timerWithTimeInterval:(c->value == 2 ? 0.04 : 0.016) target:self
                                         selector:@selector(nextFrame:) userInfo:nil repeats:NO];
     [NSRunLoop.currentRunLoop addTimer:_frameTimer forMode:NSRunLoopCommonModes];
     [NSRunLoop.currentRunLoop addTimer:_frameTimer forMode:NSModalPanelRunLoopMode];
 }
 
-- (void)nextFrame:(NSTimer *)timer {
-    (void)timer;
-    _frameTimer = nil;
+- (void)nextFrame:(id)sender {
+    if (sender == _frameTimer) _frameTimer = nil;
     if (_closing || _syncing || !_window.visible) return;
     if (_spec->onEvent(_spec->userData, 0, 10, NULL)) {
         [self stop];
@@ -1939,6 +1960,12 @@ static void appkit_gesture_event(void *context, int kind, const char *text) {
             [NSApp runModalForWindow:_window];
         }
         [watcher invalidate];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+        if (@available(macOS 14.0, *)) {
+            [_motionLink invalidate];
+            _motionLink = nil;
+        }
+#endif
         [_frameTimer invalidate];
         _frameTimer = nil;
     }

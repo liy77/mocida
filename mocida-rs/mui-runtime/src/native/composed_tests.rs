@@ -778,6 +778,37 @@ fn a_scroll_runs_under_the_glass_that_follows_it_and_rests_above() {
 }
 
 #[test]
+fn scrolling_reuses_paint_but_observes_theme_and_opacity_changes() {
+    let doc = mui_syntax::parse(r##"view Test(){
+      mut tint = signal("#ff0000")
+      mut alpha = signal(1)
+      Stack(freeLayout: true,width: 300,height: 300,background: #262626){
+        Scroll(width: 280,height: 220){
+          Rectangle(width: 240,height: 470,fill: tint,opacity: alpha,radius: 8)
+        }
+      }
+    }"##);
+    let mut f = form(&doc);
+    let surface = target(&f, 1);
+    f.event(surface, 9, "100,100,7").unwrap();
+    let red = pixels(&f);
+    f.refresh_composed().unwrap();
+    assert!(red == pixels(&f));
+    f.env.vars.insert("tint".into(), "#0088ff".into());
+    f.refresh_composed().unwrap();
+    let blue = pixels(&f);
+    assert!(red != blue);
+    f.env.vars.insert("alpha".into(), "0.5".into());
+    f.refresh_composed().unwrap();
+    assert!(blue != pixels(&f));
+    let mut fresh = form(&doc);
+    fresh.env.vars.clone_from(&f.env.vars);
+    fresh.composed.as_mut().unwrap().state.scroll[0].1 = 7.;
+    fresh.refresh_composed().unwrap();
+    assert!(pixels(&f) == pixels(&fresh));
+}
+
+#[test]
 fn moving_glass_matches_a_fresh_paint_through_both_scroll_edges() {
     let doc = mui_syntax::parse(r##"view Test(){
       Stack(freeLayout: true,width: 300,height: 300,background: #262626){
@@ -832,6 +863,25 @@ fn scrolling_under_glass_restores_the_full_detail_frame() {
 }
 
 #[test]
+fn wheel_pace_changes_only_the_glide_duration() {
+    for (pace, first) in [("", 12.), (",wheelPace: 40", 27.)] {
+        let doc = mui_syntax::parse(&format!(
+            r#"view Test(){{ Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+            Scroll(x: 0,y: 0,width: 300,height: 200{pace}){{ Stack(width: 280,height: 800){{ Text("row") }} }} }} }}"#
+        ));
+        let mut f = form(&doc);
+        let surface = target(&f, 1);
+        let at = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+        f.event(surface, 9, "100,100,120").unwrap();
+        assert_eq!(at(&f), first);
+        rest(&mut f);
+        assert_eq!(at(&f), 120.);
+        f.event(surface, 9, "100,100,7").unwrap();
+        assert_eq!(at(&f), 127.);
+    }
+}
+
+#[test]
 fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     let rows: String = (1..=20).map(|i| format!("Text(\"linha {i}.\", width: 280, height: 40)\n")).collect();
     let doc = mui_syntax::parse(&format!(
@@ -853,6 +903,16 @@ fn the_wheel_glides_adds_up_and_stops_at_the_end() {
     // A small step, as from a touchpad, follows the finger.
     f.event(surface, 9, "100,100,7").unwrap();
     assert_eq!(at(&f), 247.);
+    // An idle timer between two precision samples should do no drawing.
+    let state = &f.composed.as_ref().unwrap().state;
+    let rendered = state.frame_no;
+    assert!(state.settling);
+    f.event(0, 10, "").unwrap();
+    assert_eq!(f.composed.as_ref().unwrap().state.frame_no, rendered);
+    f.composed.as_mut().unwrap().state.wheeled = Some(Instant::now() - std::time::Duration::from_millis(200));
+    f.event(0, 10, "").unwrap();
+    assert!(!f.composed.as_ref().unwrap().state.moving);
+    assert!(f.composed.as_ref().unwrap().state.frame_no > rendered);
     // Ten 12-unit precision samples in one dispatch still follow the finger.
     f.event(surface, 9, "100,100,120,1").unwrap();
     assert_eq!(at(&f), 367.);
@@ -1061,21 +1121,6 @@ fn export_composed_fixture() {
 }
 
 #[test]
-fn short_model_actions_fit_and_shimmer_animates_only_on_request() {
-    let doc = mui_syntax::parse(r#"view Test(){
-        Stack(freeLayout: true, width: 300, height: 200, background: #141414) {
-            Button("Usar", variant: "row", x: 10, y: 10, width: 56, height: 34, size: 13)
-            Text("Pensando", x: 10, y: 74, size: 15, shimmer: true, shimmerColor: #ffffff)
-        }
-    }"#);
-    let f = form(&doc);
-    let x = label(&f, "Usar").0;
-    assert!((10.0..38.0).contains(&x));
-    let state = &f.composed.as_ref().unwrap().state;
-    assert!(state.animate || state.still);
-}
-
-#[test]
 fn modal_buttons_park_background_targets_but_keep_their_own_controls() {
     let doc = mui_syntax::parse(r#"view Test(){
         mut opened = signal(1)
@@ -1099,6 +1144,21 @@ fn modal_buttons_park_background_targets_but_keep_their_own_controls() {
     f.event(shield, 1, "240,150").unwrap();
     assert_eq!(f.env.get("opened"), Some("0"));
     assert!(f.composed.as_ref().unwrap().state.hits[0].visible.w > 0.);
+}
+
+#[test]
+fn short_model_actions_fit_and_shimmer_animates_only_on_request() {
+    let doc = mui_syntax::parse(r#"view Test(){
+        Stack(freeLayout: true, width: 300, height: 200, background: #141414) {
+            Button("Usar", variant: "row", x: 10, y: 10, width: 56, height: 34, size: 13)
+            Text("Pensando", x: 10, y: 74, size: 15, shimmer: true, shimmerColor: #ffffff)
+        }
+    }"#);
+    let f = form(&doc);
+    let x = label(&f, "Usar").0;
+    assert!((10.0..38.0).contains(&x));
+    let state = &f.composed.as_ref().unwrap().state;
+    assert!(state.animate || state.still);
 }
 
 #[test]

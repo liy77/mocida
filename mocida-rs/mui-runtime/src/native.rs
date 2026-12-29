@@ -1902,11 +1902,12 @@ impl<'a> Form<'a> {
 
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
         // Index 0 is the animation tick: time moved even when no input did.
-        let before = (index != 0).then(|| self.frame_key());
+        let wheel = value == 9 && self.wheel_target(index);
+        let before = (index != 0).then(|| self.frame_key(wheel));
         self.batching = true;
         let result = self.event_inner(index, value, text);
         self.batching = false;
-        if std::mem::take(&mut self.refresh_pending) && before.is_none_or(|b| self.frame_key() != b) {
+        if std::mem::take(&mut self.refresh_pending) && before.is_none_or(|b| self.frame_key(wheel) != b) {
             self.refresh_composed()?;
         }
         result

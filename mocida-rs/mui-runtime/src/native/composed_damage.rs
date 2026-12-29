@@ -172,14 +172,16 @@ impl Frame {
         let whole = whole || self.spoiled || self.record.background != background || full_only();
         self.spoiled = true;
         let rec = &mut self.record;
-        rec.was = std::mem::take(&mut rec.ops);
+        std::mem::swap(&mut rec.was, &mut rec.ops);
+        rec.ops.clear();
         rec.clean.clear();
         rec.direct = whole || rec.was.is_empty();
         rec.window = None;
         rec.background = background;
         rec.stale = false;
         rec.painted = false;
-        rec.was_labels = std::mem::take(&mut self.labels);
+        std::mem::swap(&mut rec.was_labels, &mut self.labels);
+        self.labels.clear();
         rec.was_moving = !self.sprites.is_empty();
         rec.failed = None;
         rec.backs.clear();
@@ -379,9 +381,9 @@ impl Frame {
         let head = was.iter().zip(now).take_while(|(a, b)| a.same(b)).count();
         let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
         let (old, new) = (&was[head..was.len() - tail], &now[head..now.len() - tail]);
-        let mut places: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut places: HashMap<u64, (usize, Vec<usize>)> = HashMap::with_capacity(old.len());
         for (i, op) in old.iter().enumerate() {
-            places.entry(op.sign()).or_default().push(i);
+            places.entry(op.sign()).and_modify(|v| v.1.push(i)).or_insert_with(|| (i, Vec::new()));
         }
         let paints = |op: &Op| !matches!(op.act, Act::Probe { .. });
         let mut kept = vec![false; old.len()];
@@ -391,9 +393,10 @@ impl Frame {
         let (mut dirty, mut areas) = (Vec::new(), Vec::new());
         let mut from = 0;
         for (k, op) in new.iter().enumerate() {
-            let hit = places.get(&op.sign()).and_then(|at| {
+            let hit = places.get(&op.sign()).and_then(|&(first_index, ref at)| {
+                let head = (first_index >= from).then_some(first_index);
                 let first = at.partition_point(|&i| i < from);
-                at[first..].iter().copied().take(4).find(|&i| old[i].same(op))
+                head.into_iter().chain(at[first..].iter().copied()).take(4).find(|&i| old[i].same(op))
             });
             if let Some(i) = hit {
                 kept[i] = true;
@@ -582,7 +585,8 @@ impl Frame {
             self.record.ground.pixels.clear();
         }
         let rec = &mut self.record;
-        rec.was = Vec::new();
+        rec.was.clear();
+        // The host compares the previous labels after finish. Recycle them at the next begin.
         rec.backs.clear();
         if rec.inks.len() > 1024 {
             let live: HashSet<_> = rec

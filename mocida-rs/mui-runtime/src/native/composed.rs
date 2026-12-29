@@ -239,7 +239,8 @@ const FOCUS_GLIDE: f32 = 360.;
 const FOCUS_GLOW: f32 = 1700.;
 
 fn color(el: &Element, key: &str) -> Option<u32> {
-    if let Some(PropValue::Expr(e)) = find_prop(el, key).map(|p| &p.value) {
+    let value = &find_prop(el, key)?.value;
+    if let PropValue::Expr(e) = value {
         if matches!(&e.kind, ExprKind::Ident(n) if n == "auto") {
             return Some(AUTO_INK);
         }
@@ -247,7 +248,7 @@ fn color(el: &Element, key: &str) -> Option<u32> {
     if let Some(c) = style::color_prop(el, key) {
         return Some(packed(c));
     }
-    let PropValue::Expr(e) = &find_prop(el, key)?.value else {
+    let PropValue::Expr(e) = value else {
         return None;
     };
     let ExprKind::Ident(name) = &e.kind else {
@@ -683,7 +684,43 @@ impl Eval<'_> {
     }
 }
 
+// Layout is discarded on signal, tween and viewport changes. Reuse the
+// resolved paint inputs over a glide, never the animated output or its clip.
+struct DrawStyle {
+    ink: Ink,
+    opacity: f32,
+    scale: f32,
+    hover: Option<u32>,
+    tracks_hover: bool,
+    flow: f32,
+    animate_in: String,
+}
+impl DrawStyle {
+    fn resolve(el: &Element, ev: &Eval<'_>) -> Self {
+        let mut ink = Ink::from(el, 1.);
+        // `solid` (percent) makes a translucent surface that much more opaque.
+        let solid = ev.number(el, "solid", 0.).clamp(0., 100.) / 100.;
+        if solid > 0. {
+            let firm = |c: u32| firm(c, solid);
+            ink.fill = firm(ink.fill);
+            ink.end = ink.end.map(firm);
+        }
+        if el.name == "Divider" {
+            ink.fill = color(el, "color").unwrap_or(0xff777777);
+        }
+        Self {
+            ink,
+            opacity: ev.number(el, "opacity", 1.).clamp(0., 1.),
+            scale: lit(el, "scale", 1.),
+            hover: color(el, "hoverBackground"),
+            tracks_hover: find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some(),
+            flow: lit(el, "borderFlow", 0.),
+            animate_in: keyword(el, "animateIn"),
+        }
+    }
+}
 struct Item<'a> {
+    paint: std::cell::OnceCell<DrawStyle>,
     el: &'a Element,
     children: Vec<Item<'a>>,
     rect: Rect,
@@ -807,6 +844,7 @@ impl<'a> Item<'a> {
                     "overflow",
                     "clipRadius",
                     "fadeEdges",
+                    "wheelPace",
                     "runUnder",
                     "anchor",
                     "fillWidth",
@@ -1018,6 +1056,7 @@ impl<'a> Item<'a> {
             hug: false,
             fill: None,
             paint_span: None,
+            paint: Default::default(),
             ticks: ev.number(el, "ticks", 0.).clamp(0., 5.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
             sticky: keyword(el, "position") == "sticky",
@@ -1454,6 +1493,8 @@ struct Interaction<'a> {
     still: bool,
     /// The wheel is moving something, so more frames are sure to follow this one.
     moving: bool,
+    /// Only the final full-detail frame is outstanding. Input still repaints immediately.
+    settling: bool,
     /// Numbers the frames that look different, 1 to 512.
     shown: i32,
     /// The same for paints in which only moving pictures changed.
@@ -2061,7 +2102,7 @@ impl<'a> Interaction<'a> {
             self.reached.push((*el, dy < 0.));
         }
     }
-    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool, held: Option<f32>) -> f32 {
+    fn scroll_offset(&mut self, id: usize, r: Rect, content: f32, bottom: bool, held: Option<f32>, wheel_pace: f32) -> f32 {
         let i = self.scroll_count;
         self.scroll_count += 1;
         // A panel that opens or closes must not hand its position to the next area.
@@ -2117,7 +2158,7 @@ impl<'a> Interaction<'a> {
             let was = glide.goal - glide.pos;
             // Slower than this the last points would come one by one, each some frames after the other.
             let pace = (was.abs() - passed * GLIDE_SLOWEST).max(0.);
-            let left = (was * (-passed / GLIDE_PACE).exp()).clamp(-pace, pace);
+            let left = (was * (-passed / wheel_pace).exp()).clamp(-pace, pace);
             if self.still || left.abs() < 0.6 {
                 y = glide.goal;
                 self.glides.remove(&id);
@@ -2321,7 +2362,8 @@ impl<'a> Interaction<'a> {
             if self.focus <= self.hits.len() { self.focus = 0; }
             if self.active <= self.hits.len() { self.active = 0; self.pressed = false; }
         }
-        opacity *= ev.number(el, "opacity", 1.).clamp(0., 1.);
+        let style = item.paint.get_or_init(|| DrawStyle::resolve(el, ev));
+        opacity *= style.opacity;
         let mut r = item.rect.offset(origin.0, origin.1);
         // Rows and pictures far outside the view cost nothing.
         if (el.name == "Text" || el.name == "Image") && !clip.contains(r.x, r.y) && r.intersection(clip).h <= 0. {
@@ -2336,9 +2378,9 @@ impl<'a> Interaction<'a> {
         if item.sticky {
             r.y = r.y.max(sticky_y + lit(el, "top", 0.));
         }
-        let mut scale = lit(el, "scale", 1.);
+        let mut scale = style.scale;
         let mut hover = 0.;
-        if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
+        if style.tracks_hover {
             let id = if button_tracks_hover(el) {
                 self.hits.len() + 1
             } else {
@@ -2356,7 +2398,7 @@ impl<'a> Interaction<'a> {
             }
             scale += (lit(el, "hoverScale", 1.) - scale) * hover;
         }
-        let animate_in = keyword(el, "animateIn");
+        let animate_in = style.animate_in.as_str();
         let pop = animate_in == "popin";
         let menu = animate_in == "menu";
         // Rises a little into place while fading in; `delay` staggers a list.
@@ -2426,17 +2468,8 @@ impl<'a> Interaction<'a> {
             ink.rotation = lit(el, "rotation", 0.) % 360.;
             frame.shape(r.offset(s.dx, s.dy).inset(-s.spread), clip, &ink);
         }
-        let mut ink = Ink::from(el, opacity);
-        // `solid` (percent) makes a translucent surface that much more opaque.
-        let solid = ev.number(el, "solid", 0.).clamp(0., 100.) / 100.;
-        if solid > 0. {
-            let firm = |c: u32| firm(c, solid);
-            ink.fill = firm(ink.fill);
-            ink.end = ink.end.map(firm);
-        }
-        if el.name == "Divider" {
-            ink.fill = color(el, "color").unwrap_or(0xff777777);
-        }
+        let mut ink = style.ink.clone();
+        ink.opacity = opacity;
         if el.name != "Text" || ink.fill != 0 {
             if ink.opacity > 0. && (ink.fill >> 24 != 0 || ink.end.is_some_and(|c| c >> 24 != 0)) {
                 let cover = r.intersection(clip);
@@ -2445,7 +2478,7 @@ impl<'a> Interaction<'a> {
             }
             // `borderFlow`: the dashes go around, in points a second. A border alone is drawn as its
             // four sides, so what it surrounds is not painted again each time.
-            let flow = lit(el, "borderFlow", 0.);
+            let flow = style.flow;
             if ink.dashed && ink.width > 0. && flow != 0. && !ev.comfort.still && r.intersection(clip).w > 0. {
                 ink.dash[2] = self.elapsed / 1000. * flow;
                 self.animate = true;
@@ -2475,7 +2508,7 @@ impl<'a> Interaction<'a> {
         }
         // A container lays its hover tint over its children, so an opaque child keeps it visible.
         let mut hover_tint = None;
-        if let Some(c) = color(el, "hoverBackground") {
+        if let Some(c) = style.hover {
             ink.opacity = hover;
             ink.end = None;
             ink.fill = c;
@@ -2498,6 +2531,11 @@ impl<'a> Interaction<'a> {
             "Text" if flag(el, "rich") => {
                 let ink = self.legible(ev, color(el, "color").unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b }));
                 if let Some(rich) = &item.rich {
+                    for &(top, height) in &rich.blocks {
+                        let block = Rect::new(r.x - 8., r.y + top - 2., r.w + 16., height + 4.);
+                        let fill = if self.dark { 0x80060913 } else { 0x16182748 };
+                        frame.shape(block, clip, &Ink::flat(paint::alpha(fill, opacity), 8.));
+                    }
                     frame.labels.push(Label {
                         text: String::new(),
                         x: r.x,
@@ -2922,7 +2960,9 @@ impl<'a> Interaction<'a> {
         let offset = if scroll {
             let id = std::ptr::from_ref(el) as usize;
             let held = self.scroll_hold(el, ev, item);
-            let y = self.scroll_offset(id, r, content, keyword(el, "anchor") == "bottom", held);
+            // Time constant in ms for wheel detents. Precision input bypasses the glide.
+            let wheel_pace = ev.number(el, "wheelPace", GLIDE_PACE).clamp(24., 240.);
+            let y = self.scroll_offset(id, r, content, keyword(el, "anchor") == "bottom", held, wheel_pace);
             self.scroll_reach(el, id);
             y
         } else {
@@ -3185,7 +3225,7 @@ impl<'a> Composition<'a> {
             s.target(&root, viewport, 1);
         }
         let dy = if implicit {
-            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false, None)
+            s.scroll_offset(std::ptr::from_ref(self.root) as usize, viewport, root.content, false, None, GLIDE_PACE)
         } else {
             0.
         };
@@ -3213,6 +3253,7 @@ impl<'a> Composition<'a> {
         if frame.differs() {
             s.shown = s.shown % 512 + 1;
         }
+        s.settling = scrolling && !s.animate && !again && s.glides.is_empty();
         s.animate |= scrolling || again;
         s.sprites = frame.has_sprites();
         s.links = std::mem::take(&mut frame.links);
@@ -3623,15 +3664,25 @@ impl<'a> Form<'a> {
         }
         Ok(())
     }
+    // The wheel handler only changes scroll and pointer state. Reach actions
+    // run later in refresh_composed, after the frame-key comparison.
+    pub(super) fn wheel_target(&self, index: usize) -> bool {
+        let Some(layer) = self.composed.as_ref() else { return false; };
+        let s = &layer.state;
+        s.map.get(index).and_then(|id| id.checked_sub(1))
+            .and_then(|idx| s.hits.get(idx)).is_some_and(|hit| hit.kind == 1)
+    }
     /// Everything an input event can change that affects the next frame. Equal
     /// keys before and after an event mean its repaint can be skipped.
-    pub(super) fn frame_key(&self) -> u64 {
+    pub(super) fn frame_key(&self, wheel: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut signals = 0u64;
-        for entry in &self.env.vars {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            entry.hash(&mut h);
-            signals = signals.wrapping_add(h.finish());
+        if !wheel {
+            for entry in &self.env.vars {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                entry.hash(&mut h);
+                signals = signals.wrapping_add(h.finish());
+            }
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         signals.hash(&mut h);
@@ -3842,6 +3893,15 @@ impl<'a> Form<'a> {
             }
             if code != 10 {
                 return Err("invalid animation event");
+            }
+            // A precision wheel moves the document directly. The timer between
+            // two samples need not rebuild that same frame. Do not skip the
+            // end of motion, actual animations or a due sprite.
+            if s.settling && s.glides.is_empty()
+                && s.wheeled.is_some_and(|t| t.elapsed().as_millis() < 180)
+                && (!s.sprites || layer.frame.borrow().sprites_due() == 0)
+            {
+                return Ok(true);
             }
             if !s.animate && s.sprites {
                 let due = layer.frame.borrow().sprites_due();
