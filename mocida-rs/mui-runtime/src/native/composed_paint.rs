@@ -46,6 +46,8 @@ pub(in crate::native) struct Frame {
     /// The backing does not hold a finished frame, so the next one draws all of it.
     pub(super) spoiled: bool,
     lenses: HashMap<usize, liquid::Lens>,
+    // Scratch for the next glass capture. No previous pixels are sampled.
+    glass_pixels: Vec<u32>,
 }
 /// Large gradients kept across frames.
 const GRADIENTS: usize = 8;
@@ -1679,7 +1681,7 @@ impl Frame {
             c
         };
         let dashes = Dashes::new(r, radii, ink.dash);
-        let sample = |x: f32, y: f32, dst: u32| {
+        let pigment = |x: f32, y: f32| {
             let (x, y) = if ink.rotation == 0. {
                 (x, y)
             } else {
@@ -1701,7 +1703,7 @@ impl Frame {
             let sd = distance(r, x, y, radii[corner]);
             let edge = (0.5 - sd / (1. + ink.blur * 2.)).clamp(0., 1.);
             if edge == 0. {
-                return dst;
+                return (0, 0.);
             }
             let mut c = tone(u, v);
             if ink.width > 0.
@@ -1715,6 +1717,10 @@ impl Frame {
                 );
             }
             let a = opacity * edge * (c >> 24) as f32 / 255.;
+            (c, a)
+        };
+        let sample = |x: f32, y: f32, dst: u32| {
+            let (mut c, a) = pigment(x, y);
             if ink.screen {
                 let channel = |s: u32| (255 - ((!c >> s) & 255) * ((!dst >> s) & 255) / 255) << s;
                 c = channel(0) | channel(8) | channel(16);
@@ -1738,7 +1744,7 @@ impl Frame {
         let (ir0, ir1) = (at((r.x + radius).ceil()), at((r.x + r.w - radius).floor()));
         let (jm0, jm1) = (at((r.y + margin).ceil()), at((r.y + r.h - margin).floor()));
         let (jr0, jr1) = (at((r.y + radius).ceil()), at((r.y + r.h - radius).floor()));
-        let cuts = self.cuts();
+        let cuts = if masked { self.cuts() } else { Vec::new() };
         if ink.rotation == 0.
             && ink.blur == 0.
             && !ink.screen
@@ -1749,12 +1755,16 @@ impl Frame {
             && j0 < j1
         {
             let rowwise = ink.end.is_none() || direction == 0;
+            // On a straight horizontal edge the coverage and stroke are
+            // constant across the span between the two rounded corners.
+            let straight = rowwise && !ink.dashed;
             for j in j0..j1 {
+                let border = j < jm0 || j >= jm1;
                 // A cross of two rectangles stays clear of the edge, the
                 // stroke and every rounded corner.
                 let (lo, hi) = if j >= jr0 && j < jr1 {
                     (im0, im1)
-                } else if j >= jm0 && j < jm1 {
+                } else if !border || straight {
                     (ir0, ir1)
                 } else {
                     (0, 0)
@@ -1766,28 +1776,44 @@ impl Frame {
                     self.raster(bounds, line(i0, i1).intersection(clip), &sample);
                     continue;
                 }
-                if lo > i0 {
-                    self.raster(bounds, line(i0, lo).intersection(clip), &sample);
+                // The row is already clipped. For unmasked pixels avoid
+                // repeating mask intersections for every strip of a bubble.
+                let y = j as f32 + 0.5;
+                let row = &mut self.pixels[j * self.width..(j + 1) * self.width];
+                for i in (i0..lo).chain(hi..i1) {
+                    row[i] = sample(i as f32 + 0.5, y, row[i]) | 0xff000000;
                 }
-                if hi < i1 {
-                    self.raster(bounds, line(hi, i1).intersection(clip), &sample);
-                }
-                let v = (j as f32 + 0.5 - r.y) / r.h;
-                let row = &mut self.pixels[j * self.width + lo..j * self.width + hi];
-                if rowwise {
-                    let c = tone(0.5, v);
-                    let a = ink.opacity * (c >> 24) as f32 / 255.;
+                let v = (y - r.y) / r.h;
+                // Rounded message tails can use different radii. Sample each
+                // half separately to preserve floating point rounding at the stroke.
+                let split = if border && !radii.iter().all(|r| *r == radii[0]) {
+                    at((cx - 0.5).ceil()).clamp(lo, hi)
+                } else {
+                    hi
+                };
+                for (begin, end) in [(lo, split), (split, hi)] {
+                    if begin == end { continue; }
+                    let row = &mut row[begin..end];
+                    if !rowwise {
+                        for (k, p) in row.iter_mut().enumerate() {
+                            let c = tone(((begin + k) as f32 + 0.5 - r.x) / r.w, v);
+                            *p = mix(*p, c, ink.opacity * (c >> 24) as f32 / 255.) | 0xff000000;
+                        }
+                        continue;
+                    }
+                    let (c, a) = if border {
+                        pigment(begin as f32 + 0.5, y)
+                    } else {
+                        let c = tone(0.5, v);
+                        (c, ink.opacity * (c >> 24) as f32 / 255.)
+                    };
                     if a >= 1. {
                         row.fill(c | 0xff000000);
                     } else if a > 0. {
+                        let weight = share(a).into();
                         for p in row.iter_mut() {
-                            *p = mix(*p, c, a) | 0xff000000;
+                            *p = blend(*p, c, weight) | 0xff000000;
                         }
-                    }
-                } else {
-                    for (k, p) in row.iter_mut().enumerate() {
-                        let c = tone(((lo + k) as f32 + 0.5 - r.x) / r.w, v);
-                        *p = mix(*p, c, ink.opacity * (c >> 24) as f32 / 255.) | 0xff000000;
                     }
                 }
             }
@@ -2143,7 +2169,7 @@ impl Patch {
     /// centres. A box, a [1,2,1] kernel and linear interpolation have combined
     /// variance 3/4 in grid units. Match the normal blur's sigma of 0.57 * blur.
     /// Small controls finish on the UI thread without waiting for worker threads.
-    fn scroll_blur(&mut self, blur: f32) {
+    fn scroll_blur(&mut self, blur: f32, tint: impl Fn(u32) -> u32) {
         if blur > 24. {
             return self.blur(blur);
         }
@@ -2181,7 +2207,7 @@ impl Patch {
             for (x, previous) in line.iter_mut().enumerate() {
                 let i = y * w + x;
                 let current = cells[i];
-                cells[i] = filter(*previous, current, cells[(y + 1).min(h - 1) * w + x]);
+                cells[i] = tint(filter(*previous, current, cells[(y + 1).min(h - 1) * w + x]));
                 *previous = current;
             }
         }
@@ -2227,7 +2253,11 @@ impl Patch {
     }
     fn capture(frame: &Frame, r: Rect, blur: f32) -> Self {
         let (x, y, w, h) = Self::span(frame, r, blur);
-        let mut pixels = Vec::with_capacity(w * h);
+        Self::capture_into(frame, (x, y, w, h), Vec::new())
+    }
+    fn capture_into(frame: &Frame, (x, y, w, h): (usize, usize, usize, usize), mut pixels: Vec<u32>) -> Self {
+        pixels.clear();
+        pixels.reserve(w * h);
         for j in y..y + h {
             let start = j * frame.width + x;
             pixels.extend_from_slice(&frame.pixels[start..start + w]);
@@ -2752,7 +2782,7 @@ fn scroll_blur_handles_partial_cells_and_keeps_uniform_colours() {
             let mut patch = Patch {
                 x: 0, y: 0, w, h, pixels: vec![0xff23aa51; w * h], printed: false,
             };
-            patch.scroll_blur(blur);
+            patch.scroll_blur(blur, |p| p);
             assert!(patch.pixels.iter().all(|&c| c == 0x23aa51));
         }
     }
@@ -2761,7 +2791,10 @@ fn scroll_blur_handles_partial_cells_and_keeps_uniform_colours() {
         pixels: (0..151 * 45).map(|i| if i % 151 < 75 { 0 } else { 0xffffff }).collect(),
         printed: false,
     };
-    gradient.scroll_blur(12.);
+    let mut tinted = gradient.clone();
+    tinted.scroll_blur(12., |_| 0x123456);
+    assert!(tinted.pixels.iter().all(|&p| p == 0x123456));
+    gradient.scroll_blur(12., |p| p);
     for line in gradient.pixels.chunks_exact(151) {
         assert_eq!((line[0], line[150]), (0, 0xffffff));
         assert!(line[75] > 0 && line[75] < 0xffffff);
@@ -2818,6 +2851,46 @@ pub(super) mod shown {
             DeleteDC(dc);
             assert!(done != 0, "the frame was not drawn");
             pixels
+        }
+    }
+}
+
+#[test]
+fn straight_edges_match_individual_samples() {
+    let clip = Rect::new(7., 1., 161., 91.);
+    for radius in [0., 5., 15., 19., 35.] {
+        for offset in [0., 0.25, 0.75] {
+            for width in [0., 1., 2.5] {
+                let mut f = Frame::default();
+                f.width = 180;
+                f.height = 94;
+                f.pixels = (0..180 * 94).map(|i| 0xff000000 | i * 157).collect();
+                let r = Rect::new(4. + offset, 6. + offset, 170., 70.);
+                let mut ink = Ink::flat(0x743682ab, radius);
+                if radius == 15. { ink.corners = [4., 15., 4., 15.]; }
+                ink.stroke = 0x916dd4ea;
+                ink.width = width;
+                ink.opacity = 0.78;
+                let mut expected = f.pixels.clone();
+                for j in 6..77 {
+                    for i in 7..168 {
+                        let x = i as f32 + 0.5;
+                        let y = j as f32 + 0.5;
+                        let tail = (x < r.x + r.w * 0.5) == (y < r.y + r.h * 0.5);
+                        let sd = distance(r, x, y, if radius == 15. && tail { 4. } else { radius });
+                        let edge = (0.5 - sd).clamp(0., 1.);
+                        let mut c = ink.fill;
+                        if width > 0. && sd >= -width - 0.5 {
+                            c = mix(c, ink.stroke | 0xff000000,
+                                (ink.stroke >> 24) as f32 / 255. * (0.5 + sd + width).clamp(0., 1.));
+                        }
+                        let dst = &mut expected[j * 180 + i];
+                        *dst = mix(*dst, c, ink.opacity * edge * (c >> 24) as f32 / 255.) | 0xff000000;
+                    }
+                }
+                f.shape_fill(r, clip, &ink);
+                assert!(expected == f.pixels, "radius={radius}, offset={offset}, width={width}");
+            }
         }
     }
 }

@@ -1397,6 +1397,8 @@ struct Glide {
     pos: f32,
     goal: f32,
     at: Option<f32>,
+    // Programmatic end jumps have a bounded duration even for very tall rows.
+    end_jump: Option<(f32, f32)>,
 }
 /// Time in ms after which about a third of a glide is left.
 const GLIDE_PACE: f32 = 92.;
@@ -1458,7 +1460,8 @@ struct Interaction<'a> {
     contours: HashMap<usize, [motion::Spring; 5]>,
     matched: HashMap<(String, String), usize>,
     focus: usize,
-    hover: HashMap<usize, f32>,
+    focus_owner: usize,
+    hover: HashMap<(usize, usize), f32>,
     /// When each animated element appeared and the last frame that drew it.
     appeared: HashMap<usize, (f32, u64)>,
     frame_no: u64,
@@ -1558,7 +1561,7 @@ pub(in crate::native) fn profiling() -> bool {
     *ON.get_or_init(|| std::env::var_os("MOCIDA_PROFILE").is_some())
 }
 pub(in crate::native) fn profile(tag: &str, start: Instant) {
-    if !profiling() {
+    if !profiling() || (!detailed_profile() && !matches!(tag, "interval" | "render" | "paint" | "event" | "draw" | "layout" | "place")) {
         return;
     }
     use std::io::Write;
@@ -1602,6 +1605,11 @@ fn target_kind(name: &str) -> i32 {
         _ => 7,
     }
 }
+// A composed button already subscribes to enter, leave and move (kind 7).
+// Reuse its hit instead of creating a second native window over each menu row.
+fn button_tracks_hover(el: &Element) -> bool {
+    el.name == "Button" && find_prop(el, "material").is_none()
+}
 fn native_kind(el: &Element) -> Option<i32> {
     match el.name.as_str() {
         "TextField" | "Input" | "TextInput" => Some(-5),
@@ -1638,8 +1646,8 @@ fn reserve_targets<'a>(
                     || name == "Image" && find_prop(el, "onClick").is_some();
                 let mut n = usize::from(target);
                 n += usize::from(
-                    find_prop(el, "hoverScale").is_some()
-                        || find_prop(el, "hoverBackground").is_some(),
+                    !button_tracks_hover(el) && (find_prop(el, "hoverScale").is_some()
+                        || find_prop(el, "hoverBackground").is_some()),
                 );
                 n += usize::from(
                     flag(el, "pointerLight")
@@ -1967,6 +1975,10 @@ impl<'a> Interaction<'a> {
         });
     }
     fn target(&mut self, item: &Item<'a>, area: Rect, kind: i32) -> usize {
+        // A navigation change may reuse a control slot for an unrelated button.
+        if self.focus == self.hits.len() + 1 && self.focus_owner != std::ptr::from_ref(item.el) as usize {
+            self.focus = 0;
+        }
         self.hits.push(Hit {
             el: item.el,
             area,
@@ -1982,17 +1994,21 @@ impl<'a> Interaction<'a> {
         find_prop(el, "holdTick")?;
         let id = std::ptr::from_ref(el) as usize;
         let tick = ev.number(el, "holdTick", 0.);
-        let tops: Vec<f32> = item.children.iter().filter(|c| !c.sticky).map(|c| c.rect.y).collect();
-        let (last, before) = self.scroll_hold.insert(id, (tick, tops))?;
-        if last == tick {
+        let (last, tops) = self.scroll_hold.entry(id).or_insert_with(|| (tick, Vec::new()));
+        let changed = *last != tick;
+        let place = |key: &str| (ev.number(el, key, 0.) as usize).checked_sub(1);
+        let before = if changed { place("holdFrom").and_then(|i| tops.get(i)).copied() } else { None };
+        // Reuse the geometry buffer across frames, including during a page swap.
+        *last = tick;
+        tops.clear();
+        tops.extend(item.children.iter().filter(|c| !c.sticky).map(|c| c.rect.y));
+        if !changed {
             return None;
         }
         for (_, _, told) in self.reach.iter_mut().filter(|(_, of, _)| *of == id) {
             *told = [false; 2];
         }
-        let place = |key: &str| (ev.number(el, key, 0.) as usize).checked_sub(1);
-        let now = self.scroll_hold[&id].1.get(place("holdItem")?)?;
-        Some(now - before.get(place("holdFrom")?)?)
+        Some(*tops.get(place("holdItem")?)? - before?)
     }
     /// Notes the Scrolls that want to know, and lets them say it again once they left that end.
     fn scroll_reach(&mut self, el: &'a Element, id: usize) {
@@ -2055,6 +2071,22 @@ impl<'a> Interaction<'a> {
         let (_, old, old_max) = self.scroll[i];
         let mut y = if bottom && old >= old_max - 0.5 { max } else { old.clamp(0., max) };
         if let Some(glide) = self.glides.get_mut(&id) {
+            if let Some((start, from)) = glide.end_jump {
+                // Track the current end, including newly measured images and the
+                // composer inset. Never spend seconds replaying wheel travel.
+                let t = ((self.elapsed - start) / FOCUS_GLIDE).clamp(0., 1.);
+                if self.still || t >= 1. || max <= y {
+                    y = max;
+                    self.glides.remove(&id);
+                } else {
+                    glide.goal = max;
+                    glide.pos = (from + (max - from) * (1. - (1. - t).powi(3))).clamp(y, max);
+                    y = glide.pos.round().min(max);
+                    self.animate = true;
+                }
+                self.scroll[i] = (r, y, max);
+                return y;
+            }
             glide.goal = if bottom && glide.goal >= old_max - 0.5 { max } else { glide.goal.clamp(0., max) };
             if self.lift {
                 self.animate = true;
@@ -2097,7 +2129,7 @@ impl<'a> Interaction<'a> {
             if ev.number(el, "focusItem", 0.) < 0. {
                 entry.1 = None;
                 let goal = self.scroll[self.scroll_count - 1].2;
-                self.glides.insert(std::ptr::from_ref(el) as usize, Glide { pos: y, goal, at: None });
+                self.glides.insert(std::ptr::from_ref(el) as usize, Glide { pos: y, goal, at: None, end_jump: Some((self.elapsed, y)) });
                 self.animate = true;
                 return (y, f32::MAX);
             }
@@ -2135,7 +2167,7 @@ impl<'a> Interaction<'a> {
         let resting = self.glides.is_empty();
         let over = |r: &Rect| self.scroll.iter().any(|(a, ..)| a.contains(x, y) && a.contains(r.x, r.y + r.h * 0.5));
         let lift = !self.still && resting && self.editors.values().any(|(r, _, shows)| *shows && over(r));
-        if self.still || (precise || dy.abs() < 16.) && resting && !lift {
+        if self.still || (precise || dy.abs() < 16. && resting) && !lift {
             return self.drag(x, y, dy);
         }
         self.lift |= lift;
@@ -2145,13 +2177,13 @@ impl<'a> Interaction<'a> {
                 continue;
             }
             // Reversing the wheel cancels travel still queued in the old direction.
-            if self.glides.get(&id).is_some_and(|g| (g.goal - g.pos) * dy < 0.) {
+            if self.glides.get(&id).is_some_and(|g| g.end_jump.is_some() || (g.goal - g.pos) * dy < 0.) {
                 self.glides.remove(&id);
             }
             let from = self.glides.get(&id).map_or(off, |g| g.goal);
             let goal = (from + dy).clamp(0., max);
             if goal != from {
-                self.glides.entry(id).or_insert(Glide { pos: off, goal, at: None }).goal = goal;
+                self.glides.entry(id).or_insert(Glide { pos: off, goal, at: None, end_jump: None }).goal = goal;
             }
             self.note_reach(i, goal, dy);
             dy -= goal - from;
@@ -2160,10 +2192,12 @@ impl<'a> Interaction<'a> {
     /// Moves the areas under the pointer right away.
     fn drag(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
-        self.glides.clear();
         for i in (0..self.scroll.len()).rev() {
             let (area, old, max) = self.scroll[i];
             if area.contains(x, y) {
+                if let Some(id) = self.scroll_ids.get(i) {
+                    self.glides.remove(id);
+                }
                 let goal = (old + dy).clamp(0., max);
                 self.scroll[i].1 = goal;
                 self.note_reach(i, goal, dy);
@@ -2267,10 +2301,14 @@ impl<'a> Interaction<'a> {
         let mut scale = lit(el, "scale", 1.);
         let mut hover = 0.;
         if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
-            let id = self.target(item, r, 4);
+            let id = if button_tracks_hover(el) {
+                self.hits.len() + 1
+            } else {
+                self.target(item, r, 4)
+            };
             let active = self.pointer.is_some_and(|(x, y)| r.contains(x, y));
             let goal = if active { 1. } else { 0. };
-            let progress = self.hover.entry(id).or_default();
+            let progress = self.hover.entry((std::ptr::from_ref(el) as usize, id)).or_default();
             let step = if ev.comfort.still { 1. } else { (self.delta / lit(el, "transition", 1.).max(1.)).min(1.) };
             *progress += (goal - *progress).clamp(-step, step);
             self.animate |= *progress != goal;
@@ -3762,6 +3800,7 @@ impl<'a> Form<'a> {
             let el = hit.el;
             if code == 11 {
                 s.focus = if text == "1" { id } else { 0 };
+                s.focus_owner = std::ptr::from_ref(el) as usize;
             } else if hit.kind == -5 && code == 0 {
                 self.slots[index].text = CString::new(text).map_err(|_| "invalid input")?;
                 self.controls[index].text = self.slots[index].text.as_ptr();

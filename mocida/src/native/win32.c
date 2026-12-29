@@ -368,6 +368,7 @@ struct NativeHost {
     /* Last composed frame, behind native overlays; editors crop their backgrounds from it. */
     HDC under;
     HBITMAP underBitmap;
+    void *underPixels;
     HGDIOBJ underPrevious;
     int underW, underH, underValid, underPaced;
     int flip; /* the composed canvas presents by itself: 1 yes, -1 this system cannot */
@@ -1087,6 +1088,7 @@ static void drop_under(NativeHost *h) {
     if (h->underBitmap) DeleteObject(h->underBitmap);
     h->under = NULL;
     h->underBitmap = NULL;
+    h->underPixels = NULL;
     h->underPrevious = NULL;
     h->underW = h->underH = h->underValid = 0;
 }
@@ -1102,7 +1104,24 @@ static HDC composed_under(NativeHost *h) {
         HDC screen = GetDC(base->hwnd);
         if (!screen) return NULL;
         h->under = CreateCompatibleDC(screen);
-        h->underBitmap = h->under ? CreateCompatibleBitmap(screen, full.right, full.bottom) : NULL;
+        /* Use one top-down CPU surface for all editor backgrounds. The flip
+         * path already copies the requested strips from its staging texture.
+         * A device bitmap here would upload those bytes and download them
+         * again just to detect which editors need painting. */
+        BITMAPINFO info = {0};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = full.right;
+        info.bmiHeader.biHeight = -full.bottom;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        if (h->under) {
+            h->underBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &h->underPixels, NULL, 0);
+            if (!h->underBitmap) {
+                h->underPixels = NULL;
+                h->underBitmap = CreateCompatibleBitmap(screen, full.right, full.bottom);
+            }
+        }
         ReleaseDC(base->hwnd, screen);
         if (!h->underBitmap) {
             drop_under(h);
@@ -1181,6 +1200,20 @@ static uint64_t composed_under_hash(NativeHost *h, HWND child) {
     POINT at = {0, 0};
     if (!h->under || !GetClientRect(child, &box) || box.right < 1 || box.bottom < 1) return 0;
     MapWindowPoints(child, h->items[0].hwnd, &at, 1);
+    if (h->underPixels && at.x >= 0 && at.y >= 0 &&
+        at.x <= h->underW - box.right && at.y <= h->underH - box.bottom) {
+        GdiFlush();
+        uint64_t hash = 1469598103934665603ull;
+        const uint32_t *bits = (const uint32_t *)h->underPixels;
+        for (int y = 0; y < box.bottom; ++y) {
+            const uint32_t *row = bits + (size_t)(at.y + y) * h->underW + at.x;
+            for (int x = 0; x < box.right; ++x) {
+                hash ^= row[x];
+                hash *= 1099511628211ull;
+            }
+        }
+        return hash | 1;
+    }
     BITMAPINFO info = {0};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = box.right;

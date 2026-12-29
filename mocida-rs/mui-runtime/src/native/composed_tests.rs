@@ -676,6 +676,35 @@ fn focus_item_minus_one_glides_to_the_end_of_new_rows() {
 }
 
 #[test]
+fn a_long_chat_jump_has_a_deadline_and_precision_input_takes_over() {
+    let rows = "Text(\"line\", width: 250, height: 400)\n".repeat(30);
+    let doc = mui_syntax::parse(&format!(
+        r#"view Test(){{ mut go = signal(0)
+        Stack(freeLayout: true,width: 300,height: 300,background: #141414){{
+        Scroll(x: 0,y: 0,width: 300,height: 200,anchor: "bottom",focusItem: 0 - 1,focusTick: go){{ {rows} }}
+        Button("latest",x: 0,y: 250,width: 80,height: 30,onClick: {{ go += 1 }})
+    }}}}"#
+    ));
+    let mut f = form(&doc);
+    let pos = |f: &Form<'_>| f.composed.as_ref().unwrap().state.scroll[0].1;
+    let surface = target(&f, 1);
+    let button = target(&f, 7);
+    assert_eq!(pos(&f), 11800.);
+    f.event(surface, 9, "100,100,-11000,1").unwrap();
+    assert_eq!(pos(&f), 800.);
+    f.event(button, 2, "10,10").unwrap();
+    f.event(button, 1, "10,10").unwrap();
+    f.composed.as_mut().unwrap().clock -= std::time::Duration::from_millis(400);
+    f.refresh_composed().unwrap();
+    assert_eq!(pos(&f), 11800.);
+    f.event(surface, 9, "100,100,-120").unwrap();
+    let before = pos(&f);
+    f.event(surface, 9, "100,100,7,1").unwrap();
+    rest(&mut f);
+    assert_eq!(pos(&f), before + 7.);
+}
+
+#[test]
 fn a_scroll_says_it_is_near_its_start_and_holds_what_is_read_when_rows_come() {
     // Rows 5 to 24, then 1 to 20: what was the first row becomes the fifth, and one is taller.
     let rows: String = (1..=20)
@@ -1029,4 +1058,32 @@ fn export_composed_fixture() {
     let mut encoder = png::Encoder::new(file, frame.width as u32, frame.height as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.write_header().unwrap().write_image_data(&rgb).unwrap();
+}
+
+#[test]
+fn button_hover_shares_one_hit_and_focus_does_not_follow_a_reused_menu_slot() {
+    let doc = mui_syntax::parse(r#"view Test(){
+        mut page = signal(0)
+        Stack(freeLayout: true, width: 300, height: 200, background: #141414) {
+            if page == 0 {
+                Button("", variant: "row", x: 12, y: 10, width: 140, height: 38,
+                       hoverBackground: #a9c7ff22, onClick: { page = 1 })
+            } else {
+                Button("Back", variant: "row", x: 12, y: 10, width: 140, height: 38,
+                       hoverBackground: #a9c7ff22, onClick: { page = 0 })
+            }
+        }
+    }"#);
+    let mut f = form(&doc);
+    let button = target(&f, 7);
+    let state = &f.composed.as_ref().unwrap().state;
+    assert!(!state.hits.iter().any(|hit| hit.kind == 4));
+    f.event(button, 11, "1").unwrap();
+    assert_ne!(f.composed.as_ref().unwrap().state.focus, 0);
+    f.event(button, 5, "25,20").unwrap();
+    assert_eq!(f.composed.as_ref().unwrap().state.pointer, Some((25., 20.)));
+    f.event(button, 2, "25,20").unwrap();
+    f.event(button, 1, "25,20").unwrap();
+    assert_eq!(f.composed.as_ref().unwrap().state.focus, 0);
+    assert!(label(&f, "Back").0 > 0.);
 }
