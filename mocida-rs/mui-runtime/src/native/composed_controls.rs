@@ -294,13 +294,17 @@ impl<'a> Interaction<'a> {
                         layout: Some((r, r.intersection(clip), 1)),
                     });
                     r.x + 34.
-                } else if item.label.chars().count() <= 2 {
-                    r.x + ((r.w - line_width(&item.label, item.size, false)) * 0.5).max(0.)
                 } else {
-                    r.x + 34.
+                    // Compact action buttons have no leading checkmark gutter.
+                    let width = line_width(&item.label, item.size, item.bold);
+                    if item.label.chars().count() <= 2 || width + 48. > r.w {
+                        r.x + ((r.w - width) * 0.5).max(0.)
+                    } else {
+                        r.x + 34.
+                    }
                 };
                 {
-                    let area = Rect::new(lead, r.y, (r.x + r.w - lead - 10.).max(1.), r.h);
+                    let area = Rect::new(lead, r.y, (r.x + r.w - lead).max(1.), r.h);
                     frame.labels.push(Label { rich: None,
                         text: item.label.clone(),
                         x: lead,

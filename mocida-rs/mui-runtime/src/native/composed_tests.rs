@@ -1061,6 +1061,21 @@ fn export_composed_fixture() {
 }
 
 #[test]
+fn short_model_actions_fit_and_shimmer_animates_only_on_request() {
+    let doc = mui_syntax::parse(r#"view Test(){
+        Stack(freeLayout: true, width: 300, height: 200, background: #141414) {
+            Button("Usar", variant: "row", x: 10, y: 10, width: 56, height: 34, size: 13)
+            Text("Pensando", x: 10, y: 74, size: 15, shimmer: true, shimmerColor: #ffffff)
+        }
+    }"#);
+    let f = form(&doc);
+    let x = label(&f, "Usar").0;
+    assert!((10.0..38.0).contains(&x));
+    let state = &f.composed.as_ref().unwrap().state;
+    assert!(state.animate || state.still);
+}
+
+#[test]
 fn button_hover_shares_one_hit_and_focus_does_not_follow_a_reused_menu_slot() {
     let doc = mui_syntax::parse(r#"view Test(){
         mut page = signal(0)

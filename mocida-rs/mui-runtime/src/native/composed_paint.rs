@@ -1300,7 +1300,7 @@ impl Frame {
         // A part needs enough pixels to pay for handing it over.
         // Small controls over a moving viewport reuse their rays. A thread
         // hand-off costs more than shading the few rows of a button.
-        let batch = if self.scrolling.is_empty() { 800 } else { 2400 };
+        let batch = if self.scrolling.is_empty() { 800 } else { 6000 };
         let parts = crew::hands().min((i1 - i0) * (j1 - j0) / batch);
         if parts < 2 {
             return self.raster(r, clip, sample);

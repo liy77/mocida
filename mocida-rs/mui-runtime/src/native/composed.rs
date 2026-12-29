@@ -833,6 +833,8 @@ impl<'a> Item<'a> {
                     "borderFlow",
                     "shadow",
                     "textShadow",
+                    "shimmer",
+                    "shimmerColor",
                     "scale",
                     "rotation",
                     "hoverRotate",
@@ -2550,6 +2552,29 @@ impl<'a> Interaction<'a> {
                                 0xff15171b
                             })),
                         );
+                        // Keep glyph shaping intact. Only the narrow highlight moves,
+                        // using the same run and its original viewport clip.
+                        if !ev.comfort.still && !line.is_empty() && flag(el, "shimmer") {
+                            self.animate = true;
+                            let phase = (self.elapsed / 1650.).fract();
+                            let radius = (item.size * 1.7).round();
+                            let center = (x - radius + phase * (w + 2. * radius)).round();
+                            let base = frame.labels.len() - 1;
+                            let (bounds, viewport, align) = frame.labels[base].layout.unwrap();
+                            let glow = color(el, "shimmerColor").unwrap_or(if self.dark { 0xffffffff } else { 0xff14243c });
+                            for band in -5..=5 {
+                                let offset = band as f32 / 6.;
+                                let strip = Rect::new(center + band as f32 * 4., y, 4., step);
+                                let visible = viewport.intersection(strip);
+                                if visible.w <= 0. || visible.h <= 0. || strip.x + 4. < x || strip.x > x + w {
+                                    continue;
+                                }
+                                let mut beam = frame.labels[base].clone();
+                                beam.layout = Some((bounds, visible, align));
+                                beam.color = paint::alpha(glow, opacity * (1. - offset * offset).powi(2));
+                                frame.labels.push(beam);
+                            }
+                        }
                     }
                 }
             }
