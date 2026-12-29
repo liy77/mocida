@@ -2,6 +2,7 @@
 #include <uikit/container.h>
 #include <uikit/stack.h>
 #include <uikit/glass.h>
+#include <uikit/theme.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,7 +88,8 @@ UIButton* UIButton_Create(const char* text, float fontSize) {
 
     btn->background = UIRectangle_Create();
     if (!btn->background) { free(btn); return NULL; }
-    UIRectangle_SetRadius(btn->background, 6.0f);
+    const UITheme* theme = UITheme_GetGlobal();
+    UIRectangle_SetRadius(btn->background, theme->radius);
     UIRectangle_SetBorderWidth(btn->background, 0.0f);
 
     btn->label = UIText_Create((char*)(text ? text : ""), fontSize);
@@ -101,9 +103,8 @@ UIButton* UIButton_Create(const char* text, float fontSize) {
     // the texture.
     UIText_SetColor(btn->label, UI_COLOR_WHITE);
 
-    // Default theme: primary-blue with white text.
-    const UIColor primary = { 59, 130, 246, 1.0f }; // tailwind blue-500-ish
-    UIButton_SetColors(btn, primary, UI_COLOR_WHITE);
+    // Explicit setters still override these defaults for individual buttons.
+    UIButton_SetColors(btn, theme->primary, theme->onPrimary);
 
     return btn;
 }

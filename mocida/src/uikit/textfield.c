@@ -7,6 +7,7 @@
 #include <uikit/container.h>
 #include <uikit/rect.h>
 #include <uikit/font.h>
+#include <uikit/theme.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -75,14 +76,18 @@ UITextField* UITextField_Create(const char* initialText, float fontSize) {
         const char* defFont = UIGetDefaultFontPath();
         tf->fontFamily   = defFont ? _strdup(defFont) : NULL;
     }
-    tf->textColor        = (UIColor){ 15, 23, 42, 1.0f };
-    tf->placeholderColor = (UIColor){ 148, 163, 184, 1.0f };
-    tf->caretColor       = (UIColor){ 59, 130, 246, 1.0f };
-    tf->bgColor          = (UIColor){ 255, 255, 255, 1.0f };
-    tf->borderColor      = (UIColor){ 203, 213, 225, 1.0f };
-    tf->borderColorFocused = (UIColor){ 59, 130, 246, 1.0f };
+    const UITheme* theme = UITheme_GetGlobal();
+    tf->textColor        = theme->onSurface;
+    tf->placeholderColor = theme->onSurface;
+    tf->placeholderColor.r = (int)(theme->onSurface.r * 0.55f + theme->surface.r * 0.45f);
+    tf->placeholderColor.g = (int)(theme->onSurface.g * 0.55f + theme->surface.g * 0.45f);
+    tf->placeholderColor.b = (int)(theme->onSurface.b * 0.55f + theme->surface.b * 0.45f);
+    tf->caretColor       = theme->primary;
+    tf->bgColor          = theme->surface;
+    tf->borderColor      = theme->border;
+    tf->borderColorFocused = theme->primary;
     tf->borderWidth      = 1.0f;
-    tf->radius           = 6.0f;
+    tf->radius           = theme->radius;
     tf->paddingLeft      = 10.0f;
     tf->paddingRight     = 10.0f;
     tf->paddingTop       = 8.0f;

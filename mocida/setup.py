@@ -247,7 +247,8 @@ def cmd_vcpkg():
     triplet = vcpkg_triplet()
     packages = [f"curl:{triplet}"]
     if _SYS == "Windows":
-        packages.append(f"webview2:{triplet}")
+        packages.append(f"webview2-sdk:{triplet}")
+
     info(f"vcpkg install {', '.join(packages)}  (first time can take a few minutes)")
     run([str(exe), "install", *packages])
     ok(f"native packages installed ({triplet})")

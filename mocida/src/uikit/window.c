@@ -1399,6 +1399,26 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
     if (material == UI_BACKDROP_AUTO) {
         material = UIBackdrop_ResolveAuto();
     }
+    // Window-level glass is a portable intent, not a platform-specific enum.
+    // Preserve explicit materials on their native platform and use the nearest
+    // available native blur elsewhere. Widget-level Glass remains unchanged.
+#if defined(_WIN32)
+    if (material == UI_BACKDROP_LIQUID_GLASS || material == UI_BACKDROP_KDE_BLUR_WINDOW ||
+        material == UI_BACKDROP_KDE_BLUR_REGION ||
+        (material >= UI_BACKDROP_VIBRANCY_SIDEBAR && material <= UI_BACKDROP_VIBRANCY_HUD))
+        material = UI_BACKDROP_ACRYLIC;
+#elif defined(__APPLE__)
+    if (material == UI_BACKDROP_ACRYLIC || material == UI_BACKDROP_ACRYLIC_LEGACY ||
+        material == UI_BACKDROP_MICA || material == UI_BACKDROP_MICA_ALT ||
+        material == UI_BACKDROP_KDE_BLUR_WINDOW || material == UI_BACKDROP_KDE_BLUR_REGION)
+        material = UIBackdrop_ResolveAuto();
+#elif defined(__linux__)
+    if (material == UI_BACKDROP_LIQUID_GLASS || material == UI_BACKDROP_ACRYLIC ||
+        material == UI_BACKDROP_ACRYLIC_LEGACY || material == UI_BACKDROP_MICA ||
+        material == UI_BACKDROP_MICA_ALT ||
+        (material >= UI_BACKDROP_VIBRANCY_SIDEBAR && material <= UI_BACKDROP_VIBRANCY_HUD))
+        material = UIBackdrop_ResolveAuto();
+#endif
 
     window->backdrop            = material;
     window->backdropTint        = tint;
@@ -1433,8 +1453,11 @@ void UIWindow_SetBackdrop(UIWindow* window, UIBackdropMaterial material,
         if (UIWindow_WantsTransparent() &&
             (material == UI_BACKDROP_ACRYLIC || material == UI_BACKDROP_ACRYLIC_LEGACY ||
              material == UI_BACKDROP_MICA || material == UI_BACKDROP_MICA_ALT)) {
-            if (UIBackdropCompanion_Enable(window->sdlWindow, material, tint, tintOpacity)) {
-                native = 1;
+            // A successful platform request alone is insufficient for a
+            // composition swap chain: the companion must attach as well.
+            native = UIBackdropCompanion_Enable(window->sdlWindow, material, tint, tintOpacity);
+            if (!native) {
+                UI_WARN(UI_CAT_WINDOW, "transparent backdrop compositor attachment failed");
             }
         }
     }

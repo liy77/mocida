@@ -1262,6 +1262,11 @@ pub struct WindowConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
+        let background = unsafe { msys::UITheme_GetGlobal().as_ref() }.map(|t| {
+            let c = t.background;
+            (c.r.clamp(0,255) as u8, c.g.clamp(0,255) as u8, c.b.clamp(0,255) as u8,
+             (c.a.clamp(0.0,1.0) * 255.0).round() as u8)
+        }).unwrap_or((245,245,247,255));
         WindowConfig {
             name: None,
             id: None,
@@ -1280,7 +1285,7 @@ impl Default for WindowConfig {
             aa: None,
             render_quality: None,
             taa_blend: None,
-            background: (241, 245, 249, 255),
+            background,
             backdrop: None,
             titlebar: None,
         }
@@ -1464,11 +1469,31 @@ fn renderer_sdl_name(r: &str) -> Option<&'static str> {
 /// renderer to a window), so this sets the `SDL_RENDER_DRIVER` env var that SDL
 /// reads when it creates the renderer. Call before `App::new`.
 ///
-/// On Windows: Direct3D 12 for opaque windows (ray tracing / DXR). Direct3D 11
-/// is allowed when the config explicitly asks for it — used for acrylic /
-/// transparent windows (`request_transparent` + composition swap chain). The C
-/// window layer still OVERRIDE-picks D3D11 when transparent was requested.
+/// Also prepares the native transparent window when a backdrop is requested.
+/// Call this before `App::new`, then call [`apply_backdrop`] after creation.
+/// Windows prefers Direct3D 12, with Direct3D 11 available as a glass fallback.
 pub fn prefer_renderer(cfg: &WindowConfig) {
+    // Native glass needs a composition-capable window before App::new.
+    // Keep unset/none opaque, and let unsupported platforms use their fallback.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let Some(effect) = cfg.backdrop.as_deref() {
+        let token = effect.trim();
+        if !token.is_empty() && !token.eq_ignore_ascii_case("none") && !token.eq_ignore_ascii_case("off") {
+            mocida::app::request_transparent(true);
+        }
+    }
+    // KDE's X11 blur protocol needs an alpha window. Wayland and non-KDE
+    // compositors do not yet expose this path; keep their opaque fallback.
+    #[cfg(target_os = "linux")]
+    if let Some(effect) = cfg.backdrop.as_deref() {
+        let token = effect.trim();
+        if !token.is_empty() && !token.eq_ignore_ascii_case("none") && !token.eq_ignore_ascii_case("off")
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && unsafe { msys::UIBackdrop_NativeAvailable() != 0 }
+        {
+            mocida::app::request_transparent(true);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let requested = cfg
@@ -4155,7 +4180,9 @@ fn build_text(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget
     let size = style::f32_prop(el, "size").unwrap_or(16.0);
     let color = color_eval(ctx, el, "color")
         .map(to_color)
-        .unwrap_or(Color::rgb(15, 23, 42));
+        .unwrap_or_else(|| unsafe { msys::UITheme_GetGlobal().as_ref() }
+            .map(|t| Color::rgba(t.onSurface.r, t.onSurface.g, t.onSurface.b, t.onSurface.a))
+            .unwrap_or(Color::rgb(28, 28, 30)));
 
     // Names this text reads that are live signals (int OR string) → reactive.
     let reads: Vec<String> = el
@@ -4603,20 +4630,14 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
 
     let mut button = Button::new(&label, size)?;
 
-    // Fill + text colors. `background`/`bg`/`color` set the fill; `textColor`
-    // sets the label. Defaults match the previous blue button.
-    let bg = style::background(el).unwrap_or(Rgba {
-        r: 59,
-        g: 130,
-        b: 246,
-        a: 255,
-    });
-    let text_col = style::color_prop(el, "textColor").unwrap_or(Rgba {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 255,
-    });
+    // Inherit semantic theme tokens unless the MUI view overrides them.
+    let theme = unsafe { msys::UITheme_GetGlobal().as_ref() };
+    let as_rgba = |c: msys::UIColor| Rgba {
+        r: c.r.clamp(0, 255) as u8, g: c.g.clamp(0, 255) as u8,
+        b: c.b.clamp(0, 255) as u8, a: (c.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    };
+    let bg = style::background(el).unwrap_or_else(|| theme.map(|t| as_rgba(t.primary)).unwrap_or(Rgba { r: 0, g: 102, b: 214, a: 255 }));
+    let text_col = style::color_prop(el, "textColor").unwrap_or_else(|| theme.map(|t| as_rgba(t.onPrimary)).unwrap_or(Rgba { r: 255, g: 255, b: 255, a: 255 }));
     button = button.colors(to_color(bg), to_color(text_col));
     // `hoverBackground:` overrides the derived hover/pressed fills (otherwise a
     // 15% white blend of `background`), e.g. a flat menu item that only lights
@@ -4632,7 +4653,7 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
             .state_style(mocida::button::ButtonState::Pressed, st);
     }
 
-    button = button.radius(style::f32_prop(el, "radius").unwrap_or(8.0));
+    button = button.radius(style::f32_prop(el, "radius").unwrap_or_else(|| theme.map(|t| t.radius).unwrap_or(10.0)));
     if let Some(bw) = style::f32_prop(el, "borderWidth") {
         button = button.border_width(bw);
     }
@@ -4781,8 +4802,8 @@ fn build_button(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widg
 /// `selectionColor`, `borderColor`/`borderColorFocused`/`borderWidth` (or the
 /// combined border), `radius`, `padding`, `size`/`fontSize`, `weight`/
 /// `fontStyle`, `font`/`fontFamily`, `password`, `maxLength`, `caretBlink`,
-/// `placeholderAnimated`, `cursor`, `width`/`height`, `anchor`. Two-way signal
-/// binding (writing the bound signal on input) is still M3+.
+/// `placeholderAnimated`, `cursor`, `width`/`height`, `anchor`.
+/// Use `onChange` to update a bound signal when the user edits the field.
 fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<Widget> {
     let initial = prop_string_value(ctx, el, "value")
         .or_else(|| prop_string_value(ctx, el, "text"))
@@ -4794,7 +4815,8 @@ fn build_textfield(ctx: &mut Ctx, el: &Element, layout: &mut Layout) -> Result<W
     if let Some(ph) = prop_string_value(ctx, el, "placeholder") {
         tf = tf.placeholder(&ph)?;
     }
-    tf = tf.radius(style::f32_prop(el, "radius").unwrap_or(8.0));
+    let theme = unsafe { msys::UITheme_GetGlobal().as_ref() };
+    tf = tf.radius(style::f32_prop(el, "radius").unwrap_or_else(|| theme.map(|t|t.radius).unwrap_or(10.0)));
 
     // Colors: fill (background/bg), text (textColor/color), and accents.
     if let Some(bg) = style::fill_only(el) {

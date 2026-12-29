@@ -1,0 +1,24 @@
+// A compact default-controls showcase. Explicit props can override the theme.
+App() {
+  name: "Mocida â€” controles"
+  width: 460
+  height: 350
+  background: #F5F5F7
+  aa: "ssaa2x"
+  renderQuality: "high"
+  mainContent: Showcase
+}
+view Showcase() {
+  Stack(orientation: vertical, align: stretch, gap: 14, padding: 28, width: Window.width, height: Window.height, background: #F5F5F7) {
+    Text("Controles nativos", size: 25, color: #1C1C1E, weight: bold)
+    Text("Hierarquia clara e aÃ§Ãµes com estados legÃ­veis.", size: 14, color: #636366)
+    Rectangle(width: Window.width - 56, height: 110, background: #FFFFFF, radius: 12, padding: 16) {
+      Stack(orientation: vertical, gap: 8) {
+        Text("Projeto", size: 15, color: #1C1C1E, weight: bold)
+        Text("Pronto para continuar", size: 13, color: #636366)
+        Button("Abrir projeto", width: 150, height: 34)
+      }
+    }
+    Text("O tema define cor, raio e texto por padrÃ£o.", size: 12, color: #636366)
+  }
+}

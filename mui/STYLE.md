@@ -161,11 +161,26 @@ Rectangle(filterBlur: 12, gradientFrom: #30d158, gradientTo: #0a84ff)
 
 Prefer `Glass { effect:, blur:, … }` for material recipes (acrylic / liquid / vibrancy). Use `backdropBlur` when you only need blur+tint on a normal Stack/Rectangle.
 
-**Window-wide backdrop** (OS Mica/Acrylic/Vibrancy):
+**Window-wide glass**: use one portable intent and keep the window/root transparent:
 
 ```mui
-App(background: #0000, backdrop: "auto") { … }
+App() {
+  background: #00000000
+  backdrop: "glass"
+  aa: "ssaa2x"
+  renderQuality: "high"
+  mainContent: Root
+}
+view Root() {
+  Stack(width: Window.width, height: Window.height, background: #00000000) {
+    Text("Hello", color: #F5F5F7)
+  }
+}
 ```
+
+Call `mui_runtime::prefer_renderer(&cfg)` **before** `App::new` and `apply_backdrop(&cfg)` after creating the window. The runtime prepares transparency automatically. `glass` maps to Windows acrylic and macOS Liquid Glass / vibrancy; Linux uses KWin blur where available. Other compositors or systems without a native effect use an opaque fallback, so retain readable contrast and do not promise identical blur everywhere. Opaque child backgrounds cover the backdrop. Use `backdrop: "none"` for an opaque window. `aa: "ssaa2x"` smooths geometry and text but uses more GPU memory; `coverage` is cheaper for constrained devices. `msaa` controls edge-coverage samples and is not hardware MSAA on every renderer.
+
+For SwiftUI-like hierarchy, prefer native system typography, restrained surface tints, semantic sizes and clear primary/secondary states. Use `Glass` for a region inside the app; it does not replace a window backdrop.
 
 ---
 
@@ -281,3 +296,9 @@ other widgets get fill-gradient underpaint when `gradientFrom`/`To` are set.
 
 Headers live under `mocida/src/headers/uikit/`. Keep this file and the headers
 in sync when behavior changes (see `.skills/code-doc-parity.md`).
+
+## Default controls and themes
+
+New buttons use `UITheme_GetGlobal()` for their primary fill, text color, and corner radius. Set a light or dark `UITheme` before constructing widgets; use explicit MUI properties for one-off overrides. Default light and dark surfaces use neutral grays with one blue accent. Choose one primary action per region, provide a readable text label, and avoid relying on color alone for state. Theme changes affect newly created widgets; existing widgets keep their styles.
+
+Default `Input` / `TextField` controls inherit the theme's surface, text, border, accent, and radius. Set `value` and `onChange` for editable signals; use a short placeholder as a hint, not as the only label. Explicit colors and radius override the theme. For device selection, display the active device name, provide a clear action to change it, and keep the selection when reopening the app.
