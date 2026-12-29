@@ -117,6 +117,9 @@ void UIWin32Canvas_FrameReady(void) {
 
 static DWORD WINAPI pace_frames(void *unused) {
     (void)unused;
+    /* Only the pacing worker gets a short scheduling boost. It sleeps
+     * between requests and never runs layout or user callbacks. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     LARGE_INTEGER rate, last, now;
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&last);
@@ -153,9 +156,9 @@ static DWORD WINAPI pace_frames(void *unused) {
             if (now.QuadPart + delay - last.QuadPart < minimum) delay += period;
             /* High-refresh timers can overshoot the vblank by a scheduler
              * quantum. Sleep for the bulk of the period and reserve at most
-             * 350us for the final alignment, only for a requested frame. */
+             * 500us for the final alignment, only for a requested frame. */
             const LONGLONG deadline = now.QuadPart + delay;
-            const LONGLONG lead = period * 120 <= rate.QuadPart ? rate.QuadPart * 350 / 1000000 : 0;
+            const LONGLONG lead = period * 120 <= rate.QuadPart ? rate.QuadPart / 2000 : 0;
             LARGE_INTEGER due;
             LONGLONG sleepTicks = delay > lead ? delay - lead : 0;
             if (!sleepTicks) {
@@ -2384,7 +2387,16 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         }
         /* Child controls keep their clicks. Empty title-strip space drags
          * the window and supports the standard double-click gesture. */
-        return point.y < pixels(h, 32) ? HTCAPTION : HTCLIENT;
+        if (point.y >= pixels(h, 32)) return HTCLIENT;
+        if (h->items && composed_view(h) && h->view->count > 1) {
+            /* Windows asks the parent first. A caption response prevents
+             * delivery to the composed buttons, even when their HWND covers
+             * this point. WS_EX_TRANSPARENT is for painting, not input. */
+            HWND child = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+            if (child && child != window && child != h->items[0].hwnd &&
+                child != h->items[1].hwnd) return HTCLIENT;
+        }
+        return HTCAPTION;
     }
     case WM_GETMINMAXINFO: {
         MINMAXINFO *info = (MINMAXINFO *)lp;
