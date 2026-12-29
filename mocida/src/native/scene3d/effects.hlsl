@@ -145,6 +145,8 @@ float filteredOcclusion(float3 q,float3 normal,int size){
     float scale=1536./size, slope=length(dz);
     float bias=max(.00020,.00046*scale)+min(.0012,.12*slope);
     float softness=max(.00046,.00103*scale);
+    // The final receiver-plane fade is exactly zero past this slope.
+    [branch] if(slope>=.049) return 0.;
     float2 pixel=q.xy*size-.5;
     float gap=0;
     [unroll] for(int j=0;j<2;j++) [unroll] for(int i=0;i<2;i++){
@@ -155,13 +157,24 @@ float filteredOcclusion(float3 q,float3 normal,int size){
     float spread=smoothstep(.003,.091,gap);
     float radius=lerp(1.65,2.50,spread);
     float occluded=0,total=0;
-    [loop] for(int y=-2;y<=2;y++) [loop] for(int x=-2;x<=2;x++){
-        int2 at=int2(floor(pixel+.5))+int2(x,y);
+    int2 center=int2(floor(pixel+.5));
+    // Five consecutive taps fit in two packed float4 depth records.
+    // Clamp the outer two texels explicitly to avoid crossing a map row.
+    [loop] for(int y=-2;y<=2;y++){
+        int base=max(0,center.x-2);
+        int row=clamp(center.y+y,0,size-1);
+        int slot=4+((row*size+base)>>2);
+        float4 a=tree[slot],b=tree[min(slot+1,3+(size*size>>2))];
+        [unroll] for(int x=-2;x<=2;x++){
+        int2 at=center+int2(x,y);
         float2 d=at-pixel, w=max(0,1-d*d/(radius*radius));
-        float delta=q.z+dot(d,dz)-mapDepth(at,size);
+        int lane=(base&3)+clamp(at.x,0,size-1)-base;
+        float depth=lane<4?a[lane&3]:b[lane&3];
+        float delta=q.z+dot(d,dz)-depth;
         float weight=w.x*w.y;
         occluded+=weight*smoothstep(bias,bias+softness,delta);
         total+=weight;
+        }
     }
     return (1-smoothstep(.016,.049,slope))*lerp(.62,.39,spread)*occluded/max(.01,total);
 }
@@ -218,6 +231,8 @@ float3 reflectCity(float3 origin, float3 dir) {
     float3 horizon=lerp(float3(.29,.387,.435),float3(.61,.68,.72),day);
     float3 sky=lerp(horizon,lerp(float3(.079,.115,.166),float3(.26,.39,.49),day),smoothstep(.02,.82,altitude));
     sky*=.83+.32*wetNoise(dir.xz*(3.8/(.24+altitude))+mediaFrame*.000542);
+    // Match wet surfaces and the background to the same rotated panorama.
+    if(environment.x>0.) sky=lerp(sky,skyRadiance(unit(dir)),.25+.45*altitude);
     if (dir.y>=0. || dir.y<-.975) return sky;
     float best=5100.,tag=0.;
     float3 local=0.;
@@ -1944,7 +1959,7 @@ float4 fragMain(Varyings input):SV_Target {
         n=unit(tangent*normal.x+bitangent*normal.y+n*normal.z);
     }
     bool vehicleUV=vehicle && (finish==743 || finish==734 || finish==738 || finish>=1560);
-    if(!vehicleUV && input.detail.z>0 && input.surface.y>-745. && input.surface.y!=-101. && input.surface.y!=-123. && input.surface.y!=-124. && (input.surface.y>-334. || input.surface.y<-337.)) mr=atlas.SampleLevel(linearClamp,input.detail.zw,0).rgb;
+    if(!vehicleUV && input.detail.z>0 && (input.surface.y>-745. || (vehicle && finish>=747 && finish<=749)) && input.surface.y!=-101. && input.surface.y!=-123. && input.surface.y!=-124. && (input.surface.y>-334. || input.surface.y<-337.)) mr=atlas.SampleLevel(linearClamp,input.detail.zw,0).rgb;
     if(!smoothMesh && input.extra.x>0) ao=atlas.SampleLevel(linearClamp,input.extra.xy,0).r;
     if(!smoothMesh && input.extra.z>0) emissive=atlas.SampleLevel(linearClamp,input.extra.zw,0).rgb;
     if (input.surface.y>0) {
@@ -1988,7 +2003,10 @@ float4 fragMain(Varyings input):SV_Target {
             a=a*a;
             if(storyRoom && pos.w>0)a=fixtureWash(input.world,n,pos.xyz,pos.w);
             if(cone.w>0) a*=smoothstep(cos(radians(cone.w)),cos(radians(.77*cone.w)),dot(-L,ray));
-            if(a>0 && i==0 && fx[29].x<0)
+            // Zero diffuse and zero attenuation cannot contribute, including
+            // specular here. Interior visibility still drives contact shading.
+            [branch] if(a<=0 || (!storyRoom && room==0 && dot(n,L)<=0)) continue;
+            if(i==0 && fx[29].x<0)
                 a*=shadowMapPCF(input.world,dot(n,L),geomNormal);
             else if(a>.001 && (storyRoom || dot(geomNormal,L)>0) && (((uint)fx[29].y & (1u<<i))!=0u)) {
                 // Double sided room receivers can face away from the light.

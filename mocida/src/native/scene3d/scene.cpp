@@ -215,6 +215,8 @@ static bool validVertices(const UINative3DVertex* v, uint32_t count) {
 }
 
 static bool validMaterial(const float* src, uint32_t count, bool campaign) {
+    // A tag is constant across each surface. Always validate every other lane.
+    float lastTag = 0.f;
     for (uint32_t i=0;i<count;++i,src+=12) {
 #if defined(_M_X64) || defined(__SSE2__)
         auto bounded=[](__m128 p) {
@@ -235,6 +237,8 @@ static bool validMaterial(const float* src, uint32_t count, bool campaign) {
 #endif
         // The campaign uses the cutoff slot for OBJ surface/animated character tags.
         const float tag=-src[1];
+        if (tag==lastTag) continue;
+        lastTag=tag;
         const bool vehicle=(tag>=740 && tag<=749 && tag==std::floor(tag)) ||
             tag==734 || tag==738 || tag==1560 || tag==1562 || tag==1564 ||
             tag==1566 || tag==1568 || tag==1574 || tag==1575;
