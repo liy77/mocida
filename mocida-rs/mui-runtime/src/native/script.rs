@@ -4,7 +4,7 @@ use mikasa_syntax::expr::{
     UnOp,
 };
 use mui_syntax::ast::Handler;
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, sync::Arc};
 use Value::{Num, Str};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +36,13 @@ impl Value {
             Str(s) => s.clone(),
         }
     }
+    /// Transfer a computed string to its consumer without cloning it.
+    pub fn into_text(self) -> String {
+        match self {
+            Str(s) => s,
+            n => n.text(),
+        }
+    }
     pub fn truth(&self) -> bool {
         match self {
             Num(n) => n.is_finite() && *n != 0.,
@@ -46,11 +53,11 @@ impl Value {
 fn flag(b: bool) -> Value {
     Num(if b { 1. } else { 0. })
 }
-fn name(e: &Expr) -> Option<String> {
+fn name(e: &Expr) -> Option<Cow<'_, str>> {
     match &e.kind {
-        E::Ident(n) => Some(n.clone()),
-        E::Member { base, field, .. } => Some(format!("{}.{field}", name(base)?)),
-        E::Path { segments } => Some(segments.join(".")),
+        E::Ident(n) => Some(Cow::Borrowed(n.as_str())),
+        E::Member { base, field, .. } => Some(Cow::Owned(format!("{}.{field}", name(base)?))),
+        E::Path { segments } => Some(Cow::Owned(segments.join("."))),
         _ => None,
     }
 }
@@ -83,12 +90,13 @@ impl Vm {
     }
     fn test(&self, e: &Expr) -> bool {
         if let E::Ident(k) = &e.kind {
-            if !self.values.contains_key(k)
-                && !matches!(
-                    k.as_str(),
-                    "true" | "is_macos" | "is_windows" | "is_linux" | "event"
-                )
-            {
+            if let Some(value) = self.values.get(k) {
+                return value.truth();
+            }
+            if !matches!(
+                k.as_str(),
+                "true" | "is_macos" | "is_windows" | "is_linux" | "event"
+            ) {
                 return false;
             }
         }
@@ -98,25 +106,23 @@ impl Vm {
         if raw.is_empty() {
             return self.test(e);
         }
-        let parsed = {
-            let mut m = self.conditions.borrow_mut();
-            if let Some(e) = m.get(raw) {
-                e.clone()
-            } else {
-                let (expr, errors) = parse_expr(raw);
-                let val = expr.filter(|_| errors.is_empty()).map(Arc::new);
-                m.insert(raw.into(), val.clone());
-                val
-            }
-        };
-        parsed.is_some_and(|e| self.test(&e))
+        // Testing an expression reads the signal table only. Borrow the
+        // cached syntax directly, avoiding atomic Arc operations per node.
+        if let Some(parsed) = self.conditions.borrow().get(raw) {
+            return parsed.as_deref().is_some_and(|e| self.test(e));
+        }
+        let (expr, errors) = parse_expr(raw);
+        let parsed = expr.filter(|_| errors.is_empty()).map(Arc::new);
+        let result = parsed.as_deref().is_some_and(|e| self.test(e));
+        self.conditions.borrow_mut().insert(raw.into(), parsed);
+        result
     }
     pub fn eval(&self, e: &Expr) -> Value {
         let v = match &e.kind {
             E::Ident(n) => self.lookup(n),
             E::Member { field, .. } => {
                 let Some(k) = name(e) else { return Num(0.) };
-                if let Some(v) = self.values.get(&k) {
+                if let Some(v) = self.values.get(k.as_ref()) {
                     v.clone()
                 } else if matches!(field.as_str(), "key" | "ctrl" | "shift" | "alt" | "cmd") {
                     self.values
@@ -136,7 +142,7 @@ impl Vm {
                 for p in &s.parts {
                     match p {
                         StrPart::Lit(t) => out.push_str(t),
-                        StrPart::Expr(e) => out.push_str(&self.eval(e).text()),
+                        StrPart::Expr(e) => out.push_str(&self.eval(e).into_text()),
                     }
                 }
                 Str(out)
@@ -169,7 +175,7 @@ impl Vm {
                 } else {
                     Str(self
                         .eval(base)
-                        .text()
+                        .into_text()
                         .chars()
                         .nth(i)
                         .map(|c| c.to_string())
@@ -192,7 +198,11 @@ impl Vm {
         Num(match n.strip_prefix("Math.").unwrap_or(n) {
             "signal" | "computed" => return v(0),
             "format" | "format!" => {
-                return Str(self.format_args(&v(0).text(), args.get(1..).unwrap_or_default()))
+                let format = v(0).into_text();
+                if !format.contains(['{', '}']) {
+                    return Str(format);
+                }
+                return Str(self.format_args(&format, args.get(1..).unwrap_or_default()));
             }
             "abs" => a().abs(),
             "min" => a().min(b()),
@@ -208,7 +218,7 @@ impl Vm {
             "pow" => a().powf(b()),
             "int" => a().trunc(),
             "float" => a(),
-            "str" | "string" => return Str(v(0).text()),
+            "str" | "string" => return Str(v(0).into_text()),
             _ => 0.,
         })
     }
@@ -253,7 +263,7 @@ impl Vm {
                     {
                         out.push_str(&format!("{:0p$}", v.num() as i64));
                     } else {
-                        out.push_str(&v.text())
+                        out.push_str(&v.into_text())
                     }
                 } else {
                     out.push('{');
@@ -369,14 +379,19 @@ impl Vm {
         false
     }
     fn assign(&mut self, key: &str, op: AssignOp, v: Value) {
-        let old = self.values.get(key);
-        let a = old.map_or(0., Value::num);
-        let b = v.num();
+        let slot = self.values.get_mut(key);
+        let old = slot.as_deref();
+        // Plain writes need no numeric conversion of the previous value.
+        let (a, b) = if matches!(op, AssignOp::Plain) {
+            (0., 0.)
+        } else {
+            (old.map_or(0., Value::num), v.num())
+        };
         let out = match op {
             AssignOp::Plain => v,
             AssignOp::Add => {
                 if let Some(Str(s)) = old {
-                    Str(s.clone() + &v.text())
+                    Str(s.clone() + &v.into_text())
                 } else {
                     Num(a + b)
                 }
@@ -394,10 +409,10 @@ impl Vm {
         // values during expression evaluation.
         let out = match old {
             Some(Num(_)) => Num(out.num() as i32 as f64),
-            Some(Str(_)) => Str(out.text()),
+            Some(Str(_)) => Str(out.into_text()),
             None => out,
         };
-        if let Some(slot) = self.values.get_mut(key) {
+        if let Some(slot) = slot {
             *slot = out
         } else {
             self.values.insert(key.into(), out);
@@ -409,7 +424,9 @@ fn binary(op: BinOp, l: Value, r: Value) -> Value {
     let (a, b) = (l.num(), r.num());
     use BinOp::*;
     Num(match op {
-        Add if matches!(l, Str(_)) || matches!(r, Str(_)) => return Str(l.text() + &r.text()),
+        Add if matches!(l, Str(_)) || matches!(r, Str(_)) => {
+            return Str(l.into_text() + &r.into_text())
+        }
         Add => a + b,
         Sub => a - b,
         Mul => a * b,
@@ -421,7 +438,7 @@ fn binary(op: BinOp, l: Value, r: Value) -> Value {
         Eq | Ne => {
             let same = match (&l, &r) {
                 (Num(_), Num(_)) | (Str(_), Str(_)) => l == r,
-                _ => l.text() == r.text(),
+                _ => l.into_text() == r.into_text(),
             };
             return flag(same == (op == Eq));
         }
@@ -451,6 +468,26 @@ mod tests {
         vm.run_raw("n += 1");
         assert_eq!(vm.eval(&expr), Num(100.));
     }
+    #[test]
+    fn cached_conditions_read_current_signals_and_preserve_builtins() {
+        let mut vm = Vm::default();
+        let e = parse_expr("false").0.unwrap();
+        assert!(!vm.condition(&e, "visible"));
+        vm.values.insert("visible".into(), Str("yes".into()));
+        assert!(vm.condition(&e, "visible"));
+        vm.values.insert("visible".into(), Str("false".into()));
+        assert!(!vm.condition(&e, "visible"));
+        vm.values.insert("event.key".into(), Str("Enter".into()));
+        assert!(vm.condition(&e, "event"));
+        assert_eq!(
+            vm.call("format", &[parse_expr("42").0.unwrap()]),
+            Str("42".into())
+        );
+        assert_eq!(vm.format_args("{{asset}}", &[]), "{asset}");
+        vm.assign("visible", AssignOp::Plain, Num(42.));
+        assert_eq!(vm.values["visible"], Str("42".into()));
+    }
+
     #[test]
     fn events_and_timers() {
         let doc = mui_syntax::parse(
