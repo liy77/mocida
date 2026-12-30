@@ -6,20 +6,29 @@ use std::cell::RefCell;
 thread_local! {
     static DOC: std::cell::OnceCell<&'static Document> = const { std::cell::OnceCell::new() };
     static FORM: RefCell<Option<Form<'static>>> = const { RefCell::new(None) };
-    static OUTPUT: RefCell<CString> = RefCell::default();
+    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The document `resources` parsed, which `mount` takes over.
     static PARSED: RefCell<Option<(String, Box<Document>)>> = const { RefCell::new(None) };
     /// What the browser last received of each control.
     static SENT: RefCell<Vec<Sent>> = const { RefCell::new(Vec::new()) };
+    /// The signals the accessibility sent was read from.
+    static SIGNALS: RefCell<(u64, HashMap<String, String>)> = RefCell::default();
+    /// The effects of each embedded scene as the browser last received them.
+    static EFFECTS: RefCell<Vec<Option<([u32; 12], bool)>>> = const { RefCell::new(Vec::new()) };
+    /// The labels the browser holds, by the tick of the frame they came with.
+    static LABELS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// State of a control as the browser holds it.
 #[derive(PartialEq)]
 struct Sent {
     numbers: [i64; 16],
+    /// Whether the place is counted from where the content of a Scroll begins.
+    rides: bool,
     texts: [Vec<u8>; 3],
     items: Vec<Vec<u8>>,
     accessibility: Option<Value>,
+    target: Option<(usize, i32, String)>,
 }
 
 fn bytes(p: *const c_char) -> &'static [u8] {
@@ -37,33 +46,82 @@ fn string(p: *const c_char) -> String {
 }
 
 impl Sent {
-    fn numbers(c: &ffi::UINativeControl, info: &ffi::UINativeContainerInfo) -> [i64; 16] {
-        [
-            c.kind.into(), info.parent.into(), info.contentHeight.into(), c.x.into(), c.y.into(),
-            c.width.into(), c.height.into(), c.fontSize.into(), c.bold.into(), c.italic.into(),
+    fn numbers(form: &Form<'_>, i: usize) -> ([i64; 16], bool) {
+        let (c, info) = (&form.controls[i], &form.info[i]);
+        let rider = form.composed_rider(i);
+        let [x, y, w, h] = rider.unwrap_or([c.x.into(), c.y.into(), c.width.into(), c.height.into()]);
+        let numbers = [
+            c.kind.into(), info.parent.into(), info.contentHeight.into(), x, y,
+            w, h, c.fontSize.into(), c.bold.into(), c.italic.into(),
             c.textColor.into(), c.imageFit.into(), c.value.into(), c.minimum.into(),
             c.maximum.into(), info.itemCount.into(),
-        ]
+        ];
+        (numbers, rider.is_some())
     }
 
-    fn of(form: &Form<'_>, i: usize) -> Self {
+    fn target(form: &Form<'_>, i: usize) -> Option<(usize, i32, String)> {
+        form.composed_target(i).map(|(el, kind, label)| (el, kind, label.to_owned()))
+    }
+
+    fn of(form: &Form<'_>, i: usize, accessibility: Option<Value>) -> Self {
         let (c, info) = (&form.controls[i], &form.info[i]);
+        let (numbers, rides) = Self::numbers(form, i);
         Sent {
-            numbers: Self::numbers(c, info),
+            numbers,
+            rides,
             texts: [c.text, c.fontFamily, c.assetPath].map(|p| bytes(p).to_vec()),
             items: (0..info.itemCount as usize)
                 .map(|j| bytes(unsafe { *info.items.add(j) }).to_vec())
                 .collect(),
-            accessibility: form.composed_accessibility(i),
+            accessibility,
+            target: Self::target(form, i),
         }
     }
 
-    fn holds(&self, form: &Form<'_>, i: usize) -> bool {
+    /// Whether the accessibility sent still holds while the signals stay.
+    fn same_target(&self, form: &Form<'_>, i: usize) -> bool {
+        match (&self.target, form.composed_target(i)) {
+            (None, None) => true,
+            (Some((el, kind, label)), Some((e, k, l))) => *el == e && *kind == k && label == l,
+            _ => false,
+        }
+    }
+
+    fn same_texts(&self, form: &Form<'_>, i: usize) -> bool {
         let (c, info) = (&form.controls[i], &form.info[i]);
-        self.numbers == Self::numbers(c, info)
-            && [c.text, c.fontFamily, c.assetPath].iter().zip(&self.texts).all(|(&p, t)| bytes(p) == t.as_slice())
+        [c.text, c.fontFamily, c.assetPath].iter().zip(&self.texts).all(|(&p, t)| bytes(p) == t.as_slice())
+            && self.items.len() == info.itemCount as usize
             && self.items.iter().enumerate().all(|(j, t)| bytes(unsafe { *info.items.add(j) }) == t.as_slice())
-            && self.accessibility == form.composed_accessibility(i)
+    }
+
+    /// What the browser needs of control `i` now, or nothing when it holds it already.
+    fn update(&mut self, form: &Form<'_>, i: usize, still: bool) -> Option<Value> {
+        let (now, rides) = Self::numbers(form, i);
+        let texts = self.same_texts(form, i);
+        let holds = texts && now == self.numbers && rides == self.rides;
+        if !still || !self.same_target(form, i) {
+            let accessibility = form.composed_accessibility(i);
+            if accessibility != self.accessibility {
+                *self = Sent::of(form, i, accessibility);
+                return Some(node(form, i, self.accessibility.clone()));
+            }
+            self.target = Sent::target(form, i);
+        }
+        if holds {
+            return None;
+        }
+        if texts && now[..3] == self.numbers[..3] && now[7..] == self.numbers[7..] {
+            self.numbers = now;
+            self.rides = rides;
+            let mut place: Vec<Value> = now[3..7].iter().map(|&v| Value::from(v)).collect();
+            if rides {
+                place.push(Value::from(1));
+            }
+            return Some(Value::Array(place));
+        }
+        let accessibility = self.accessibility.take();
+        *self = Sent::of(form, i, accessibility);
+        Some(node(form, i, self.accessibility.clone()))
     }
 }
 
@@ -74,13 +132,18 @@ fn node(form: &Form<'_>, i: usize, accessibility: Option<Value>) -> Value {
     let items: Vec<_> = (0..info.itemCount as usize)
         .map(|j| string(unsafe { *info.items.add(j) }))
         .collect();
+    let rider = form.composed_rider(i);
+    let [x, y, w, h] = rider.unwrap_or([c.x.into(), c.y.into(), c.width.into(), c.height.into()]);
     let mut node = json!({
         "kind": c.kind, "parent": info.parent, "content": info.contentHeight, "items": items,
-        "x": c.x, "y": c.y, "w": c.width, "h": c.height, "text": string(c.text),
+        "x": x, "y": y, "w": w, "h": h, "text": string(c.text),
         "size": c.fontSize, "bold": c.bold, "italic": c.italic, "font": string(c.fontFamily),
         "color": c.textColor, "mode": c.imageFit, "value": c.value,
         "min": c.minimum, "max": c.maximum, "asset": string(c.assetPath),
     });
+    if rider.is_some() {
+        node["ride"] = Value::Bool(true);
+    }
     if let Some(a) = accessibility {
         node["accessibility"] = a;
     }
@@ -89,49 +152,33 @@ fn node(form: &Form<'_>, i: usize, accessibility: Option<Value>) -> Value {
 
 fn output(result: Result<Value, String>) -> *const c_char {
     let snapshot = result.unwrap_or_else(|error| json!({ "error": error }));
+    written(|text| serde_json::to_writer(text, &snapshot).unwrap())
+}
+
+/// Hands the browser the JSON that `fill` writes.
+fn written(fill: impl FnOnce(&mut Vec<u8>)) -> *const c_char {
     OUTPUT.with(|slot| {
         let mut s = slot.borrow_mut();
-        *s = CString::new(snapshot.to_string()).unwrap();
-        s.as_ptr()
+        let mut text = std::mem::take(&mut *s);
+        text.clear();
+        fill(&mut text);
+        text.push(0);
+        *s = text;
+        s.as_ptr().cast()
     })
 }
 
-#[cfg(test)]
-fn snapshot(form: &Form<'_>) -> Value {
-    let nodes = (0..form.controls.len())
-        .map(|i| node(form, i, form.composed_accessibility(i)))
-        .collect();
-    frame_of(form, nodes)
+fn signals(form: &Form<'_>) -> Value {
+    json!(form
+        .integers
+        .iter()
+        .filter_map(|name| Some((name, form.env.get(name)?.parse::<i32>().ok()?)))
+        .collect::<HashMap<_, _>>())
 }
 
-/// The whole document the first time, and afterwards only the controls that
-/// changed, with `null` in place of the others.
-fn changes(form: &Form<'_>) -> Value {
-    let nodes = SENT.with(|sent| {
-        let mut sent = sent.borrow_mut();
-        if sent.len() != form.controls.len() {
-            *sent = (0..form.controls.len()).map(|i| Sent::of(form, i)).collect();
-            return sent.iter().enumerate().map(|(i, s)| node(form, i, s.accessibility.clone())).collect();
-        }
-        sent.iter_mut()
-            .enumerate()
-            .map(|(i, s)| {
-                if s.holds(form, i) {
-                    return Value::Null;
-                }
-                *s = Sent::of(form, i);
-                node(form, i, s.accessibility.clone())
-            })
-            .collect()
-    });
-    frame_of(form, nodes)
-}
-
-fn frame_of(form: &Form<'_>, mut nodes: Vec<Value>) -> Value {
+/// The whole document.
+fn snapshot(form: &Form<'_>, mut nodes: Vec<Value>, layers: Vec<Value>) -> Value {
     let mut attach = |i: usize, key: &str, packet: Value| {
-        if nodes[i].is_null() {
-            nodes[i] = node(form, i, form.composed_accessibility(i));
-        }
         nodes[i][key] = packet;
     };
     for scene in &form.web_scenes {
@@ -142,13 +189,114 @@ fn frame_of(form: &Form<'_>, mut nodes: Vec<Value>) -> Value {
         let (i, packet) = canvas.web(&form.controls);
         attach(i, "canvas", packet);
     }
-    let signals: HashMap<_, _> = form
-        .integers
-        .iter()
-        .filter_map(|name| Some((name, form.env.get(name)?.parse::<i32>().ok()?)))
-        .collect();
-    json!({"layers":form.web_layers(),"signals":signals,"width": form.client_width, "height": form.client_height, "dark": form.dark,
-           "minWidth": form.min_width, "minHeight": form.min_height, "nodes": nodes})
+    let mut model = json!({"width": form.client_width, "height": form.client_height, "dark": form.dark,
+           "minWidth": form.min_width, "minHeight": form.min_height, "ride": form.composed_ride()});
+    model["signals"] = signals(form);
+    model["layers"] = Value::Array(layers);
+    model["nodes"] = Value::Array(nodes);
+    model
+}
+
+#[cfg(test)]
+fn whole(form: &Form<'_>) -> Value {
+    let nodes = (0..form.controls.len()).map(|i| node(form, i, form.composed_accessibility(i))).collect();
+    snapshot(form, nodes, form.web_layers())
+}
+
+/// The whole document the first time, and afterwards only what changed: `changed` lists
+/// `[index, control]`, where `[x, y, w, h]` is a control that only moved (with a fifth `1`
+/// when it rides the Scroll), and `null` stands for signals and labels the browser holds.
+fn changes(form: &Form<'_>, out: &mut Vec<u8>) {
+    use std::io::Write;
+    let first = SENT.with(|sent| sent.borrow().len() != form.controls.len());
+    let still = SIGNALS.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        let vars = &form.env.vars;
+        if !first && (seen.0 == vars.stamp() || seen.1.len() == vars.len() && seen.1.iter().eq(vars.iter())) {
+            seen.0 = vars.stamp();
+            return true;
+        }
+        seen.0 = vars.stamp();
+        seen.1.clone_from(vars);
+        false
+    });
+    if first {
+        EFFECTS.with(|e| e.borrow_mut().clear());
+        LABELS.with(|l| l.set(None));
+        let nodes = SENT.with(|sent| {
+            let mut sent = sent.borrow_mut();
+            *sent = (0..form.controls.len()).map(|i| Sent::of(form, i, form.composed_accessibility(i))).collect();
+            sent.iter().enumerate().map(|(i, s)| node(form, i, s.accessibility.clone())).collect()
+        });
+        let model = snapshot(form, nodes, layer_changes(form));
+        for canvas in &form.canvases {
+            if let Some(tick) = model["nodes"][canvas.web_index()]["canvas"]["frame"]["tick"].as_u64() {
+                LABELS.with(|l| l.set(Some(tick)));
+            }
+        }
+        serde_json::to_writer(out, &model).unwrap();
+        return;
+    }
+    let _ = write!(out, "{{\"width\":{},\"height\":{},\"dark\":{},\"minWidth\":{},\"minHeight\":{},\"ride\":",
+        form.client_width, form.client_height, form.dark, form.min_width, form.min_height);
+    serde_json::to_writer(&mut *out, &form.composed_ride()).unwrap();
+    out.extend_from_slice(b",\"signals\":");
+    if still {
+        out.extend_from_slice(b"null");
+    } else {
+        serde_json::to_writer(&mut *out, &signals(form)).unwrap();
+    }
+    out.extend_from_slice(b",\"layers\":");
+    serde_json::to_writer(&mut *out, &layer_changes(form)).unwrap();
+    out.extend_from_slice(b",\"changed\":[");
+    SENT.with(|sent| {
+        let mut sent = sent.borrow_mut();
+        let mut any = false;
+        for (i, s) in sent.iter_mut().enumerate() {
+            let mut change = s.update(form, i, still);
+            let scene = form.web_scenes.iter().find(|scene| scene.web_index() == i);
+            let canvas = form.canvases.iter().find(|canvas| canvas.web_index() == i);
+            if change.is_none() && scene.is_none() && canvas.is_none() {
+                continue;
+            }
+            if any {
+                out.push(b',');
+            }
+            any = true;
+            let _ = write!(out, "[{i},");
+            if scene.is_none() && canvas.is_none() {
+                serde_json::to_writer(&mut *out, &change).unwrap();
+                out.push(b']');
+                continue;
+            }
+            let mut control = match change.take() {
+                Some(v) if v.is_object() => v,
+                _ => node(form, i, s.accessibility.clone()),
+            };
+            if let Some(scene) = scene {
+                control["scene"] = scene.web_packet().1;
+            }
+            serde_json::to_writer(&mut *out, &control).unwrap();
+            if let Some(canvas) = canvas {
+                out.pop();
+                out.extend_from_slice(b",\"canvas\":");
+                let mut held = LABELS.with(|l| l.get());
+                if canvas.write_web(out, &mut held) {
+                    LABELS.with(|l| l.set(held));
+                } else {
+                    serde_json::to_writer(&mut *out, &canvas.web(&form.controls).1).unwrap();
+                }
+                out.push(b'}');
+            }
+            out.push(b']');
+        }
+    });
+    out.extend_from_slice(b"]}");
+}
+
+/// The embedded scenes, without the effects the browser already holds.
+fn layer_changes(form: &Form<'_>) -> Vec<Value> {
+    EFFECTS.with(|sent| form.web_layers_since(Some(&mut sent.borrow_mut())))
 }
 
 pub fn mount(source: &str) -> *const c_char {
@@ -172,8 +320,9 @@ pub fn mount(source: &str) -> *const c_char {
         })?;
         let mut form = Form::structure_for(doc, &config, Some(Path::new("/mui")), true)?;
         form.assets.browser_paths(&mut form.controls)?;
+        form.lift_scenes();
         SENT.with(|sent| sent.borrow_mut().clear());
-        let mut model = changes(&form);
+        let mut model = first_frame(&form);
         model["background"] = json!(doc.app.as_ref().and_then(|a| a.background));
         model["material"] = json!(form.material);
         model["fonts"] = json!(form
@@ -196,19 +345,42 @@ pub fn mount(source: &str) -> *const c_char {
     }))
 }
 
+/// The whole document, which later frames build on.
+fn first_frame(form: &Form<'_>) -> Value {
+    SENT.with(|sent| sent.borrow_mut().clear());
+    let mut text = Vec::new();
+    changes(form, &mut text);
+    serde_json::from_slice(&text).unwrap()
+}
+
 fn update(f: impl FnOnce(&mut Form<'_>) -> Result<(), &'static str>) -> *const c_char {
-    output(FORM.with(|state| {
+    FORM.with(|state| {
         let mut state = state.borrow_mut();
-        let form = state.as_mut().ok_or("missing web document")?;
-        f(form)?;
-        for s in &mut form.web_scenes {
-            s.advance().map_err(|_| "invalid scene animation")?;
+        let Some(form) = state.as_mut() else {
+            return output(Err("missing web document".into()));
+        };
+        if let Err(e) = f(form) {
+            return output(Err(e.into()));
         }
-        Ok(changes(form))
-    }))
+        for s in &mut form.web_scenes {
+            if s.advance().is_err() {
+                return output(Err("invalid scene animation".into()));
+            }
+        }
+        written(|text| changes(form, text))
+    })
 }
 
 pub fn event(index: usize, value: i32, text: &str) -> *const c_char {
+    // Embedded scenes that only moved need no snapshot of the document.
+    if index == 0 && value == 16 {
+        return output(FORM.with(|state| {
+            let mut state = state.borrow_mut();
+            let form = state.as_mut().ok_or("missing web document")?;
+            form.advance_layers()?;
+            Ok(json!({"layers": layer_changes(form)}))
+        }));
+    }
     update(|form| {
         if index == 0 && value == 14 {
             return form.advance_layers();
@@ -223,16 +395,21 @@ pub fn event(index: usize, value: i32, text: &str) -> *const c_char {
             c.value = value;
         }
         form.event(index, value, text)?;
-        form.advance_layers()
+        form.settle_layers()
     })
 }
 
 /// Starts a bridge request. The snapshot carries the request body.
 pub fn bridge_take() -> *const c_char {
-    output(FORM.with(|state| {
+    FORM.with(|state| {
         let mut state = state.borrow_mut();
-        let form = state.as_mut().ok_or("missing web document")?;
-        let (cmd, values) = form.bridge_take()?;
+        let Some(form) = state.as_mut() else {
+            return output(Err("missing web document".into()));
+        };
+        let (cmd, values) = match form.bridge_take() {
+            Ok(taken) => taken,
+            Err(e) => return output(Err(e.into())),
+        };
         let mut inputs = serde_json::Map::new();
         for (name, value, integer) in values {
             let value = match value.parse::<i32>() {
@@ -241,10 +418,14 @@ pub fn bridge_take() -> *const c_char {
             };
             inputs.insert(name, value);
         }
-        let mut model = changes(form);
-        model["request"] = json!({"cmd": cmd, "state": inputs});
-        Ok(model)
-    }))
+        written(|text| {
+            changes(form, text);
+            text.pop();
+            text.extend_from_slice(b",\"request\":");
+            serde_json::to_writer(&mut *text, &json!({"cmd": cmd, "state": inputs})).unwrap();
+            text.push(b'}');
+        })
+    })
 }
 
 /// Applies a bridge reply `{"state": {...}}`, or records a transport error.
@@ -305,9 +486,6 @@ pub fn resources(source: &str) -> *const c_char {
                         let path = scene::shader_path(&src, true)?;
                         Assets::supported(&path, &["wgsl"])?;
                         paths.insert(path);
-                        if paths.len() > 64 {
-                            return Err("too many shader assets".into());
-                        }
                     }
                 }
             }
@@ -335,9 +513,6 @@ pub fn resources(source: &str) -> *const c_char {
                         return Err("invalid web scene path".into());
                     }
                     paths.insert(path);
-                    if paths.len() > 64 {
-                        return Err("too many web assets".into());
-                    }
                 }
             }
             walk(&el.children, paths)?;
@@ -359,9 +534,6 @@ pub fn resources(source: &str) -> *const c_char {
                     return Err("invalid web image path".into());
                 }
                 paths.insert(path);
-                if paths.len() > 64 {
-                    return Err("too many web assets".into());
-                }
             }
         }
         PARSED.with(|p| *p.borrow_mut() = Some((source.to_owned(), doc)));
@@ -498,6 +670,72 @@ mod tests {
     }
 
     #[test]
+    fn uncovered_scenes_are_shown_above_the_backing() {
+        let source = r##"App() {
+                width: 800
+                height: 600
+                entry: Test
+            }
+            view Test() {
+                mut cover = signal(0)
+                Stack(freeLayout: true, width: Window.width, height: Window.height, background: #101418) {
+                    VStack(x: 40, y: 30, width: 320, height: 200) {
+                        Scene3D(width: 320, height: 200, mode: "3d", shader: "hd2d") {
+                            Mesh3D(shape: "box", z: -100, scale: 20)
+                            DirectionalLight(dy: 1)
+                        }
+                    }
+                    if cover == 1 {
+                        Rectangle(x: 50, y: 40, width: 60, height: 60, background: #ff0000)
+                    }
+                }
+            }"##;
+        let doc = mui_syntax::parse(source);
+        let config = crate::window_config(&doc, "Test");
+        let mut form = Form::structure_for(&doc, &config, Some(Path::new("/mui")), true).unwrap();
+        form.lift_scenes();
+        form.layout(800, 600);
+        form.refresh_composed().unwrap();
+        let above = form.web_layers()[0]["above"].clone();
+        assert_eq!(above, json!([40., 30., 320., 200., 40., 30., 320., 200., 1.]));
+        form.update("cover".into(), "1".into()).unwrap();
+        form.refresh_composed().unwrap();
+        assert!(form.web_layers()[0]["above"].is_null());
+        form.update("cover".into(), "0".into()).unwrap();
+        form.refresh_composed().unwrap();
+        assert_eq!(form.web_layers()[0]["above"], above);
+    }
+
+    #[test]
+    fn documents_may_list_many_images() {
+        let images = |count: usize| {
+            (0..count)
+                .map(|i| format!(r#"Image("icons/i{i}.png", width: 16, height: 16)"#))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let source = |count: usize| {
+            format!(
+                r##"App() {{
+                width: 800
+                height: 600
+                entry: Test
+            }}
+            view Test() {{
+                VStack(width: Window.width, height: Window.height, background: #101418) {{
+                    {}
+                }}
+            }}"##,
+                images(count)
+            )
+        };
+        let reply = resources(&source(200));
+        let reply: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(reply) }.to_str().unwrap()).unwrap();
+        assert_eq!(reply.as_array().map(Vec::len), Some(200));
+    }
+
+    #[test]
     fn conditional_scene_assets_are_listed() {
         let reply = resources(&page(r#"Mesh3D(source: "scene/model.glb", z: -100)"#));
         let reply: Value =
@@ -554,13 +792,13 @@ mod tests {
         form.layout(800, 600);
         form.update("open".into(), "1".into()).unwrap();
         form.refresh_composed().unwrap();
-        let shot = snapshot(&form);
+        let shot = whole(&form);
         let frame = &shot["nodes"][0]["canvas"]["frame"];
         assert_eq!((&frame["width"], &frame["height"]), (&json!(1600), &json!(1200)));
         assert_eq!((&shot["layers"][0]["w"], &shot["layers"][0]["h"]), (&json!(640), &json!(400)));
         assert_eq!(shot["width"], 800);
         form.layout(2048, 2048);
-        assert_eq!(snapshot(&form)["nodes"][0]["canvas"]["frame"]["width"], 2048);
+        assert_eq!(whole(&form)["nodes"][0]["canvas"]["frame"]["width"], 2048);
         density(1.);
     }
 
@@ -570,14 +808,73 @@ mod tests {
         let config = crate::window_config(&doc, "Test");
         let mut form = Form::structure_for(&doc, &config, Some(Path::new("/mui")), true).unwrap();
         form.layout(800, 600);
-        SENT.with(|sent| sent.borrow_mut().clear());
-        assert_eq!(changes(&form), snapshot(&form));
-        let again = changes(&form);
-        assert!(again["nodes"][0]["canvas"]["frame"].is_object());
-        assert!(again["nodes"].as_array().unwrap()[1..].iter().all(Value::is_null));
+        assert_eq!(first_frame(&form), whole(&form));
+        let again = next(&form);
+        assert_eq!(again["changed"].as_array().unwrap().len(), 1);
+        assert!(again["signals"].is_null());
+        assert!(change(&again, 0)["canvas"]["frame"]["labels"].is_null());
+        assert_eq!(again["layers"][0]["scene"], json!(true));
         form.controls[1].x += 3;
-        let moved = changes(&form);
-        assert_eq!(moved["nodes"][1], snapshot(&form)["nodes"][1]);
+        let moved = next(&form);
+        let c = &form.controls[1];
+        assert_eq!(change(&moved, 1), json!([c.x, c.y, c.width, c.height]));
+        form.controls[1].value += 1;
+        let changed = next(&form);
+        assert_eq!(change(&changed, 1), whole(&form)["nodes"][1]);
+        form.update("open".into(), "1".into()).unwrap();
+        form.refresh_composed().unwrap();
+        let opened = next(&form);
+        assert_eq!(opened["signals"]["open"], 1);
+        let frame = change(&opened, 0)["canvas"]["frame"].clone();
+        assert!(frame["labels"].is_array());
+        let expected = whole(&form)["nodes"][0]["canvas"]["frame"].clone();
+        assert_eq!(frame["labels"].as_array().unwrap().len(), expected["labels"].as_array().unwrap().len());
+        for (a, b) in frame["labels"].as_array().unwrap().iter().zip(expected["labels"].as_array().unwrap()) {
+            let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(b) {
+                match (a.as_f64(), b.as_f64()) {
+                    (Some(a), Some(b)) => assert!((a - b).abs() < 1e-3),
+                    _ => assert_eq!(a, b),
+                }
+            }
+        }
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    fn next(form: &Form<'_>) -> Value {
+        let mut text = Vec::new();
+        changes(form, &mut text);
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    fn change(model: &Value, i: usize) -> Value {
+        model["changed"].as_array().unwrap().iter().find(|c| c[0] == i).map_or(Value::Null, |c| c[1].clone())
+    }
+
+    #[test]
+    fn targets_of_a_scroll_ride_its_content() {
+        let rows: String = (0..30).map(|i| format!(r#"Button("Row {i}", variant: "flat", width: 300, height: 60)"#)).collect();
+        let source = page(r#"Mesh3D(shape: "box", z: -100, scale: 20)"#).replace(
+            r##"Text("page", color: #ffffff)"##,
+            &format!("Scroll(width: 400, height: 300) {{ VStack(width: 400) {{ {rows} }} }}"),
+        );
+        let doc = mui_syntax::parse(&source);
+        let config = crate::window_config(&doc, "Test");
+        let mut form = Form::structure_for(&doc, &config, Some(Path::new("/mui")), true).unwrap();
+        form.layout(800, 600);
+        let before = first_frame(&form);
+        let ride = before["ride"].as_array().expect("a Scroll to ride").clone();
+        let riders: Vec<usize> = (0..form.controls.len()).filter(|&i| before["nodes"][i]["ride"] == true).collect();
+        assert!(riders.len() > 2);
+        let last = *riders.last().unwrap();
+        assert_eq!(before["nodes"][last]["h"], 60);
+        let (x, y) = (ride[0].as_f64().unwrap() + 10., ride[1].as_f64().unwrap() + 10.);
+        form.event(1, 9, &format!("{x},{y},10")).unwrap();
+        form.refresh_composed().unwrap();
+        let after = next(&form);
+        assert!(after["ride"][5].as_f64().unwrap() < ride[5].as_f64().unwrap());
+        assert!(change(&after, riders[1]).is_null());
         SENT.with(|sent| sent.borrow_mut().clear());
     }
 

@@ -87,6 +87,12 @@ pub(super) fn state(el: &Element, env: &Env) -> bool {
 pub(super) fn enabled(el: &Element, env: &Env) -> bool {
     style::bool_prop(el, "enabled").unwrap_or_else(|| env.get(&signal(el, "enabled")) != Some("0"))
 }
+fn face_of(el: &Element) -> String {
+    style::string_prop(el, "font")
+        .or_else(|| style::string_prop(el, "fontFamily"))
+        .unwrap_or_default()
+}
+
 fn caption(
     frame: &mut Frame,
     clip: Rect,
@@ -95,6 +101,7 @@ fn caption(
     size: f32,
     color: u32,
     center: bool,
+    font: String,
 ) {
     let visible = r.intersection(clip);
     if text.is_empty() || visible.w <= 0. || visible.h <= 0. {
@@ -112,6 +119,7 @@ fn caption(
         size,
         color,
         bold: true,
+        font,
         layout: Some((r, visible, if center { 2 } else { 1 })),
     });
 }
@@ -142,6 +150,40 @@ impl<'a> Interaction<'a> {
         let name = el.name.as_str();
         if matches!(name, "Glass" | "Canvas" | "Scene3D" | "Scene25D") {
             return Ok(false);
+        }
+        if let Some(flat) = item.paint.get().and_then(|s| s.flat) {
+            let id = self.target(item, r, 7);
+            self.hits[id - 1].visible = r.intersection(clip);
+            let radius = flat.radius.clamp(0., r.h * 0.5);
+            if self.focus == id {
+                let mut ring = Ink::flat(0, radius + 3.);
+                ring.stroke = if item.focus == 0 {
+                    ev.comfort.accent.map_or(0xcca2d5ff, |c| alpha(c, 0.8))
+                } else {
+                    item.focus
+                };
+                ring.width = 1.6;
+                frame.shape(r.inset(-3.), clip, &ring);
+            }
+            let (press, hover) = if flat.plain && self.browser && self.moving && !self.pressed {
+                self.held_response(el)
+            } else {
+                let fx = self.response(el, ev, r, flat.enabled)?;
+                (fx.press, fx.hover)
+            };
+            let ink = flat.ink.unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b });
+            let lit = (0.08 * hover + 0.08 * press).clamp(0., 0.16);
+            if lit > 0. && find_prop(el, "hoverBackground").is_none() {
+                fill(frame, r, clip, radius, alpha(ink, opacity * lit));
+            }
+            let text = alpha(ink, opacity * if flat.enabled { 1. } else { 0.48 });
+            if let Some(lead) = flat.lead {
+                let area = Rect::new(r.x + lead, r.y, (r.w - lead).max(1.), r.h);
+                caption(frame, clip, &item.label, area, item.size, text, false, face_of(el));
+            } else {
+                caption(frame, clip, &item.label, r, item.size, text, true, face_of(el));
+            }
+            return Ok(true);
         }
         // `variant: "flat"` keeps the authored background and border without glass.
         if keyword(el, "variant") == "flat"
@@ -178,9 +220,9 @@ impl<'a> Interaction<'a> {
                 if keyword(el, "align") == "left" {
                     let lead = ev.number(el, "paddingLeft", 12.);
                     let area = Rect::new(r.x + lead, r.y, (r.w - lead).max(1.), r.h);
-                    caption(frame, clip, &item.label, area, item.size, text, false);
+                    caption(frame, clip, &item.label, area, item.size, text, false, face_of(el));
                 } else {
-                    caption(frame, clip, &item.label, r, item.size, text, true);
+                    caption(frame, clip, &item.label, r, item.size, text, true, face_of(el));
                 }
             }
             return Ok(true);
@@ -336,6 +378,7 @@ impl<'a> Interaction<'a> {
                         size: item.size,
                         color: alpha(color(el, "fillColor").or(ev.comfort.accent).unwrap_or(0xff8fd8ff), opacity),
                         bold: true,
+                        font: face_of(el),
                         layout: Some((r, r.intersection(clip), 1)),
                     });
                     r.x + 34.
@@ -357,6 +400,7 @@ impl<'a> Interaction<'a> {
                         size: item.size,
                         color: text,
                         bold: item.bold,
+                        font: face_of(el),
                         layout: Some((area, area.intersection(clip), 1)),
                     });
                 }
@@ -385,7 +429,7 @@ impl<'a> Interaction<'a> {
                 if glass_button {
                     let foreground = color(el, "textColor").or_else(|| color(el, "color"))
                         .unwrap_or_else(|| frame.auto_ink(b));
-                    caption(frame, clip, &item.label, r, item.size, alpha(foreground, opacity), true);
+                    caption(frame, clip, &item.label, r, item.size, alpha(foreground, opacity), true, face_of(el));
                     return Ok(true);
                 }
                 // Keep a legible baseline across both the studio's white and dark lobes.
@@ -396,7 +440,7 @@ impl<'a> Interaction<'a> {
                     radius,
                     alpha(0xff081224, opacity * if metal { 0.59 } else { 0.15 }),
                 );
-                caption(frame, clip, &item.label, r, item.size, text, true);
+                caption(frame, clip, &item.label, r, item.size, text, true, face_of(el));
             }
             "TextInput" | "Input" | "TextField" => {
                 show(frame, cap(r, radius), 1.)?;
@@ -524,7 +568,7 @@ impl<'a> Interaction<'a> {
                 show(frame, cap(box_r, round), 0.75)?;
                 if t > 0.02 {
                     if name == "Checkbox" {
-                        caption(frame, clip, "✓", box_r, 16., alpha(0xffffffff, t), true)
+                        caption(frame, clip, "✓", box_r, 16., alpha(0xffffffff, t), true, face_of(el))
                     } else {
                         fill(
                             frame,
@@ -543,6 +587,7 @@ impl<'a> Interaction<'a> {
                     item.size,
                     text,
                     false,
+                    face_of(el),
                 );
             }
             "SegmentedControl" => {
@@ -585,7 +630,7 @@ impl<'a> Interaction<'a> {
                     // `icon:` on a Segment sits beside its label, the pair centred as one.
                     let icon = style::string_prop(child.el, "icon").unwrap_or_default();
                     if icon.is_empty() {
-                        caption(frame, clip, &child.label, cell, item.size, ink, true);
+                        caption(frame, clip, &child.label, cell, item.size, ink, true, face_of(child.el));
                         continue;
                     }
                     let glyph = (item.size * 1.3).ceil();
@@ -596,8 +641,8 @@ impl<'a> Interaction<'a> {
                         line_width(&child.label, item.size, true)
                     };
                     let left = cell.x + ((cell.w - glyph - gap - words) * 0.5).max(0.);
-                    caption(frame, clip, &icon, Rect::new(left, cell.y, glyph, cell.h), item.size * 1.15, ink, true);
-                    caption(frame, clip, &child.label, Rect::new(left + glyph + gap, cell.y, words, cell.h), item.size, ink, false);
+                    caption(frame, clip, &icon, Rect::new(left, cell.y, glyph, cell.h), item.size * 1.15, ink, true, face_of(child.el));
+                    caption(frame, clip, &child.label, Rect::new(left + glyph + gap, cell.y, words, cell.h), item.size, ink, false, face_of(child.el));
                 }
             }
             _ => unreachable!(),

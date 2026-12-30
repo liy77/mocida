@@ -30,6 +30,14 @@ body { margin:0; background:#e7ecf2; }
 #error { padding:16px; white-space:pre-wrap; }
 
 .mui canvas.control { pointer-events:none; }
+.mui .labels { position:absolute; left:0; top:0; width:0; height:0; pointer-events:none; }
+.mui .clip { position:absolute; left:0; top:0; overflow:hidden; contain:strict; }
+.mui .sheet { position:absolute; left:0; top:0; width:0; height:0; will-change:transform; }
+.mui .label { position:absolute; left:0; top:0; white-space:pre; line-height:1.25; align-items:center; contain:layout style; }
+.mui .target { left:0; top:0; contain:strict; }
+.mui .ride { position:absolute; left:0; top:0; overflow:hidden; contain:strict; pointer-events:none; }
+.mui .ride .sheet { will-change:auto; }
+.mui .ride .target { pointer-events:auto; }
 .mui iframe { border:none; }
 .mui .drop { border:2px dashed #8296ad; border-radius:12px; display:grid; place-items:center; }
 

@@ -259,6 +259,27 @@ async function pipeline(device, format, scene, custom={}, transparent=false) {
   });
 }
 
+// Blends a premultiplied scene over the composed frame.
+async function overlayPipeline({device,format}) {
+  const module=device.createShaderModule({code:`
+@group(0) @binding(0) var<uniform> place: array<vec4f,2>;
+@group(0) @binding(1) var image: texture_2d<f32>;
+@group(0) @binding(2) var linearClamp: sampler;
+struct Out { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+@vertex fn vert(@builtin(vertex_index) id:u32)->Out {
+  let corners=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1));
+  let uv=corners[id];
+  return Out(vec4f(place[0].xy+uv*place[0].zw,0,1),uv);
+}
+@fragment fn frag(i:Out)->@location(0) vec4f {
+  return textureSampleLevel(image,linearClamp,i.uv,0)*place[1].x;
+}`});
+  const over={srcFactor:'one',dstFactor:'one-minus-src-alpha'};
+  return device.createRenderPipelineAsync({layout:'auto',
+    vertex:{module,entryPoint:'vert'},
+    fragment:{module,entryPoint:'frag',targets:[{format,blend:{color:over,alpha:over}}]}});
+}
+
 // Shared composition tiles are BGRA in the WASM heap. Consume them before
 // calling the runtime again so memory growth cannot detach a pending upload.
 function compositionTile(module,frame,fallback,node) {
@@ -338,13 +359,13 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
       while (latest&&!disposed) {
         const current=latest;
         latest=null;
-        const images=await Promise.all(embedded.map((s,i)=>current.layers[i].w&&current.layers[i].h?s.draw(current.layers[i],current.signals):null));
+        const images=await Promise.all(embedded.map((s,i)=>current.layers[i].w&&current.layers[i].h&&!current.layers[i].above?s.draw(current.layers[i],current.signals):null));
         if (disposed) return;
         let changed=false;
         images.forEach((bytes,i)=>{
           if (!bytes) return;
           const dst=(latest||current).layers[i], src=current.layers[i];
-          if (dst.w!==src.w||dst.h!==src.h) return;
+          if (dst.w!==src.w||dst.h!==src.h||dst.above) { embedded[i].forget?.(); return; }
           module.HEAPU8.set(bytes,dst.target);
           changed=true;
         });
@@ -371,13 +392,43 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
       : paintCanvas(node,painter,signals,invalidate,gpu?null:el);
     surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint,false,canvasLayers[i]):{draw:paint,destroy(){}});
   });
+  // Scenes that nothing covers are blended over the backing by the GPU.
+  const backingAt=nodes.findIndex(c=>c.canvas?.frame);
+  const backing=surfaces.get(backingAt);
+  if (backing&&embedded.length) backing.overlay=await overlayPipeline(gpu);
+  let lifted=[];
+  function lift(model) {
+    const next=[];
+    let moved=false;
+    embedded.forEach((s,i)=>{
+      const layer=model.layers[i];
+      if (!layer.above) return;
+      moved=s.present(layer)||moved;
+      next.push({texture:s.output(),at:layer.above});
+    });
+    moved||=next.length!==lifted.length||next.some((l,i)=>l.texture!==lifted[i].texture||l.at.some((v,k)=>v!==lifted[i].at[k]));
+    lifted=next;
+    if (backing) backing.layers=next;
+    return moved;
+  }
+  function scenes(model) {
+    if (!embedded.length||disposed) return false;
+    const moved=lift(model);
+    if (model.layers.some(l=>l.w&&l.h&&!l.above)) compose(model).catch(error=>{if (!disposed) console.error(error);});
+    else if (busy) latest=model;
+    return moved;
+  }
   return {
     advance(model) {
-      if (embedded.length) compose(model).catch(error=>{if (!disposed) console.error(error);});
+      if (scenes(model)&&backing) backing.redraw(model.nodes[backingAt],model.signals);
     },
     draw(model) {
-      this.advance(model);
-      for (const [i,s] of surfaces) s.draw(model.nodes[i],model.signals); },
+      const moved=scenes(model);
+      for (const [i,s] of surfaces) {
+        if (moved&&s===backing) s.redraw(model.nodes[i],model.signals);
+        else s.draw(model.nodes[i],model.signals);
+      }
+    },
     destroy() { disposed=true;for (const s of embedded) s.destroy();for (const s of surfaces.values()) s.destroy(); surfaces.clear(); }
   };
 }
@@ -398,9 +449,12 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
   const matrix=buffer(64,GPUBufferUsage.UNIFORM);
   const sampler=device.createSampler({magFilter:'linear',minFilter:'linear'});
   const params=solid?buffer(120*4,GPUBufferUsage.UNIFORM):null;
-  let vertices,indices,depth,msaa,texture,group,attrs,source,postGroup,shadowTree,ping;
+  let vertices,indices,depth,msaa,texture,group,attrs,source,postGroup,shadowTree,ping,written;
   const stageBuffers=post?.map(()=>buffer(120*4,GPUBufferUsage.UNIFORM))||[];
   function writeParams(effects){
+    const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+    if (written&&same(written.data,effects.data)&&written.passes.every((p,i)=>same(p.values,effects.passes[i].values))) return;
+    written=effects;
     const uniforms=new Float32Array(effects.data);
     device.queue.writeBuffer(params,0,uniforms);
     for(const [i,b] of stageBuffers.entries()){
@@ -440,6 +494,33 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
   else bind(1,1,new Uint8Array([255,255,255,255]));
   const limit=device.limits.maxTextureDimension2D;
   let lastCamera,output,lastSignals,revision=scene?.version,readback,pixels,shown;
+  // Whether the WASM slot holds what `output` shows.
+  let read=true,kept,spare,keptTick,packed,layout=scene?.effects?.layout;
+  const slots=[];
+  function blendLayers(encoder,target,size,node) {
+    const layers=this.layers;
+    if (!layers?.length||!this.overlay) return;
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:target.createView(),loadOp:'load',storeOp:'store'}]});
+    pass.setPipeline(this.overlay);
+    const kx=size[0]/node.w, ky=size[1]/node.h;
+    layers.forEach(({texture:image,at},i)=>{
+      const [x,y,w,h,cx,cy,cw,ch,opacity]=at;
+      const x0=Math.max(0,Math.round(cx*kx)), y0=Math.max(0,Math.round(cy*ky));
+      const x1=Math.min(size[0],Math.round((cx+cw)*kx)), y1=Math.min(size[1],Math.round((cy+ch)*ky));
+      if (x1<=x0||y1<=y0) return;
+      const slot=slots[i]||(slots[i]={buffer:buffer(32,GPUBufferUsage.UNIFORM)});
+      if (slot.image!==image) {
+        slot.image=image;
+        slot.group=device.createBindGroup({layout:this.overlay.getBindGroupLayout(0),entries:[
+          {binding:0,resource:{buffer:slot.buffer}},{binding:1,resource:image.createView()},{binding:2,resource:sampler}]});
+      }
+      device.queue.writeBuffer(slot.buffer,0,new Float32Array([2*x/node.w-1,1-2*y/node.h,2*w/node.w,-2*h/node.h,opacity,0,0,0]));
+      pass.setBindGroup(0,slot.group);
+      pass.setScissorRect(x0,y0,x1-x0,y1-y0);
+      pass.draw(6);
+    });
+    pass.end();
+  }
   function updateBuffer(old,offset,bytes,usage) {
     if (old.size<bytes) {
       old.destroy();
@@ -448,15 +529,46 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
     device.queue.writeBuffer(old,0,module.HEAPU8.subarray(offset,offset+bytes));
     return old;
   }
+  function readBack(encoder,w,h,size) {
+    // One readback at a time runs per layer, so its buffers are kept.
+    read=true;
+    const stride=Math.ceil(w/64)*256;
+    if (!readback||readback.size!==stride*h) {
+      readback?.destroy();
+      readback=device.createBuffer({size:stride*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+    }
+    if (!pixels||pixels.length!==4*w*h) pixels=new Uint8Array(4*w*h);
+    const source=readback, bytes=pixels;
+    encoder.copyTextureToBuffer({texture:output},{buffer:source,bytesPerRow:stride},size);
+    device.queue.submit([encoder.finish()]);
+    return source.mapAsync(GPUMapMode.READ).then(()=>{
+      const mapped=new Uint8Array(source.getMappedRange());
+      if (stride===w*4) bytes.set(mapped.subarray(0,bytes.length));
+      else for (let y=0;y<h;y++) bytes.set(mapped.subarray(y*stride,y*stride+w*4),y*w*4);
+      source.unmap();
+      if (format==='rgba8unorm') for(let n=0;n<bytes.length;n+=4) {
+        const red=bytes[n];bytes[n]=bytes[n+2];bytes[n+2]=red;
+      }
+      return bytes;
+    });
+  }
   return {
-    draw(node,signals) {
+    // Shows an embedded scene on a canvas of its own, without reading it back.
+    forget() { read=false; },
+    // Renders an embedded scene into its own texture. True when it changed.
+    present(node) { return this.draw(node,null,true)===true; },
+    output:()=>output,
+    redraw(node,signals) { shown=null; this.draw(node,signals); },
+    draw(node,signals,into=false) {
       const {w,h}=node;
       if (offscreen&&!scene) {
         const key=JSON.stringify([w,h,signals]);
         if (key===lastSignals) return;
         lastSignals=key;
       }
-      const d=offscreen?1:Math.min(devicePixelRatio,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
+      // A scene shown on its own texture follows the display density. A read-back
+      // stays at one pixel per logical unit, because that path copies w by h.
+      const d=offscreen&&!into?1:Math.min(devicePixelRatio,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
       const frame=node.canvas?.frame;
       // A frame drawn at the display density is presented pixel for pixel.
       const exact=frame&&!offscreen&&frame.width>w&&frame.width<=limit&&frame.height<=limit;
@@ -468,19 +580,72 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
           frame.width===size[0] && frame.height===size[1]) {
         // `size` of the composed canvas counts the frames that changed.
         const key=[node.size,frame.pixels,size[0],size[1]].join();
-        if (key===shown&&el.width===size[0]&&el.height===size[1]) return;
+        if (key===shown&&el.width===size[0]&&el.height===size[1]) {
+          if (frame.dirty?.length===0&&frame.tick===keptTick+1) keptTick=frame.tick;
+          return;
+        }
         shown=key;
         if (el.width!==size[0]||el.height!==size[1]) [el.width,el.height]=size;
         if (msaa) {msaa.destroy(); msaa=null;}
-        const bytes=module.HEAPU8.subarray(frame.pixels,frame.pixels+frame.width*frame.height*4);
-        device.queue.writeTexture({texture:ctx.getCurrentTexture()},bytes,{bytesPerRow:frame.width*4},size);
+        const stride=frame.width*4;
+        const bytes=module.HEAPU8.subarray(frame.pixels,frame.pixels+stride*frame.height);
+        // The GPU keeps the last frame, so only the rows painted since then travel.
+        let whole=!frame.dirty||frame.tick!==keptTick+1;
+        const same=kept&&frame.tick===keptTick;
+        const keep=()=>device.createTexture({size,format,usage:GPUTextureUsage.COPY_SRC|GPUTextureUsage.COPY_DST});
+        if (!kept||kept.width!==size[0]||kept.height!==size[1]) {
+          kept?.destroy(); spare?.destroy();
+          kept=keep(); spare=null;
+          whole=true;
+        } else if (same) whole=false;
+        const dirty=same&&!whole?[]:frame.dirty;
+        keptTick=frame.tick;
+        if (whole) device.queue.writeTexture({texture:kept},bytes,{bytesPerRow:stride},size);
+        else {
+          // Scrolled content moves on the GPU, and only what was painted anew travels.
+          if (frame.shift&&!same) {
+            const [x,y,u,v,dy]=frame.shift, step=Math.abs(dy);
+            spare||=keep();
+            const move=device.createCommandEncoder();
+            const copy=(sx,sy,dx,ddy,cw,ch)=>{
+              if (cw>0&&ch>0) move.copyTextureToTexture({texture:kept,origin:[sx,sy]},{texture:spare,origin:[dx,ddy]},[cw,ch]);
+            };
+            copy(0,0,0,0,size[0],y);
+            copy(0,y+v,0,y+v,size[0],size[1]-y-v);
+            copy(0,y,0,y,x,v);
+            copy(x+u,y,x+u,y,size[0]-x-u,v);
+            if (dy<0) copy(x,y+step,x,y,u,v-step);
+            else copy(x,y,x,y+step,u,v-step);
+            // Uploads land before the next commands, so the move goes first.
+            device.queue.submit([move.finish()]);
+            [kept,spare]=[spare,kept];
+          }
+          for (const [x,y,u,v] of dirty) {
+            if (u<=0||v<=0) continue;
+            const from=y*stride+x*4, row=u*4;
+            // Browsers walk every row of a strided upload, so narrow areas go packed.
+            if (v>1&&row*2<stride) {
+              if (!packed||packed.length<row*v) packed=new Uint8Array(Math.max(65536,row*v*2));
+              for (let j=0;j<v;j++) packed.set(bytes.subarray(from+j*stride,from+j*stride+row),j*row);
+              device.queue.writeTexture({texture:kept,origin:[x,y]},packed.subarray(0,row*v),{bytesPerRow:row},[u,v]);
+              continue;
+            }
+            device.queue.writeTexture({texture:kept,origin:[x,y]},bytes.subarray(from,from+(v-1)*stride+row),{bytesPerRow:stride},[u,v]);
+          }
+        }
+        const encoder=device.createCommandEncoder();
+        const target=ctx.getCurrentTexture();
+        encoder.copyTextureToTexture({texture:kept},{texture:target},size);
+        blendLayers.call(this,encoder,target,size,node);
+        device.queue.submit([encoder.finish()]);
         return;
       }
       shown=null;
+      keptTick=undefined;
       if (!msaa||el.width!==size[0]||el.height!==size[1]) {
         [el.width,el.height]=size;
         depth?.destroy(); msaa?.destroy(); output?.destroy();
-        if (offscreen) output=device.createTexture({size,format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+        if (offscreen) output=device.createTexture({size,format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC|GPUTextureUsage.TEXTURE_BINDING});
         const attachment=fmt=>device.createTexture({size,format:fmt,sampleCount:4,usage:GPUTextureUsage.RENDER_ATTACHMENT});
         msaa=attachment(format);
         if (post) {
@@ -502,19 +667,27 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
         if (node.scene.version!==revision) {
           const s=node.scene;
           vertices=updateBuffer(vertices,s.vertices,s.vertexCount*32,GPUBufferUsage.VERTEX);
-          indices=updateBuffer(indices,s.indices,s.indexCount*4,GPUBufferUsage.INDEX);
+          // A pose of an opaque scene leaves its faces and materials as they were.
+          const same=solid&&s.effects.layout!==undefined&&s.effects.layout===layout;
+          if (!same) indices=updateBuffer(indices,s.indices,s.indexCount*4,GPUBufferUsage.INDEX);
           if(solid) {
-            const previous=shadowTree;
-            shadowTree=updateBuffer(previous,s.effects.tree,s.effects.rows*16,GPUBufferUsage.STORAGE);
-            if(previous!==shadowTree) bindResources();
-            attrs=updateBuffer(attrs,s.effects.buffer,s.vertexCount*48,GPUBufferUsage.VERTEX);
+            if (!same) {
+              const previous=shadowTree;
+              shadowTree=updateBuffer(previous,s.effects.tree,s.effects.rows*16,GPUBufferUsage.STORAGE);
+              if(previous!==shadowTree) bindResources();
+              attrs=updateBuffer(attrs,s.effects.buffer,s.vertexCount*48,GPUBufferUsage.VERTEX);
+              layout=s.effects.layout;
+            }
             writeParams(s.effects);
           }
           revision=s.version;
           lastCamera=null;
         }
         const camera=projection(node.scene,w,h);
-        if (lastCamera&&camera.every((v,i)=>v===lastCamera[i])) return;
+        if (lastCamera&&camera.every((v,i)=>v===lastCamera[i])) {
+          if (offscreen&&!into&&!read) return readBack(device.createCommandEncoder(),w,h,size);
+          return;
+        }
         lastCamera=camera;
         device.queue.writeBuffer(matrix,0,camera);
       } else {
@@ -579,33 +752,19 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
         screen.draw(3);
         screen.end();
       }
-      if (offscreen) {
-        // One readback at a time runs per layer, so its buffers are kept.
-        const stride=Math.ceil(w/64)*256;
-        if (!readback||readback.size!==stride*h) {
-          readback?.destroy();
-          readback=device.createBuffer({size:stride*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
-        }
-        if (!pixels||pixels.length!==4*w*h) pixels=new Uint8Array(4*w*h);
-        const read=readback, bytes=pixels;
-        encoder.copyTextureToBuffer({texture:output},{buffer:read,bytesPerRow:stride},size);
+      if (into) {
+        read=false;
         device.queue.submit([encoder.finish()]);
-        return read.mapAsync(GPUMapMode.READ).then(()=>{
-          const mapped=new Uint8Array(read.getMappedRange());
-          if (stride===w*4) bytes.set(mapped.subarray(0,bytes.length));
-          else for (let y=0;y<h;y++) bytes.set(mapped.subarray(y*stride,y*stride+w*4),y*w*4);
-          read.unmap();
-          if (format==='rgba8unorm') for(let n=0;n<bytes.length;n+=4) {
-            const red=bytes[n];bytes[n]=bytes[n+2];bytes[n+2]=red;
-          }
-          return bytes;
-        });
+        return true;
       }
+      if (offscreen) return readBack(encoder,w,h,size);
+      if (frame) blendLayers.call(this,encoder,target,size,node);
       device.queue.submit([encoder.finish()]);
     },
     destroy() {
       layer?.destroy();
-      ctx?.unconfigure(); output?.destroy(); readback?.destroy();
+      ctx?.unconfigure(); output?.destroy(); readback?.destroy(); kept?.destroy(); spare?.destroy();
+      for (const slot of slots) slot?.buffer.destroy();
       for (const r of [matrix,vertices,indices,texture,depth,msaa,attrs,params,source,shadowTree,ping,...stageBuffers]) r?.destroy();
     }
   };

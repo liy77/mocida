@@ -3,6 +3,7 @@ import {createRenderer} from './gpu.js';
 
 import {createGraphics} from './graphics.js';
 import {createBridge} from './bridge.js';
+import {createTouchScroll, keepsTouch} from './touch.js';
 
 const color = n => '#' + ((n << 8 | n >>> 24) >>> 0).toString(16).padStart(8,'0');
 const px = n => n + 'px';
@@ -93,6 +94,7 @@ function pointer(el,initial,send) {
     else if (!gesture) emit(4,e);
     down=null; dragging=false; held=false;
   }
+  el.release=()=>{ if (down) finish(down,true); };
   el.onpointerup=e=>finish(e,false);
   el.onlostpointercapture=el.onpointercancel=e=>finish(e,true);
   if (gesture) el.ondblclick=e=>emit(2,e);
@@ -228,9 +230,18 @@ function control(c, send) {
   return el;
 }
 
+// Composed targets travel by transform, which leaves the layout of the page alone.
+function moveTarget(el,c) {
+  const s=el.style, was=el.spot||(el.spot=[]);
+  const x=c.x+(el.dx||0), y=c.y+(el.dy||0);
+  if (was[0]!==x||was[1]!==y) { s.transform=`translate(${x}px,${y}px)`; was[0]=x; was[1]=y; }
+  if (was[2]!==c.w) { s.width=px(c.w); was[2]=c.w; }
+  if (was[3]!==c.h) { s.height=px(c.h); was[3]=c.h; }
+}
+
 function sync(el,c,send) {
   if (!el) return;
-  place(el,c);
+  if (el.target) moveTarget(el,c); else place(el,c);
   if (c.accessibility) {
     const {value,min,max}=c.accessibility;
     const role=c.accessibility.role;
@@ -337,17 +348,40 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const module=await createModule({
     locateFile: file => new URL(file, import.meta.url).href + assetVersion
   });
-  // After the first frame the runtime sends null for controls that did not change.
-  let known;
+  // After the first frame the runtime lists only the controls that changed,
+  // [x,y,w,h] for those that only moved (a fifth 1 when they ride the Scroll),
+  // null for signals and labels held already and true for scene effects held already.
+  let known, knownSignals, knownLayers=[];
   const call=(name,args)=>{
     const invoke=module.cwrap('mui_'+name,'string',args);
     return (...values)=>{
       const response=JSON.parse(invoke(...values));
       if (response.error) throw Error(response.error);
+      const layers=response.layers;
+      if (layers) {
+        for (let i=0;i<layers.length;i++) {
+          const scene=layers[i].scene;
+          if (scene===true) layers[i].scene=knownLayers[i].scene;
+          else if (scene?.effects===true) scene.effects=knownLayers[i].scene.effects;
+        }
+        knownLayers=layers;
+      }
+      if (response.changed) {
+        const nodes=known.slice(), changed=[];
+        for (const [i,n] of response.changed) {
+          changed.push(i);
+          if (Array.isArray(n)) nodes[i]={...known[i],x:n[0],y:n[1],w:n[2],h:n[3],ride:n[4]===1};
+          else {
+            if (n.canvas?.frame?.labels===null) n.canvas.frame.labels=known[i].canvas.frame.labels;
+            nodes[i]=n;
+          }
+        }
+        response.nodes=known=nodes;
+        response.changed=changed;
+      } else if (response.nodes) known=response.nodes;
       if (response.nodes) {
-        const nodes=response.nodes;
-        for (let i=0;i<nodes.length;i++) if (nodes[i]===null) nodes[i]=known[i];
-        known=nodes;
+        if (response.signals===null) response.signals=knownSignals;
+        else knownSignals=response.signals;
       }
       return response;
     };
@@ -424,8 +458,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   let model=initial, gpu, graphics, raf, disposed=false;
   const controls=[];
   const composed=initial.nodes[0]?.canvas?.frame;
-  const labels=make('div');
+  const labels=make('div','labels');
   let tick,motion,paintedAt=-Infinity;
+  let touch=null;
+  let wheel=0,wheelX=0,wheelY=0,wheelPrecise=false,wheeledAt=-Infinity,hover=null;
   if (composed) {
     labels.style.pointerEvents='none';
     if (initial.nodes[1]?.kind===71) {
@@ -440,30 +476,207 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
         fraction+=e.deltaY*unit;
         const delta=Math.trunc(fraction);
         fraction-=delta;
-        if(delta) send(1)(9,[Math.round((e.clientX-b.left)*model.width/b.width),
-          Math.round((e.clientY-b.top)*model.height/b.height),delta].join(','));
+        if(!delta) return;
+        // Wheel steps of one refresh go together.
+        wheeledAt=performance.now();
+        wheelX=Math.round((e.clientX-b.left)*model.width/b.width);
+        wheelY=Math.round((e.clientY-b.top)*model.height/b.height);
+        wheelPrecise=(wheel?wheelPrecise:true)&&Math.abs(delta)<16;
+        wheel+=delta;
+        if(!tick) tick=requestAnimationFrame(nextFrame);
       };
+      let swallowed=false, caught=false;
+      touch=createTouchScroll({
+        glide:!matchMedia('(prefers-reduced-motion: reduce)').matches,
+        begin:el=>{ el.release?.(); swallowed=true; },
+        scroll:(x,y,dy)=>{
+          if (disposed||model.nodes[1]?.min!==1) return false;
+          const before=model.nodes[0].canvas.frame.tick;
+          wheeledAt=performance.now();
+          // A precise wheel step glides while text fields show; a drag never does.
+          if (model.nodes.some(n=>n.kind===5&&n.w>1&&n.h>1)) {
+            render(event(1,2,x+','+y));
+            render(event(1,7,x+','+(y-dy)));
+            event(1,8,'');
+          } else render(event(1,9,x+','+y+','+dy+',1'));
+          return model.nodes[0].canvas.frame.tick!==before;
+        },
+      });
+      const spot=e=>{
+        const b=view.getBoundingClientRect();
+        return [Math.round((e.clientX-b.left)*model.width/(b.width||1)),Math.round((e.clientY-b.top)*model.height/(b.height||1))];
+      };
+      view.addEventListener('pointerdown',e=>{
+        if (e.pointerType!=='touch') { touch.stop(); return; }
+        if (!e.isPrimary) return;
+        swallowed=caught=false;
+        if (keepsTouch(e.target,document.activeElement)) { touch.stop(); return; }
+        if (touch.down(e.pointerId,...spot(e),e.timeStamp,e.target)) { swallowed=caught=true; e.stopPropagation(); }
+      },true);
+      view.addEventListener('pointermove',e=>{
+        if (e.pointerType!=='touch') return;
+        if (touch.move(e.pointerId,...spot(e),e.timeStamp)) e.stopPropagation();
+      },true);
+      const lift=(e,cancelled)=>{
+        if (e.pointerType!=='touch') return;
+        if (touch.up(e.pointerId,e.timeStamp,cancelled)) e.stopPropagation();
+        if (caught) { caught=false; e.stopPropagation(); }
+      };
+      view.addEventListener('pointerup',e=>lift(e,false),true);
+      view.addEventListener('pointercancel',e=>lift(e,true),true);
+      // A swipe that began on a text field must not open the keyboard.
+      view.addEventListener('touchend',e=>{ if (swallowed&&e.cancelable) e.preventDefault(); swallowed=false; },{passive:false});
+      view.addEventListener('touchmove',e=>{ if (swallowed&&e.cancelable) e.preventDefault(); },{passive:false});
     }
   }
-  let lastLabels=[];
+  // Labels keep their element while their text stays, so scrolling only moves them.
+  // Labels with one clip share a clipping box; a label clipped to its own box clips itself.
+  // Each box holds a sheet that moves as one when its labels travel together.
+  let shownLabels=[], shownList;
+  const parked=[];
+  const groups=new Map();
+  function sheetOf(box,x,y,w,h) {
+    const sheet=make('div','sheet');
+    box.append(sheet);
+    return {box,sheet,x,y,w,h,at:0,step:0,used:true};
+  }
+  const open=sheetOf(labels,0,0,0,0);
+  function newLabel() {
+    const span=make('span','label'), line=make('span');
+    span.append(line);
+    return {span,line,style:span.style,was:null,x:NaN,y:NaN,clip:'none',group:null,font:null};
+  }
+  function placeLabel(label,l,group,own) {
+    const was=label.was, s=label.style;
+    const lx=l[1]-group.x, ly=l[2]-group.y-group.at;
+    if (lx!==label.x||ly!==label.y) {
+      s.transform=`translate(${lx}px,${ly}px)`;
+      label.x=lx; label.y=ly;
+    }
+    if (!was||was[0]!==l[0]) label.line.textContent=l[0];
+    if (!was||was[3]!==l[3]) s.fontSize=px(l[3]);
+    const face=typeof l[l.length-1]==='string'?l[l.length-1]:'';
+    if (label.font!==face) {
+      s.fontFamily=face?'"'+face.replace(/["\\]/g,'')+'", sans-serif':'';
+      label.font=face;
+    }
+    if (!was||was[4]!==l[4]) s.color=color(l[4]);
+    if (!was||was[5]!==l[5]) s.fontWeight=l[5]?'600':'400';
+    if (!was||was[6]!==l[6]) s.width=l[6]===undefined?'auto':px(l[6]);
+    if (!was||was[7]!==l[7]) s.height=l[7]===undefined?'auto':px(l[7]);
+    if (!was||was[8]!==l[8]) {
+      s.display=l[8]?'flex':'block';
+      s.justifyContent=l[8]===2?'center':'start';
+      label.line.style.textBox=l[8]?'trim-both cap alphabetic':'normal';
+    }
+    let clip='none';
+    if (own) {
+      // Edges that the clipping box already cuts need no clip of their own.
+      const boxed=group!==open;
+      const top=boxed&&l[10]<=group.y?0:l[10]-l[2];
+      const right=boxed&&l[9]+l[11]>=group.x+group.w?0:l[1]+l[6]-l[9]-l[11];
+      const bottom=boxed&&l[10]+l[12]>=group.y+group.h?0:l[2]+l[7]-l[10]-l[12];
+      const left=boxed&&l[9]<=group.x?0:l[9]-l[1];
+      if (top||right||bottom||left) clip=`inset(${top}px ${right}px ${bottom}px ${left}px)`;
+    }
+    if (clip!==label.clip) { s.clipPath=clip; label.clip=clip; }
+    label.was=l;
+  }
+  function clipGroup(x,y,w,h) {
+    for (const g of groups.values()) if (g.x===x&&g.y===y&&g.w===w&&g.h===h) { g.used=true; return g; }
+    const g=sheetOf(make('div','clip'),x,y,w,h);
+    Object.assign(g.box.style,{transform:`translate(${x}px,${y}px)`,width:px(Math.max(0,w)),height:px(Math.max(0,h))});
+    labels.append(g.box);
+    groups.set(g,g);
+    return g;
+  }
+  const faceOf=l=>typeof l[l.length-1]==='string'?l[l.length-1]:'';
+  const same=(a,b)=>a[0]===b[0]&&a[1]===b[1]&&a[3]===b[3]&&faceOf(a)===faceOf(b);
   function updateLabels(frame) {
-    while (labels.childElementCount>frame.labels.length) labels.lastChild.remove();
-    frame.labels.forEach(([text,x,y,size,argb,bold,w,h,align,cx,cy,cw,ch],i)=>{
-      if(lastLabels[i]?.length===frame.labels[i].length &&
-          lastLabels[i].every((v,k)=>v===frame.labels[i][k])) return;
-      const span=labels.children[i]||labels.appendChild(make('span'));
-      const line=span.firstChild||span.appendChild(make('span'));
-      if (line.textContent!==text) line.textContent=text;
-      const inset=align===undefined?'none':
-        'inset('+[cy-y,x+w-cx-cw,y+h-cy-ch,cx-x].map(px).join(' ')+')';
-      Object.assign(span.style,{position:'absolute',whiteSpace:'pre',left:px(x),top:px(y),
-        fontSize:px(size),lineHeight:'1.25',fontWeight:bold?'600':'400',color:color(argb),
-        width:w===undefined?'auto':px(w),height:h===undefined?'auto':px(h),
-        display:align?'flex':'block',justifyContent:align===2?'center':'start',
-        alignItems:'center',clipPath:inset});
-      line.style.textBox=align?'trim-both cap alphabetic':'normal';
-    });
-    lastLabels=frame.labels;
+    const next=frame.labels;
+    if (next===shownList) return;
+    shownList=next;
+    // Most labels keep their order, so look a little ahead before searching.
+    const used=new Array(next.length);
+    let from=0, free=null;
+    for (let i=0;i<next.length;i++) {
+      const l=next[i];
+      let found;
+      for (let k=from,end=Math.min(shownLabels.length,from+8);k<end;k++) {
+        const c=shownLabels[k];
+        if (!c.taken&&same(c.was,l)) { found=c; from=k+1; break; }
+      }
+      if (!found) {
+        if (!free) {
+          free=new Map();
+          for (const c of shownLabels) if (!c.taken) {
+            const list=free.get(c.was[0]);
+            if (list) list.push(c); else free.set(c.was[0],[c]);
+          }
+        }
+        found=free.get(l[0])?.find(c=>!c.taken&&same(c.was,l));
+      }
+      if (found) { found.taken=true; used[i]=found; }
+    }
+    const spare=shownLabels.filter(c=>!c.taken);
+    for (const g of groups.values()) { g.used=false; g.step=0; }
+    open.step=0;
+    const owners=new Array(next.length), owns=new Array(next.length);
+    for (let i=0;i<next.length;i++) {
+      const l=next[i];
+      // A clip inside the label's own box travels with it.
+      const own=l[8]!==undefined&&l[9]>=l[1]&&l[10]>=l[2]&&l[9]+l[11]<=l[1]+l[6]&&l[10]+l[12]<=l[2]+l[7];
+      owns[i]=own;
+      if (l[8]===undefined) owners[i]=open;
+      else if (!own) owners[i]=clipGroup(l[9],l[10],l[11],l[12]);
+    }
+    for (let i=0;i<next.length;i++) {
+      const l=next[i];
+      let group=owners[i];
+      if (!group) {
+        // A caption inside a clipping box rides along with that box.
+        group=open;
+        for (const g of groups.values()) {
+          if (g.used&&l[9]>=g.x&&l[10]>=g.y&&l[9]+l[11]<=g.x+g.w&&l[10]+l[12]<=g.y+g.h&&(group===open||g.w*g.h<group.w*group.h)) group=g;
+        }
+        owners[i]=group;
+      }
+      const label=used[i];
+      if (label&&label.group===group&&!group.step&&label.was[2]!==l[2]) group.step=l[2]-label.was[2];
+    }
+    for (const g of [open,...groups.values()]) if (g.step) {
+      g.at+=g.step;
+      // Keep the sheet near its origin so the sums stay exact.
+      if (Math.abs(g.at)>8192) g.at=0;
+      g.sheet.style.transform=`translateY(${g.at}px)`;
+    }
+    for (let i=0;i<next.length;i++) {
+      const group=owners[i];
+      let label=used[i];
+      if (!label) {
+        // A label that comes back into view finds its own element again.
+        const l=next[i];
+        const k=parked.findIndex(c=>same(c.was,l));
+        if (k>=0) { label=parked.splice(k,1)[0]; label.style.visibility=''; }
+        else if (spare.length) label=spare.pop();
+        else if (parked.length) { label=parked.shift(); label.style.visibility=''; }
+        else label=newLabel();
+        used[i]=label;
+      }
+      label.taken=false;
+      if (label.group!==group) { group.sheet.append(label.span); label.group=group; }
+      placeLabel(label,next[i],group,owns[i]);
+    }
+    for (const label of spare) {
+      label.style.visibility='hidden';
+      parked.push(label);
+    }
+    while (parked.length>64) parked.shift().span.remove();
+    for (const g of groups.values()) if (!g.used) {
+      g.box.remove(); groups.delete(g);
+      for (let k=parked.length-1;k>=0;k--) if (parked[k].group===g) parked.splice(k,1);
+    }
+    shownLabels=used;
   }
   const groupId=crypto.randomUUID?.() || Math.random().toString(36).slice(2);
   let backdrop='';
@@ -508,6 +721,21 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     useFallback(error.message);
   }
 
+  function flushWheel() {
+    if (!wheel||disposed) return false;
+    const delta=wheel;
+    wheel=0;
+    render(event(1,9,wheelX+','+wheelY+','+delta+(wheelPrecise&&Math.abs(delta)>=16?',1':'')));
+    return true;
+  }
+  function flushHover() {
+    const at=hover;
+    hover=null;
+    if (!at||disposed) return false;
+    paintedAt=performance.now();
+    render(event(...at));
+    return true;
+  }
   let pendingMove;
   function flushMove() {
     const move=pendingMove;
@@ -524,12 +752,24 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     // before release. Discrete actions and ordinary gesture streams stay synchronous.
     if (composed&&i!==0) {
       const kind=model.nodes[i]?.min;
+      // Entering and leaving only tell where the pointer is. While the page
+      // scrolls under it, the latest place waits until the motion ends.
+      if ((value===3||value===4)&&[2,3,4,6,7,8].includes(kind)) {
+        if (pendingMove?.[1]===7) flushMove();
+        pendingMove=null;
+        hover=[i,value,text];
+        if(!tick) tick=requestAnimationFrame(nextFrame);
+        return;
+      }
       if ((value===7&&[2,5,6].includes(kind))||(value===5&&[2,3,5,6,7,8].includes(kind))) {
+        if (value===5&&hover) { hover=[i,value,text]; return; }
         if (pendingMove&&(pendingMove[0]!==i||pendingMove[1]!==value)) flushMove();
         pendingMove=[i,value,text];
         if(!tick) tick=requestAnimationFrame(nextFrame);
         return;
       }
+      flushWheel();
+      flushHover();
       flushMove();
     }
     // A wheel burst can update only the destination. Keep the animation
@@ -542,6 +782,24 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   function nextFrame(timestamp) {
     tick=0;
     if(disposed) return;
+    if(wheel) {
+      const before=model.nodes[0].canvas.frame.tick;
+      flushWheel();
+      if(!tick&&(model.nodes[0].value||hover||pendingMove)) tick=requestAnimationFrame(nextFrame);
+      // A glide already under way only took the new destination.
+      if(model.nodes[0].canvas.frame.tick!==before) return;
+      cancelAnimationFrame(tick); tick=0;
+    }
+    if(hover) {
+      if(performance.now()-wheeledAt<250&&model.nodes[0].value) {
+        tick=requestAnimationFrame(nextFrame);
+        send(0)(10);
+        return;
+      }
+      flushHover();
+      if(pendingMove&&!tick) tick=requestAnimationFrame(nextFrame);
+      return;
+    }
     if(pendingMove) {flushMove(); return;}
     if(!model.nodes[0].value) return;
     // Browsers dispatch pointer moves just before rAF. The pointer event
@@ -549,23 +807,102 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     if(timestamp-paintedAt<5) tick=requestAnimationFrame(nextFrame);
     else send(0)(10);
   }
+  let sceneAt=-Infinity, sceneCost=0, sceneWait=0;
+  const standalone=initial.nodes.some(n=>n.scene);
+  // Embedded scenes move at most 60 times a second, half as often while the page
+  // scrolls, and slower on machines where each pose costs much.
+  const scenePace=now=>Math.max(now-wheeledAt<250?30:15,Math.min(100,sceneCost*6));
+  function moveScenes(now,show) {
+    sceneAt=now;
+    const start=performance.now();
+    show(event(0,16,'').layers);
+    sceneCost+=(performance.now()-start-sceneCost)*0.2;
+  }
   function animateScenes() {
-    if (motion||disposed) return;
-    const scenes=model.nodes.some(n=>n.scene?.moving);
+    if (motion||sceneWait||disposed) return;
+    const scenes=standalone&&model.nodes.some(n=>n.scene?.moving);
     if (!scenes&&!model.layers.some(l=>l.scene?.moving)) return;
-    motion=requestAnimationFrame(()=>{
+    const wait=composed&&!scenes?sceneAt+scenePace(performance.now())-performance.now():0;
+    if (wait>20) {
+      sceneWait=setTimeout(()=>{sceneWait=0;animateScenes();},wait-10);
+      return;
+    }
+    motion=requestAnimationFrame(timestamp=>{
       motion=0;
       if (disposed) return;
       // Embedded scenes only move their own layer until the GPU hands it back.
       if (!composed||scenes) { send(0)(14); return; }
-      const moved=event(0,14,'');
-      if (moved.nodes.some((c,i)=>i>0&&c!==model.nodes[i])) { render(moved); return; }
-      model=moved;
-      graphics?.advance(model);
+      // While the page draws, its own frames carry the scenes along.
+      if (!tick&&timestamp-sceneAt>=scenePace(timestamp)) {
+        moveScenes(timestamp,layers=>{
+          model={...model,layers};
+          graphics?.advance(model);
+        });
+      }
       animateScenes();
     });
   }
-  let synced=false, bridge;
+  let synced=false, bridge, shownNodes;
+  const glass=initial.nodes.some(c=>c.kind===64);
+  // Targets of a Scroll sit on one sheet that moves with its content.
+  const rideBox=make('div','ride'), rideSheet=make('div','sheet');
+  rideBox.append(rideSheet);
+  let rideWas=null, riders=false, seatedFrom=-1, seatedTo=-1;
+  const loose=[];
+  // Puts the targets that ride on the sheet, in their order. True when every target must be placed again.
+  let span=[-1,-1,0];
+  function placeRide(nodes,before) {
+    const ride=model.ride;
+    const moved=!before||!model.changed||model.changed.some(i=>!!nodes[i].ride!==!!before[i].ride);
+    if (moved) {
+      span=[-1,-1,0];
+      if (ride) for (let i=1;i<nodes.length;i++) if (nodes[i].ride) { if (span[0]<0) span[0]=i; span[1]=i; span[2]++; }
+    }
+    const [first,last,count]=ride?span:[-1,-1,0];
+    // The sheet keeps the stacking order only while its targets are neighbours.
+    const together=first>0&&count===last-first+1;
+    const again=together!==riders;
+    riders=together;
+    const from=together?first:-1, to=together?last:-1;
+    if (from!==seatedFrom||to!==seatedTo) {
+      seatedFrom=from; seatedTo=to;
+      // Controls are laid out in index order, with the sheet where its targets belong.
+      let at=labels;
+      for (let i=1;i<controls.length;i++) {
+        const el=controls[i];
+        if (!el||nodes[i].parent>=0) continue;
+        if (together&&i===first) {
+          if (at.nextSibling!==rideBox) at.after(rideBox);
+          at=rideBox;
+        }
+        if (together&&i>=first&&i<=last) {
+          const prev=i===first?null:controls[i-1];
+          const want=prev?prev.nextSibling:rideSheet.firstChild;
+          if (want!==el) rideSheet.insertBefore(el,want);
+          continue;
+        }
+        if (at.nextSibling!==el) at.after(el);
+        at=el;
+      }
+      if (!together) rideBox.remove();
+    }
+    loose.length=0;
+    if (ride&&!together) for (let i=first;i>0&&i<=last;i++) if (nodes[i].ride) loose.push(i);
+    if (together) {
+      const [x,y,w,h,ox,oy]=ride;
+      if (!rideWas||rideWas[0]!==x||rideWas[1]!==y||rideWas[2]!==w||rideWas[3]!==h)
+        Object.assign(rideBox.style,{transform:`translate(${x}px,${y}px)`,width:px(w),height:px(h)});
+      if (!rideWas||rideWas[0]-rideWas[4]!==x-ox||rideWas[1]-rideWas[5]!==y-oy)
+        rideSheet.style.transform=`translate(${ox-x}px,${oy-y}px)`;
+      rideWas=ride;
+    }
+    return again;
+  }
+  function seat(el,c) {
+    const away=c.ride&&!riders;
+    el.dx=away?model.ride[4]:0;
+    el.dy=away?model.ride[5]:0;
+  }
   function render(next) {
     const previous=synced?model:null;
     model=next;
@@ -582,15 +919,37 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       view.style.width=px(model.width);
       view.style.height=px(model.height);
     }
-    model.nodes.forEach((c,i)=>{
+    const reseat=composed&&placeRide(model.nodes,previous&&previous.nodes===shownNodes&&!!previous.ride===!!model.ride?previous.nodes:null);
+    // Only the controls the runtime changed need a look, unless frames were skipped.
+    const only=composed&&previous&&!glass&&!reseat&&next.changed&&previous.nodes===shownNodes?next.changed:null;
+    shownNodes=next.nodes;
+    const count=only?only.length:model.nodes.length;
+    for (let k=0;k<count;k++) {
+      const i=only?only[k]:k;
+      const c=model.nodes[i];
       const el=controls[i];
       const prev=previous?.nodes[i];
-      if (composed&&prev===c&&c.kind!==64) return;
-      if (composed&&prev&&c.kind===71&&prev.min===c.min&&prev.max===c.max&&prev.value===c.value&&prev.x===c.x&&prev.y===c.y&&prev.w===c.w&&prev.h===c.h&&
+      if (el?.target) seat(el,c);
+      if (composed&&prev===c&&c.kind!==64) {
+        if (reseat&&el?.target&&!el.hidden) moveTarget(el,c);
+        continue;
+      }
+      if (composed&&prev&&c.kind===71&&prev.min===c.min&&prev.max===c.max&&prev.value===c.value&&
+          (prev.accessibility===c.accessibility||
           prev.accessibility?.name===c.accessibility?.name&&prev.accessibility?.value===c.accessibility?.value&&
+          prev.accessibility?.role===c.accessibility?.role&&
           prev.accessibility?.min===c.accessibility?.min&&prev.accessibility?.max===c.accessibility?.max&&
           prev.accessibility?.disabled===c.accessibility?.disabled&&
-          prev.accessibility?.href===c.accessibility?.href) return;
+          prev.accessibility?.href===c.accessibility?.href)) {
+        // A target that only moved keeps everything else.
+        el.pointerModel=c;
+        const hidden=c.w<=1&&c.h<=1;
+        if (el.hidden!==hidden) el.hidden=hidden;
+        if (!hidden) moveTarget(el,c);
+        continue;
+      }
+      // The composed canvas only changes its frame while its box stays.
+      if (composed&&i===0&&prev&&prev.x===c.x&&prev.y===c.y&&prev.w===c.w&&prev.h===c.h) continue;
       sync(el,c,send(i));
       if (composed&&el&&(c.kind===71||c.kind===5)) composedTarget(el,c,send(i));
       if (c.kind===64) {
@@ -600,7 +959,17 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           el.dataset.geometry=key;
         }
       }
-    });
+    }
+    for (const i of loose) {
+      const el=controls[i];
+      seat(el,model.nodes[i]);
+      if (!el.hidden) moveTarget(el,model.nodes[i]);
+    }
+    // A frame of the page carries the next pose of its scenes.
+    if (composed&&!standalone&&graphics&&next.layers.some(l=>l.scene?.moving)) {
+      const now=performance.now();
+      if (now-sceneAt>=scenePace(now)) moveScenes(now,layers=>{model={...model,layers};});
+    }
     paint();
   }
   try {
@@ -615,7 +984,11 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           el.onfocus=()=>send(i)(11,'1');
           el.onblur=()=>send(i)(11,'0');
         }
-        if (composed&&c.kind===71) composedTarget(el,c,send(i));
+        if (composed&&c.kind===71) {
+          el.target=true;
+          el.classList.add('target');
+          composedTarget(el,c,send(i));
+        }
         if (c.kind===64&&c.bold) {
           el.onpointermove=e=>tile(el,i,e.offsetX/el.clientWidth,e.offsetY/el.clientHeight);
           el.onpointerleave=()=>tile(el,i);
@@ -664,8 +1037,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   }
   function cleanup() {
     disposed=true;
+    touch?.stop();
     bridge?.stop();
     cancelAnimationFrame(motion);
+    clearTimeout(sceneWait);
     cancelAnimationFrame(tick);
     cancelAnimationFrame(raf);
     graphics?.destroy(); gpu?.destroy();

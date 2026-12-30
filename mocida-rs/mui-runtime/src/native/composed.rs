@@ -144,6 +144,8 @@ fn packed(c: style::Rgba) -> u32 {
 thread_local! {
     /// Signal values for the frame being composed, so color props can name a signal.
     static FRAME_SIGNALS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// The stamp of the values `FRAME_SIGNALS` holds.
+    static FRAME_STAMP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 /// `color: auto` (and `tint: auto` on an Image): dark or light ink, whichever reads against
 /// what is behind. A fully transparent sentinel, resolved while the frame is composed.
@@ -275,7 +277,7 @@ fn lit(el: &Element, key: &str, default: f32) -> f32 {
 }
 /// A number that may be bound to a signal (`max: effortMax`), read with the current values.
 fn live(el: &Element, key: &str, default: f32, env: &Env) -> f32 {
-    let values = style::ReactiveEnv { signals: env.vars.clone() };
+    let values = style::ReactiveEnv { signals: (*env.vars).clone() };
     style::f32_prop_reactive(el, key, Some(&values))
         .filter(|x| x.is_finite())
         .unwrap_or(default)
@@ -381,6 +383,13 @@ fn glyph_em(ch: char) -> f32 {
         _ => 0.53,
     }
 }
+/// Font family requested by a control, or empty for the host default.
+fn face(el: &Element) -> String {
+    style::string_prop(el, "font")
+        .or_else(|| style::string_prop(el, "fontFamily"))
+        .unwrap_or_default()
+}
+
 fn line_width(s: &str, size: f32, bold: bool) -> f32 {
     let em: f32 = s.chars().map(glyph_em).sum();
     (em * size * if bold { 1.06 } else { 1. }).ceil() + 2.
@@ -672,7 +681,7 @@ impl Eval<'_> {
                         let mut nested = Eval {
                             env: &local,
                             values: style::ReactiveEnv {
-                                signals: local.vars.clone(),
+                                signals: (*local.vars).clone(),
                             },
                             dims: self.dims.clone(),
                             remaining: self.remaining,
@@ -699,6 +708,67 @@ struct DrawStyle {
     tracks_hover: bool,
     flow: f32,
     animate_in: String,
+    /// A plain flat button with nothing that reaches far beyond it.
+    flat_button: bool,
+    shadow: Option<Shade>,
+    text_shadow: Option<Shade>,
+    /// Whether the element answers a right click, Escape or covers what is under it.
+    menu: bool,
+    escape: bool,
+    occlude: bool,
+    reflect: bool,
+    /// Whether `material_control` may draw the element.
+    control: bool,
+    /// What a flat button draws besides its surface.
+    flat: Option<Flat>,
+    /// Whether the element clips its children, and the radius of that clip.
+    clips: bool,
+    clip_radius: f32,
+    hover_scale: f32,
+    transition: Option<f32>,
+    eased: bool,
+    delay: f32,
+    fade_in: f32,
+    /// The authored colour of a Text, and how its lines sit.
+    color: Option<u32>,
+    align: Align,
+    v_align: Align,
+    spacing: f32,
+    rich: bool,
+    auto_ink: bool,
+    shimmer: bool,
+}
+/// The authored look of a `variant: "flat"` button.
+#[derive(Clone, Copy)]
+struct Flat {
+    enabled: bool,
+    radius: f32,
+    ink: Option<u32>,
+    /// Where left-aligned text starts.
+    lead: Option<f32>,
+    /// Whether `response` only follows press and hover.
+    plain: bool,
+}
+/// A CSS shadow as the frame draws it.
+#[derive(Clone, Copy)]
+struct Shade {
+    dx: f32,
+    dy: f32,
+    spread: f32,
+    blur: f32,
+    color: u32,
+}
+impl Shade {
+    fn of(el: &Element, key: &str) -> Option<Self> {
+        let s = style::parse_css_shadow(&style::string_prop(el, key)?)?;
+        Some(Shade { dx: s.dx, dy: s.dy, spread: s.spread, blur: s.blur, color: packed(s.color) })
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    Start,
+    Middle,
+    End,
 }
 impl DrawStyle {
     fn resolve(el: &Element, ev: &Eval<'_>) -> Self {
@@ -713,7 +783,48 @@ impl DrawStyle {
         if el.name == "Divider" {
             ink.fill = color(el, "color").unwrap_or(0xff777777);
         }
+        let has = |k: &str| find_prop(el, k).is_some();
+        let text = el.name == "Text";
+        let control = matches!(el.name.as_str(),
+            "Button" | "Input" | "TextField" | "TextInput" | "Slider" | "Toggle" | "Switch" | "Checkbox" | "Radio" |
+            "RadioButton" | "ProgressBar" | "SegmentedControl") || has("material") || has("effect");
         Self {
+            shadow: Shade::of(el, "shadow"),
+            text_shadow: if text { Shade::of(el, "textShadow") } else { None },
+            menu: has("onRightClick"),
+            escape: has("onEscape"),
+            occlude: flag(el, "occlude") && el.name != "Glass",
+            reflect: flag(el, "reflect"),
+            control,
+            flat: (el.name == "Button" && keyword(el, "variant") == "flat").then(|| Flat {
+                enabled: materials::enabled(el, ev.env),
+                radius: ev.number(el, "radius", 0.),
+                ink: color(el, "textColor").or_else(|| color(el, "color")),
+                lead: (keyword(el, "align") == "left").then(|| ev.number(el, "paddingLeft", 12.)),
+                plain: !has("glassTransition") && !has("glassEffectID"),
+            }),
+            clips: el.name == "Scroll" || keyword(el, "overflow") == "clip",
+            clip_radius: lit(el, "clipRadius", lit(el, "radius", 0.)).max(0.),
+            hover_scale: lit(el, "hoverScale", 1.),
+            transition: style::f32_prop(el, "transition").filter(|x| x.is_finite()),
+            eased: lit(el, "transitionEase", 0.) == 2.,
+            delay: lit(el, "delay", 0.),
+            fade_in: lit(el, "fadeIn", 0.),
+            color: if text { color(el, "color") } else { None },
+            align: match if text { keyword(el, "align") } else { String::new() }.as_str() {
+                "center" => Align::Middle,
+                "right" => Align::End,
+                _ => Align::Start,
+            },
+            v_align: match if text { keyword(el, "vAlign") } else { String::new() }.as_str() {
+                "center" | "middle" => Align::Middle,
+                "bottom" => Align::End,
+                _ => Align::Start,
+            },
+            spacing: if text { lit(el, "lineSpacing", 0.).max(0.) } else { 0. },
+            rich: text && flag(el, "rich"),
+            auto_ink: text && keyword(el, "color") == "auto",
+            shimmer: text && flag(el, "shimmer"),
             ink,
             opacity: ev.number(el, "opacity", 1.).clamp(0., 1.),
             scale: lit(el, "scale", 1.),
@@ -721,6 +832,10 @@ impl DrawStyle {
             tracks_hover: find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some(),
             flow: lit(el, "borderFlow", 0.),
             animate_in: keyword(el, "animateIn"),
+            flat_button: el.name == "Button"
+                && keyword(el, "variant") == "flat"
+                && !el.props.iter().any(|p| matches!(p.name.as_str(),
+                    "onEscape" | "onRightClick" | "modal" | "shadow" | "reflect" | "rotation" | "filterBlur" | "hoverScale" | "material")),
         }
     }
 }
@@ -754,6 +869,10 @@ struct Item<'a> {
     fill: Option<f32>,
     /// Safe vertical extent of a passive row, relative to its origin.
     paint_span: Option<(f32, f32)>,
+    /// Vertical extent of a subtree whose only targets are hover areas and flat buttons.
+    rest_span: Option<(f32, f32)>,
+    /// The targets of such a subtree, relative to its parent, in drawing order.
+    resting: std::cell::OnceCell<Vec<(&'a Element, String, Rect, i32)>>,
 }
 impl<'a> Item<'a> {
     // Conditions have already been expanded. Only the uppermost modal owns
@@ -912,6 +1031,8 @@ impl<'a> Item<'a> {
                     "fadeIn",
                     "size",
                     "fontSize",
+                    "font",
+                    "fontFamily",
                     "bold",
                     "weight",
                     "placeholder",
@@ -1072,6 +1193,8 @@ impl<'a> Item<'a> {
             hug: false,
             fill: None,
             paint_span: None,
+            rest_span: None,
+            resting: Default::default(),
             paint: Default::default(),
             ticks: ev.number(el, "ticks", 0.).clamp(0., 5.) as u8,
             note: if find_prop(el, "note").is_some() { ev.text(el, "note") } else { String::new() },
@@ -1083,18 +1206,22 @@ impl<'a> Item<'a> {
     }
     /// Compute these bounds once per layout. Never skip a subtree that owns
     /// input, runs an animation, or could draw outside the measured extent.
-    fn measure_rows(&mut self) -> Option<(f32, f32)> {
+    fn measure_rows(&mut self, inside: bool) -> Option<(f32, f32)> {
         let mut span = (0.0_f32, self.rect.h);
+        if self.el.name == "Text" {
+            span.1 = span.1.max(self.pad.1 + self.size * 1.25 + lit(self.el, "lineSpacing", 0.).max(0.));
+        }
         let mut passive = matches!(self.el.name.as_str(),
-            "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer")
+            "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer" | "Image")
             && !self.sticky
             && !self.el.props.iter().any(|p| matches!(p.name.as_str(),
-                "onEscape" | "onClick" | "hoverBackground" | "hoverScale" | "interactive" |
-                "scale" | "rotation" | "shadow" | "reflection" | "animateIn" | "fadeIn" |
-                "onEnd" | "pointerLight" | "material" | "effect" | "spin"));
+                "onEscape" | "onRightClick" | "onClick" | "hoverBackground" | "hoverScale" | "interactive" |
+                "scale" | "rotation" | "shadow" | "textShadow" | "rich" | "reflect" | "filterBlur" | "animateIn" | "fadeIn" |
+                "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" | "borderFlow" | "shimmer"));
+        let inside = inside || self.el.name == "Scroll";
         for child in &mut self.children {
-            let extent = child.measure_rows();
-            if self.el.name == "Scroll" {
+            let extent = child.measure_rows(inside);
+            if inside {
                 child.paint_span = extent;
             }
             if let Some((top, bottom)) = extent {
@@ -1105,6 +1232,67 @@ impl<'a> Item<'a> {
             }
         }
         passive.then_some(span)
+    }
+    /// Bounds of subtrees that, out of view, only need their targets kept in order.
+    fn measure_rest(&mut self, inside: bool) -> Option<(f32, f32)> {
+        let el = self.el;
+        let button = el.name == "Button" && keyword(el, "variant") == "flat";
+        let mut plain = (button || matches!(el.name.as_str(),
+            "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer" | "Image" | "Divider"))
+            && !self.sticky
+            && (button || find_prop(el, "onClick").is_none())
+            && !el.props.iter().any(|p| matches!(p.name.as_str(),
+                "onEscape" | "onRightClick" | "modal" | "interactive" | "scale" | "rotation" | "textShadow" | "rich" |
+                "reflect" | "filterBlur" | "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" |
+                "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition"));
+        let mut reach = 16.;
+        if let Some(s) = style::string_prop(el, "shadow").and_then(|s| style::parse_css_shadow(&s)) {
+            reach += s.dy.abs() + s.blur.abs() + s.spread.abs();
+        }
+        let grow = lit(el, "hoverScale", 1.);
+        if grow != 1. {
+            plain &= (0.5..=1.5).contains(&grow);
+            reach += self.rect.h * (grow - 1.).abs();
+        }
+        let mut span = (-reach, self.rect.h.max(self.pad.1 + self.size * 1.25) + reach);
+        let inside = (inside || el.name == "Scroll") && lit(el, "scale", 1.) == 1. && grow == 1. && lit(el, "rotation", 0.) == 0.;
+        if !button {
+            for child in &mut self.children {
+                let extent = child.measure_rest(inside);
+                if inside {
+                    child.rest_span = extent;
+                }
+                match extent {
+                    Some((top, bottom)) => {
+                        span.0 = span.0.min(child.rect.y + top - reach);
+                        span.1 = span.1.max(child.rect.y + bottom + reach);
+                    }
+                    None => plain = false,
+                }
+            }
+        }
+        plain.then_some(span)
+    }
+    fn collect_resting(&self, origin: (f32, f32), out: &mut Vec<(&'a Element, String, Rect, i32)>) {
+        let el = self.el;
+        let r = self.rect.offset(origin.0, origin.1);
+        let kind = if el.name == "Button" {
+            7
+        } else if group_click(el) {
+            5
+        } else if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
+            4
+        } else {
+            0
+        };
+        if kind != 0 {
+            out.push((el, self.label.clone(), r, kind));
+        }
+        if kind != 7 {
+            for child in &self.children {
+                child.collect_resting((r.x, r.y), out);
+            }
+        }
     }
     /// How wide the note is, with its delivery marks.
     fn note_width(&self, ev: &Eval) -> f32 {
@@ -1370,7 +1558,12 @@ impl<'a> Item<'a> {
                 "Radio" | "RadioButton" | "Checkbox" => (text + 42., 36.),
                 "ProgressBar" => (inner, 14.),
                 "SegmentedControl" => (inner, 40.),
-                "Button" => ((text + 32.).max(48.), 36.),
+                "Button" => {
+                    // A flat wordmark sets its own side padding. Without that, keep the old inset.
+                    let lead = if padded(el, "Left") { l } else { 16. };
+                    let trail = if padded(el, "Right") { r } else { 16. };
+                    ((text + lead + trail).max(48.), 36.)
+                }
                 "Slider" => (inner, 28.),
                 "Toggle" => (46., 26.),
                 "Divider" => {
@@ -1467,6 +1660,16 @@ struct Hit<'a> {
     kind: i32,
     label: String,
 }
+/// The targets of the content of a Scroll.
+#[derive(Clone, Copy)]
+struct Ride {
+    /// Where the content shows.
+    area: Rect,
+    /// Where the content begins.
+    origin: (f32, f32),
+    first: usize,
+    last: usize,
+}
 /// A scroll on its way: where it is, where the wheel sent it, and the frame that last moved it.
 struct Glide {
     pos: f32,
@@ -1485,6 +1688,8 @@ struct Interaction<'a> {
     #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
     layers: Vec<viewports::Layer>,
     hits: Vec<Hit<'a>>,
+    /// Whether `hits` holds an editor or a player.
+    windows: bool,
     /// Elements with a right-click handler, in drawing order.
     menus: Vec<(&'a Element, Rect)>,
     /// Elements of the last frame that take the Escape key. The last one is on top.
@@ -1571,6 +1776,12 @@ struct Interaction<'a> {
     /// pool of mouse areas and per-element native editors. `map` gives the
     /// hit id (1-based, 0 = parked) for each control index.
     map: Vec<usize>,
+    /// Backing pixels per logical pixel of this frame.
+    scale: f32,
+    /// The outermost Scroll of the frame, whose targets the browser moves as one.
+    ride: Option<Ride>,
+    /// Whether a Scroll is being drawn, so nested ones ride along with it.
+    riding: bool,
     pool_start: usize,
     pool: Vec<(usize, i32)>,
     natives: Vec<(usize, i32, usize)>,
@@ -1702,9 +1913,80 @@ fn target_kind(name: &str) -> i32 {
         "Slider" | "Waveform" => 2,
         "Switch" | "Toggle" | "Checkbox" => 3,
         "SegmentedControl" => 8,
-        "MouseArea" => 5,
+        "MouseArea" | "Image" | "Text" | "Rectangle" | "HStack" | "VStack" | "ZStack" | "Stack" => 5,
         _ => 7,
     }
+}
+/// Whether a side inset was written, including the shared `padding` and `paddingX`.
+fn padded(el: &Element, side: &str) -> bool {
+    find_prop(el, "padding").is_some()
+        || find_prop(el, "paddingX").is_some()
+        || find_prop(el, &format!("padding{side}")).is_some()
+}
+/// A group, label or picture with `onClick` is one pointer target for its whole box.
+fn group_click(el: &Element) -> bool {
+    find_prop(el, "onClick").is_some()
+        && matches!(
+            el.name.as_str(),
+            "Image" | "Text" | "Rectangle" | "HStack" | "VStack" | "ZStack" | "Stack"
+        )
+}
+/// Spoken name of a clickable group: its own text, or the text drawn inside it.
+fn group_name(el: &Element) -> Option<String> {
+    // An image path is not a spoken name. Only labels contribute.
+    if el.name == "Text" {
+        return el
+            .positional
+            .as_ref()
+            .and_then(spoken_label)
+            .filter(|text| !text.is_empty());
+    }
+    let mut parts = Vec::new();
+    collect_group_names(&el.children, &mut parts);
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+/// Labels inside a group, including the ones behind if, for and match.
+fn collect_group_names(nodes: &[Node], parts: &mut Vec<String>) {
+    for child in nodes {
+        match child {
+            Node::Element(child) => {
+                if let Some(name) = group_name(child) {
+                    parts.push(name);
+                }
+            }
+            Node::If { then, els, .. } => {
+                collect_group_names(then, parts);
+                if let Some(els) = els {
+                    collect_group_names(els, parts);
+                }
+            }
+            Node::For { body, .. } => collect_group_names(body, parts),
+            Node::Match { arms, .. } => {
+                for arm in arms {
+                    collect_group_names(&arm.body, parts);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+/// Literal label of a positional argument, including a format call around it.
+fn spoken_label(expr: &Expr) -> Option<String> {
+    if let ExprKind::Call { callee, args, .. } = &expr.kind {
+        if is_format_call(callee) && args.len() == 1 {
+            return spoken_label(&args[0]);
+        }
+    }
+    let ExprKind::Literal(Literal::Str(text)) = &expr.kind else {
+        return None;
+    };
+    let mut out = String::new();
+    for part in &text.parts {
+        if let StrPart::Lit(piece) = part {
+            out.push_str(piece);
+        }
+    }
+    Some(out)
 }
 // A composed button already subscribes to enter, leave and move (kind 7).
 // Reuse its hit instead of creating a second native window over each menu row.
@@ -1744,7 +2026,7 @@ fn reserve_targets<'a>(
                 // A waveform with `bind` is a slider over its bars.
                 let target = POSITIVE_TARGETS.contains(&name)
                     || name == "Waveform" && find_prop(el, "bind").is_some()
-                    || name == "Image" && find_prop(el, "onClick").is_some();
+                    || group_click(el);
                 let mut n = usize::from(target);
                 n += usize::from(
                     !button_tracks_hover(el) && (find_prop(el, "hoverScale").is_some()
@@ -1975,6 +2257,9 @@ impl<'a> Interaction<'a> {
     }
     /// The same for a plain shape, which may only touch one: those it hides whole.
     fn cover_whole(&mut self, frame: &mut Frame, ev: &Eval, cover: Rect) {
+        if !self.windows {
+            return;
+        }
         let whole = |seen: Rect| seen.w > 0. && seen.h > 0. && seen.intersection(cover) == seen;
         for hit in self.hits.iter_mut().filter(|h| h.kind == -37 && whole(h.visible)) {
             hit.visible = Rect::new(0., 0., 0., 0.);
@@ -2061,6 +2346,7 @@ impl<'a> Interaction<'a> {
                 size: EDITOR_SIZE,
                 color,
                 bold: false,
+                font: face(el),
                 layout: Some((line, seen.intersection(Rect::new(line.x, field.y, line.w, field.h)), 1)),
             });
         }
@@ -2105,20 +2391,25 @@ impl<'a> Interaction<'a> {
             size,
             bold: false,
             color: paint::alpha(self.legible(ev, color(item.el, "noteColor").unwrap_or(ink)), opacity),
+            font: face(item.el),
             layout: Some((at, clip, 1)),
         });
     }
     fn target(&mut self, item: &Item<'a>, area: Rect, kind: i32) -> usize {
+        self.target_of(item.el, &item.label, area, kind)
+    }
+    fn target_of(&mut self, el: &'a Element, label: &str, area: Rect, kind: i32) -> usize {
         // A navigation change may reuse a control slot for an unrelated button.
-        if self.focus == self.hits.len() + 1 && self.focus_owner != std::ptr::from_ref(item.el) as usize {
+        if self.focus == self.hits.len() + 1 && self.focus_owner != std::ptr::from_ref(el) as usize {
             self.focus = 0;
         }
+        self.windows |= matches!(kind, -5 | -37);
         self.hits.push(Hit {
-            el: item.el,
+            el,
             area,
             visible: area,
             kind,
-            label: item.label.clone(),
+            label: label.to_owned(),
         });
         self.hits.len()
     }
@@ -2194,7 +2485,7 @@ impl<'a> Interaction<'a> {
         }
         let max = (content - r.h).max(0.);
         if let Some(by) = held {
-            self.scroll[i].1 += by;
+            self.scroll[i].1 = self.pixel_scroll(self.scroll[i].1 + by, max);
             if let Some(glide) = self.glides.get_mut(&id) {
                 glide.pos += by;
                 glide.goal += by;
@@ -2215,15 +2506,18 @@ impl<'a> Interaction<'a> {
                 } else {
                     glide.goal = max;
                     glide.pos = (from + (max - from) * (1. - (1. - t).powi(3))).clamp(y, max);
-                    y = glide.pos.round().min(max);
+                    y = glide.pos;
                     self.animate = true;
                 }
+                y = self.pixel_scroll(y, max);
                 self.scroll[i] = (r, y, max);
                 return y;
             }
             glide.goal = if bottom && glide.goal >= old_max - 0.5 { max } else { glide.goal.clamp(0., max) };
             if self.lift {
                 self.animate = true;
+                let scale = if self.scale >= 1. { self.scale } else { 1. };
+                y = ((y * scale).round() / scale).clamp(0., max);
                 self.scroll[i] = (r, y, max);
                 return y;
             }
@@ -2240,13 +2534,19 @@ impl<'a> Interaction<'a> {
             } else {
                 let step = (was - left).clamp(-passed * 3.5, passed * 3.5);
                 glide.pos = (glide.pos + step).clamp(0., max);
-                // Whole points: text on half a pixel would shimmer.
-                y = glide.pos.round();
+                y = glide.pos;
                 self.animate = true;
             }
         }
+        // Whole backing pixels: a shift copies rows, and text on a half pixel shimmers.
+        y = self.pixel_scroll(y, max);
         self.scroll[i] = (r, y, max);
         y
+    }
+    /// Nearest offset that lands on a backing pixel, kept inside the scroll.
+    fn pixel_scroll(&self, y: f32, max: f32) -> f32 {
+        let scale = if self.scale >= 1. { self.scale } else { 1. };
+        ((y * scale).round() / scale).clamp(0., max)
     }
     /// `focusItem` (1 = first visible child) glides to the middle of the area each time `focusTick`
     /// changes; -1 stands for the end of the content and gets no band behind it. Returns the new
@@ -2289,7 +2589,7 @@ impl<'a> Interaction<'a> {
         let last = self.scroll_count - 1;
         let goal = (child.rect.y + child.rect.h * 0.5 - r.h * 0.5).clamp(0., self.scroll[last].2);
         let t = if ev.comfort.still { 1. } else { (age / FOCUS_GLIDE).min(1.) };
-        let y = from + (goal - from) * (1. - (1. - t).powi(3));
+        let y = self.pixel_scroll(from + (goal - from) * (1. - (1. - t).powi(3)), self.scroll[last].2);
         self.scroll[last].1 = y;
         (y, age)
     }
@@ -2332,7 +2632,7 @@ impl<'a> Interaction<'a> {
                 if let Some(id) = self.scroll_ids.get(i) {
                     self.glides.remove(id);
                 }
-                let goal = (old + dy).clamp(0., max);
+                let goal = self.pixel_scroll(old + dy, max);
                 self.scroll[i].1 = goal;
                 self.note_reach(i, goal, dy);
                 dy -= goal - old;
@@ -2405,6 +2705,18 @@ impl<'a> Interaction<'a> {
             radius: radius.clamp(0., w.min(h).max(0.) * 0.5),
         })
     }
+    /// Keeps the targets of a subtree out of view, in the order `draw` would give them.
+    fn rest(&mut self, item: &Item<'a>, origin: (f32, f32), clip: Rect) {
+        for (el, label, at, kind) in item.resting.get_or_init(|| {
+            let mut list = Vec::new();
+            item.collect_resting((0., 0.), &mut list);
+            list
+        }) {
+            let r = at.offset(origin.0, origin.1);
+            let id = self.target_of(el, label, r, *kind);
+            self.hits[id - 1].visible = r.intersection(clip);
+        }
+    }
     fn draw(
         &mut self,
         item: &Item<'a>,
@@ -2440,14 +2752,23 @@ impl<'a> Interaction<'a> {
         let style = item.paint.get_or_init(|| DrawStyle::resolve(el, ev));
         opacity *= style.opacity;
         let mut r = item.rect.offset(origin.0, origin.1);
+        // A flat button far out of view only keeps its place among the targets.
+        if style.flat_button && !item.sticky && style.scale == 1. && self.focus != self.hits.len() + 1 {
+            let reach = r.inset(-64.);
+            if reach.intersection(clip).h <= 0. && !self.pressed && self.modal_start.is_none() {
+                let id = self.target(item, r, 7);
+                self.hits[id - 1].visible = r.intersection(clip);
+                return Ok(());
+            }
+        }
         // Rows and pictures far outside the view cost nothing.
         if (el.name == "Text" || el.name == "Image") && !clip.contains(r.x, r.y) && r.intersection(clip).h <= 0. {
             return Ok(());
         }
-        if find_prop(el, "onRightClick").is_some() {
+        if style.menu {
             self.menus.push((el, r.intersection(clip)));
         }
-        if find_prop(el, "onEscape").is_some() {
+        if style.escape {
             self.escapes.push(el);
         }
         if item.sticky {
@@ -2459,19 +2780,31 @@ impl<'a> Interaction<'a> {
             let id = if button_tracks_hover(el) {
                 self.hits.len() + 1
             } else {
-                self.target(item, r, 4)
+                let id = self.target(item, r, 4);
+                if self.browser {
+                    self.hits[id - 1].visible = r.intersection(clip);
+                }
+                id
             };
             let active = self.pointer.is_some_and(|(x, y)| r.contains(x, y));
-            let goal = if active { 1. } else { 0. };
             let progress = self.hover.entry((std::ptr::from_ref(el) as usize, id)).or_default();
-            let step = if ev.comfort.still { 1. } else { (self.delta / lit(el, "transition", 1.).max(1.)).min(1.) };
+            // Hover waits while the page scrolls under a resting pointer.
+            let goal = if self.browser && self.moving { *progress } else if active { 1. } else { 0. };
+            let step = if ev.comfort.still { 1. } else { (self.delta / style.transition.unwrap_or(1.).max(1.)).min(1.) };
             *progress += (goal - *progress).clamp(-step, step);
             self.animate |= *progress != goal;
             hover = *progress;
-            if lit(el, "transitionEase", 0.) == 2. {
+            if style.eased {
                 hover = hover * hover * (3. - 2. * hover);
             }
-            scale += (lit(el, "hoverScale", 1.) - scale) * hover;
+            scale += (style.hover_scale - scale) * hover;
+        }
+        // Register the group before its children so a nested control still wins the hit.
+        if group_click(el) && el.name != "Image" {
+            let id = self.target(item, r, 5);
+            if self.browser {
+                self.hits[id - 1].visible = r.intersection(clip);
+            }
         }
         let animate_in = style.animate_in.as_str();
         let pop = animate_in == "popin";
@@ -2481,9 +2814,9 @@ impl<'a> Interaction<'a> {
         let fade = if ev.comfort.still {
             0.
         } else if pop || menu || slide {
-            lit(el, "transition", if menu { 240. } else { 250. }) + lit(el, "delay", 0.)
+            style.transition.unwrap_or(if menu { 240. } else { 250. }) + style.delay
         } else {
-            lit(el, "fadeIn", 0.)
+            style.fade_in
         };
         let visible = r.intersection(clip);
         let age = if pop || menu || slide {
@@ -2492,9 +2825,11 @@ impl<'a> Interaction<'a> {
             } else {
                 // An element that was not drawn in the previous frame appears again.
                 let (frame_no, elapsed) = (self.frame_no, self.elapsed);
-                let seen = self.appeared.entry(el as *const Element as usize).or_insert((elapsed, frame_no));
+                // What a browser page scrolls into view is already in place.
+                let born = if slide && self.browser && self.moving { elapsed - fade } else { elapsed };
+                let seen = self.appeared.entry(el as *const Element as usize).or_insert((born, frame_no));
                 if seen.1 + 1 < frame_no {
-                    seen.0 = elapsed;
+                    seen.0 = born;
                 }
                 seen.1 = frame_no;
                 elapsed - seen.0
@@ -2507,7 +2842,7 @@ impl<'a> Interaction<'a> {
             self.animate = true;
             let t = age / fade;
             if slide {
-                let wait = lit(el, "delay", 0.);
+                let wait = style.delay;
                 let t = ((age - wait) / (fade - wait).max(1.)).clamp(0., 1.);
                 let e = 1. - (1. - t).powi(3);
                 opacity *= e;
@@ -2535,9 +2870,8 @@ impl<'a> Interaction<'a> {
             let dy = r.h * (scale - 1.);
             r = Rect::new(r.x - dx * 0.5, r.y - dy * 0.5, r.w + dx, r.h + dy);
         }
-        if let Some(s) = style::string_prop(el, "shadow").and_then(|s| style::parse_css_shadow(&s))
-        {
-            let mut ink = Ink::flat(packed(s.color), lit(el, "radius", 0.));
+        if let Some(s) = style.shadow {
+            let mut ink = Ink::flat(s.color, lit(el, "radius", 0.));
             ink.blur = s.blur;
             ink.opacity = opacity;
             ink.rotation = lit(el, "rotation", 0.) % 360.;
@@ -2572,7 +2906,7 @@ impl<'a> Interaction<'a> {
                 frame.shape(r, clip, &ink);
             }
         }
-        if flag(el, "reflect") {
+        if style.reflect {
             ink.reflection = lit(el, "reflectHeight", 0.35).clamp(0., 1.);
             ink.opacity *= lit(el, "reflectOpacity", 0.28);
             frame.shape(
@@ -2595,15 +2929,15 @@ impl<'a> Interaction<'a> {
             }
         }
         // A glass shows the covered text through itself instead of cutting it.
-        if flag(el, "occlude") && el.name != "Glass" {
+        if style.occlude {
             frame.occlude(r.intersection(clip));
         }
-        if self.material_control(item, frame, ev, r, clip, opacity)? {
+        if style.control && self.material_control(item, frame, ev, r, clip, opacity)? {
             record_self(&el.name, own);
             return Ok(());
         }
         match el.name.as_str() {
-            "Text" if flag(el, "rich") => {
+            "Text" if style.rich => {
                 let ink = self.legible(ev, color(el, "color").unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b }));
                 if let Some(rich) = &item.rich {
                     for &(top, height) in &rich.blocks {
@@ -2617,6 +2951,7 @@ impl<'a> Interaction<'a> {
                         y: r.y,
                         size: item.size,
                         bold: false,
+                        font: face(el),
                         color: paint::alpha(ink, opacity),
                         layout: Some((Rect::new(r.x, r.y, rich.width.max(1.), rich.height), clip, 0)),
                         rich: Some((rich.clone(), color(el, "linkColor").unwrap_or(0xff53bdeb))),
@@ -2634,26 +2969,27 @@ impl<'a> Interaction<'a> {
             }
             "Text" => {
                 let (l, t, right, bottom) = item.pad;
-                let spacing = lit(el, "lineSpacing", 0.).max(0.);
+                let spacing = style.spacing;
                 let step = (item.size * 1.25).ceil() + spacing;
                 let block = step * item.lines.len() as f32 - spacing;
                 let room = (r.h - t - bottom - block).max(0.);
-                let middle = matches!(keyword(el, "vAlign").as_str(), "center" | "middle");
+                let middle = style.v_align == Align::Middle;
                 let inner = Rect::new(r.x + l, r.y + t, (r.w - l - right).max(1.), (r.h - t - bottom).max(1.));
-                let t = t + match keyword(el, "vAlign").as_str() {
-                    "center" | "middle" => room * 0.5,
-                    "bottom" => room,
-                    _ => 0.,
+                let t = t + match style.v_align {
+                    Align::Middle => room * 0.5,
+                    Align::End => room,
+                    Align::Start => 0.,
                 };
-                let centered = keyword(el, "align") == "center";
-                let auto = (keyword(el, "color") == "auto").then(|| frame.probe(r.intersection(clip), self.dark, auto_ink));
+                let centered = style.align == Align::Middle;
+                let auto = style.auto_ink.then(|| frame.probe(r.intersection(clip), self.dark, auto_ink));
+                let ink = self.legible(ev, auto.or(style.color).unwrap_or(if self.dark { 0xffffffff } else { 0xff15171b }));
                 for (i, line) in item.lines.iter().enumerate() {
-                    let w = line_width(line, item.size, item.bold);
+                    let w = if style.align == Align::Start && !style.shimmer { 0. } else { line_width(line, item.size, item.bold) };
                     let x = r.x
-                        + match keyword(el, "align").as_str() {
-                            "right" => r.w - w - right,
-                            "center" => (r.w - w) * 0.5,
-                            _ => l,
+                        + match style.align {
+                            Align::End => r.w - w - right,
+                            Align::Middle => (r.w - w) * 0.5,
+                            Align::Start => l,
                         };
                     let y = r.y + t + step * i as f32;
                     if i > 0 && y + item.size > r.y + r.h {
@@ -2680,26 +3016,17 @@ impl<'a> Interaction<'a> {
                                 y,
                                 size: item.size,
                                 bold: item.bold,
+                                font: face(el),
                                 color: paint::alpha(c, opacity),
                             })
                         };
-                        if let Some(s) = style::string_prop(el, "textShadow")
-                            .and_then(|s| style::parse_css_shadow(&s))
-                        {
-                            label(x + s.dx, y + s.dy, packed(s.color));
+                        if let Some(s) = style.text_shadow {
+                            label(x + s.dx, y + s.dy, s.color);
                         }
-                        label(
-                            x,
-                            y,
-                            self.legible(ev, auto.or_else(|| color(el, "color")).unwrap_or(if self.dark {
-                                0xffffffff
-                            } else {
-                                0xff15171b
-                            })),
-                        );
+                        label(x, y, ink);
                         // Keep glyph shaping intact. Only the narrow highlight moves,
                         // using the same run and its original viewport clip.
-                        if !ev.comfort.still && !line.is_empty() && flag(el, "shimmer") {
+                        if !ev.comfort.still && !line.is_empty() && style.shimmer {
                             self.animate = true;
                             let phase = (self.elapsed / 1650.).fract();
                             let radius = (item.size * 1.7).round();
@@ -3030,9 +3357,9 @@ impl<'a> Interaction<'a> {
         // With `runUnder` the area is as tall as what it shows plus what lies over its end.
         let open = r.h;
         r.h += item.under;
-        let clipping = scroll || keyword(el, "overflow") == "clip";
+        let clipping = style.clips;
         let mut sub = if clipping { clip.intersection(r) } else { clip };
-        let radius = lit(el, "clipRadius", lit(el, "radius", 0.)).max(0.);
+        let radius = style.clip_radius;
         if matches!(el.name.as_str(), "Slider" | "Toggle") && self.focus == self.hits.len() {
             let mut ring = Ink::flat(0, r.h * 0.5 + 3.);
             ring.stroke = 0xff8cbeff;
@@ -3075,10 +3402,17 @@ impl<'a> Interaction<'a> {
                 frame.shape(child.rect.offset(start.0, start.1).inset(-3.), sub, &glow);
             }
         }
+        let span = (scroll && fade == 0. && radius == 0. && focus_age >= FOCUS_GLOW && !item.children.iter().any(|c| c.sticky))
+            .then(|| frame.scroll_begins(element_key(el), sub, offset));
         for child in item.children.iter().filter(|c| c.sticky) {
             self.draw(child, frame, ev, start, sub, top, opacity)?;
             let limit = (start.1 + child.rect.y).max(top + lit(child.el, "top", 0.)) + child.rect.h;
             sub = sub.intersection(Rect::new(sub.x, limit, sub.w, sub.h));
+        }
+        let ride = scroll && self.browser && !self.riding && self.ride.is_none();
+        if ride {
+            self.riding = true;
+            self.ride = Some(Ride { area: sub, origin: start, first: self.hits.len(), last: self.hits.len() });
         }
         let mut children = item.children.iter().filter(|c| !c.sticky).peekable();
         while let Some(child) = children.next() {
@@ -3091,9 +3425,20 @@ impl<'a> Interaction<'a> {
                     continue;
                 }
             }
+            if let Some((top, bottom)) = child.rest_span {
+                let y = start.1 + child.rect.y;
+                if (y + bottom < sub.y || y + top > sub.y + sub.h) && !self.pressed && self.modal_start.is_none() {
+                    self.rest(child, start, sub);
+                    continue;
+                }
+            }
+            if child.el.name != "Glass" {
+                self.draw(child, frame, ev, start, sub, top, opacity)?;
+                continue;
+            }
             let group = keyword(child.el, "glassGroup");
             let union = keyword(child.el, "glassUnion");
-            if child.el.name != "Glass" || (group.is_empty() && union.is_empty()) {
+            if group.is_empty() && union.is_empty() {
                 self.draw(child, frame, ev, start, sub, top, opacity)?;
                 continue;
             }
@@ -3142,6 +3487,16 @@ impl<'a> Interaction<'a> {
             }
             self.surface(frame, &shapes, sub, child.el, ev, opacity)?;
         }
+        if ride {
+            self.riding = false;
+            let last = self.hits.len();
+            if let Some(r) = &mut self.ride {
+                r.last = last;
+            }
+        }
+        if let Some(span) = span {
+            frame.scroll_ends(span);
+        }
         if let Some(tint) = hover_tint {
             frame.shape(r, clip, &tint);
         }
@@ -3182,10 +3537,14 @@ pub(super) struct Composition<'a> {
     has_scroll: bool,
     /// The last layout, for the size of the window it was made for.
     laid: Option<((i32, i32), Item<'a>)>,
+    /// The modal of that layout.
+    modal: Option<usize>,
     /// When the disk was last asked about the files on view.
     looked: Instant,
     /// The signals as the last frame saw them.
     values: style::ReactiveEnv,
+    /// The stamp of the values `values` was copied from, while it still holds them.
+    stamp: Option<u64>,
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
@@ -3198,17 +3557,20 @@ impl<'a> Composition<'a> {
     fn render_at_scale(&mut self, env: &Env, width: i32, height: i32, scale: f32) -> Result<(), String> {
         // A copy keeps the order of what it was made from, so one walk compares them.
         let same = |copy: &HashMap<String, String>| copy.len() == env.vars.len() && copy.iter().eq(env.vars.iter());
-        FRAME_SIGNALS.with(|s| {
-            let mut s = s.borrow_mut();
-            if !same(&s) {
-                s.clone_from(&env.vars);
-            }
-        });
+        let stamp = Some(env.vars.stamp());
+        if FRAME_STAMP.with(|s| s.replace(stamp)) != stamp {
+            FRAME_SIGNALS.with(|s| {
+                let mut s = s.borrow_mut();
+                if !same(&s) {
+                    s.clone_from(&env.vars);
+                }
+            });
+        }
         let (w, h) = (width as f32, height as f32);
         // Values on their way (`tween`) differ from the signals, so the frame after them copies again.
         let repaint = self.only_repaints(env, width, height);
         let mut values = std::mem::take(&mut self.values);
-        let known = same(&values.signals);
+        let known = self.stamp.take() == stamp || same(&values.signals);
         if !known {
             values.signals.clone_from(&env.vars);
         }
@@ -3255,7 +3617,7 @@ impl<'a> Composition<'a> {
         let passing;
         if sliding {
             let mut moved = env.clone();
-            moved.vars.clone_from(&ev.values.signals);
+            (*moved.vars).clone_from(&ev.values.signals);
             passing = moved;
             ev.env = &passing;
         }
@@ -3268,7 +3630,8 @@ impl<'a> Composition<'a> {
         // picture whose file came meanwhile still gets its size.
         // Other frames of a view in motion do that a few times a second.
         let still = (known || repaint) && !sliding;
-        let fresh = !still || self.looked.elapsed() > LOOK_AGAIN;
+        // The files of a browser document never change once it is mounted.
+        let fresh = !still || !self.state.browser && self.looked.elapsed() > LOOK_AGAIN;
         if fresh {
             self.looked = Instant::now();
         }
@@ -3283,7 +3646,11 @@ impl<'a> Composition<'a> {
                 root.measure(&ev, w, h, false);
                 if self.has_scroll && !self.state.browser { frames::prepare(&mut root, false); }
                 self.state.frames.laid(self.root, &root);
-                if self.has_scroll { root.measure_rows(); }
+                if self.has_scroll {
+                    root.measure_rows(false);
+                    if self.state.browser { root.measure_rest(false); }
+                }
+                self.modal = root.modal_start();
                 root
             }
         };
@@ -3292,6 +3659,7 @@ impl<'a> Composition<'a> {
         // Browser layers follow the frame scale, so the web keeps one density.
         let scale = if scrolling && WEB_SCALE.with(|s| s.get()).is_none() { 1. } else { scale };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
+        self.state.scale = frame.scale;
         frame.wallpaper(self.material, self.state.dark);
         #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
         if self.material == ffi::UI_NATIVE_MATERIAL_GLASS.0 as i32 && !super::desktop_glass::see_through() {
@@ -3319,6 +3687,9 @@ impl<'a> Composition<'a> {
             }
         }
         s.hits.clear();
+        s.ride = None;
+        s.riding = false;
+        s.windows = false;
         s.menus.clear();
         s.escapes.clear();
         s.scroll_count = 0;
@@ -3340,7 +3711,7 @@ impl<'a> Composition<'a> {
             root.rect.h = root.rect.h.max(root.content);
         }
         let start = Instant::now();
-        s.modal_start = root.modal_start();
+        s.modal_start = self.modal;
         s.modal_pointer = if s.modal_start.is_some() { s.pointer.take() } else { None };
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         viewports::Layer::hide(&mut s.layers);
@@ -3355,6 +3726,10 @@ impl<'a> Composition<'a> {
             );
         }
         s.carry_editors(&mut frame, &ev);
+        #[cfg(feature = "webgpu")]
+        if frame.lifts {
+            viewports::Layer::lift(&mut s.layers, &mut frame);
+        }
         // Only what changed since the last frame is painted.
         let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
@@ -3400,6 +3775,7 @@ impl<'a> Composition<'a> {
         }
         self.laid = Some(((width, height), root));
         self.values = ev.values;
+        self.stamp = stamp.filter(|_| !sliding);
         let live = s.scroll_count;
         for (gone, (_, y, max)) in s.scroll_ids.drain(live..).zip(s.scroll.drain(live..)) {
             s.scroll_kept.insert(gone, (y, max));
@@ -3457,9 +3833,11 @@ impl<'a> Form<'a> {
             tweened: Instant::now(),
             design: (cfg.width as f32, cfg.height as f32),
             laid: None,
+            modal: None,
             has_scroll: root.name == "Scroll" || has_scroll(&root.children),
             looked: Instant::now(),
             values: style::ReactiveEnv { signals: HashMap::new() },
+            stamp: None,
         };
         if let Some(folder) = &self.assets.root {
             DOCUMENT.with(|d| d.borrow_mut().clone_from(folder));
@@ -3660,7 +4038,7 @@ impl<'a> Form<'a> {
             .map(|&h| {
                 h.checked_sub(1).map(|h| {
                     let hit = &s.hits[h];
-                    (hit.el, hit.kind, hit.visible, hit.label.clone())
+                    (hit.el, hit.kind, hit.visible, if hit.kind < 0 { hit.label.clone() } else { String::new() })
                 })
             })
             .collect();
@@ -3784,16 +4162,27 @@ impl<'a> Form<'a> {
     /// keys before and after an event mean its repaint can be skipped.
     pub(super) fn frame_key(&self, wheel: bool) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut signals = 0u64;
-        if !wheel {
-            for entry in &self.env.vars {
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                entry.hash(&mut h);
-                signals = signals.wrapping_add(h.finish());
-            }
-        }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        signals.hash(&mut h);
+        if !wheel {
+            thread_local! {
+                static SIGNALS: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+            }
+            let stamp = self.env.vars.stamp();
+            let signals = match SIGNALS.with(|s| s.get()) {
+                Some((at, sum)) if at == stamp => sum,
+                _ => {
+                    let mut sum = 0u64;
+                    for entry in &self.env.vars {
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        entry.hash(&mut h);
+                        sum = sum.wrapping_add(h.finish());
+                    }
+                    SIGNALS.with(|s| s.set(Some((stamp, sum))));
+                    sum
+                }
+            };
+            signals.hash(&mut h);
+        }
         if let Some(layer) = &self.composed {
             let s = &layer.state;
             s.pointer.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(&mut h);
@@ -3809,6 +4198,16 @@ impl<'a> Form<'a> {
             }
         }
         h.finish()
+    }
+
+    /// Lets the browser host show uncovered scenes above the backing.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn lift_scenes(&mut self) {
+        if let Some(layer) = &self.composed {
+            let mut frame = layer.frame.borrow_mut();
+            frame.lifts = true;
+            frame.keep_labels_above();
+        }
     }
 
     #[cfg(test)]
@@ -3827,9 +4226,7 @@ impl<'a> Form<'a> {
         };
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         for camera in &self.cameras {
-            for name in self.env.vars.keys() {
-                camera.update(name, &self.env);
-            }
+            camera.follow(&self.env);
         }
         let start = Instant::now();
         layer
@@ -3927,6 +4324,36 @@ impl<'a> Form<'a> {
         }
         Ok(dirty)
     }
+    /// Where the content of the Scroll whose targets travel together shows, and where it begins.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn composed_ride(&self) -> Option<[f32; 6]> {
+        let r = self.composed.as_ref()?.state.ride?;
+        Some([r.area.x, r.area.y, r.area.w, r.area.h, r.origin.0, r.origin.1])
+    }
+    /// The whole place of a target that only the Scroll's edge cuts, from where its content begins.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn composed_rider(&self, index: usize) -> Option<[i64; 4]> {
+        let s = &self.composed.as_ref()?.state;
+        let r = s.ride?;
+        let h = s.map.get(index)?.checked_sub(1)?;
+        if h < r.first || h >= r.last {
+            return None;
+        }
+        let hit = &s.hits[h];
+        if hit.kind <= 1 || hit.visible != hit.area.intersection(r.area) {
+            return None;
+        }
+        let a = hit.area;
+        let n = |v: f32| v.round() as i64;
+        Some([n(a.x - r.origin.0), n(a.y - r.origin.1), n(a.w).max(1), n(a.h).max(1)])
+    }
+    /// What `composed_accessibility` reads besides the signals.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn composed_target(&self, index: usize) -> Option<(usize, i32, &str)> {
+        let s = &self.composed.as_ref()?.state;
+        let hit = s.hits.get(s.map.get(index)?.checked_sub(1)?)?;
+        Some((element_key(hit.el), hit.kind, hit.label.as_str()))
+    }
     #[cfg(feature = "webgpu")]
     pub(super) fn composed_accessibility(&self, index: usize) -> Option<serde_json::Value> {
         let hit = self
@@ -3947,6 +4374,7 @@ impl<'a> Form<'a> {
             3 => "switch",
             7 if el.name == "Button" => "button",
             7 => "radio",
+            5 if group_click(el) => "button",
             _ => return None,
         };
         let key = match hit.kind {
@@ -3955,7 +4383,9 @@ impl<'a> Form<'a> {
             _ => materials::switch_key(el),
         };
         let name = signal(el, key);
-        let value = if hit.kind == 3 || hit.kind == 7 {
+        let value = if hit.kind == 5 {
+            "0".to_owned()
+        } else if hit.kind == 3 || hit.kind == 7 {
             i32::from(materials::state(el, &self.env)).to_string()
         } else {
             self.env.get(&name)?.to_string()
@@ -3965,7 +4395,12 @@ impl<'a> Form<'a> {
         } else {
             lit(el, "max", 100.)
         };
-        let mut out = serde_json::json!({"name":if hit.label.is_empty(){&name}else{&hit.label},"value":value,"role":role,"disabled":!materials::enabled(el,&self.env),"min":lit(el,"min",0.),"max":max});
+        let spoken = if hit.label.is_empty() {
+            group_name(el).unwrap_or(name)
+        } else {
+            hit.label.clone()
+        };
+        let mut out = serde_json::json!({"name":spoken,"value":value,"role":role,"disabled":!materials::enabled(el,&self.env),"min":lit(el,"min",0.),"max":max});
         if let Ok(Some(href)) = navigation::button_href(el) {
             out["role"] = "link".into();
             out["href"] = href.into();

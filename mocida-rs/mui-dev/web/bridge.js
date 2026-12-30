@@ -23,14 +23,17 @@ async function readBounded(response) {
   return new TextDecoder().decode(await new Blob(parts).arrayBuffer()).replaceAll('\0', '');
 }
 
-// A reply to a user command may send the page on to an HTTPS address, such as a hosted checkout.
-export function bridgeRedirect(body) {
+// A reply to a user command may send the page on to an HTTPS address, such as a hosted checkout,
+// or to another page of the same origin.
+export function bridgeRedirect(body, origin = '') {
   let target;
   try { target = JSON.parse(body)?.redirect; } catch { return ''; }
   if (typeof target !== 'string' || target.length > 2048) return '';
   try {
     const url = new URL(target);
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+    if (url.username || url.password) return '';
+    if (origin && url.origin === origin && (url.protocol === 'http:' || url.protocol === 'https:')) return url.href;
+    return url.protocol === 'https:' ? url.href : '';
   } catch { return ''; }
 }
 
@@ -74,7 +77,7 @@ export function createBridge(spec, {take, reply, render, fetcher = fetch, origin
         const next = reply(error ? '' : body, error);
         render(next);
         if (!error && started.request?.cmd) {
-          const to = bridgeRedirect(body);
+          const to = bridgeRedirect(body, origin);
           if (to) { stopped = true; go(to); return; }
         }
         if (!next.signals[spec.cmd]) break;

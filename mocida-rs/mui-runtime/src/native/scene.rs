@@ -174,6 +174,13 @@ pub(super) struct CameraSignals {
 }
 
 impl CameraSignals {
+    /// Reads every signal the scene follows.
+    pub(super) fn follow(&self, env: &Env) {
+        let names = self.bindings.iter().map(|(name, _)| name);
+        for name in names.chain(self.yaw.iter()).chain(self.pitch.iter()).chain(self.position.iter().flatten()).chain(self.zoom.iter()) {
+            self.update(name, env);
+        }
+    }
     pub(super) fn update(&self, name: &str, env: &Env) {
         for (key, cell) in &self.bindings {
             if key == name {
@@ -955,6 +962,17 @@ impl Scene {
     // The browser re-reads the slices when the geometry revision changes.
     #[cfg(feature = "webgpu")]
     pub(super) fn web_packet(&self) -> (usize, serde_json::Value) {
+        self.web_packet_with(true)
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(super) fn web_index(&self) -> usize {
+        self.index as usize
+    }
+
+    /// As `web_packet`, with `true` in place of effects the browser holds already.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn web_packet_with(&self, effects: bool) -> (usize, serde_json::Value) {
         use serde_json::json;
         let c = self.camera.get();
         let atlas = self.atlas.as_ref().map(|a| {
@@ -962,10 +980,12 @@ impl Scene {
                 "offset": a.rgba.as_ptr() as usize, "width": a.width, "height": a.height
             })
         });
-        (
-            self.index as usize,
-            json!({
-                "effects":self.fx.enabled.then(||json!({"data":self.fx.data.as_slice(),"tree":self.fx.tree.as_ptr() as usize,"rows":self.fx.tree.len(),"buffer":self.fx.attributes.as_ptr() as usize,"opaque":self.fx.opaque,"post":self.fx.post,"passes":self.fx.passes.iter().map(|p|json!({"values":p.values,"fragment":p.fragment.as_ref().map(|s|s.to_string_lossy())})).collect::<Vec<_>>()})),
+        let effects = match (self.fx.enabled, effects) {
+            (false, _) => serde_json::Value::Null,
+            (true, false) => serde_json::Value::Bool(true),
+            (true, true) => json!({"layout":self.fx.layout,"data":self.fx.data.as_slice(),"tree":self.fx.tree.as_ptr() as usize,"rows":self.fx.tree.len(),"buffer":self.fx.attributes.as_ptr() as usize,"opaque":self.fx.opaque,"post":self.fx.post,"passes":self.fx.passes.iter().map(|p|json!({"values":p.values,"fragment":p.fragment.as_ref().map(|s|s.to_string_lossy())})).collect::<Vec<_>>()}),
+        };
+        let mut packet = json!({
                 "version":self.timeline.version,"moving":self.moving(),
                 "vertexShader":self.pass.vertex.as_ref().map(|s|s.to_string_lossy()),
                 "fragmentShader":self.pass.fragment.as_ref().map(|s|s.to_string_lossy()),
@@ -973,8 +993,27 @@ impl Scene {
                 "indices": self.indices.as_ptr() as usize, "indexCount":self.indices.len(),
                 "atlas": atlas, "clear": self.clear, "parallax": self.zoom_per_dip_height.as_ref().map(|s|s.get()),
                 "camera":[c.x,c.y,c.z,c.yaw,c.pitch,c.fov,c.near,c.far]
-            }),
-        )
+            });
+        packet["effects"] = effects;
+        (self.index as usize, packet)
+    }
+
+    /// Names what `web_packet` would send.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn web_key(&self) -> [u32; 12] {
+        let c = self.camera.get();
+        let p = self.zoom_per_dip_height.as_ref().map_or(f32::NAN, |s| s.get());
+        let mut key = [self.timeline.version, u32::from(self.moving()), self.fx.layout, p.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0];
+        for (k, v) in key[4..].iter_mut().zip([c.x, c.y, c.z, c.yaw, c.pitch, c.fov, c.near, c.far]) {
+            *k = v.to_bits();
+        }
+        key
+    }
+
+    /// Names the effects `web_packet` would send, which only change with a new version.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn effects_key(&self) -> Option<[u32; 3]> {
+        self.fx.enabled.then_some([self.timeline.version, self.fx.layout, self.vertices.len() as u32])
     }
 
     fn send_effects(&self, renderer: *mut c_void) -> bool {

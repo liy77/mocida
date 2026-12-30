@@ -85,12 +85,18 @@ pub(super) struct Effects {
     faces: Vec<u32>,
     camera: Option<Camera>,
     pub trans_texture: Vec<bool>,
+    /// Changes whenever indices, attributes or the shadow tree may have changed.
+    pub layout: u32,
+    /// No face is translucent, so moving vertices leaves the indices as they are.
+    solid: bool,
 }
 impl Default for Effects {
     fn default() -> Self {
         Self {
             enabled: false,
             post: false,
+            layout: 0,
+            solid: false,
             passes: vec![],
             data: [0.; 120],
             attributes: vec![],
@@ -384,6 +390,11 @@ impl Effects {
             *self = Self::default();
         }
     }
+    /// The next update rebuilds indices and attributes.
+    pub fn unsettle(&mut self) {
+        self.solid = false;
+        self.layout = self.layout.wrapping_add(1);
+    }
     pub fn update(
         &mut self,
         c: Camera,
@@ -424,11 +435,16 @@ impl Effects {
                     self.attributes[i][0] = self.base[i][0] * opacity;
                 }
                 rebuild = true;
+                self.solid = false;
                 mat.previous = opacity;
                 sort = true;
             }
         }
+        if self.solid && self.casters.is_empty() && self.shadow_map.is_none() {
+            return Ok(dirty);
+        }
         if rebuild {
+            self.layout = self.layout.wrapping_add(1);
             if let Some(settings) = self.shadow_map {
                 let vertices = vertices
                     .get(..self.base.len())
@@ -492,6 +508,7 @@ impl Effects {
         if !sort {
             return Ok(dirty);
         }
+        self.layout = self.layout.wrapping_add(1);
         vertices.truncate(self.base.len());
         self.attributes.truncate(self.base.len());
         let mut blend = vec![false; vertices.len()];
@@ -512,6 +529,7 @@ impl Effects {
             }
         }
         self.opaque = indices.len();
+        self.solid = translucent.is_empty();
         transparency::order(
             c,
             self.data[114] == 0.,

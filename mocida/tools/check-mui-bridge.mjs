@@ -17,6 +17,12 @@ test('redirects accept only HTTPS addresses without credentials', () => {
   assert.equal(bridgeRedirect('nope'), '');
 });
 
+test('plain HTTP redirects stay on the same origin', () => {
+  const here = 'http://192.168.0.2:8000';
+  assert.equal(bridgeRedirect(JSON.stringify({redirect: here + '/pay'}), here), here + '/pay');
+  assert.equal(bridgeRedirect('{"redirect":"http://192.168.0.3:8000/pay"}', here), '');
+});
+
 async function exchange(cmd, response) {
   const seen = {replies: [], went: []};
   const bridge = createBridge({path: '/ui', cmd: 'api_cmd'}, {

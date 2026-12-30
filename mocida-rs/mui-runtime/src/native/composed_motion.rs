@@ -120,6 +120,12 @@ impl<'a> Interaction<'a> {
             &mut self.animate,
         )
     }
+    /// Press and hover of a plain flat button, held while the page scrolls.
+    pub(super) fn held_response(&mut self, el: &Element) -> (f32, f32) {
+        let f = self.feedback.entry(key(el)).or_default();
+        f.last_frame = self.frame_no;
+        (f.press.value, f.hover.value)
+    }
     pub(super) fn response(
         &mut self,
         el: &Element,
@@ -132,6 +138,10 @@ impl<'a> Interaction<'a> {
         let f = self.feedback.entry(track).or_default();
         let inserted = f.last_frame == 0 || f.last_frame + 1 < self.frame_no;
         f.last_frame = self.frame_no;
+        // Flat buttons only show press and hover, which wait while the page scrolls.
+        if self.browser && self.moving && !self.pressed && el.name == "Button" && keyword(el, "variant") == "flat" {
+            return Ok(Response { press: f.press.value, hover: f.hover.value, visible: 1., ..Default::default() });
+        }
         let style = ev.text(el, "glassStyle");
         let is_metal = matches!(material(ev, el).as_str(), "metal" | "liquid-metal");
         let enabled = allow && style != "identity" && style::bool_prop(el, "interactive") != Some(false)

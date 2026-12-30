@@ -88,10 +88,12 @@ run from the repository root after activating emsdk.
 ```sh
 rustup target add wasm32-unknown-emscripten
 python build.py mui-web
-python -m http.server 8765 --directory build/mui-web/dist
+python build.py serve
 ```
 
-Open [localhost](http://localhost:8765). To publish renderer changes, use
+Open [localhost](http://localhost:8765). Only this computer is served until
+`--allow lan` admits the local network or `--tunnel` opens a temporary
+Cloudflare link; see [sharing a build](mocida/docs/MUI_WEBGPU.md#share-a-build). To publish renderer changes, use
 `python build.py mui-web --update-site` and commit the matching JavaScript
 and WebAssembly files in `site/runtime/` together. The [WebGPU host](mocida/docs/MUI_WEBGPU.md)
 uses the same form model and runs in a browser.

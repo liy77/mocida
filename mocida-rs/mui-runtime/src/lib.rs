@@ -11121,7 +11121,7 @@ fn handler_block_from(ctx: &Ctx, handler: &Handler) -> Option<Box<dyn FnMut()>> 
         return None;
     }
     let bindings = ctx.handler_bindings();
-    let locals = ctx.env.vars.clone();
+    let locals = (*ctx.env.vars).clone();
     Some(Box::new(move || {
         let kc = KeyEvalCtx {
             param: "_",
@@ -11298,7 +11298,7 @@ fn key_handler_closure(ctx: &Ctx, el: &Element, prop: &str) -> Option<Box<dyn Fn
     let body = strip_handler_params(&handler.raw);
     let block = parsed_handler(body);
     let bindings = ctx.handler_bindings();
-    let locals = ctx.env.vars.clone();
+    let locals = (*ctx.env.vars).clone();
     Some(Box::new(move |key: &str, mods: i32| {
         let kc = KeyEvalCtx {
             param: &param,
@@ -11795,7 +11795,50 @@ impl ActionExt for HandlerAction {
 
 #[derive(Default, Clone)]
 struct Env {
-    vars: HashMap<String, String>,
+    vars: Vars,
+}
+
+/// Named values with a stamp that changes whenever they may have been written, so readers
+/// can tell an untouched set from one they must compare.
+#[derive(Default, Clone)]
+struct Vars {
+    map: HashMap<String, String>,
+    stamp: u64,
+}
+
+impl Vars {
+    /// Equal stamps mean equal values.
+    #[allow(dead_code)]
+    fn stamp(&self) -> u64 {
+        self.stamp
+    }
+    #[allow(dead_code)]
+    fn into_map(self) -> HashMap<String, String> {
+        self.map
+    }
+}
+
+impl std::ops::Deref for Vars {
+    type Target = HashMap<String, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for Vars {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &mut self.map
+    }
+}
+
+impl<'a> IntoIterator for &'a Vars {
+    type Item = (&'a String, &'a String);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
 }
 
 impl Env {

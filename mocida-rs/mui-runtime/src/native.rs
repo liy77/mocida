@@ -520,7 +520,10 @@ impl<'a> Form<'a> {
         let dark = match Some(cfg.background) {
             None | Some((245, 247, 250, 255)) => false,
             Some((15, 23, 35, 255)) => true,
-            Some((r, g, b, 255)) => 299 * r as u32 + 587 * g as u32 + 114 * (b as u32) < 128000,
+            // A browser page may leave the window clear, so a backdrop behind it shows through.
+            Some((r, g, b, a)) if a == 255 || browser => {
+                299 * r as u32 + 587 * g as u32 + 114 * (b as u32) < 128000 || a == 0
+            }
             _ => return Err("window background must be opaque".into()),
         };
         let material = match cfg
@@ -2924,7 +2927,7 @@ unsafe fn try_run_inner(
     }
     if session.reload {
         return Ok(Outcome::Reload(State {
-            values: session.form.env.vars,
+            values: session.form.env.vars.into_map(),
             numbers: session.form.integers,
         }));
     }
@@ -3512,7 +3515,7 @@ mod tests {
         original.event(4, 94, "").unwrap();
         original.event(7, 1, "").unwrap();
         let state = State {
-            values: original.env.vars,
+            values: original.env.vars.into_map(),
             numbers: original.integers,
         };
         let narrow = mui_syntax::parse(&SOURCE.replace("max: 100", "max: 75"));

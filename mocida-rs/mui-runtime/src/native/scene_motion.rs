@@ -220,14 +220,16 @@ impl Scene {
         }
         if dirty {
             if let Some((_, _, base, faces)) = &tl.lighting {
+                self.fx.unsettle();
                 self.vertices.clone_from(base);
                 self.indices.clone_from(faces);
             }
             for m in &mut tl.motions {
                 let mut i = m.offset;
+                let t = m.transform;
+                let vertices = &mut self.vertices;
                 m.clip.pose(m.last.unwrap(), m.repeat, |[x, y, z]| {
-                    self.vertices[i].xyz =
-                        m.transform.map(|[a, b, c, d]| a * x + b * y + c * z + d);
+                    vertices[i].xyz = t.map(|[a, b, c, d]| a * x + b * y + c * z + d);
                     i += 1;
                 });
             }

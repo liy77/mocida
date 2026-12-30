@@ -1188,3 +1188,28 @@ fn button_hover_shares_one_hit_and_focus_does_not_follow_a_reused_menu_slot() {
     assert_eq!(f.composed.as_ref().unwrap().state.focus, 0);
     assert!(label(&f, "Back").0 > 0.);
 }
+
+#[test]
+fn a_stack_click_covers_its_labels_and_a_padded_button_fits_its_text() {
+    let doc = mui_syntax::parse(
+        r#"view Test(){ mut home = signal(0)
+        Stack(freeLayout: true, width: 400, height: 80, background: #141414) {
+            HStack(x: 8, y: 8, gap: 6, alignment: center, onClick: { home = 1 }) {
+                Text("NexusLLM", size: 18, weight: bold)
+                if true { Text("Noyevel", size: 17) }
+            }
+            Button("NexusLLM", x: 8, y: 48, variant: "flat", paddingLeft: 0, paddingRight: 0, size: 18)
+        }
+    }"#,
+    );
+    let mut f = form(&doc);
+    let group = target(&f, 5);
+    let wide = f.controls[group].width;
+    assert!(wide < 220, "labels stay next to each other, got {wide}");
+    f.event(group, 2, "20,16").unwrap();
+    f.event(group, 1, "20,16").unwrap();
+    assert_eq!(f.env.get("home"), Some("1"));
+    assert_eq!(f.composed_accessibility(group).unwrap()["name"], "NexusLLM Noyevel");
+    let button = target(&f, 7);
+    assert!(f.controls[button].width < 160, "padding is part of the button width");
+}

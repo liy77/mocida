@@ -45,6 +45,9 @@ pub(in crate::native) struct Frame {
     record: Record,
     /// The backing does not hold a finished frame, so the next one draws all of it.
     pub(super) spoiled: bool,
+    /// The browser host can show scenes above the backing.
+    #[cfg(feature = "webgpu")]
+    pub(super) lifts: bool,
     lenses: HashMap<usize, liquid::Lens>,
     // Scratch for the next glass capture. No previous pixels are sampled.
     glass_pixels: Vec<u32>,
@@ -70,6 +73,8 @@ pub(super) struct Label {
     pub size: f32,
     pub color: u32,
     pub bold: bool,
+    /// Family declared on the control. Empty uses the host default.
+    pub font: String,
     pub layout: Option<(Rect, Rect, i32)>,
     /// A styled paragraph with its link color; replaces `text`.
     pub rich: Option<(Rc<rich::Rich>, u32)>,
@@ -84,6 +89,7 @@ impl Label {
         };
         rich && self.text == b.text
             && (self.x, self.y, self.size, self.color, self.bold) == (b.x, b.y, b.size, b.color, b.bold)
+            && self.font == b.font
             && self.layout == b.layout
     }
     /// Draws at `s` painter pixels per logical pixel, offset by (-dx, -dy) painter pixels.
@@ -778,8 +784,12 @@ impl Picture {
         }
         let out = Rc::new(reduce(&self.pixels, self.width, self.height, w, h));
         let mut cache = self.scaled.borrow_mut();
-        if cache.len() >= 8 {
-            cache.clear();
+        // A page paints many sizes. Dropping the whole cache made every frame
+        // scale the same pictures again.
+        if cache.len() >= 48 {
+            if let Some(old) = cache.keys().next().copied() {
+                cache.remove(&old);
+            }
         }
         cache.insert((w, h), out.clone());
         out
@@ -1155,7 +1165,7 @@ impl Frame {
             return;
         }
         self.settle(cover);
-        if !self.labelled(cover) || self.record.prints == Some(false) {
+        if self.record.prints == Some(false) || !self.labelled(cover) {
             return;
         }
         if self.record.prints.is_none() {
@@ -1225,18 +1235,84 @@ impl Frame {
     }
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn packet(&self) -> serde_json::Value {
-        use serde_json::json;
-        let labels: Vec<_> = self
-            .labels
-            .iter()
-            .map(|l| match l.layout {
-                Some((r, c, a)) => json!([
-                    l.text, r.x, r.y, l.size, l.color, l.bold, r.w, r.h, a, c.x, c.y, c.w, c.h
-                ]),
-                None => json!([l.text, l.x, l.y, l.size, l.color, l.bold]),
-            })
-            .collect();
-        json!({"frame":{"width":self.width,"height":self.height,"pixels":self.pixels.as_ptr() as usize,"labels":labels}})
+        use serde_json::{json, Value};
+        let mut labels = Vec::with_capacity(self.labels.len());
+        for l in &self.labels {
+            let n = |v: f32| Value::from(v);
+            let mut row = Vec::with_capacity(13);
+            let (x, y) = l.layout.map_or((l.x, l.y), |(r, ..)| (r.x, r.y));
+            row.extend([Value::from(l.text.as_str()), n(x), n(y), n(l.size), Value::from(l.color), Value::from(l.bold)]);
+            if let Some((r, c, a)) = l.layout {
+                row.extend([n(r.w), n(r.h), Value::from(a), n(c.x), n(c.y), n(c.w), n(c.h)]);
+            }
+            row.push(Value::from(l.font.as_str()));
+            labels.push(Value::Array(row));
+        }
+        let mut frame = json!({"width":self.width,"height":self.height,"pixels":self.pixels.as_ptr() as usize,
+            "dirty":self.dirty_cells(),"shift":self.shift_cells(),"why":self.record.shift_note,"tick":self.tick});
+        frame["labels"] = Value::Array(labels);
+        let mut out = serde_json::Map::new();
+        out.insert("frame".into(), frame);
+        Value::Object(out)
+    }
+    #[cfg(feature = "webgpu")]
+    fn dirty_cells(&self) -> Option<Vec<[u32; 4]>> {
+        self.record.dirty.as_ref().map(|areas| areas.iter().map(|a| [a.x as u32, a.y as u32, a.w as u32, a.h as u32]).collect())
+    }
+    #[cfg(feature = "webgpu")]
+    fn shift_cells(&self) -> Option<[i32; 5]> {
+        self.record.shift.map(|(a, dy)| [a.x as i32, a.y as i32, a.w as i32, a.h as i32, dy])
+    }
+    /// The tick of this frame.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native) fn frame_tick(&self) -> u64 {
+        self.tick
+    }
+    /// Writes what `packet` holds as JSON, without labels when `labels` is false.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native) fn write_packet(&self, out: &mut Vec<u8>, labels: bool) {
+        use std::io::Write;
+        let _ = write!(out, "{{\"frame\":{{\"width\":{},\"height\":{},\"pixels\":{},\"tick\":{},\"dirty\":",
+            self.width, self.height, self.pixels.as_ptr() as usize, self.tick);
+        let _ = serde_json::to_writer(&mut *out, &self.dirty_cells());
+        out.extend_from_slice(b",\"shift\":");
+        let _ = serde_json::to_writer(&mut *out, &self.shift_cells());
+        let _ = write!(out, ",\"why\":[{},{},{},{}]", self.record.shift_note[0], self.record.shift_note[1], self.record.shift_note[2], self.record.shift_note[3]);
+        out.extend_from_slice(b",\"labels\":");
+        if !labels {
+            out.extend_from_slice(b"null");
+        } else {
+            out.push(b'[');
+            for (i, l) in self.labels.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'[');
+                let _ = serde_json::to_writer(&mut *out, &l.text);
+                let n = |out: &mut Vec<u8>, v: f32| {
+                    out.push(b',');
+                    let _ = serde_json::to_writer(out, &v);
+                };
+                let (x, y) = l.layout.map_or((l.x, l.y), |(r, ..)| (r.x, r.y));
+                n(out, x);
+                n(out, y);
+                n(out, l.size);
+                let _ = write!(out, ",{},{}", l.color, l.bold);
+                if let Some((r, c, a)) = l.layout {
+                    n(out, r.w);
+                    n(out, r.h);
+                    let _ = write!(out, ",{a}");
+                    for v in [c.x, c.y, c.w, c.h] {
+                        n(out, v);
+                    }
+                }
+                out.push(b',');
+                let _ = serde_json::to_writer(&mut *out, &l.font);
+                out.push(b']');
+            }
+            out.push(b']');
+        }
+        out.extend_from_slice(b"}}");
     }
     /// Clips to the active masks. True when a mask edge or rounded corner
     /// still crosses the area, so coverage must be evaluated per pixel.
@@ -1512,10 +1588,13 @@ impl Frame {
         self.put(Act::Shape { r, clip, ink }, bounds.inset(-blur).intersection(clip));
     }
     fn shape_run(&mut self, r: Rect, clip: Rect, ink: &Ink) {
+        if !super::profiling() {
+            return self.shape_fill(r, clip, ink);
+        }
         let start = std::time::Instant::now();
         self.shape_fill(r, clip, ink);
         let a = r.intersection(clip);
-        if a.w * a.h > 20000. && super::profiling() {
+        if a.w * a.h > 20000. {
             super::profile(&format!("shape:{}x{}:b{}", a.w as i32, a.h as i32, ink.blur as i32), start);
         }
     }
@@ -1898,9 +1977,11 @@ extern "C" {
 impl Frame {
     /// Lays the window material under the frame, computed again only when it changes.
     pub(super) fn wallpaper(&mut self, material: i32, dark: bool) {
-        let start = std::time::Instant::now();
+        let start = super::profiling().then(std::time::Instant::now);
         self.underlay(material, dark, |frame| frame.material(material, dark));
-        super::profile("wallpaper", start);
+        if let Some(start) = start {
+            super::profile("wallpaper", start);
+        }
     }
     fn material(&self, material: i32, dark: bool) -> Vec<u32> {
         if material == 0 {
@@ -2132,7 +2213,7 @@ impl Patch {
         let mut patch = Patch { x: 0, y: 0, w: 64, h: 24, pixels: vec![0xff000000; 64 * 24], printed: false };
         let labels: Vec<Label> = [(12., false), (13., false), (13., true), (14., false), (14., true)]
             .iter()
-            .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, rich: None, x: 2., y: 2., size, bold, color: 0xffffffff })
+            .map(|&(size, bold)| Label { text: "Ag".into(), layout: None, rich: None, x: 2., y: 2., size, bold, font: String::new(), color: 0xffffffff })
             .collect();
         patch.print(&labels, 1.);
     }
@@ -2754,6 +2835,7 @@ impl Frame {
                     y,
                     size,
                     bold: false,
+                    font: String::new(),
                     layout: None,
                     color: alpha(c.rotate_right(8), s.opacity),
                 });

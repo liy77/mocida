@@ -719,6 +719,18 @@ mod tests {
 // the local command list only for the duration of Tabs::paint.
 #[cfg(feature = "webgpu")]
 impl Entry {
+    pub(super) fn web_index(&self) -> usize {
+        self.index
+    }
+    /// Writes a composed frame as JSON. `held` is the tick of the labels the browser has.
+    pub(super) fn write_web(&self, out: &mut Vec<u8>, held: &mut Option<u64>) -> bool {
+        let program = self.program.borrow();
+        let Program::Composite(frame) = &*program else { return false };
+        let frame = frame.borrow();
+        let tick = Some(frame.frame_tick());
+        frame.write_packet(out, std::mem::replace(held, tick) != tick);
+        true
+    }
     pub(super) fn web(&self, controls: &[ffi::UINativeControl]) -> (usize, serde_json::Value) {
         use serde_json::{json, Value};
         type List = Vec<Value>;

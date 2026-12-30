@@ -5,6 +5,10 @@ All notable changes to this monorepo.
 ## [Unreleased] — visual & layout polish
 
 ### Added
+- `python build.py serve` (`mocida/tools/mui-serve.mjs`): development server for browser builds,
+  limited to this computer unless `--allow` admits networks or `--tunnel` opens a Cloudflare quick tunnel.
+  `--tunnel-approve` admits tunnel devices one by one from the host computer.
+- Touch scrolling in composed browser views works over buttons, cards and text fields, with momentum.
 - **CSS-parity visual APIs** on `UIWidget` / Stack / Rectangle / Grid / Text:
   multi-stop + radial + conic gradients; separable Gaussian `filterBlur`;
   `backdropBlur`; sheen / reflection; inset + dual shadows; dashed/dotted

@@ -149,14 +149,26 @@ def task_mui_web(opts):
         package_mui_examples(ROOT / "mui" / "examples", out)
     except (OSError, subprocess.CalledProcessError) as error:
         raise TaskError(str(error)) from error
-    print(f"Serve with python -m http.server 8765 --directory {out}")
+    print("Serve with python build.py serve (add --allow lan or --tunnel to share)")
 
+
+def task_serve(argv):
+    """Serve the browser build; mui-serve owns the access and tunnel options."""
+    node = shutil.which("node")
+    if not node:
+        sys.exit("build: serve requires Node.js 18 or later")
+    try:
+        sys.exit(subprocess.run([node, CDIR / "tools" / "mui-serve.mjs", *argv]).returncode)
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 def main():
+    if sys.argv[1:2] == ["serve"]:
+        task_serve(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", nargs="?", default="all",
-                        choices=["all", "c", "rust", "setup", "test", "package", "mui-web"])
+                        choices=["all", "c", "rust", "setup", "test", "package", "mui-web", "serve"])
     parser.add_argument("--update-site", action="store_true", help="publish the built browser runtime to site/runtime")
     parser.add_argument("--ui-only", action="store_true", help="omit the platform 3D library")
     parser.add_argument("--config", choices=["release", "debug"], default="release")

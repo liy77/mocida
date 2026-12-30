@@ -355,6 +355,16 @@ impl Clip {
             }
         }
         for part in &self.segments {
+            if part.skin.is_none() && part.morph.is_empty() {
+                let m = self.global[part.node];
+                // An affine matrix leaves w at one, so its points need no division.
+                if m[0][3] == 0. && m[1][3] == 0. && m[2][3] == 0. && m[3][3] == 1. {
+                    for &[x, y, z] in &part.positions {
+                        emit(std::array::from_fn(|r| m[0][r] * x + m[1][r] * y + m[2][r] * z + m[3][r]));
+                    }
+                    continue;
+                }
+            }
             for (i, &base) in part.positions.iter().enumerate() {
                 let mut point = base;
                 for (target, deltas) in part.morph.iter().enumerate() {

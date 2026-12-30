@@ -82,3 +82,37 @@ fn partial_frames_match_whole_ones() {
     f.event(buttons[0], 1, "").unwrap();
     assert_ne!(f.controls[0].fontSize, shown);
 }
+
+#[test]
+fn scrolled_pixels_are_carried_along() {
+    let rows: String = (1..=24)
+        .map(|i| format!("Stack(width: 300, height: 48, background: {}, radius: 10, borderColor: #ffffff40, borderWidth: 1){{ Text(\"linha {i}\", width: 200, height: 20) Rectangle(width: 40, height: 12, gradientFrom: #ff0000, gradientTo: #0000ff, gradientDir: diagonal) }}\n", if i % 2 == 0 { "#224466" } else { "#884422" }))
+        .collect();
+    let doc = mui_syntax::parse(&format!(
+        r##"view Test(){{
+        Stack(freeLayout: true, width: 400, height: 320, background: #141414, reduceMotion: 1){{
+            Rectangle(x: 0, y: 0, width: 400, height: 40, background: #202020)
+            Rectangle(x: 300, y: 6, width: 80, height: 28, background: #ff541f, radius: 8, shadow: "0 4 16 #FF541F33")
+            Scroll(x: 0, y: 40, width: 400, height: 280){{ VStack(width: 400, spacing: 8){{ {rows} }} }}
+        }}}}"##
+    ));
+    let cfg = crate::window_config(&doc, "Test");
+    let mut f = Form::prepare(&doc, &cfg).unwrap();
+    let size = (400, 320);
+    f.layout(size.0, size.1);
+    f.layout(size.0, size.1);
+    let wheel = target(&f, 1, 0);
+    for y in [30, 45, -20, 60, -35] {
+        f.event(wheel, 9, &format!("100,100,{y}")).unwrap();
+    }
+    assert!(f.composed.as_ref().unwrap().frame.borrow().shifts() >= 3, "scrolling carries its pixels");
+    // A short step must not repaint the cards the shift already carried.
+    let share = f.composed.as_ref().unwrap().frame.borrow().dirty_share();
+    assert!(share < 0.45, "a carried scroll repainted {share} of the frame");
+    check(&mut f, size, "carried");
+    for y in [25, -15, 50] {
+        f.event(wheel, 9, &format!("100,100,{y}")).unwrap();
+        check(&mut f, size, "carried step");
+        f.layout(size.0, size.1);
+    }
+}

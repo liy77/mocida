@@ -10,10 +10,12 @@
 use super::liquid::Optics;
 use super::*;
 use std::hash::{Hash, Hasher};
+#[path = "composed_scroll.rs"]
+mod scroll;
 
 pub(in crate::native::composed) type Read = fn(&Frame, Rect, bool) -> u32;
 /// Changed areas kept apart; more than this are joined.
-const AREAS: usize = 10;
+const AREAS: usize = 32;
 
 /// A drawing call. Rects are in backing pixels, except those of `Image`.
 pub(super) enum Act {
@@ -95,25 +97,48 @@ fn join(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
 }
-/// Adds an area; areas that meet become one, so the list never overlaps.
+/// Pixels two rects share.
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    if w > 0. && h > 0. { w * h } else { 0. }
+}
+/// Extra pixels a bounding box would paint beyond the two rects.
+fn waste(a: Rect, b: Rect) -> f32 {
+    let j = join(a, b);
+    j.w * j.h - a.w * a.h - b.w * b.h + overlap(a, b)
+}
+/// Whether joining these rects paints little more than the rects themselves.
+fn cheap_join(a: Rect, b: Rect) -> bool {
+    waste(a, b) <= (a.w * a.h).min(b.w * b.h) * 0.2 + 32.
+}
+/// Adds an area. Overlaps join only when the union stays tight, so a thin
+/// full-width strip cannot swallow a tall card and then the rest of the page.
+/// Past the area budget the pair that wastes the least is joined anyway.
 fn add(areas: &mut Vec<Rect>, mut r: Rect) {
     if r.w <= 0. || r.h <= 0. {
         return;
     }
     loop {
-        while let Some(i) = areas.iter().position(|a| meets(*a, r)) {
+        while let Some(i) = areas.iter().position(|a| meets(*a, r) && cheap_join(*a, r)) {
             r = join(r, areas.swap_remove(i));
         }
         if areas.len() < AREAS {
             break;
         }
         // Join with the area that wastes the least.
-        let waste = |a: &Rect| {
-            let j = join(*a, r);
-            j.w * j.h - a.w * a.h
-        };
-        let near = (0..areas.len()).min_by(|&i, &j| waste(&areas[i]).total_cmp(&waste(&areas[j]))).unwrap_or(0);
+        let near = (0..areas.len()).min_by(|&i, &j| waste(areas[i], r).total_cmp(&waste(areas[j], r))).unwrap_or(0);
         r = join(r, areas.swap_remove(near));
+    }
+    areas.push(r);
+}
+/// Grows the areas until one of them holds all that `r` reads, joining every area it meets.
+fn enclose(areas: &mut Vec<Rect>, mut r: Rect) {
+    if r.w <= 0. || r.h <= 0. {
+        return;
+    }
+    while let Some(i) = areas.iter().position(|a| meets(*a, r)) {
+        r = join(r, areas.swap_remove(i));
     }
     areas.push(r);
 }
@@ -165,6 +190,19 @@ pub(super) struct Record {
     /// Whether labels can be printed behind a glass here, once known.
     pub(super) prints: Option<bool>,
     ground: Ground,
+    /// The content of each Scroll drawn in this frame and in the one before.
+    scrolls: Vec<scroll::Span>,
+    was_scrolls: Vec<scroll::Span>,
+    /// Pixels painted by this frame, in backing pixels; `None` for all of them.
+    pub(super) dirty: Option<Vec<Rect>>,
+    /// The area whose pixels moved down by this much before `dirty` was painted.
+    pub(super) shift: Option<(Rect, i32)>,
+    /// Why a scroll did not shift, and how many of its calls failed to match.
+    pub(super) shift_note: [i32; 4],
+    /// Browser scenes that may be shown above the backing, with their call.
+    layers: Vec<(usize, usize)>,
+    #[cfg(test)]
+    shifts: usize,
 }
 impl Frame {
     /// Starts recording. `whole` when the backing holds nothing usable of the last frame.
@@ -174,6 +212,9 @@ impl Frame {
         let rec = &mut self.record;
         std::mem::swap(&mut rec.was, &mut rec.ops);
         rec.ops.clear();
+        std::mem::swap(&mut rec.was_scrolls, &mut rec.scrolls);
+        rec.scrolls.clear();
+        rec.layers.clear();
         rec.clean.clear();
         rec.direct = whole || rec.was.is_empty();
         rec.window = None;
@@ -261,6 +302,7 @@ impl Frame {
         match act {
             Act::Shape { r, clip, ink } => self.shape_run(*r, *clip, ink),
             Act::Image { r, clip, picture, opacity, degrees } => self.picture_run(*r, *clip, picture, *opacity, *degrees),
+            Act::Blit { data, .. } if data.is_empty() => {}
             Act::Blit { r, clip, data, w, h, opacity } => self.blit_px(*r, *clip, data, *w, *h, *opacity),
             Act::Liquid { optics, behind, slot } => {
                 self.metal_index = *slot;
@@ -410,8 +452,15 @@ impl Frame {
             add(&mut dirty, op.area);
         }
         // A changed call before `head` does not exist, so what those read is as it was.
+        let mut rounds = 0;
         loop {
             let mut more = false;
+            rounds += 1;
+            if rounds > 8 {
+                // Areas left apart can keep lighting each other; one area around all settles it.
+                let all = dirty.iter().copied().reduce(join);
+                dirty = all.into_iter().collect();
+            }
             for (i, op) in now.iter().enumerate().skip(head) {
                 let Some((reads, far)) = op.reads else { continue };
                 for k in 0..dirty.len() {
@@ -425,7 +474,11 @@ impl Frame {
                     }
                     let lit = self.cells(d.intersection(reads).inset(-far)).intersection(op.area);
                     if lit.w > 0. && lit.h > 0. && !dirty.iter().any(|a| holds(*a, lit)) {
-                        add(&mut dirty, lit);
+                        if rounds > 8 {
+                            dirty = vec![dirty.iter().copied().fold(lit, join)];
+                        } else {
+                            add(&mut dirty, lit);
+                        }
                         more = true;
                     }
                 }
@@ -441,8 +494,8 @@ impl Frame {
             .filter(|(op, clean)| !(**clean && (!paints(op) || self.keeps(op))))
             .filter_map(|(op, _)| op.reads.map(|(r, _)| r))
             .collect();
-        while let Some(r) = reading.iter().find(|r| areas.iter().any(|a| meets(*a, **r) && !holds(*a, **r))) {
-            add(&mut areas, *r);
+        while let Some(r) = reading.iter().find(|r| r.w > 0. && r.h > 0. && areas.iter().any(|a| meets(*a, **r) && !holds(*a, **r))) {
+            enclose(&mut areas, *r);
         }
         let size: f32 = areas.iter().map(|a| a.w * a.h).sum();
         self.record.clean = clean;
@@ -467,6 +520,17 @@ impl Frame {
         if !ground.again || ground.pixels.len() != size {
             ground.pixels.clear();
         }
+    }
+    #[cfg(test)]
+    pub(in crate::native::composed) fn shifts(&self) -> usize {
+        self.record.shifts
+    }
+    /// Share of the frame the last partial paint marked dirty. A missing list means the whole frame.
+    #[cfg(test)]
+    pub(in crate::native::composed) fn dirty_share(&self) -> f32 {
+        let Some(areas) = &self.record.dirty else { return 1. };
+        let size: f32 = areas.iter().map(|a| a.w * a.h).sum();
+        size / (self.width * self.height).max(1) as f32
     }
     #[cfg(test)]
     pub(in crate::native::composed) fn keeps_ground(&self) -> bool {
@@ -513,7 +577,9 @@ impl Frame {
             if area.is_some_and(|a| !meets(a, op.area)) {
                 continue;
             }
-            self.masks.clone_from(&op.masks);
+            if self.masks != *op.masks {
+                self.masks.clone_from(&op.masks);
+            }
             if self.record.clean.get(first + i) == Some(&true) {
                 match &op.act {
                     Act::Probe { .. } => continue,
@@ -536,6 +602,11 @@ impl Frame {
         }
         self.masks.clear();
     }
+    /// The browser host draws labels itself, so none is printed into the backing.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native::composed) fn keep_labels_above(&mut self) {
+        self.record.prints = Some(false);
+    }
     #[cfg(test)]
     pub(in crate::native::composed) fn coarse_glass(&self) -> bool {
         self.record.ops.iter().any(|op| matches!(&op.act, Act::Liquid { optics, .. } if optics.coarse()))
@@ -548,13 +619,41 @@ impl Frame {
     /// Ends the recording and paints what changed. True when another frame is needed, because
     /// a colour read from the pixels changed with them.
     pub(in crate::native::composed) fn finish(&mut self) -> Result<bool, String> {
+        self.record.dirty = None;
+        self.record.shift = None;
         if !self.record.direct {
-            let start = std::time::Instant::now();
-            let (areas, head) = self.changed();
+            let start = crate::native::composed::profiling().then(std::time::Instant::now);
+            let moved = self.shift_scrolled();
+            let shifted = moved.is_some();
+            #[cfg(test)]
+            {
+                self.record.shifts += usize::from(shifted);
+            }
+            let (areas, head) = match moved {
+                Some((areas, head, whole, dy)) => {
+                    // Glass under the content may paint past the areas it is asked for.
+                    let wide = self.record.ops[..head].iter().any(|op| {
+                        !matches!(op.act, Act::Shape { .. } | Act::Image { .. } | Act::Blit { .. })
+                            && areas.iter().any(|&a| meets(a, op.area))
+                    });
+                    if wide {
+                        self.record.dirty = None;
+                    } else {
+                        self.record.shift = Some((whole, dy));
+                        self.record.dirty = Some(areas.clone());
+                    }
+                    (Some(areas), head)
+                }
+                None => {
+                    let (areas, head) = self.changed();
+                    self.record.dirty = areas.clone();
+                    (areas, head)
+                }
+            };
             if areas.as_ref().is_none_or(|a| !a.is_empty()) {
                 self.keep_ground(head);
             }
-            self.record.painted = areas.as_ref().is_none_or(|a| !a.is_empty());
+            self.record.painted = shifted || areas.as_ref().is_none_or(|a| !a.is_empty());
             if self.record.painted {
                 self.fill_ground();
             }
@@ -566,7 +665,7 @@ impl Frame {
                     }
                 }
             }
-            if crate::native::composed::profiling() {
+            if let Some(start) = start {
                 let size: f32 = areas.as_ref().map_or(1., |a| {
                     a.iter().map(|a| a.w * a.h).sum::<f32>() / (self.width * self.height).max(1) as f32
                 });

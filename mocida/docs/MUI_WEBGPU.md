@@ -8,7 +8,7 @@ Mocida, as for the desktop runner.
 ```sh
 rustup target add wasm32-unknown-emscripten
 python build.py mui-web
-python -m http.server 8765 --directory build/mui-web/dist
+python build.py serve
 ```
 
 Open http://localhost:8765 or serve the directory over HTTPS. Serve .wasm
@@ -17,6 +17,49 @@ native form and place any relative media files beside it. Each build restores
 [the sample](../../mui/examples/native_webgpu.mui). Its save action only
 increments an in-memory counter. The other [settings sample](../../mui/examples/native_field_settings.mui)
 exercises scrolling and tab selection.
+
+## Share a build
+
+`python build.py serve` runs `node mocida/tools/mui-serve.mjs`, which needs
+Node.js 18 or later. It serves `build/mui-web/dist` on port 8765 to this
+computer only. `--allow` admits other networks and `--tunnel` opens a
+temporary HTTPS address through [cloudflared](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/).
+
+```sh
+python build.py serve --allow lan
+python build.py serve --allow 192.168.0.0/24 --deny 192.168.0.9
+python build.py serve --tunnel
+python build.py serve --tunnel-approve
+python build.py serve --upstream http://127.0.0.1:3000 --tunnel
+```
+
+| Option | Effect |
+| --- | --- |
+| `--allow LIST` | `none` (default), `lan` (private ranges), `tailscale` (100.64.0.0/10), `any`, an IP address or a CIDR range. |
+| `--deny LIST` | Refuses these addresses, including tunnel visitors. |
+| `--allow-host LIST` | Extra host names accepted in the `Host` header. |
+| `--port N` | Listening port. |
+| `--tunnel` | Opens a Cloudflare quick tunnel. Visitors need the access key in the printed link. |
+| `--tunnel-approve` | Replaces the key with approval per device. The visitor sees a code, and `/__mui/devices` on this computer approves or removes that device. |
+| `--tunnel-email LIST` | Replaces the key with a Cloudflare email PIN. These sessions may expire after a few seconds ([cloudflared#1752](https://github.com/cloudflare/cloudflared/issues/1752)). |
+| `--tunnel-open` | Opens the tunnel to anyone with the link. |
+| `--tunnel-link FILE` | Writes the link to a file instead of printing it. |
+| `--upstream URL` | Forwards to a server on this computer instead of serving files. |
+
+Lists are comma-separated and options may be repeated. Scripts can send the
+access key in the `x-mui-access` header. `CLOUDFLARED` names the cloudflared
+executable when it is not on `PATH`. Cloudflare can take several minutes to
+publish a new tunnel address; the server reports when it is reachable.
+
+Plain HTTP on a network address is not a secure context, so browsers use the
+CSS fallback there. The tunnel keeps WebGPU available. The firewall must let
+Node.js accept connections for `--allow` to work from other devices.
+
+The server refuses unknown `Host` values, cross-origin writes and requests
+forwarded by outside proxies. For `--upstream` it rewrites `Host` and a
+matching `Origin` to the upstream address. Another Node development server
+can apply the same rules with `parseOptions`, `createGateway` and
+`upstreamHeaders` from `mui-serve.mjs`.
 
 ## How it renders
 
@@ -81,8 +124,9 @@ changes update projection uniforms. Each viewport owns a depth buffer
 and a multisample target. See [native scene limits](NATIVE_SCENE3D_HOST.md)
 and the [two-camera sample](../../mui/examples/native_multi_scene.mui).
 Use explicit mode "3d" for perspective. For model files, use document-relative
-same-origin paths. The host loads up to 64 paths totaling 32 MiB, with
-2 MiB per OBJ or PNG and 8 MiB per GLB. The PNG limit is 512 pixels per side.
+same-origin paths. The host loads every listed path, totaling at most 32 MiB,
+with 2 MiB per OBJ or PNG and 8 MiB per GLB. The PNG limit is 512 pixels per side.
+There is no cap on the number of paths.
 
 In composed layouts a Scene3D may sit inside either branch of an `if`. Its
 assets are loaded with the document and the scene is prepared once. While
@@ -292,11 +336,23 @@ sets `api_error`.
 The path must be an absolute path on the same origin. Up to 64 input signals
 of 64 KiB each are sent, replies are limited to 256 KiB and requests time out
 after 30 seconds. A reply to a nonzero command may include `"redirect"` with
-an HTTPS address, such as a hosted checkout, and the page navigates there.
+an HTTPS address, such as a hosted checkout, or an address on the same
+origin, and the page navigates there.
 Servers should still check the `Origin` header.
 
 Pass `{viewport: true}` to `mount` to lay the document out at the size of the
 browser window, so `Window.width` and `Window.height` follow it.
+
+## Clicks on a composed group
+
+A composed `HStack`, `VStack`, `ZStack`, `Stack`, `Text`, `Image` or `Rectangle` with `onClick` is one pointer target for its whole box. A control inside the group still receives its own click. The spoken name joins the `Text` labels inside the group, including labels behind `if`, `for` and `match`. An image path is not used as the name. A flat `Button` that sets `paddingLeft`, `paddingRight`, `paddingX` or `padding` is as wide as its label plus that padding.
+
+```mui
+HStack(gap: 6, alignment: center, onClick: { page = 0 }) {
+  Image("brand/mark.png", width: 26, height: 26)
+  Text("NexusLLM", size: 18, weight: bold)
+}
+```
 
 ## External links in composed views
 
@@ -342,14 +398,60 @@ the columns that fit: `floor(Window.width / 240)`.
 
 Assets of a document are fetched in parallel, and the document parsed to list
 them is the one that is mounted. After the first frame the runtime sends only
-the controls that changed. The host redraws the backdrop and uploads the
-composed frame only when they change, and an animated embedded scene advances
-without laying out the page again.
+what changed: `changed` lists `[index, control]` pairs, a control that only
+moved travels as `[x, y, w, h]`, and signals, labels and scenes the host
+already holds are left out. A label is `[text, x, y, size, color, bold]` and,
+when it is laid out, the box, alignment and clip; the family from `font` is
+always the last field, empty when the control uses the host default. Signals carry a stamp, so a frame whose signals
+were not written skips comparing them. The
+host redraws the backdrop and uploads the composed frame only when they
+change, and an animated embedded scene advances without laying out the page
+again. Embedded scenes advance at most 60 times a second, and less often on
+machines where each pose is costly.
+
+The GPU keeps the last composed frame, and only the areas painted since then
+are uploaded; narrow areas are packed into contiguous rows first. An embedded `Scene3D` that nothing lies over is blended over
+that frame by the GPU instead of being read back into the backing store.
+Scenes that are covered keep the read-back path, and hidden scenes pause.
+
+## Scrolling
+
+When a `Scroll` moves its content over a plain backdrop, the renderer shifts
+the pixels it already has and paints only the uncovered strip and whatever
+else changed. The GPU shifts its copy the same way, so only those areas are
+uploaded. Those areas stay separate when joining them would repaint a much
+larger box, such as a full-width strip meeting a tall card. The scroll step
+is measured in backing pixels, so a fractional display scale still carries
+the frame. Content outside the visible area is skipped at every depth, and the
+styles of each element are resolved once per layout. The browser host gathers
+the wheel steps of one refresh into a single event and moves the labels of a
+scrolled area together on one layer. The targets of the outermost `Scroll`
+travel the same way: `ride` gives the visible area and the origin of its
+content, and those targets are placed relative to that origin, so scrolling
+moves a single element. While a page
+scrolls in the browser, hover effects hold still and `animateIn: slide`
+content that scrolls into view appears in place; entrances still play when a
+page opens.
+
+On touch screens a vertical swipe scrolls even when it starts on a button, a
+hovering card, a clickable group or an unfocused text field, and that press
+does not click. A flick keeps gliding, and touching the page stops the glide.
+Sliders, segmented controls and `MouseArea` drags keep their own gesture.
+
+```js
+import {createTouchScroll} from './touch.js';
+const touch = createTouchScroll({scroll: (x, y, dy) => move(x, y, dy)});
+touch.down(1, 50, 400, 0);
+touch.move(1, 50, 300, 16);
+touch.up(1, 32);
+```
 
 ## Browser differences
 
 With WebGPU disabled, ordinary forms use CSS and custom painters use a
-2D fallback. A 3D document reports a missing adapter. A lost device
+2D fallback. A browser window may use a transparent `background`, and the
+page behind the canvas then shows through. A desktop window still needs an
+opaque background. A 3D document reports a missing adapter. A lost device
 requires remounting to restore GPU surfaces. The DOM handles text, forms,
 keyboard input, media, gesture targets and sandboxed frames. FileDrop
 exposes filenames only. The host never reads or uploads dropped files.
@@ -367,7 +469,7 @@ The document limit is 512 KiB. Existing SDL builds keep their own renderer.
 With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
-It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client. It checks rendered pixels, signal events,
+It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling. It checks rendered pixels, signal events,
 responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)
