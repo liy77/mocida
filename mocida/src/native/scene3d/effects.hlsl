@@ -578,9 +578,9 @@ float roomPacket(float3 origin, float3 offset, float3 u, float3 w) {
                 float y=dot(L,q)/det;
                 float t=numerator/det;
                 bool hit=active[j] && valid && x>=0 && x<=1 && y>=0 && x+y<=1 && t>.002 && t<limit[j];
-                if(hit) strength[j]*=1+a.w;
-                if(active[j]) cursor[j]=i+3;
-                if(strength[j]<.01) {
+                [flatten] if(hit) strength[j]*=1+a.w;
+                [flatten] if(active[j]) cursor[j]=i+3;
+                [flatten] if(strength[j]<.01) {
                     strength[j]=0;
                     cursor[j]=end;
                 }
@@ -593,7 +593,7 @@ float roomPacket(float3 origin, float3 offset, float3 u, float3 w) {
 float roomVisibility(float3 origin,float3 offset){
     float len=length(offset);
     float3 dir=unit(offset);
-    if(fx[29].w>=0 || len<12) return visibility(origin,dir,len);
+    [branch] if(fx[29].w>=0 || len<12) return visibility(origin,dir,len);
     float3 u=unit(cross(dir,abs(dir.y)>.95?float3(1,0,0):float3(0,1,0)));
     float3 w=cross(dir,u);
 #if MOCIDA_ROOM_PACKET
@@ -2037,7 +2037,11 @@ float4 fragMain(Varyings input):SV_Target {
                 // Double sided room receivers can face away from the light.
                 // Offset on the light side before tracing back to the fixture.
                 float3 origin=input.world+geomNormal*(room>0?(dot(geomNormal,L)<0?-.48:.48):.006);
-                float vis=pos.w>0?roomVisibility(origin,pos.xyz-origin):visibility(origin,L,1e8);
+                // A conditional expression lets FXC evaluate both walks. The
+                // lamp type is uniform, so issue only the required traversal.
+                float vis;
+                [branch] if(pos.w>0) vis=roomVisibility(origin,pos.xyz-origin);
+                else vis=visibility(origin,L,1e8);
                 localOcclusion=max(localOcclusion,(1-vis)*saturate(a*3.8)*saturate(dot(geomNormal,L)*1.35));
                 a*=vis;
             }
