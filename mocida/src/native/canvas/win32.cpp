@@ -981,6 +981,12 @@ int UIWin32Canvas_PresentPaced(UIWin32Canvas *c, HWND window, unsigned dpi, UICa
     return 0;
 }
 
+void UIWin32Canvas_Release(UIWin32Canvas *c) {
+    if (!c || c->inFrame) return;
+    drop_flip(c);
+    c->flipWindow = nullptr;
+}
+
 struct ReadbackCache {
     UIWin32Canvas *canvas = nullptr;
     HDC dc = nullptr;

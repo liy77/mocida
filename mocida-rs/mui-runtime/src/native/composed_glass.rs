@@ -45,7 +45,15 @@ pub(super) struct Resolved {
 /// Surfaces kept across frames, and the memory they may take together.
 const KEPT: usize = 192;
 const KEPT_BYTES: usize = 64 * 1024 * 1024;
+/// Where `inputs` says that the surface was sampled coarsely.
+const COARSE: usize = 6;
 impl Resolved {
+    /// Whether these pixels answer `inputs`. Full detail also answers a coarse request.
+    fn answers(&self, inputs: &[u32]) -> bool {
+        self.inputs == inputs
+            || (inputs[COARSE] == 1 && self.inputs[COARSE] == 0
+                && self.inputs[..COARSE] == inputs[..COARSE] && self.inputs[COARSE + 1..] == inputs[COARSE + 1..])
+    }
     pub(super) fn seen(&mut self, tick: u64) {
         self.used = tick;
     }
@@ -117,6 +125,25 @@ fn veil(luma: usize, appearance: Appearance, clear: f32) -> (u32, u32) {
 impl Optics {
     pub(super) fn id(&self) -> usize {
         self.id
+    }
+    /// Whether what `self` painted still serves for `next`. Glass in full detail over pixels
+    /// that stay as they are loses nothing when a scroll starts over it.
+    pub(super) fn serves(&self, next: &Optics) -> bool {
+        if self == next {
+            return true;
+        }
+        if self.scroll_sample || !next.scroll_sample {
+            return false;
+        }
+        let mut full = next.clone();
+        full.scroll_sample = false;
+        *self == full
+    }
+    pub(super) fn coarse(&self) -> bool {
+        self.scroll_sample
+    }
+    pub(super) fn full(&mut self) {
+        self.scroll_sample = false;
     }
     /// The same surface with its place counted from (x, y). How it is cut does not matter to it.
     fn from_place(&self, x: f32, y: f32) -> Self {
@@ -309,7 +336,11 @@ impl Frame {
         }
         let saved = self.resolves.get(&o.id)?;
         let (x, y, w, h) = Patch::span(self, o.inner, o.blur);
-        (saved.origin_y == y && saved.inputs == self.inputs(o, [x, y, w, h], masks, 0)).then_some((saved, [x, y, w, h]))
+        (saved.origin_y == y && saved.answers(&self.inputs(o, [x, y, w, h], masks, 0))).then_some((saved, [x, y, w, h]))
+    }
+    /// Whether the kept pixels of a surface asked for coarsely hold full detail.
+    pub(super) fn liquid_kept_full(&self, o: &Optics, masks: &[(Rect, f32)]) -> bool {
+        self.liquid_kept(o, masks).is_some_and(|(saved, _)| saved.inputs[COARSE] == 0)
     }
     /// Puts the kept pixels back where the frame is being repainted. False when there are none.
     pub(super) fn liquid_again(&mut self, o: &Optics) -> bool {
@@ -578,7 +609,8 @@ impl Frame {
             let tick = self.tick;
             if let Some(saved) = self.resolves.get_mut(&id) {
                 saved.used = tick;
-                if saved.inputs == inputs && saved.source == frost.pixels {
+                let answers = if behind.is_empty() { saved.answers(&inputs) } else { saved.inputs == inputs };
+                if answers && saved.source == frost.pixels {
                     saved.origin_y = frost.y;
                     // Borrow the stored copy independently while writing the frame.
                     for (j, row) in saved.result.chunks_exact(frost.w).enumerate() {
@@ -913,7 +945,11 @@ impl Frame {
             }
         }
         crate::native::composed::profile("glass-raster", t0);
-        if let Some((inputs, source, mut result)) = pending {
+        if let Some((mut inputs, source, mut result)) = pending {
+            // Without the coarse grid and with no labels behind, both ways paint the same.
+            if !tinted_grid && behind.is_empty() {
+                inputs[COARSE] = 0;
+            }
             result.clear();
             result.reserve(source.len());
             for j in frost.y..frost.y + frost.h {

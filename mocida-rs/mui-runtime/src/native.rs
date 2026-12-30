@@ -1915,7 +1915,9 @@ impl<'a> Form<'a> {
         self.batching = true;
         let result = self.event_inner(index, value, text);
         self.batching = false;
-        if std::mem::take(&mut self.refresh_pending) && before.is_none_or(|b| self.frame_key(wheel) != b) {
+        if std::mem::take(&mut self.refresh_pending) && before.is_none_or(|b| self.frame_key(wheel) != b)
+            && !self.keeps_frame()
+        {
             self.refresh_composed()?;
         }
         result
@@ -2470,6 +2472,10 @@ impl Form<'_> {
 impl Session<'_, '_> {
     /// Runs the host tick; true when it changed a signal.
     fn run_tick(&mut self) -> Result<bool, &'static str> {
+        self.tick(false)
+    }
+    /// With `held`, the frame of the animation tick is drawn now, together with the host's changes.
+    fn tick(&mut self, held: bool) -> Result<bool, &'static str> {
         let Some(tick) = self.options.on_tick.as_mut() else {
             return Ok(false);
         };
@@ -2481,7 +2487,9 @@ impl Session<'_, '_> {
         tick(&mut bridge);
         let dirty = bridge.dirty;
         let animate = bridge.animate;
-        if dirty {
+        if held {
+            self.form.release_frame(dirty)?;
+        } else if dirty {
             self.form.refresh_composed()?;
         }
         if animate && !self.form.controls.is_empty() {
@@ -2515,9 +2523,10 @@ unsafe extern "C" fn on_event(p: *mut c_void, index: i32, value: i32, text: *con
                 .map_err(|_| "invalid UTF-8 input")?
         };
         let start = std::time::Instant::now();
+        let held = index == 0 && value == 10 && session.options.on_tick.is_some() && session.form.hold_frame();
         session.form.event(index as usize, value, value_text)?;
         composed::profile("event", start);
-        session.run_tick()?;
+        session.tick(held)?;
         session.events += 1;
         Ok::<(), &str>(())
     }));
@@ -2709,8 +2718,9 @@ pub unsafe fn try_run(
 }
 
 /// Like [`try_run`], for hosts that switch to per-pixel alpha with UpdateLayeredWindow.
-/// On Windows, keep the composed canvas printable from the first frame. Other platforms
-/// use their ordinary presentation path.
+/// On Windows, the swap chain lives in a child surface that is removed as soon as the window
+/// gets `WS_EX_LAYERED`, leaving the composed canvas printable. Other platforms use their
+/// ordinary presentation path.
 ///
 /// # Safety
 /// The same main-thread and callback requirements as [`try_run`] apply.

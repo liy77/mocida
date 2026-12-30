@@ -1,0 +1,18 @@
+[package]
+name = "mui-managed"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Mikasa managed AOT compiler and runtime with MocidaUI linked in"
+
+# Kept outside the workspace so that Mocida builds with Mikasa checkouts without mikasa-managed.
+[workspace]
+
+[dependencies]
+mikasa-managed = { path = "../../../mikasa/crates/mikasa-managed" }
+mui-runtime = { path = "../mui-runtime", features = ["native-scene3d", "desktop-glass"] }
+mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

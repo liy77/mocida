@@ -10,6 +10,8 @@ mod motion;
 mod paint;
 #[path = "composed_rich.rs"]
 mod rich;
+#[path = "composed_frames.rs"]
+mod frames;
 #[cfg(windows)]
 extern "C" {
     fn UINative_Win32LinkAreas(areas: *const i32, count: i32);
@@ -724,6 +726,8 @@ impl DrawStyle {
 }
 struct Item<'a> {
     paint: std::cell::OnceCell<DrawStyle>,
+    /// What is left to do for this row of a list while it is out of view.
+    away: Option<Box<frames::Away<'a>>>,
     el: &'a Element,
     children: Vec<Item<'a>>,
     rect: Rect,
@@ -1013,6 +1017,7 @@ impl<'a> Item<'a> {
                     "fillColor",
                     "count",
                     "seen",
+                    "smooth",
                     "index",
                     "duration",
                     "running",
@@ -1051,6 +1056,7 @@ impl<'a> Item<'a> {
         let bold = flag(el, "bold") || keyword(el, "weight") == "bold";
         Ok(Self {
             el,
+            away: None,
             children: Vec::new(),
             rect: Rect::default(),
             pad: sides(el, "padding"),
@@ -1475,6 +1481,7 @@ const GLIDE_PACE: f32 = 92.;
 #[derive(Default)]
 struct Interaction<'a> {
     browser: bool,
+    frames: frames::Frames,
     #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
     layers: Vec<viewports::Layer>,
     hits: Vec<Hit<'a>>,
@@ -2737,26 +2744,44 @@ impl<'a> Interaction<'a> {
                 }
             }
             // A circle cut in `count` arcs; the first `seen` of them use `trackColor`.
+            // `smooth` draws one continuous track and one progress arc instead of ticks.
             "Ring" => {
                 let count = ev.number(el, "count", 1.).clamp(1., 60.) as usize;
-                let seen = ev.number(el, "seen", 0.) as usize;
+                let seen = ev.number(el, "seen", 0.).clamp(0., count as f32) as usize;
                 let wide = lit(el, "thickness", 2.5);
                 let ink = paint::alpha(color(el, "color").or(ev.comfort.accent).unwrap_or(0xff25d366), opacity);
                 let past = paint::alpha(color(el, "trackColor").unwrap_or(0xff6b7478), opacity);
                 let (cx, cy, reach) = (r.x + r.w * 0.5, r.y + r.h * 0.5, (r.w.min(r.h) - wide) * 0.5);
-                let share = 360. / count as f32;
-                // The round ends reach into the gap, so it has to be wider than the stroke.
-                let gap = if count == 1 { 0. } else { ((wide + 3.) / reach.max(1.)).to_degrees().min(share * 0.6) };
-                for i in 0..count {
-                    let from = -90. + share * i as f32 + gap * 0.5;
-                    let span = share - gap;
-                    let parts = (span / 7.).ceil().max(1.) as usize;
-                    let at = |k: usize| {
-                        let t = (from + span * k as f32 / parts as f32).to_radians();
+                if ev.number(el, "smooth", 0.) > 0. {
+                    let steps = ((reach * 6.3) as usize).clamp(48, 180);
+                    let point = |k: usize, n: usize| {
+                        let t = (-90. + 360. * k as f32 / n as f32).to_radians();
                         (cx + reach * t.cos(), cy + reach * t.sin())
                     };
-                    for k in 0..parts {
-                        draw_line(frame, at(k), at(k + 1), wide, clip, if i < seen { past } else { ink });
+                    for k in 0..steps {
+                        draw_line(frame, point(k, steps), point(k + 1, steps), wide, clip, ink);
+                    }
+                    if seen > 0 {
+                        let filled = (steps * seen / count).max(1);
+                        for k in 0..filled {
+                            draw_line(frame, point(k, steps), point(k + 1, steps), wide, clip, past);
+                        }
+                    }
+                } else {
+                    let share = 360. / count as f32;
+                    // The round ends reach into the gap, so it has to be wider than the stroke.
+                    let gap = if count == 1 { 0. } else { ((wide + 3.) / reach.max(1.)).to_degrees().min(share * 0.6) };
+                    for i in 0..count {
+                        let from = -90. + share * i as f32 + gap * 0.5;
+                        let span = share - gap;
+                        let parts = (span / 7.).ceil().max(1.) as usize;
+                        let at = |k: usize| {
+                            let t = (from + span * k as f32 / parts as f32).to_radians();
+                            (cx + reach * t.cos(), cy + reach * t.sin())
+                        };
+                        for k in 0..parts {
+                            draw_line(frame, at(k), at(k + 1), wide, clip, if i < seen { past } else { ink });
+                        }
                     }
                 }
             }
@@ -3057,6 +3082,9 @@ impl<'a> Interaction<'a> {
         }
         let mut children = item.children.iter().filter(|c| !c.sticky).peekable();
         while let Some(child) = children.next() {
+            if child.away.as_ref().is_some_and(|away| self.pass_over(away, start, sub)) {
+                continue;
+            }
             if let Some((top, bottom)) = child.paint_span {
                 let y = start.1 + child.rect.y;
                 if y + bottom < sub.y - 2. || y + top > sub.y + sub.h + 2. {
@@ -3178,6 +3206,7 @@ impl<'a> Composition<'a> {
         });
         let (w, h) = (width as f32, height as f32);
         // Values on their way (`tween`) differ from the signals, so the frame after them copies again.
+        let repaint = self.only_repaints(env, width, height);
         let mut values = std::mem::take(&mut self.values);
         let known = same(&values.signals);
         if !known {
@@ -3238,18 +3267,22 @@ impl<'a> Composition<'a> {
         // Scrolling moves what is laid out already. The frame at rest is laid out again, so a
         // picture whose file came meanwhile still gets its size.
         // Other frames of a view in motion do that a few times a second.
-        let still = known && !sliding;
+        let still = (known || repaint) && !sliding;
         let fresh = !still || self.looked.elapsed() > LOOK_AGAIN;
         if fresh {
             self.looked = Instant::now();
         }
         self.state.look = fresh;
-        let root = match self.laid.take().filter(|(at, _)| (scrolling || !fresh) && still && *at == (width, height)) {
+        let kept = self.laid.take().filter(|(at, _)| (scrolling || !fresh) && still && *at == (width, height));
+        self.drawn(scale, kept.is_none());
+        let root = match kept {
             Some((_, root)) => root,
             None => {
                 let mut root = Item::new(self.root, &ev)?;
                 ev.expand(&self.root.children, &mut root.children, 0)?;
                 root.measure(&ev, w, h, false);
+                if self.has_scroll && !self.state.browser { frames::prepare(&mut root, false); }
+                self.state.frames.laid(self.root, &root);
                 if self.has_scroll { root.measure_rows(); }
                 root
             }

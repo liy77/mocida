@@ -74,6 +74,8 @@ int UIWin32Canvas_Present(UIWin32Canvas *canvas, HWND window, unsigned dpi, UICa
  * background. Finish each animation with a synchronous presentation. */
 int UIWin32Canvas_PresentPaced(UIWin32Canvas *canvas, HWND window, unsigned dpi, UICanvasPaint paint, void *context,
                                const RECT *reads, int count, HDC under, int moving);
+/* Releases the swap chain of UIWin32Canvas_Present, so that its window can go. */
+void UIWin32Canvas_Release(UIWin32Canvas *canvas);
 
 /* Render to the top-left pixel region of a BGRA-compatible memory DC or
  * device context at 96 DPI. Useful for capture/testing without a visible

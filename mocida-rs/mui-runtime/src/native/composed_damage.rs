@@ -55,7 +55,7 @@ impl Op {
                 Act::Blit { r: r2, clip: c2, data: d2, w: w2, h: h2, opacity: o2 },
             ) => r == r2 && clip == c2 && (w, h) == (w2, h2) && opacity == o2 && data == d2,
             (Act::Liquid { optics, behind, .. }, Act::Liquid { optics: o2, behind: b2, .. }) => {
-                optics == o2 && alike(behind, b2)
+                (optics == o2 || (behind.is_empty() && optics.serves(o2))) && alike(behind, b2)
             }
             (Act::Film { film, behind, .. }, Act::Film { film: f2, behind: b2, .. }) => film == f2 && alike(behind, b2),
             (Act::Backdrop { bands, .. }, Act::Backdrop { bands: b2, .. }) => bands == b2,
@@ -536,6 +536,10 @@ impl Frame {
         }
         self.masks.clear();
     }
+    #[cfg(test)]
+    pub(in crate::native::composed) fn coarse_glass(&self) -> bool {
+        self.record.ops.iter().any(|op| matches!(&op.act, Act::Liquid { optics, .. } if optics.coarse()))
+    }
     /// Whether the finished frame looks different from the one before.
     pub(in crate::native::composed) fn differs(&self) -> bool {
         let rec = &self.record;
@@ -583,6 +587,26 @@ impl Frame {
             self.record.painted = true;
             self.record.ground.ops = 0;
             self.record.ground.pixels.clear();
+        }
+        // Glass that kept its full detail while a scroll moved needs no repaint at rest.
+        if !self.scrolling.is_empty() {
+            let mut ops = std::mem::take(&mut self.record.ops);
+            let mut seen = HashMap::new();
+            for op in &ops {
+                if let Act::Liquid { optics, .. } = &op.act {
+                    *seen.entry(optics.id()).or_insert(0) += 1;
+                }
+            }
+            for op in &mut ops {
+                if let Act::Liquid { optics, behind, .. } = &mut op.act {
+                    if optics.coarse() && behind.is_empty() && seen[&optics.id()] == 1
+                        && self.liquid_kept_full(optics, &op.masks)
+                    {
+                        optics.full();
+                    }
+                }
+            }
+            self.record.ops = ops;
         }
         let rec = &mut self.record;
         rec.was.clear();

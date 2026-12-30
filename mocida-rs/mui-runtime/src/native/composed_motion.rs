@@ -51,6 +51,13 @@ pub(super) struct Feedback {
     down: bool,
     phase: f32,
 }
+impl Feedback {
+    /// Neither pressed nor under the pointer, and done moving.
+    pub(super) fn at_rest(&self) -> bool {
+        self.press.value == 0. && self.hover.value == 0. && self.press.velocity == 0. && self.hover.velocity == 0.
+            && self.last.is_none()
+    }
+}
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Wave {
     pub x: f32,

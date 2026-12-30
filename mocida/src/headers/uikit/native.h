@@ -137,7 +137,7 @@ enum {
     UI_NATIVE_PROBE = 1,       /* hidden create, activate first button, close */
     UI_NATIVE_DARK = 2,
     UI_NATIVE_HIDDEN = 4,      /* run normally without showing the window */
-    UI_NATIVE_HOST_COMPOSITED = 8 /* host may present the whole window with per-pixel alpha */
+    UI_NATIVE_HOST_COMPOSITED = 8 /* host may present the whole window with per-pixel alpha while it is layered */
 };
 
 enum {

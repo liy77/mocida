@@ -391,6 +391,7 @@ struct NativeHost {
     HGDIOBJ underPrevious;
     int underW, underH, underValid, underPaced;
     int flip; /* the composed canvas presents by itself: 1 yes, -1 this system cannot */
+    HWND flipSurface; /* holds the swap chain of a host-composited view */
     HDWP batch[8];
     HWND batchParent[8];
     int batching, batchCount, batchFailed, layoutPending;
@@ -1097,6 +1098,7 @@ static int composed_view(const NativeHost *h) {
 }
 
 static int canvas_frame(const UICanvasPainter *p, void *data);
+static int place_late_editors(NativeHost *h);
 static int win_drive_path(const wchar_t *path);
 
 static void drop_under(NativeHost *h) {
@@ -1165,6 +1167,59 @@ static HDC composed_snapshot(NativeHost *h, int repaint) {
     return h->under;
 }
 
+static LRESULT CALLBACK flip_surface_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
+                                          UINT_PTR token, DWORD_PTR context) {
+    (void)context;
+    switch (msg) {
+    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: ValidateRect(w, NULL); return 0;
+    case WM_PRINTCLIENT: return 0;
+    case WM_NCDESTROY: RemoveWindowSubclass(w, flip_surface_proc, token); break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+static int host_layers(const NativeHost *h) {
+    return (h->view->flags & UI_NATIVE_HOST_COMPOSITED) && (GetWindowLongPtrW(h->window, GWL_EXSTYLE) & WS_EX_LAYERED);
+}
+
+/* A window that once had a flip chain can cover UpdateLayeredWindow even after the chain is
+ * released. Host-composited views therefore present in a child of the canvas that goes away
+ * with its chain, which leaves the canvas itself on the DC path. */
+static void drop_flip_surface(NativeHost *h) {
+    if (!h->flipSurface) return;
+    NativeItem *base = &h->items[0];
+    UIWin32Canvas_Release(base->canvas);
+    DestroyWindow(h->flipSurface);
+    h->flipSurface = NULL;
+    SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) & ~WS_CLIPSIBLINGS);
+    if (h->flip > 0) h->flip = 0;
+    h->underValid = h->underPaced = 0;
+    place_late_editors(h);
+}
+
+static HWND flip_surface(NativeHost *h, const RECT *full) {
+    HWND base = h->items[0].hwnd;
+    if (!(h->view->flags & UI_NATIVE_HOST_COMPOSITED)) return base;
+    if (!h->flipSurface) {
+        HWND w = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED,
+                                 0, 0, full->right, full->bottom, base, NULL, GetModuleHandleW(NULL), NULL);
+        if (!w) return NULL;
+        if (!SetWindowSubclass(w, flip_surface_proc, (UINT_PTR)8, 0)) {
+            DestroyWindow(w);
+            return NULL;
+        }
+        h->flipSurface = w;
+    } else {
+        RECT now;
+        if (GetClientRect(h->flipSurface, &now) && (now.right != full->right || now.bottom != full->bottom))
+            SetWindowPos(h->flipSurface, NULL, 0, 0, full->right, full->bottom,
+                         SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+    }
+    return h->flipSurface;
+}
+
 /* Draws the composed frame straight to the screen, and keeps what is behind the editors in the
  * DC (`underValid` 2: only there). -1 when this system or this view needs the other way. */
 static int composed_present(NativeHost *h) {
@@ -1172,11 +1227,15 @@ static int composed_present(NativeHost *h) {
     NativeItem *base = &h->items[0];
     RECT reads[MOST], full;
     int count = 0;
-    /* A child flip chain can cover UpdateLayeredWindow even after release. Keep
-     * the canvas on the DC path from its first frame if the host takes over. */
-    if (h->flip < 0 || (h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE | UI_NATIVE_HOST_COMPOSITED)) ||
+    if (host_layers(h)) {
+        drop_flip_surface(h);
+        return -1;
+    }
+    if (h->flip < 0 || (h->view->flags & (UI_NATIVE_HIDDEN | UI_NATIVE_PROBE)) ||
         !GetClientRect(base->hwnd, &full))
         return -1;
+    HWND surface = flip_surface(h, &full);
+    if (!surface) return -1;
     for (int i = 1; i < h->view->count; ++i) {
         NativeItem *item = &h->items[i];
         SetRectEmpty(&item->underRect);
@@ -1204,10 +1263,13 @@ static int composed_present(NativeHost *h) {
         SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) | WS_CLIPSIBLINGS);
     }
     const int moving = h->view->controls[0].value == 1 && h->underValid == 2;
-    const int ok = UIWin32Canvas_PresentPaced(base->canvas, base->hwnd, h->dpi, canvas_frame, base,
+    const int ok = UIWin32Canvas_PresentPaced(base->canvas, surface, h->dpi, canvas_frame, base,
                                              reads, count, under, moving);
     h->underPaced = ok > 0 && count && moving;
-    if (ok < 0) SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) & ~WS_CLIPSIBLINGS);
+    if (ok < 0) {
+        drop_flip_surface(h);
+        SetWindowLongPtrW(base->hwnd, GWL_STYLE, GetWindowLongPtrW(base->hwnd, GWL_STYLE) & ~WS_CLIPSIBLINGS);
+    }
     if (ok) h->flip = ok;
     h->underValid = ok > 0 && count ? 2 : 0;
     return ok;
@@ -2328,6 +2390,19 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
         if (h->ready && h->dialogIndex >= 0) place(h, h->dialogIndex, 0, 0);
         break;
+    case WM_STYLECHANGING:
+        if ((int)wp == GWL_EXSTYLE && h->flipSurface && (((const STYLESTRUCT *)lp)->styleNew & WS_EX_LAYERED))
+            drop_flip_surface(h);
+        break;
+    case WM_STYLECHANGED:
+        if ((int)wp == GWL_EXSTYLE && h->ready && (h->view->flags & UI_NATIVE_HOST_COMPOSITED) && composed_view(h)) {
+            const STYLESTRUCT *s = (const STYLESTRUCT *)lp;
+            if ((s->styleOld ^ s->styleNew) & WS_EX_LAYERED) {
+                if (s->styleNew & WS_EX_LAYERED) drop_flip_surface(h);
+                InvalidateRect(h->items[0].hwnd, NULL, FALSE);
+            }
+        }
+        break;
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) window_maximized = wp == SIZE_MAXIMIZED;
         /* A maximize or a drag delivers sizes in bursts; lay out once for the latest. */
@@ -2920,6 +2995,12 @@ static LRESULT CALLBACK canvas_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
         return UIWin32Canvas_PaintScaledDC(item->canvas, (HDC)wp, r.right, r.bottom,
                                           item->host->dpi, canvas_frame, item);
     }
+    case WM_DESTROY:
+        if (item->index == 0 && item->host->flipSurface) {
+            UIWin32Canvas_Release(item->canvas);
+            item->host->flipSurface = NULL;
+        }
+        break;
     case WM_NCDESTROY:
         RemoveWindowSubclass(w, canvas_proc, token);
         InterlockedCompareExchangePointer((PVOID volatile *)&paceWindow, NULL, w);
