@@ -115,7 +115,7 @@ def task_mui_web(opts):
                MOCIDA_STATIC="1", CARGO_TARGET_DIR=str(build / "cargo"))
     flags = ["-sALLOW_MEMORY_GROWTH=1", "-sMODULARIZE=1", "-sEXPORT_ES6=1",
              "-sENVIRONMENT=web", "-sEXPORTED_RUNTIME_METHODS=cwrap,FS,HEAPU8", "-sFORCE_FILESYSTEM=1",
-             "-sEXPORTED_FUNCTIONS=_main,_mui_mount,_mui_event,_mui_resize,_mui_resources,_mui_material,_mui_bridge_take,_mui_bridge_reply",
+             "-sEXPORTED_FUNCTIONS=_main,_mui_mount,_mui_event,_mui_resize,_mui_density,_mui_resources,_mui_material,_mui_bridge_take,_mui_bridge_reply",
              "-sEXIT_RUNTIME=0", "-sSTACK_SIZE=2097152"]
     # The browser artifact is public. Avoid embedding the builder's home
     # directory in Rust panic messages when packaging the Pages runtime.

@@ -46,6 +46,11 @@ mod exports {
     }
 
     #[no_mangle]
+    extern "C" fn mui_density(scale: f32) {
+        web::density(scale)
+    }
+
+    #[no_mangle]
     extern "C" fn mui_resize(width: i32, height: i32) -> *const c_char {
         web::resize(width, height)
     }

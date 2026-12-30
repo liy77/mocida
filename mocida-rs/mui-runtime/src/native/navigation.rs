@@ -95,6 +95,30 @@ fn page_signal(el: &Element, form: &Form<'_>) -> Result<Option<String>, String> 
     Ok(name)
 }
 
+/// The external address of a composed `Button(href: ...)`.
+pub(super) fn button_href(el: &Element) -> Result<Option<String>, String> {
+    let Some(target) = text(el, "href")? else {
+        return Ok(None);
+    };
+    if el.name != "Button" {
+        return Err(format!("{}: href is only supported on Button", el.name));
+    }
+    let mail = target.strip_prefix("mailto:").is_some_and(|address| {
+        let (user, host) = address.split_once('@').unwrap_or(("", ""));
+        !user.is_empty()
+            && host.contains('.')
+            && address
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+            && !host.contains('@')
+    });
+    let web = target != "about:blank" && native_web_url(&target) && !target.contains('"');
+    if !mail && !web {
+        return Err("Button href needs a literal HTTP(S) or mailto address".into());
+    }
+    Ok(Some(target))
+}
+
 pub(super) struct Link {
     // Keeps the immutable assetPath alive across the synchronous native call.
     url: Option<CString>,

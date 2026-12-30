@@ -570,6 +570,9 @@ impl Eval<'_> {
                     _ => None,
                 }
             }
+            ExprKind::Call { callee, args, .. } if args.len() == 1 && matches!(&callee.kind, ExprKind::Ident(n) if n == "floor") => {
+                self.mixed_dim(&args[0]).map(f32::floor)
+            }
             _ => style::eval_dim(e, &self.dims),
         }
     }
@@ -909,6 +912,7 @@ impl<'a> Item<'a> {
                     "weight",
                     "placeholder",
                     "onClick",
+                    "href",
                     "pickFile",
                     "pickFilter",
                     "pickMany",
@@ -1025,6 +1029,12 @@ impl<'a> Item<'a> {
                     "onClose",
                 ],
             )?;
+            if find_prop(el, "href").is_some() {
+                navigation::button_href(el)?;
+                if native_kind(el).is_some() {
+                    return Err("Button href needs a composed button".into());
+                }
+            }
         }
         let label = match &el.positional {
             Some(expr) if plain_label(expr) => render_label(expr, ev.env),
@@ -1122,6 +1132,12 @@ impl<'a> Item<'a> {
             el.name.as_str(),
             "Stack" | "VStack" | "HStack" | "ZStack" | "Grid" | "Scroll"
         );
+        // A stack without a fixed height may still ask for a least height.
+        let least = if stack && h.is_none() && el.name != "Scroll" {
+            ev.dim(el, "minHeight", ah)
+        } else {
+            None
+        };
         let mut cw = 0f32;
         let mut ch = 0f32;
         let hug = row_parent || self.hug;
@@ -1232,6 +1248,8 @@ impl<'a> Item<'a> {
             let main = if row { inner } else { high };
             let free = if row || h.is_some() {
                 (main - used).max(0.)
+            } else if let Some(least) = least {
+                (least - t - b - used).max(0.)
             } else {
                 0.
             };
@@ -1370,7 +1388,7 @@ impl<'a> Item<'a> {
         self.content = ch + t + b;
         let full = stack && !row_parent && axis == "stretch";
         self.rect.w = w.unwrap_or(if full { inner + l + r } else { cw + l + r });
-        self.rect.h = h.unwrap_or(self.content);
+        self.rect.h = h.unwrap_or_else(|| self.content.max(least.unwrap_or(0.)));
         if stack && !row && el.name != "ZStack" && el.name != "Grid" && !flag(el, "freeLayout") {
             let end = self.rect.h - t;
             for c in self.children.iter_mut().filter(|c| c.el.name == "Scroll" && flag(c.el, "runUnder")) {
@@ -1555,7 +1573,28 @@ thread_local! {
     static SELF_TIME: RefCell<HashMap<String, (f64, u32)>> = RefCell::new(HashMap::new());
 }
 /// Device pixels per logical pixel of the window being laid out.
+thread_local! {
+    /// Device pixels per CSS pixel reported by the browser host.
+    static WEB_SCALE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the backing scale of browser documents.
+#[cfg(feature = "webgpu")]
+pub(super) fn set_web_scale(scale: f32) {
+    let scale = if scale.is_finite() { scale.clamp(1., 3.) } else { 1. };
+    WEB_SCALE.with(|s| s.set(Some(scale)));
+}
+
+/// Keeps a browser frame within the pixel budget of the web presenter.
+fn web_scale(scale: f32, width: i32, height: i32) -> f32 {
+    let area = (width.max(1) as f32) * (height.max(1) as f32);
+    scale.min((4_194_304. / area).sqrt()).max(1.)
+}
+
 fn content_scale() -> f32 {
+    if let Some(scale) = WEB_SCALE.with(|s| s.get()) {
+        return scale;
+    }
     #[cfg(windows)]
     {
         unsafe { ffi::UINative_Win32ContentDpi() as f32 / 96. }
@@ -3122,7 +3161,11 @@ pub(super) struct Composition<'a> {
 }
 impl<'a> Composition<'a> {
     fn render(&mut self, env: &Env, width: i32, height: i32) -> Result<(), String> {
-        self.render_at_scale(env, width, height, content_scale())
+        let scale = match WEB_SCALE.with(|s| s.get()) {
+            Some(scale) => web_scale(scale, width, height),
+            None => content_scale(),
+        };
+        self.render_at_scale(env, width, height, scale)
     }
     fn render_at_scale(&mut self, env: &Env, width: i32, height: i32, scale: f32) -> Result<(), String> {
         // A copy keeps the order of what it was made from, so one walk compares them.
@@ -3213,7 +3256,8 @@ impl<'a> Composition<'a> {
         };
         profile("layout", start);
         let mut frame = self.frame.borrow_mut();
-        let scale = if scrolling { 1. } else { scale };
+        // Browser layers follow the frame scale, so the web keeps one density.
+        let scale = if scrolling && WEB_SCALE.with(|s| s.get()).is_none() { 1. } else { scale };
         frame.clear_scaled(width as usize, height as usize, scale, self.background)?;
         frame.wallpaper(self.material, self.state.dark);
         #[cfg(all(target_os = "linux", feature = "desktop-glass"))]
@@ -3888,9 +3932,12 @@ impl<'a> Form<'a> {
         } else {
             lit(el, "max", 100.)
         };
-        Some(
-            serde_json::json!({"name":if hit.label.is_empty(){&name}else{&hit.label},"value":value,"role":role,"disabled":!materials::enabled(el,&self.env),"min":lit(el,"min",0.),"max":max}),
-        )
+        let mut out = serde_json::json!({"name":if hit.label.is_empty(){&name}else{&hit.label},"value":value,"role":role,"disabled":!materials::enabled(el,&self.env),"min":lit(el,"min",0.),"max":max});
+        if let Ok(Some(href)) = navigation::button_href(el) {
+            out["role"] = "link".into();
+            out["href"] = href.into();
+        }
+        Some(out)
     }
     pub(super) fn composed_event(
         &mut self,
@@ -3996,6 +4043,10 @@ impl<'a> Form<'a> {
                     (7, 1) => {
                         if !text.is_empty() {
                             s.pointer = Some((x, y));
+                        }
+                        // The browser host opens these links itself.
+                        if let Ok(Some(href)) = navigation::button_href(el) {
+                            rich::open(&href);
                         }
                         if matches!(self.slots[index].binding, Binding::None) {
                             self.refresh_composed()?;

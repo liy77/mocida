@@ -282,6 +282,15 @@ function sync(el,c,send) {
   }
 }
 
+// Opens the address of a composed Button(href: ...) during the user gesture.
+function openLink(href) {
+  let url;
+  try { url=new URL(href); } catch { return; }
+  if (url.protocol==='mailto:') location.href=url.href;
+  else if (['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)
+    window.open(url.href,'_blank','noopener,noreferrer');
+}
+
 // Composed targets are pooled and reused as branches appear and disappear.
 function composedTarget(el,c,send) {
   const hidden=c.w<=1&&c.h<=1;
@@ -293,6 +302,8 @@ function composedTarget(el,c,send) {
   }
   if (c.kind!==71) return;
   el.pointerModel=c;
+  if (c.accessibility?.href) el.setAttribute('role','link');
+  else el.removeAttribute('role');
   const action=['','scroll','slider','toggle','hover','drag','light','button','segments'][c.min]||'';
   el.dataset.action=action;
   el.style.cursor=[2,3,5,7,8].includes(c.min)?(c.min===5?'grab':'pointer'):'';
@@ -326,11 +337,18 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const module=await createModule({
     locateFile: file => new URL(file, import.meta.url).href + assetVersion
   });
+  // After the first frame the runtime sends null for controls that did not change.
+  let known;
   const call=(name,args)=>{
     const invoke=module.cwrap('mui_'+name,'string',args);
     return (...values)=>{
       const response=JSON.parse(invoke(...values));
       if (response.error) throw Error(response.error);
+      if (response.nodes) {
+        const nodes=response.nodes;
+        for (let i=0;i<nodes.length;i++) if (nodes[i]===null) nodes[i]=known[i];
+        known=nodes;
+      }
       return response;
     };
   };
@@ -339,10 +357,14 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const paths=call('resources',['string'])(source);
   module.FS.mkdirTree('/mui');
   let total=0;
-  for (const path of paths) {
+  const base=new URL('.',document.baseURI).href;
+  const assets=paths.map(path=>{
     const url=new URL(path,document.baseURI);
-    if (url.origin!==location.origin||!url.href.startsWith(new URL('.',document.baseURI).href))
+    if (url.origin!==location.origin||!url.href.startsWith(base))
       throw Error('Invalid MUI asset URL');
+    return [path,url];
+  });
+  async function load([path,url]) {
     const res=await fetch(url,{redirect:'error'});
     if (!res.ok) throw Error(path+' HTTP '+res.status);
     const limit=/\.wgsl$/i.test(path)?65536:/\.glb$/i.test(path)?8388608:2097152;
@@ -355,10 +377,20 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       if (length>limit||total>33554432) {await reader.cancel();throw Error('MUI asset too large');}
       parts.push(value);
     }
+    const bytes=new Uint8Array(length);
+    let at=0;
+    for (const part of parts) { bytes.set(part,at); at+=part.length; }
     const file='/mui/'+path;
     module.FS.mkdirTree(file.slice(0,file.lastIndexOf('/')));
-    module.FS.writeFile(file,new Uint8Array(await new Blob(parts).arrayBuffer()));
+    module.FS.writeFile(file,bytes);
   }
+  // Assets arrive together, a few at a time.
+  let nextAsset=0;
+  await Promise.all(Array.from({length:Math.min(8,assets.length)},async()=>{
+    while (nextAsset<assets.length) await load(assets[nextAsset++]);
+  }));
+  const density=module.cwrap('mui_density',null,['number']);
+  density(devicePixelRatio||1);
   const initial=call('mount',['string'])(source);
   const view=make('div',initial.dark?'mui dark':'mui');
   const fonts=await Promise.all(initial.fonts.map(async ([family,path])=>{
@@ -434,13 +466,19 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     lastLabels=frame.labels;
   }
   const groupId=crypto.randomUUID?.() || Math.random().toString(36).slice(2);
+  let backdrop='';
   function paint() {
     // Embedded documents let CSS lay out real form controls. Only custom
     // graphics need a GPU pass, with their own transparent presentation.
     if (documentFlow) { graphics?.draw(model); return; }
-    const boxes=paintBoxes(model);
-    if (gpu) gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background);
-    else paintFallback(fallback,boxes);
+    // A composed frame covers the page, so its backdrop only follows the size.
+    const key=composed?[model.width,model.height,model.dark,devicePixelRatio,!!gpu].join():'';
+    if (!composed||key!==backdrop) {
+      backdrop=key;
+      const boxes=paintBoxes(model);
+      if (gpu) gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background);
+      else paintFallback(fallback,boxes);
+    }
     graphics?.draw(model);
   }
   function invalidate() {
@@ -497,6 +535,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     // A wheel burst can update only the destination. Keep the animation
     // clock advancing even when a new wheel event precedes every refresh.
     if(composed&&i!==0&&value!==9) paintedAt=performance.now();
+    const target=composed&&i!==0&&value===1?model.nodes[i]?.accessibility:null;
+    if (target?.href&&!target.disabled) openLink(target.href);
     render(event(i,value,text));
   };
   function nextFrame(timestamp) {
@@ -509,6 +549,22 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     if(timestamp-paintedAt<5) tick=requestAnimationFrame(nextFrame);
     else send(0)(10);
   }
+  function animateScenes() {
+    if (motion||disposed) return;
+    const scenes=model.nodes.some(n=>n.scene?.moving);
+    if (!scenes&&!model.layers.some(l=>l.scene?.moving)) return;
+    motion=requestAnimationFrame(()=>{
+      motion=0;
+      if (disposed) return;
+      // Embedded scenes only move their own layer until the GPU hands it back.
+      if (!composed||scenes) { send(0)(14); return; }
+      const moved=event(0,14,'');
+      if (moved.nodes.some((c,i)=>i>0&&c!==model.nodes[i])) { render(moved); return; }
+      model=moved;
+      graphics?.advance(model);
+      animateScenes();
+    });
+  }
   let synced=false, bridge;
   function render(next) {
     const previous=synced?model:null;
@@ -516,23 +572,25 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     synced=true;
     if (onSignals) onSignals({...model.signals});
     bridge?.observe(model);
-    if (!motion&&(model.nodes.some(n=>n.scene?.moving)||model.layers.some(l=>l.scene?.moving))) {
-      motion=requestAnimationFrame(()=>{motion=0;send(0)(14);});
-    }
+    animateScenes();
     if (composed) {
       updateLabels(model.nodes[0].canvas.frame);
       if (model.nodes[0].value&&!tick)
         tick=requestAnimationFrame(nextFrame);
     }
-    view.style.width=px(model.width);
-    view.style.height=px(model.height);
+    if (!previous||previous.width!==model.width||previous.height!==model.height) {
+      view.style.width=px(model.width);
+      view.style.height=px(model.height);
+    }
     model.nodes.forEach((c,i)=>{
       const el=controls[i];
       const prev=previous?.nodes[i];
+      if (composed&&prev===c&&c.kind!==64) return;
       if (composed&&prev&&c.kind===71&&prev.min===c.min&&prev.max===c.max&&prev.value===c.value&&prev.x===c.x&&prev.y===c.y&&prev.w===c.w&&prev.h===c.h&&
           prev.accessibility?.name===c.accessibility?.name&&prev.accessibility?.value===c.accessibility?.value&&
           prev.accessibility?.min===c.accessibility?.min&&prev.accessibility?.max===c.accessibility?.max&&
-          prev.accessibility?.disabled===c.accessibility?.disabled) return;
+          prev.accessibility?.disabled===c.accessibility?.disabled&&
+          prev.accessibility?.href===c.accessibility?.href) return;
       sync(el,c,send(i));
       if (composed&&el&&(c.kind===71||c.kind===5)) composedTarget(el,c,send(i));
       if (c.kind===64) {
@@ -576,9 +634,11 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     root.replaceChildren(view);
     if (root.id==='app') document.title=initial.title;
     if (!viewport) root.style.width=px(initial.width);
-    const layout=viewport
-      ? ()=>render(resize(Math.round(innerWidth),Math.round(innerHeight)))
-      : ()=>render(resize(Math.round(root.clientWidth)||initial.width,initial.height));
+    const layout=()=>{
+      density(devicePixelRatio||1);
+      render(viewport?resize(Math.round(innerWidth),Math.round(innerHeight))
+        :resize(Math.round(root.clientWidth)||initial.width,initial.height));
+    };
     const observer=new ResizeObserver(()=>{
       if (!viewport&&Math.max(initial.minWidth,Math.round(root.clientWidth))!==model.width) layout();
     });

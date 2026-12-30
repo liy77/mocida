@@ -43,12 +43,12 @@ export function createBridge(spec, {take, reply, render, fetcher = fetch, origin
     try {
       do {
         const started = take();
-        render(started);
         controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
-        let body = '', error = '';
+        // The request travels while the busy frame is drawn.
+        let pending;
         try {
-          const response = await fetcher(url, {
+          pending = Promise.resolve(fetcher(url, {
             method: 'POST',
             credentials: 'same-origin',
             redirect: 'error',
@@ -56,7 +56,13 @@ export function createBridge(spec, {take, reply, render, fetcher = fetch, origin
             headers: {'content-type': 'application/json', 'x-mui-bridge': '1'},
             body: JSON.stringify(started.request),
             signal: controller.signal,
-          });
+          }));
+        } catch (e) { pending = Promise.reject(e); }
+        pending.catch(() => {});
+        render(started);
+        let body = '', error = '';
+        try {
+          const response = await pending;
           body = await readBounded(response);
           if (!response.ok) error = 'HTTP ' + response.status;
         } catch (e) {

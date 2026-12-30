@@ -120,8 +120,15 @@ impl Layer {
         if shown.w <= 0. || shown.h <= 0. {
             return Ok(false);
         }
-        let w = r.w.round().clamp(1., 4096.) as usize;
-        let h = r.h.round().clamp(1., 4096.) as usize;
+        // Browser scenes render at the backing scale; canvas painters keep logical pixels.
+        let density = match &layer.backend {
+            #[cfg(feature = "webgpu")]
+            Backend::Browser { scene: Some(_), .. } => frame.scale,
+            #[allow(unreachable_patterns)]
+            _ => 1.,
+        };
+        let w = (r.w * density).round().clamp(1., 4096.) as usize;
+        let h = (r.h * density).round().clamp(1., 4096.) as usize;
         layer.size = [w, h];
         let (data, moving): (&[u32], bool) = match &mut layer.backend {
             #[cfg(feature = "native-scene3d")]

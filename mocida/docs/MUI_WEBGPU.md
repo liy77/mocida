@@ -84,6 +84,11 @@ Use explicit mode "3d" for perspective. For model files, use document-relative
 same-origin paths. The host loads up to 64 paths totaling 32 MiB, with
 2 MiB per OBJ or PNG and 8 MiB per GLB. The PNG limit is 512 pixels per side.
 
+In composed layouts a Scene3D may sit inside either branch of an `if`. Its
+assets are loaded with the document and the scene is prepared once. While
+the branch is closed or the scene is scrolled out of view, the layer has no
+size and is neither drawn nor animated.
+
 ## Interactive materials and animation
 
 Open `?example=native_surface_lab` to test the four alloys and glass.
@@ -257,6 +262,14 @@ inspect a [custom stage pair](NATIVE_SCENE3D_HOST.md#animated-meshes-and-custom-
 The example WGSL uses vertex entry point vert and fragment entry point frag.
 Supply same-origin shaders up to 64 KiB each. Mesh buffers update on pose changes.
 
+### Transparent scene backgrounds
+
+In the browser, the `background` of a `Scene3D` accepts an alpha channel.
+`background: #00000000` leaves the area around the meshes transparent, so
+the page behind the scene shows through. `PostProcess` keeps that
+transparency, and bloom that spills past the meshes is drawn over the page.
+Desktop scenes still require an opaque background.
+
 ## API bridge
 
 A composed document can talk to its own server through a bridge declared
@@ -284,6 +297,54 @@ Servers should still check the `Origin` header.
 
 Pass `{viewport: true}` to `mount` to lay the document out at the size of the
 browser window, so `Window.width` and `Window.height` follow it.
+
+## External links in composed views
+
+A composed `Button` with a literal `href` opens that address when it is
+activated by pointer or keyboard. Only HTTP(S) addresses without credentials
+and plain `mailto:` addresses are accepted. The browser opens web addresses in
+a new tab without access to the opener. An `onClick` action on the same button
+still runs.
+
+```mui
+Button("Terms", variant: "flat", href: "https://example.org/terms")
+```
+
+## Least height of composed stacks
+
+A composed stack without a fixed `height` honors `minHeight`. A column with
+`minHeight` shares the remaining space among its `Spacer` children, which lets
+a footer rest at the bottom of a short page and follow the content of a long one.
+
+```mui
+Scroll(width: Window.width, height: Window.height) {
+  VStack(width: Window.width, minHeight: Window.height, gap: 0) {
+    Text("Content")
+    Spacer()
+    Text("Footer")
+  }
+}
+```
+
+## Display density
+
+The browser host reports `devicePixelRatio` to the composed renderer. Shapes,
+images and embedded `Scene3D` layers are drawn at that density, up to 3x and
+within a budget of about four million pixels per frame. Layout and input stay
+in CSS pixels.
+
+## Dimension functions
+
+Sizes accept `min(a, b)`, `max(a, b)` and `floor(v)`, so a grid can count
+the columns that fit: `floor(Window.width / 240)`.
+
+## Frame updates
+
+Assets of a document are fetched in parallel, and the document parsed to list
+them is the one that is mounted. After the first frame the runtime sends only
+the controls that changed. The host redraws the backdrop and uploads the
+composed frame only when they change, and an animated embedded scene advances
+without laying out the page again.
 
 ## Browser differences
 

@@ -223,7 +223,16 @@ fn sampleAt(uv:vec2f)->vec3f {return textureSampleLevel(atlas,linearClamp,uv,0).
   rgb=mix(rgb,saturate((rgb*(2.51*rgb+.03))/(rgb*(2.43*rgb+.59)+.14)),a.w);
   rgb=mix(vec3f(dot(rgb,vec3f(.2126,.7152,.0722))),rgb,b.y);
   rgb=((rgb-.5)*b.z+.5)*(1-b.x*smoothstep(.04,.5,dot(delta,delta)));
-  return vec4f(saturate(rgb),1);
+  rgb=saturate(rgb);
+  // Transparent scenes keep their coverage, and bloom spilling past the
+  // meshes adds its own, in premultiplied form.
+  let coverage=textureSampleLevel(atlas,linearClamp,uv,0).a;
+  if(coverage<1){
+    let glow=saturate(a.x*bloom/16*a.z);
+    let alpha=max(coverage,max(glow.r,max(glow.g,glow.b)));
+    return vec4f(min(rgb,vec3f(alpha)),alpha);
+  }
+  return vec4f(rgb,1);
 }`;
 
 async function pipeline(device, format, scene, custom={}, transparent=false) {
@@ -252,7 +261,7 @@ async function pipeline(device, format, scene, custom={}, transparent=false) {
 
 // Shared composition tiles are BGRA in the WASM heap. Consume them before
 // calling the runtime again so memory growth cannot detach a pending upload.
-function compositionTile(module,frame,fallback) {
+function compositionTile(module,frame,fallback,node) {
   const {width:w,height:h,pixels}=frame;
   const bytes=module.HEAPU8.subarray(pixels,pixels+w*h*4);
   if (fallback) {
@@ -264,9 +273,10 @@ function compositionTile(module,frame,fallback) {
     fallback.getContext('2d').putImageData(new ImageData(rgb,w,h),0,0);
     return;
   }
-  const vertex=(u,v)=>[u*w,v*h,1,1,1,1,u,v];
+  // The frame may hold several backing pixels per logical pixel.
+  const vertex=(u,v)=>[u*node.w,v*node.h,1,1,1,1,u,v];
   const data=new Float32Array([0,1,2,0,2,3].flatMap(i=>vertex(+(i===1||i===2),+(i>1))));
-  return {data,batches:[{first:0,count:6,clip:[0,0,w,h]}],
+  return {data,batches:[{first:0,count:6,clip:[0,0,node.w,node.h]}],
     glyphs:{width:w,height:h,data:bytes,frame:true}};
 }
 
@@ -357,13 +367,16 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
     const el=elements[i];
     el.dataset.renderer=gpu?'webgpu':'2d';
     const paint=(node,signals)=>node.canvas?.frame
-      ? compositionTile(module,node.canvas.frame,gpu?null:el)
+      ? compositionTile(module,node.canvas.frame,gpu?null:el,node)
       : paintCanvas(node,painter,signals,invalidate,gpu?null:el);
     surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint,false,canvasLayers[i]):{draw:paint,destroy(){}});
   });
   return {
-    draw(model) {
+    advance(model) {
       if (embedded.length) compose(model).catch(error=>{if (!disposed) console.error(error);});
+    },
+    draw(model) {
+      this.advance(model);
       for (const [i,s] of surfaces) s.draw(model.nodes[i],model.signals); },
     destroy() { disposed=true;for (const s of embedded) s.destroy();for (const s of surfaces.values()) s.destroy(); surfaces.clear(); }
   };
@@ -426,7 +439,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
   if (a) bind(a.width,a.height,module.HEAPU8.subarray(a.offset,a.offset+a.width*a.height*4));
   else bind(1,1,new Uint8Array([255,255,255,255]));
   const limit=device.limits.maxTextureDimension2D;
-  let lastCamera,output,lastSignals,revision=scene?.version;
+  let lastCamera,output,lastSignals,revision=scene?.version,readback,pixels,shown;
   function updateBuffer(old,offset,bytes,usage) {
     if (old.size<bytes) {
       old.destroy();
@@ -444,19 +457,26 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
         lastSignals=key;
       }
       const d=offscreen?1:Math.min(devicePixelRatio,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
-      const size=[Math.max(1,Math.floor(w*d)),Math.max(1,Math.floor(h*d))];
+      const frame=node.canvas?.frame;
+      // A frame drawn at the display density is presented pixel for pixel.
+      const exact=frame&&!offscreen&&frame.width>w&&frame.width<=limit&&frame.height<=limit;
+      const size=exact?[frame.width,frame.height]:[Math.max(1,Math.floor(w*d)),Math.max(1,Math.floor(h*d))];
       // The composed backing already has subpixel edge coverage. On a 1:1
       // BGRA canvas a direct copy avoids another full-size 4x MSAA resolve.
       // Scaled surfaces and custom geometry still use the filtered pipeline.
-      const frame=node.canvas?.frame;
       if (ctx && frame && format==='bgra8unorm' &&
           frame.width===size[0] && frame.height===size[1]) {
+        // `size` of the composed canvas counts the frames that changed.
+        const key=[node.size,frame.pixels,size[0],size[1]].join();
+        if (key===shown&&el.width===size[0]&&el.height===size[1]) return;
+        shown=key;
         if (el.width!==size[0]||el.height!==size[1]) [el.width,el.height]=size;
         if (msaa) {msaa.destroy(); msaa=null;}
         const bytes=module.HEAPU8.subarray(frame.pixels,frame.pixels+frame.width*frame.height*4);
         device.queue.writeTexture({texture:ctx.getCurrentTexture()},bytes,{bytesPerRow:frame.width*4},size);
         return;
       }
+      shown=null;
       if (!msaa||el.width!==size[0]||el.height!==size[1]) {
         [el.width,el.height]=size;
         depth?.destroy(); msaa?.destroy(); output?.destroy();
@@ -552,7 +572,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
       if(post) for(const [i,stage] of post.entries()) {
         const dest=i+1===post.length?target:(i%2?source:ping);
         const screen=encoder.beginRenderPass({colorAttachments:[{
-          view:dest.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]
+          view:dest.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]
         }]});
         screen.setPipeline(stage);
         screen.setBindGroup(0,postGroup[i]);
@@ -560,24 +580,32 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
         screen.end();
       }
       if (offscreen) {
+        // One readback at a time runs per layer, so its buffers are kept.
         const stride=Math.ceil(w/64)*256;
-        const read=device.createBuffer({size:stride*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+        if (!readback||readback.size!==stride*h) {
+          readback?.destroy();
+          readback=device.createBuffer({size:stride*h,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+        }
+        if (!pixels||pixels.length!==4*w*h) pixels=new Uint8Array(4*w*h);
+        const read=readback, bytes=pixels;
         encoder.copyTextureToBuffer({texture:output},{buffer:read,bytesPerRow:stride},size);
         device.queue.submit([encoder.finish()]);
         return read.mapAsync(GPUMapMode.READ).then(()=>{
-          const mapped=new Uint8Array(read.getMappedRange()), bytes=new Uint8Array(4*w*h);
-          for (let y=0;y<h;y++) bytes.set(mapped.subarray(y*stride,y*stride+w*4),y*w*4);
+          const mapped=new Uint8Array(read.getMappedRange());
+          if (stride===w*4) bytes.set(mapped.subarray(0,bytes.length));
+          else for (let y=0;y<h;y++) bytes.set(mapped.subarray(y*stride,y*stride+w*4),y*w*4);
+          read.unmap();
           if (format==='rgba8unorm') for(let n=0;n<bytes.length;n+=4) {
             const red=bytes[n];bytes[n]=bytes[n+2];bytes[n+2]=red;
           }
           return bytes;
-        }).finally(()=>read.destroy());
+        });
       }
       device.queue.submit([encoder.finish()]);
     },
     destroy() {
       layer?.destroy();
-      ctx?.unconfigure(); output?.destroy();
+      ctx?.unconfigure(); output?.destroy(); readback?.destroy();
       for (const r of [matrix,vertices,indices,texture,depth,msaa,attrs,params,source,shadowTree,ping,...stageBuffers]) r?.destroy();
     }
   };

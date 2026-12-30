@@ -353,6 +353,18 @@ pub(super) fn color(el: &Element, name: &str, default: [u8; 4]) -> Result<[u8; 4
     }
 }
 
+/// Clear color of a scene. Browser scenes accept an alpha channel and store
+/// the color premultiplied, so the page shows through behind the meshes.
+fn backdrop(el: &Element, name: &str, browser: bool) -> Result<[u8; 4], String> {
+    if !browser || find_prop(el, name).is_none() {
+        return color(el, name, [0, 0, 0, 255]);
+    }
+    let c = style::color_prop(el, name)
+        .ok_or_else(|| format!("{}: {name} must be a hex color", el.name))?;
+    let premultiply = |v: u8| ((u16::from(v) * u16::from(c.a) + 127) / 255) as u8;
+    Ok([premultiply(c.r), premultiply(c.g), premultiply(c.b), c.a])
+}
+
 impl Scene {
     pub(super) fn parse(
         el: &Element,
@@ -442,14 +454,14 @@ impl Scene {
             index: index as i32,
             camera: Rc::clone(&camera),
             zoom_per_dip_height: scale.clone(),
-            clear: color(
+            clear: backdrop(
                 el,
                 if find_prop(el, "background").is_some() {
                     "background"
                 } else {
                     "color"
                 },
-                [0, 0, 0, 255],
+                assets.browser,
             )?,
             vertices: Vec::new(),
             indices: Vec::new(),
