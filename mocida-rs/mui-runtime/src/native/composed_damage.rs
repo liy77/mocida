@@ -508,6 +508,9 @@ impl Frame {
     /// Keeps the ground only while its calls are among the first `still`, which did not change.
     fn keep_ground(&mut self, still: usize) {
         let size = self.width * self.height;
+        // A sheet is too large to keep twice.
+        #[cfg(feature = "webgpu")]
+        let still = if self.lifted_at_once() { 0 } else { still };
         let ground = &mut self.record.ground;
         let holds = ground.ops > 0 && ground.ops <= still;
         // Some more still calls are worth starting over only when they stay for a while.

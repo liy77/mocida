@@ -8,6 +8,9 @@ All notable changes to this monorepo.
 - `python build.py serve` (`mocida/tools/mui-serve.mjs`): development server for browser builds,
   limited to this computer unless `--allow` admits networks or `--tunnel` opens a Cloudflare quick tunnel.
   `--tunnel-approve` admits tunnel devices one by one from the host computer.
+- Native browser scrolling for composed views on touch screens: the content of a plain `Scroll` is
+  drawn ahead on a sheet that the browser scrolls by itself, with embedded scenes riding along.
+  `mount` accepts `nativeScroll` to force it on or off; other layouts keep the previous path.
 - Touch scrolling in composed browser views works over buttons, cards and text fields, with momentum.
 - **CSS-parity visual APIs** on `UIWidget` / Stack / Rectangle / Grid / Text:
   multi-stop + radial + conic gradients; separable Gaussian `filterBlur`;
@@ -70,6 +73,13 @@ All notable changes to this monorepo.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed
+- Embedded 3D scenes in the browser no longer draw at twice the display density. On touch screens
+  they move at up to 30 poses a second and wait while scrolled out of view.
+- A quick tap in a composed browser view draws the page once, and a tap draws no focus ring.
+- Text no longer goes missing when a browser pairs a cached older `host.js` with a newer runtime:
+  runs of labels are sent only to hosts that ask for them.
+- A composed view that loses its WebGPU device keeps drawing on a 2D canvas, and `mount` accepts
+  `onLost` so a page can mount again. An adapter refused once is requested again.
 - Touch scrolling no longer leaves hover effects animating or hides text fields while they move.
 - Sizes that mix window metrics with conditions on signals, such as `Window.height - (open > 0 ? 60 : 0)`.
 - Text fields in a composed `Scroll` no longer turn white while it moves (Win32): their text is part of

@@ -47,11 +47,21 @@ function rgba(argb) {
   return [argb >>> 16 & 255, argb >>> 8 & 255, argb & 255, argb >>> 24].map(x => x / 255);
 }
 
+// A GPU process that is starting or recovering may refuse the first request.
+export async function requestAdapter(gpu = globalThis.navigator?.gpu, wait = 250) {
+  if (!gpu) return null;
+  const ask = async () => { try { return await gpu.requestAdapter(); } catch { return null; } };
+  const first = await ask();
+  if (first) return first;
+  await new Promise(done => setTimeout(done, wait));
+  return ask();
+}
+
 export async function createRenderer(canvas, onLost) {
   if (!isSecureContext) throw Error('O WebGPU precisa de um contexto seguro. Use HTTPS ou localhost.');
-  if (!navigator.gpu) throw Error('Este navegador não oferece WebGPU. Abra a galeria pelo atalho MocidaUI - WebGPU no Windows.');
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw Error('O navegador não disponibilizou uma GPU para o WebGPU. Abra pelo atalho MocidaUI - WebGPU ou ative a aceleração gráfica do navegador e reinicie-o.');
+  if (!navigator.gpu) throw Error('Este navegador não oferece WebGPU. Use uma versão recente do Chrome, Edge, Firefox ou Safari (iOS e macOS 26 ou mais novo).');
+  const adapter = await requestAdapter();
+  if (!adapter) throw Error('O navegador não disponibilizou uma GPU para o WebGPU. Recarregue a página ou ative a aceleração gráfica do navegador e reinicie-o.');
   const device = await adapter.requestDevice();
   try {
     const context = canvas.getContext('webgpu');

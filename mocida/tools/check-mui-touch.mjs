@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createTouchScroll, keepsTouch, backingDensity} from '../../mocida-rs/mui-dev/web/touch.js';
+import {createTouchScroll, keepsTouch, backingDensity, unfoldLabels, createSheet, needsSheet, staleTiles} from '../../mocida-rs/mui-dev/web/touch.js';
+import {requestAdapter} from '../../mocida-rs/mui-dev/web/gpu.js';
 import {createTilePresenter, shiftPixels} from '../../mocida-rs/mui-dev/web/graphics.js';
 
 function rig(limit = Infinity) {
@@ -127,4 +128,109 @@ test('the 2D presenter converts only what changed', () => {
   draw(3, [[0, 4, 4, 2]], [0, 1, 4, 5, -2]); check();
   src.fill(0xff00ff00);
   draw(9, []); check();
+});
+
+test('runs of held labels unfold into whole rows', () => {
+  const held = [['a', 1, 10, 12, 0, false, ''], ['b', 1, 20, 12, 0, false, 50, 14, 0, 0, 20, 50, 14, 'Inter']];
+  const fresh = ['c', 0, 0, 12, 0, false, ''];
+  assert.equal(unfoldLabels(held, [[0, 2, 0, 0]])[1], held[1]);
+  const [a, b, c] = unfoldLabels(held, [[0, 2, -5, 1], fresh]);
+  assert.deepEqual([a[2], a.length, b[2], b[10], c], [5, 7, 15, 15, fresh]);
+  assert.equal(unfoldLabels(held, [[1, 1, 4, 0]])[0][10], 20);
+  assert.equal(held[1][2], 20);
+  assert.throws(() => unfoldLabels(held, [[1, 2, 0, 0]]), /out of step/);
+});
+
+test('an adapter refused once is asked for again', async () => {
+  const gpu = (...answers) => ({calls: 0, async requestAdapter() { const a = answers[this.calls++]; if (a instanceof Error) throw a; return a; }});
+  const late = gpu(null, 'gpu');
+  assert.equal(await requestAdapter(late, 0), 'gpu');
+  assert.equal(await requestAdapter(gpu(Error('busy'), 'gpu'), 0), 'gpu');
+  const none = gpu(null, null, 'gpu');
+  assert.equal(await requestAdapter(none, 0), null);
+  assert.equal(none.calls, 2);
+  assert.equal(await requestAdapter(null, 0), null);
+});
+
+function fakeDoc() {
+  const make = (tag) => {
+    const el = {tag, style: {}, children: [], scrollTop: 0, on: {}, puts: [], setAttribute() {},
+      append(...c) { for (const x of c) { x.parent = el; el.children.push(x); } },
+      remove() { if (el.parent) el.parent.children = el.parent.children.filter((x) => x !== el); },
+      addEventListener(t, f) { el.on[t] = f; },
+      getContext: () => ({putImageData(img, _, __, x, y, w, h) {
+        el.puts.push([y, h]);
+        el.px ||= new Uint32Array(img.width * img.height);
+        el.px.set(new Uint32Array(img.data.buffer).subarray(y * w, (y + h) * w), y * w);
+      }})};
+    return el;
+  };
+  return {createElement: make};
+}
+
+test('a sheet is replaced before the view runs out of it', () => {
+  const at = [1, 0, 60, 4, 500, 1000, 5000, 512, 2048, 300];
+  assert.equal(needsSheet(at, 1000), false);
+  assert.equal(needsSheet(at, 700), true);
+  assert.equal(needsSheet(at, 1900), true);
+  assert.equal(needsSheet([1, 0, 0, 4, 500, 0, 100, 0, 768, 60], 0), false);
+  assert.equal(needsSheet([1, 0, 0, 4, 500, 0, 100, 0, 768, 60], 100), false);
+});
+
+test('tiles keep their pixels when the sheet moves', () => {
+  const w = 2, rows = 1024, src = new Uint32Array(w * rows), told = [], timers = [];
+  const fill = (top) => { for (let j = 0; j < rows; j++) src.fill((0xff000000 | (top + j)) >>> 0, j * w, j * w + w); };
+  const s = createSheet({heap: () => src.buffer, follow: (y) => told.push(y), doc: fakeDoc(),
+    makeImage: (width, height) => ({width, height, data: new Uint8ClampedArray(width * height * 4)}),
+    later: (f) => timers.push(f), never: () => { timers.length = 0; }, now: () => 0});
+  const sheet = (tick, top, offset, more = {}) => ({at: [1, 0, 0, w, 256, offset, 4000, top, rows, 100], width: w, height: rows, pixels: 0, tick, dirty: [], shift: null, ...more});
+  const check = (top) => {
+    const tiles = s.box.children[0].children[0].children;
+    assert.equal(tiles.length, 4);
+    for (const t of tiles) {
+      const y = parseFloat(t.style.top);
+      assert.ok(y >= top && y < top + rows);
+      for (const j of [0, 100, 255]) assert.equal(t.px[j * w] & 0xff, (y + j) >> 16);
+      for (const j of [0, 100, 255]) assert.equal((t.px[j * w] >>> 16) & 0xff, (y + j) & 0xff);
+    }
+  };
+  fill(0);
+  s.show(sheet(1, 0, 0, {dirty: null}));
+  check(0);
+  s.box.scrollTop = 200; s.box.on.scroll();
+  assert.deepEqual(told, []);
+  timers.pop()();
+  assert.deepEqual(told, [200]);
+  s.show(sheet(2, 0, 200));
+  s.box.scrollTop = 700; s.box.on.scroll();
+  assert.deepEqual(told, [200, 700]);
+  fill(512);
+  s.show(sheet(3, 512, 700, {shift: [0, 0, w, rows, -512], dirty: [[0, 512, w, 512]]}));
+  check(512);
+  assert.equal(s.box.scrollTop, 700);
+  // A frame that comes while the page moves on leaves the place alone.
+  s.box.scrollTop = 800;
+  s.show(sheet(4, 512, 700));
+  assert.equal(s.box.scrollTop, 800);
+  assert.deepEqual(staleTiles(sheet(5, 512, 700, {dirty: [[0, 300, w, 10]]}), sheet(4, 512, 700), 256), [[3, 44, 54]]);
+  s.show({...sheet(6, 0, 0, {dirty: null}), at: [2, 0, 0, w, 256, 0, 4000, 0, rows, 100]});
+  assert.equal(s.box.scrollTop, 0);
+  s.hide();
+  assert.equal(s.active, false);
+});
+
+test('tiles away from the view wait for later frames', () => {
+  const w = 2, rows = 1536, src = new Uint32Array(w * rows).fill(0xff0000ff), frames = [];
+  const s = createSheet({heap: () => src.buffer, follow() {}, doc: fakeDoc(), frame: (f) => frames.push(f),
+    makeImage: (width, height) => ({width, height, data: new Uint8ClampedArray(width * height * 4)}),
+    later: () => 1, never() {}, now: () => 0});
+  const tiles = () => s.box.children[0].children[0].children.map((t) => parseFloat(t.style.top));
+  s.show({at: [1, 0, 0, w, 256, 0, 4000, 0, rows, 100], width: w, height: rows, pixels: 0, tick: 1, dirty: null, shift: null});
+  assert.deepEqual(tiles(), [0, 256]);
+  frames.shift()();
+  assert.deepEqual(tiles(), [0, 256, 512]);
+  s.box.scrollTop = 1100; s.box.on.scroll();
+  assert.ok(tiles().includes(1024) && tiles().includes(1280));
+  while (frames.length) frames.shift()();
+  assert.equal(tiles().length, 6);
 });

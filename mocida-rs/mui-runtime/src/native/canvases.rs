@@ -737,6 +737,15 @@ impl Entry {
             frame.borrow_mut().hold_labels();
         }
     }
+    /// Sends later labels as runs of the ones the browser holds.
+    pub(super) fn send_runs(&self, held: Option<u64>) {
+        if let Program::Composite(frame) = &*self.program.borrow() {
+            let mut frame = frame.borrow_mut();
+            if held == Some(frame.frame_tick()) {
+                frame.send_runs();
+            }
+        }
+    }
     pub(super) fn web(&self, controls: &[ffi::UINativeControl]) -> (usize, serde_json::Value) {
         use serde_json::{json, Value};
         type List = Vec<Value>;

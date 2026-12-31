@@ -14,6 +14,8 @@ enum Backend {
         place: (Rect, Rect, f32),
         /// The browser shows the scene above the backing.
         lifted: bool,
+        /// The scene rides the sheet of a Scroll.
+        rides: bool,
     },
 }
 pub(super) struct Layer {
@@ -43,6 +45,7 @@ impl Layer {
                             pixels: vec![],
                             place: Default::default(),
                             lifted: false,
+                            rides: false,
                         },
                     });
                 }
@@ -63,6 +66,7 @@ impl Layer {
                         pixels: vec![],
                         place: Default::default(),
                         lifted: false,
+                        rides: false,
                     }
                 }
                 #[cfg(not(feature = "webgpu"))]
@@ -112,7 +116,7 @@ impl Layer {
             layer.size = [0, 0];
             #[cfg(feature = "webgpu")]
             match &mut layer.backend {
-                Backend::Browser { lifted, .. } => *lifted = false,
+                Backend::Browser { lifted, rides, .. } => (*lifted, *rides) = (false, false),
                 #[cfg(feature = "native-scene3d")]
                 _ => {}
             }
@@ -138,6 +142,27 @@ impl Layer {
         if filled {
             frame.redraw_filled();
         }
+    }
+    /// Lets the browser show the scenes of a sheet that begins `top` down the content. False
+    /// when one of them is covered.
+    #[cfg(feature = "webgpu")]
+    pub(super) fn lift_on_sheet(layers: &mut [Layer], frame: &mut Frame, top: f32) -> bool {
+        let lifted = frame.lift_layers();
+        if lifted.iter().any(|(_, at)| at.is_err()) {
+            return false;
+        }
+        for (i, at) in lifted {
+            match (&mut layers[i].backend, at) {
+                (Backend::Browser { lifted, rides, place, .. }, Ok(shown)) => {
+                    *lifted = true;
+                    *rides = true;
+                    *place = (place.0.offset(0., top), shown.offset(0., top), place.2);
+                }
+                #[allow(unreachable_patterns)]
+                _ => {}
+            }
+        }
+        true
     }
     pub(super) fn draw(
         layers: &mut [Layer],
@@ -204,7 +229,7 @@ impl Form<'_> {
         let mut at = 0;
         c.state.layers.iter().filter_map(|layer|{
             match &layer.backend{
-                Backend::Browser{scene,pixels,canvas,place,lifted}=>{
+                Backend::Browser{scene,pixels,canvas,place,lifted,rides}=>{
                     let [w,h]=layer.size;
                     let packet = scene.as_ref().map(|s| {
                         let hidden = w == 0 || h == 0;
@@ -228,6 +253,7 @@ impl Form<'_> {
                     let (r, c, opacity) = *place;
                     let above = lifted.then(|| serde_json::json!([r.x, r.y, r.w, r.h, c.x, c.y, c.w, c.h, opacity]));
                     let mut out = serde_json::json!({"canvas":canvas.as_ref().map(|id|serde_json::json!({"id":id})),"w":w,"h":h,"target":pixels.as_ptr() as usize,"above":above});
+                    if *rides { out["ride"] = true.into(); }
                     out["scene"] = packet.unwrap_or_default();
                     Some(out)
                 }

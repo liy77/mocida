@@ -12,6 +12,9 @@ pub(super) use liquid::Contour;
 #[path = "composed_damage.rs"]
 mod damage;
 use damage::{Act, Record};
+#[cfg(feature = "webgpu")]
+#[path = "composed_paper.rs"]
+mod paper;
 #[derive(Default)]
 pub(in crate::native) struct Frame {
     pub(super) width: usize,
@@ -51,9 +54,12 @@ pub(in crate::native) struct Frame {
     /// Milliseconds until a scrolled page at rest needs its last frame; 0 when frames are due now.
     #[cfg(feature = "webgpu")]
     pub(super) settle_in: u32,
-    /// The labels the browser holds.
+    /// The labels the browser holds, when its host reads runs of them.
     #[cfg(feature = "webgpu")]
-    held: Vec<Label>,
+    held: Option<Vec<Label>>,
+    /// The content of a Scroll that the browser scrolls by itself.
+    #[cfg(feature = "webgpu")]
+    paper: paper::Paper,
     lenses: HashMap<usize, liquid::Lens>,
     // Scratch for the next glass capture. No previous pixels are sampled.
     glass_pixels: Vec<u32>,
@@ -1401,15 +1407,22 @@ impl Frame {
     /// Notes that the browser received the labels of this frame.
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn hold_labels(&mut self) {
-        self.held.clone_from(&self.labels);
+        if let Some(held) = &mut self.held {
+            held.clone_from(&self.labels);
+        }
+    }
+    /// Sends runs of held labels from now on. The browser holds the labels of this frame.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native) fn send_runs(&mut self) {
+        self.held = Some(self.labels.clone());
     }
     /// The tick of this frame.
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn frame_tick(&self) -> u64 {
         self.tick
     }
-    /// Writes what `packet` holds as JSON, without labels when `labels` is false. Labels the
-    /// browser holds come as runs `[first, count, dy, clipped]`: `count` held labels from `first`,
+    /// Writes what `packet` holds as JSON, without labels when `labels` is false. Once the host
+    /// asked for them, labels the browser holds come as runs `[first, count, dy, clipped]`: `count` held labels from `first`,
     /// moved down by `dy`, with their clips when `clipped` is 1.
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn write_packet(&mut self, out: &mut Vec<u8>, labels: bool) {
@@ -1423,12 +1436,25 @@ impl Frame {
         if self.settle_in > 0 {
             let _ = write!(out, ",\"settle\":{}", self.settle_in);
         }
+        self.write_sheet(out);
         out.extend_from_slice(b",\"labels\":");
-        if !labels || alike_rows(&self.held, &self.labels) {
-            out.extend_from_slice(b"null");
-        } else {
-            write_rows(out, &self.held, &self.labels);
-            self.held.clone_from(&self.labels);
+        match &mut self.held {
+            _ if !labels => out.extend_from_slice(b"null"),
+            Some(held) if alike_rows(held, &self.labels) => out.extend_from_slice(b"null"),
+            Some(held) => {
+                write_rows(out, held, &self.labels);
+                held.clone_from(&self.labels);
+            }
+            None => {
+                out.push(b'[');
+                for (i, l) in self.labels.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    write_row(out, l);
+                }
+                out.push(b']');
+            }
         }
         out.extend_from_slice(b"}}");
     }

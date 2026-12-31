@@ -70,7 +70,10 @@ borders. Draws follow model changes and resizing. Browser elements provide
 text, input, focus, keyboard, selection, media and scrolling. Nested controls
 use browser styling. A CSS fallback handles a missing adapter, initialization
 failure or device loss. Inspect the data-renderer attribute on .mui for
-webgpu or css. Reload to retry WebGPU after a device loss.
+webgpu or css. Reload to retry WebGPU after a device loss, or pass
+`onLost(reason)` to `mount` and mount again. WebGPU runs wherever the browser
+offers it, including Safari on iOS and macOS 26 or later, and an adapter
+refused once is requested again.
 
 To embed the host, include mui.css, import mount from host.js and call
 `const view = await mount(container, source)`. Use `view.resize(width, height)`
@@ -405,10 +408,15 @@ what changed: `changed` lists `[index, control]` pairs, a control that only
 moved travels as `[x, y, w, h]`, and signals, labels and scenes the host
 already holds are left out. A label is `[text, x, y, size, color, bold]` and,
 when it is laid out, the box, alignment and clip; the family from `font` is
-always the last field, empty when the control uses the host default. In later
-frames a row `[first, count, dy, clipped]` reuses `count` labels the host
+always the last field, empty when the control uses the host default. A runtime
+that answers the mount with `"runs": true` accepts event 17 on control 0, and
+from then on a row `[first, count, dy, clipped]` reuses `count` labels the host
 holds from index `first`, moved down by `dy`, together with their clips when
-`clipped` is 1. A frame that shows the same labels sends `null`. Signals carry a stamp, so a frame whose signals
+`clipped` is 1, and a frame that shows the same labels sends `null`. Hosts
+that do not ask keep receiving whole rows, so a `host.js` cached from an
+earlier release still shows text. Give every file of the runtime the same
+revision in its URL (`host.js?v=...`), because Safari reuses preloaded modules
+whatever their cache headers say. Signals carry a stamp, so a frame whose signals
 were not written skips comparing them. The
 host redraws the backdrop and uploads the composed frame only when they
 change, and an animated embedded scene advances without laying out the page
@@ -465,13 +473,50 @@ touch.move(1, 50, 300, 16);
 touch.up(1, 32);
 ```
 
+### Native scrolling
+
+On touch screens the browser can scroll the content of a `Scroll` by itself,
+so a swipe or a flick needs no frame from the runtime. The runtime draws the
+content about one and a quarter views beyond each edge of the visible area on
+a sheet, and the host places that sheet in an element with `overflow-y: auto`,
+cut into canvas tiles 256 pixels tall. Labels, targets and embedded scenes
+travel in the same element. The runtime hears the new offset only when the
+view nears an end of the sheet, when the scroll rests for 160 ms, or before
+input. Content that scrolls into view shows in place, without an entrance.
+
+`mount(root, source, {nativeScroll: true})` turns it on for any pointer and
+`nativeScroll: false` turns it off. The default follows `(pointer: coarse)`.
+
+A sheet is used when the page has exactly one `Scroll` over a plain backdrop,
+at a whole display scale, holding stacks, `Text`, `Rectangle`, `Spacer`,
+`Image`, `Divider`, `Ring`, flat buttons, text fields and uncovered embedded
+scenes. Modals, glass, blurs, sliders, sticky content, automatic ink colors,
+scrolls with `onReachEnd`, `focusTick` or `anchor`, more than one `Scroll` and
+anything drawn over the scrolled area keep the scrolling described above, and
+the host switches between the two as the page changes.
+
+A runtime that answers the mount with `"sheets": true` accepts event 18 on
+control 0 to turn sheets on and event 19 with the offset the browser reached.
+Frames then carry `sheet`, whose `at` is `[number, x, y, w, h, offset, max,
+top, height, margin]`, with pixels, `dirty` areas, `shift` and labels in the
+coordinates of the content. Scene layers on the sheet have `"ride": true`.
+Event 20 on a target presses, clicks and releases in one frame.
+
+```js
+import {createSheet, needsSheet} from './touch.js';
+const sheet = createSheet({heap: () => memory, follow: (y) => report(y)});
+root.append(sheet.box);
+sheet.show(frame.sheet);
+```
+
 ## Browser differences
 
 With WebGPU disabled, ordinary forms use CSS and custom painters use a
 2D fallback. A browser window may use a transparent `background`, and the
 page behind the canvas then shows through. A desktop window still needs an
 opaque background. A 3D document reports a missing adapter. A lost device
-requires remounting to restore GPU surfaces. The DOM handles text, forms,
+requires remounting to restore GPU surfaces; until then a composed view keeps
+drawing its frame on a 2D canvas. The DOM handles text, forms,
 keyboard input, media, gesture targets and sandboxed frames. FileDrop
 exposes filenames only. The host never reads or uploads dropped files.
 Local fonts use FontFace. Browser autoplay, codecs and embedding rules
@@ -488,7 +533,7 @@ The document limit is 512 KiB. Existing SDL builds keep their own renderer.
 With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
-It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling and the 2D presenter. It checks rendered pixels, signal events,
+It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling, label runs, adapter requests and the 2D presenter. It checks rendered pixels, signal events,
 responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)

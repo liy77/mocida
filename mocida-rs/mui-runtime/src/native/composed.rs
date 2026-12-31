@@ -60,6 +60,9 @@ fn draw_line(frame: &mut Frame, a: (f32, f32), b: (f32, f32), wide: f32, clip: R
     pen.rotation = dy.atan2(dx).to_degrees();
     frame.shape(Rect::new((a.0 + b.0 - long) * 0.5, (a.1 + b.1 - wide) * 0.5, long, wide), clip, &pen);
 }
+#[cfg(feature = "webgpu")]
+#[path = "composed_sheet.rs"]
+mod sheet;
 #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
 #[path = "scene_layers.rs"]
 mod viewports;
@@ -1868,6 +1871,8 @@ struct Interaction<'a> {
     scale: f32,
     /// The outermost Scroll of the frame, whose targets the browser moves as one.
     ride: Option<Ride>,
+    #[cfg(feature = "webgpu")]
+    sheets: sheet::Sheets,
     /// Whether a Scroll is being drawn, so nested ones ride along with it.
     riding: bool,
     pool_start: usize,
@@ -2927,7 +2932,11 @@ impl<'a> Interaction<'a> {
                 // An element that was not drawn in the previous frame appears again.
                 let (frame_no, elapsed) = (self.frame_no, self.elapsed);
                 // What a browser page scrolls into view is already in place.
-                let born = if slide && self.browser && self.moving { elapsed - fade } else { elapsed };
+                #[cfg(feature = "webgpu")]
+                let carried = self.sheets.carried(r);
+                #[cfg(not(feature = "webgpu"))]
+                let carried = false;
+                let born = if carried || slide && self.browser && self.moving { elapsed - fade } else { elapsed };
                 let seen = self.appeared.entry(el as *const Element as usize).or_insert((born, frame_no));
                 if seen.1 + 1 < frame_no {
                     seen.0 = born;
@@ -3505,6 +3514,13 @@ impl<'a> Interaction<'a> {
                 frame.shape(child.rect.offset(start.0, start.1).inset(-3.), sub, &glow);
             }
         }
+        #[cfg(feature = "webgpu")]
+        if scroll && self.sheets.wanted && self.ride.is_none() && sub == r && fade == 0. && radius == 0. && hover_tint.is_none()
+            && self.draw_sheet(item, frame, ev, r, offset, opacity)?
+        {
+            frame.masks.pop();
+            return Ok(());
+        }
         let span = (scroll && fade == 0. && radius == 0. && focus_age >= FOCUS_GLOW && !item.children.iter().any(|c| c.sticky))
             .then(|| frame.scroll_begins(element_key(el), sub, offset));
         for child in item.children.iter().filter(|c| c.sticky) {
@@ -3655,7 +3671,12 @@ impl<'a> Composition<'a> {
             Some(scale) => web_scale(scale, width, height),
             None => content_scale(),
         };
-        self.render_at_scale(env, width, height, scale)
+        self.render_at_scale(env, width, height, scale)?;
+        #[cfg(feature = "webgpu")]
+        if std::mem::take(&mut self.state.sheets.retry) {
+            return self.render_at_scale(env, width, height, scale);
+        }
+        Ok(())
     }
     fn render_at_scale(&mut self, env: &Env, width: i32, height: i32, scale: f32) -> Result<(), String> {
         // A copy keeps the order of what it was made from, so one walk compares them.
@@ -3754,6 +3775,11 @@ impl<'a> Composition<'a> {
                     if self.state.browser { root.measure_rest(false); }
                 }
                 self.modal = root.modal_start();
+                #[cfg(feature = "webgpu")]
+                if self.has_scroll {
+                    let plain = self.modal.is_none() && (self.root.name != "Stack" || flag(self.root, "freeLayout"));
+                    self.state.sheets.laid(&root, plain);
+                }
                 root
             }
         };
@@ -3789,6 +3815,8 @@ impl<'a> Composition<'a> {
                 }
             }
         }
+        #[cfg(feature = "webgpu")]
+        s.sheets.begin();
         s.hits.clear();
         s.ride = None;
         s.riding = false;
@@ -3819,6 +3847,10 @@ impl<'a> Composition<'a> {
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         viewports::Layer::hide(&mut s.layers);
         s.draw(&root, &mut frame, &ev, (0., -dy), viewport, 0., 1.)?;
+        #[cfg(feature = "webgpu")]
+        let sheet_differs = s.end_sheet(&mut frame);
+        #[cfg(not(feature = "webgpu"))]
+        let sheet_differs = false;
         if let Some(pointer) = s.modal_pointer.take() { s.pointer = Some(pointer); }
         if implicit && root.content > h {
             let size = h * h / root.content;
@@ -3836,7 +3868,7 @@ impl<'a> Composition<'a> {
         // Only what changed since the last frame is painted.
         let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
-        if frame.differs() {
+        if frame.differs() || sheet_differs {
             s.shown = s.shown % 512 + 1;
         }
         s.settling = scrolling && !s.animate && !again && s.glides.is_empty();
@@ -4458,6 +4490,15 @@ impl<'a> Form<'a> {
             return None;
         }
         let hit = &s.hits[h];
+        if s.sheets.now.is_some() {
+            // Everything on a sheet travels with it.
+            let a = if hit.visible == hit.area.intersection(r.area) { hit.area } else { hit.visible };
+            if a.w <= 0. || a.h <= 0. {
+                return None;
+            }
+            let n = |v: f32| v.round() as i64;
+            return Some([n(a.x - r.origin.0), n(a.y - r.origin.1), n(a.w).max(1), n(a.h).max(1)]);
+        }
         if hit.kind <= 1 || hit.visible != hit.area.intersection(r.area) {
             return None;
         }

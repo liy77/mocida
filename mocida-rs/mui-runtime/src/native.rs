@@ -1911,6 +1911,18 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// A tap of a finger: press, click and leave, drawn once.
+    #[cfg(feature = "webgpu")]
+    fn tap(&mut self, index: usize, text: &str) -> Result<(), &'static str> {
+        self.batching = true;
+        let result = self.event_inner(index, 2, text).and_then(|()| self.event_inner(index, 1, text));
+        self.batching = false;
+        self.refresh_pending = false;
+        self.composed_release();
+        result?;
+        self.refresh_composed()
+    }
+
     fn event(&mut self, index: usize, value: i32, text: &str) -> Result<(), &'static str> {
         // Index 0 is the animation tick: time moved even when no input did.
         let wheel = value == 9 && self.wheel_target(index);

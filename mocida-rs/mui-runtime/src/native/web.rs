@@ -338,6 +338,10 @@ pub fn mount(source: &str) -> *const c_char {
             })
             .collect::<Vec<_>>());
         model["title"] = json!(config.title);
+        // Hosts that read runs of labels ask for them; older ones keep whole rows.
+        model["runs"] = json!(true);
+        // Hosts that scroll the content of a Scroll by themselves ask for sheets.
+        model["sheets"] = json!(true);
         if let Some(b) = &form.bridge {
             model["bridge"] = json!({"path": b.path, "cmd": b.cmd()});
         }
@@ -372,7 +376,22 @@ fn update(f: impl FnOnce(&mut Form<'_>) -> Result<(), &'static str>) -> *const c
     })
 }
 
+/// The host reads runs of labels. It holds the labels of the frame it last received.
+fn send_runs(form: &Form<'_>) {
+    let held = LABELS.with(|l| l.get());
+    for canvas in &form.canvases {
+        canvas.send_runs(held);
+    }
+}
+
 pub fn event(index: usize, value: i32, text: &str) -> *const c_char {
+    if index == 0 && value == 17 {
+        return output(FORM.with(|state| {
+            let state = state.borrow();
+            send_runs(state.as_ref().ok_or("missing web document")?);
+            Ok(json!({}))
+        }));
+    }
     // Embedded scenes that only moved need no snapshot of the document.
     if index == 0 && value == 16 {
         return output(FORM.with(|state| {
@@ -386,8 +405,18 @@ pub fn event(index: usize, value: i32, text: &str) -> *const c_char {
         if index == 0 && value == 14 {
             return form.advance_layers();
         }
+        if index == 0 && value == 18 {
+            return form.use_sheets();
+        }
+        if index == 0 && value == 19 {
+            return form.follow_sheet(text.parse().unwrap_or(f32::NAN));
+        }
         if index == 0 && value == 13 && form.composed.is_some() {
             return form.refresh_composed();
+        }
+        if index != 0 && value == 20 && form.composed.is_some() {
+            form.tap(index, text)?;
+            return form.settle_layers();
         }
         let c = form.controls.get_mut(index).ok_or("invalid control")?;
         // Desktop hosts update local toggle state before dispatch, even when
@@ -891,6 +920,7 @@ mod tests {
             .collect();
         let mut form = scrolling(&rows, "300");
         let mut held = first_frame(&form)["nodes"][0]["canvas"]["frame"]["labels"].as_array().unwrap().clone();
+        send_runs(&form);
         for dy in [10, 25, -7, 120, -60] {
             form.event(1, 9, &format!("20,20,{dy},2")).unwrap();
             let frame = change(&next(&form), 0)["canvas"]["frame"].clone();
@@ -912,6 +942,33 @@ mod tests {
         // A frame that shows the same labels sends none.
         form.refresh_composed().unwrap();
         assert!(change(&next(&form), 0)["canvas"]["frame"]["labels"].is_null());
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn hosts_that_did_not_ask_for_runs_get_whole_labels() {
+        let rows: String = (0..40).map(|i| format!(r##"Text("Line {i}", color: #ffffff, height: 30)"##)).collect();
+        let mut form = scrolling(&rows, "300");
+        first_frame(&form);
+        for dy in [10, 25] {
+            form.event(1, 9, &format!("20,20,{dy},2")).unwrap();
+            let frame = change(&next(&form), 0)["canvas"]["frame"].clone();
+            let sent = frame["labels"].as_array().expect("moved labels");
+            assert_eq!(sent.len(), rows_of(&form).len());
+            assert!(sent.iter().all(|r| r[0].is_string()), "{sent:?}");
+        }
+        // A host that asks later builds on the frame it holds.
+        send_runs(&form);
+        let held = rows_of(&form);
+        form.event(1, 9, "20,20,10,2").unwrap();
+        let frame = change(&next(&form), 0)["canvas"]["frame"].clone();
+        assert!(frame["labels"].as_array().unwrap().iter().any(|r| r[0].is_u64()));
+        let now = rows_of(&form);
+        let got = unfold(&held, &frame["labels"]);
+        assert_eq!(got.len(), now.len());
+        for (a, b) in got.iter().zip(&now) {
+            assert_eq!((&a[0], a[2].as_f64()), (&b[0], b[2].as_f64()));
+        }
         SENT.with(|sent| sent.borrow_mut().clear());
     }
 
@@ -941,6 +998,144 @@ mod tests {
         form.event(0, 10, "").unwrap();
         assert_eq!(form.controls[0].value, 0);
         SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    fn sheet_of(model: &Value) -> Value {
+        change(model, 0)["canvas"]["frame"]["sheet"].clone()
+    }
+    fn at(sheet: &Value, i: usize) -> f64 {
+        sheet["at"][i].as_f64().unwrap()
+    }
+
+    #[test]
+    fn sheets_carry_the_content_beyond_the_view() {
+        let rows: String = (0..100)
+            .map(|i| format!(r##"Button("Row {i}", variant: "flat", width: 300, height: 50, background: #334455)"##))
+            .collect();
+        let mut form = scrolling(&rows, "400");
+        first_frame(&form);
+        send_runs(&form);
+        form.refresh_composed().unwrap();
+        assert!(sheet_of(&next(&form)).is_null(), "only hosts that ask get sheets");
+        form.use_sheets().unwrap();
+        let model = next(&form);
+        let sheet = sheet_of(&model);
+        let (top, height, margin) = (at(&sheet, 7), at(&sheet, 8), at(&sheet, 9));
+        assert_eq!((at(&sheet, 4), at(&sheet, 5), at(&sheet, 6), top), (400., 0., 4600., 0.));
+        assert!(height >= 800. && margin > 0.);
+        let held = sheet["labels"].as_array().unwrap().clone();
+        assert!(held.iter().any(|l| l[0] == "Row 12" && l[2].as_f64() == Some(600.)), "{held:?}");
+        assert!(!rows_of(&form).iter().any(|l| l[0] == "Row 0"));
+        let row = |form: &Form<'_>, name: &str| (0..form.controls.len()).find(|&i| form.composed_accessibility(i).is_some_and(|a| a["name"] == name));
+        let i = row(&form, "Row 12").expect("a target beyond the view");
+        assert_eq!(form.composed_rider(i).unwrap()[1], 600);
+
+        // A short way keeps the sheet as it is.
+        form.follow_sheet(100.).unwrap();
+        let kept = sheet_of(&next(&form));
+        assert_eq!((at(&kept, 5), at(&kept, 7)), (100., 0.));
+        assert_eq!(kept["dirty"], json!([]));
+        assert!(kept["labels"].is_null());
+        assert_eq!(form.controls[0].value, 0, "nothing is left to settle");
+
+        // Near its end the next sheet comes, and labels stay in place.
+        let far = height - 400. - margin + 20.;
+        form.follow_sheet(far as f32).unwrap();
+        let moved = sheet_of(&next(&form));
+        assert!(at(&moved, 7) > 0. && at(&moved, 7) < far);
+        let now = unfold(&held, &moved["labels"]);
+        let l = now.iter().find(|l| l[0] == "Row 20").expect("a later row");
+        assert_eq!(l[2].as_f64(), Some(1000.));
+        assert_eq!(form.composed_rider(row(&form, "Row 20").unwrap()).unwrap()[1], 1000);
+
+        form.follow_sheet(99999.).unwrap();
+        let end = sheet_of(&next(&form));
+        assert_eq!(at(&end, 5), 4600.);
+        assert!(at(&end, 7) + at(&end, 8) >= 5000.);
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn fields_and_scenes_ride_the_sheet() {
+        let rows: String = (0..40).map(|i| format!(r##"Text("Line {i}", color: #ffffff, height: 50)"##)).collect();
+        let source = page(r#"Mesh3D(shape: "box", z: -100, scale: 20)"#)
+            .replace("mut open = signal(0)", r#"mut open = signal(0)
+ mut name = signal("")"#)
+            .replace(r##"Text("page", color: #ffffff)"##, &format!(r##"Scroll(width: 400, height: 400) {{ VStack(width: 400) {{
+                TextField(value: name, variant: "flat", width: 200, height: 40)
+                Scene3D(width: 320, height: 200, mode: "3d", shader: "hd2d") {{ Mesh3D(shape: "box", z: -100, scale: 20) DirectionalLight(dy: 1) }}
+                {rows} }} }}"##));
+        let doc: &'static Document = Box::leak(Box::new(mui_syntax::parse(&source)));
+        let config = crate::window_config(doc, "Test");
+        let mut form = Form::structure_for(doc, &config, Some(Path::new("/mui")), true).unwrap();
+        form.lift_scenes();
+        form.layout(800, 600);
+        first_frame(&form);
+        form.use_sheets().unwrap();
+        let model = next(&form);
+        assert!(!sheet_of(&model).is_null());
+        let field = (0..form.controls.len()).find(|&i| form.composed_target(i).is_some_and(|t| t.1 == -5)).unwrap();
+        assert_eq!(form.composed_rider(field).unwrap()[1], 0);
+        let layer = &model["layers"][0];
+        assert_eq!(layer["ride"], true);
+        assert_eq!(layer["above"][1].as_f64(), Some(40.));
+        form.follow_sheet(150.).unwrap();
+        let layer = next(&form)["layers"][0].clone();
+        assert_eq!(layer["above"][1].as_f64(), Some(40.));
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn content_that_needs_the_frame_stays_in_it() {
+        let rows: String = (0..40).map(|i| format!(r##"Text("Line {i}", color: #ffffff, height: 50)"##)).collect();
+        for odd in [r#"Slider(bind: open, width: 200)"#, r#"Text("Auto", color: auto)"#] {
+            let mut form = scrolling(&format!("{odd}{rows}"), "400");
+            first_frame(&form);
+            form.use_sheets().unwrap();
+            assert!(sheet_of(&next(&form)).is_null(), "{odd}");
+            assert!(rows_of(&form).iter().any(|l| l[0] == "Line 0"));
+        }
+        // Something laid over the area later takes the content back into the frame.
+        let source = format!(r##"App() {{
+                width: 800
+                height: 600
+                entry: Test
+            }}
+            view Test() {{
+                mut cover = signal(0)
+                Stack(freeLayout: true, width: Window.width, height: Window.height, background: #101418) {{
+                    Scroll(x: 0, y: 0, width: 400, height: 400) {{ VStack(width: 400) {{ {rows} }} }}
+                    if cover == 1 {{ Rectangle(x: 50, y: 40, width: 60, height: 60, background: #ff0000) }}
+                }}
+            }}"##);
+        let doc: &'static Document = Box::leak(Box::new(mui_syntax::parse(&source)));
+        let config = crate::window_config(doc, "Test");
+        let mut form = Form::structure_for(doc, &config, Some(Path::new("/mui")), true).unwrap();
+        form.layout(800, 600);
+        first_frame(&form);
+        form.use_sheets().unwrap();
+        assert!(!sheet_of(&next(&form)).is_null());
+        form.update("cover".into(), "1".into()).unwrap();
+        form.refresh_composed().unwrap();
+        assert!(sheet_of(&next(&form)).is_null());
+        assert!(rows_of(&form).iter().any(|l| l[0] == "Line 0"));
+        form.update("cover".into(), "0".into()).unwrap();
+        form.refresh_composed().unwrap();
+        let back = sheet_of(&next(&form));
+        assert!(back["labels"][0][0].is_string() && back["dirty"].is_null(), "a sheet that returns comes whole");
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn a_tap_clicks_once_and_leaves_no_hover() {
+        for target in [r#"Button("Go", variant: "flat", width: 200, height: 40, onClick: { open = open + 1 })"#,
+            r##"VStack(width: 200, height: 40, hoverBackground: #ff0000, transition: 200, onClick: { open = open + 1 }) { Text("Go", color: #ffffff) }"##] {
+            let mut form = scrolling(target, "300");
+            let i = (0..form.controls.len()).find(|&i| form.composed_accessibility(i).is_some()).unwrap();
+            form.tap(i, "20,20").unwrap();
+            assert_eq!(form.env.get("open"), Some("1"), "{target}");
+            assert_eq!(form.controls[0].value, 0, "{target}");
+        }
     }
 
     #[test]

@@ -1,9 +1,9 @@
 import createModule from './mui-web.js';
 import {createRenderer} from './gpu.js';
 
-import {createGraphics} from './graphics.js';
+import {createGraphics, createTilePresenter} from './graphics.js';
 import {createBridge} from './bridge.js';
-import {createTouchScroll, keepsTouch, backingDensity} from './touch.js';
+import {createTouchScroll, keepsTouch, backingDensity, unfoldLabels, createSheet} from './touch.js';
 
 const color = n => '#' + ((n << 8 | n >>> 24) >>> 0).toString(16).padStart(8,'0');
 const px = n => n + 'px';
@@ -47,24 +47,6 @@ function paintBoxes(model) {
   return boxes;
 }
 
-// Rebuilds the labels of a frame. A row [first,count,dy,clipped] reuses held labels moved down by dy.
-function unfoldLabels(held,rows) {
-  const out=[];
-  for (const row of rows) {
-    if (typeof row[0]!=='number') { out.push(row); continue; }
-    const [first,count,dy,clipped]=row;
-    for (let k=first;k<first+count;k++) {
-      const old=held[k];
-      if (!dy) { out.push(old); continue; }
-      const l=old.slice();
-      l[2]+=dy;
-      if (clipped&&l.length>7) l[10]+=dy;
-      out.push(l);
-    }
-  }
-  return out;
-}
-
 const PRESS_DELAY=90; // ms a finger rests before its target shows the press
 
 function pointer(el,initial,send) {
@@ -75,12 +57,13 @@ function pointer(el,initial,send) {
   const accepts=n=>gesture?(c.value&(1<<(n-1))):((c.max||2)&(1<<n));
   const delta=e=>down?[Math.round(e.clientX-down.clientX),Math.round(e.clientY-down.clientY)]:[0,0];
   function emit(n,e,dir=0) {
-    if (!accepts(n)||!el.isConnected) return;
+    // A tap stands for the press, the click and the leave.
+    if (!accepts(n===20?1:n)||!el.isConnected) return;
     // Embedded views can be scaled to fit the available page width.
     const view=el.closest('.mui'),root=view.getBoundingClientRect();
     if(!root.width||!root.height)return;
     const xy=[Math.round((e.clientX-root.left)*view.offsetWidth/root.width),
-              Math.round((e.clientY-root.top)*view.offsetHeight/root.height)];
+              Math.round((e.clientY-root.top)*view.offsetHeight/root.height+(el.rider?view.lag():0))];
     send(n,gesture?[...xy,...delta(e),dir].join(','):c.value?xy.join(','):'');
   }
   el.style.touchAction='none';
@@ -114,7 +97,9 @@ function pointer(el,initial,send) {
     if (finger(down)) {
       const pressed=!waiting&&el.dataset.action!=='scroll'&&!!accepts(2);
       if (!cancel&&document.elementFromPoint(e.clientX,e.clientY)===el) {
-        press(); emit(1,e); emit(4,e);
+        // A tap that showed no press is one event, so the page is drawn once.
+        if (!pressed&&accepts(1)&&[5,7].includes(c.min)&&el.closest('.mui')?.taps) { waiting=false; emit(20,e); }
+        else { press(); emit(1,e); emit(4,e); }
       } else if (pressed) emit(4,e);
       waiting=false; down=null; dragging=false; held=false;
       return;
@@ -361,8 +346,9 @@ function composedTarget(el,c,send) {
   el.hidden=hidden;
   if (c.accessibility) {
     el.tabIndex=0;
-    el.onfocus=()=>send(11,'1');
-    el.onblur=()=>send(11,'0');
+    // A finger or a mouse that focuses a target draws no ring around it.
+    el.onfocus=()=>{ if (el.matches(':focus-visible')) { el.ringed=true; send(11,'1'); } };
+    el.onblur=()=>{ if (el.ringed) { el.ringed=false; send(11,'0'); } };
     el.onkeydown=e=>{
       const kind=el.dataset.action;
       if (['slider','segments'].includes(kind)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) {
@@ -381,7 +367,7 @@ function composedTarget(el,c,send) {
 // Each mount owns an isolated WASM module, signal environment and GPU device.
 export const assetVersion = new URL(import.meta.url).search;
 
-export async function mount(root, source, {painters={},onSignals,documentFlow=false,viewport=false}={}) {
+export async function mount(root, source, {painters={},onSignals,onLost,documentFlow=false,viewport=false,nativeScroll}={}) {
   if (source.includes('\0') || new TextEncoder().encode(source).length>512*1024)
     throw Error('Expected a UTF-8 MUI document up to 512 KiB without NUL bytes');
   // Pages gives all parts of the renderer one content revision.
@@ -391,7 +377,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   // After the first frame the runtime lists only the controls that changed,
   // [x,y,w,h] for those that only moved (a fifth 1 when they ride the Scroll),
   // null for signals and labels held already and true for scene effects held already.
-  let known, knownSignals, knownLayers=[];
+  let known, knownSignals, knownLayers=[], knownWords=[];
   const call=(name,args)=>{
     const invoke=module.cwrap('mui_'+name,'string',args);
     return (...values)=>{
@@ -414,6 +400,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           else {
             const f=n.canvas?.frame;
             if (f) f.labels=f.labels===null?known[i].canvas.frame.labels:unfoldLabels(known[i].canvas.frame.labels,f.labels);
+            if (f?.sheet) f.sheet.labels=knownWords=f.sheet.labels===null?knownWords:unfoldLabels(knownWords,f.sheet.labels);
+            else if (f) knownWords=[];
             nodes[i]=n;
           }
         }
@@ -469,6 +457,15 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const ratio=()=>backingDensity(devicePixelRatio,coarse);
   density(ratio());
   const initial=call('mount',['string'])(source);
+  // The runtime sends whole labels until a host says it reads runs, so a host
+  // left in a browser cache by an earlier release still shows its text.
+  if (initial.runs) event(0,17,'');
+  // On touch screens the browser scrolls the content of a Scroll by itself.
+  const native=!!(initial.sheets&&(nativeScroll??coarse)&&initial.nodes[0]?.canvas?.frame);
+  if (native) {
+    const {changed,...first}=event(0,18,'');
+    Object.assign(initial,first);
+  }
   const view=make('div',initial.dark?'mui dark':'mui');
   const fonts=await Promise.all(initial.fonts.map(async ([family,path])=>{
     const url=new URL(path,document.baseURI);
@@ -503,14 +500,23 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const composed=initial.nodes[0]?.canvas?.frame;
   const labels=make('div','labels');
   let tick,motion,paintedAt=-Infinity;
-  let touch=null;
+  let touch=null, sheet=null, guard=()=>{};
+  view.taps=!!initial.sheets;
+  if (native) {
+    sheet=createSheet({heap:()=>module.HEAPU8.buffer, frame:f=>requestAnimationFrame(f),
+      follow:y=>{ if (!disposed) render(event(0,19,String(y))); },
+      moving:()=>{ wheeledAt=touchedAt=performance.now(); if (!motion&&!sceneWait) animateScenes(); }});
+    // Input lands where the runtime believes the content is.
+    view.lag=()=>{ sheet.sync(); return sheet.active?sheet.offset-sheet.at[5]:0; };
+  }
+  const onSheet=e=>!!sheet?.active&&sheet.box.contains(e.target);
   let wheel=0,wheelX=0,wheelY=0,wheelPrecise=false,wheeledAt=-Infinity,hover=null,touchedAt=-Infinity,settle=0;
   if (composed) {
     labels.style.pointerEvents='none';
     if (initial.nodes[1]?.kind===71) {
       let fraction=0;
       view.onwheel=e=>{
-        if(e.ctrlKey || !e.deltaY || model.nodes[1]?.min!==1) return;
+        if(e.ctrlKey || !e.deltaY || model.nodes[1]?.min!==1 || onSheet(e)) return;
         const b=view.getBoundingClientRect();
         if(!b.width || !b.height) return;
         e.preventDefault();
@@ -550,6 +556,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
         if (e.pointerType!=='touch') { touch.stop(); return; }
         if (!e.isPrimary) return;
         swallowed=caught=false;
+        if (onSheet(e)) { touch.stop(); return; }
         if (keepsTouch(e.target,document.activeElement)) { touch.stop(); return; }
         if (touch.down(e.pointerId,...spot(e,true),e.timeStamp,e.target)) { swallowed=caught=true; e.stopPropagation(); }
       },true);
@@ -565,8 +572,16 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       view.addEventListener('pointerup',e=>lift(e,false),true);
       view.addEventListener('pointercancel',e=>lift(e,true),true);
       // A swipe that began on a text field must not open the keyboard.
-      view.addEventListener('touchend',e=>{ if (swallowed&&e.cancelable) e.preventDefault(); swallowed=false; },{passive:false});
-      view.addEventListener('touchmove',e=>{ if (swallowed&&e.cancelable) e.preventDefault(); },{passive:false});
+      const hold=e=>{ if (swallowed&&e.cancelable) e.preventDefault(); };
+      const done=e=>{ hold(e); swallowed=false; };
+      // Listeners that may cancel a touch make the browser wait for them before it
+      // scrolls, so they leave while the browser scrolls by itself.
+      guard=on=>{
+        const how=on?'addEventListener':'removeEventListener';
+        view[how]('touchend',done,{passive:false});
+        view[how]('touchmove',hold,{passive:false});
+      };
+      guard(true);
     }
   }
   // Labels keep their element while their text stays, so scrolling only moves them.
@@ -615,7 +630,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     let clip='none';
     if (own) {
       // Edges that the clipping box already cuts need no clip of their own.
-      const boxed=group!==open;
+      const boxed=group!==open&&group!==sheetGroup;
       const top=boxed&&l[10]<=group.y?0:l[10]-l[2];
       const right=boxed&&l[9]+l[11]>=group.x+group.w?0:l[1]+l[6]-l[9]-l[11];
       const bottom=boxed&&l[10]+l[12]>=group.y+group.h?0:l[2]+l[7]-l[10]-l[12];
@@ -721,6 +736,52 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     }
     shownLabels=used;
   }
+  // Labels of a sheet stay where they are in the content.
+  let words=[], wordList=null;
+  const sheetGroup={x:0,y:0,w:0,h:0,at:0};
+  function updateWords(next,at) {
+    if (next===wordList) return;
+    wordList=next;
+    sheetGroup.w=at[3]; sheetGroup.h=1e7;
+    const used=new Array(next.length);
+    let from=0, free=null;
+    for (let i=0;i<next.length;i++) {
+      const l=next[i];
+      let found;
+      for (let k=from,end=Math.min(words.length,from+8);k<end;k++) {
+        const c=words[k];
+        if (!c.taken&&(c.was===l||same(c.was,l))) { found=c; from=k+1; break; }
+      }
+      if (!found) {
+        if (!free) {
+          free=new Map();
+          for (const c of words) if (!c.taken) {
+            const list=free.get(c.was[0]);
+            if (list) list.push(c); else free.set(c.was[0],[c]);
+          }
+        }
+        found=free.get(l[0])?.find(c=>!c.taken&&same(c.was,l));
+      }
+      if (found) { found.taken=true; used[i]=found; }
+    }
+    const spare=words.filter(c=>!c.taken);
+    for (let i=0;i<next.length;i++) {
+      const l=next[i];
+      let label=used[i];
+      if (!label) {
+        label=used[i]=spare.pop();
+        if (!label) { label=used[i]=newLabel(); sheet.labels.append(label.span); }
+      }
+      label.taken=false;
+      if (label.was===l) continue;
+      // Only a clip that cuts into the label, or ends at its box, needs a clip of its own.
+      const cut=l[8]!==undefined&&(l[9]>l[1]+0.5||l[10]>l[2]+0.5||l[9]+l[11]<l[1]+l[6]-0.5||l[10]+l[12]<l[2]+l[7]-0.5||
+        l[9]>=l[1]&&l[10]>=l[2]&&l[9]+l[11]<=l[1]+l[6]&&l[10]+l[12]<=l[2]+l[7]);
+      placeLabel(label,l,sheetGroup,cut);
+    }
+    for (const label of spare) label.span.remove();
+    words=used;
+  }
   const groupId=crypto.randomUUID?.() || Math.random().toString(36).slice(2);
   let backdrop=[];
   function paint() {
@@ -731,7 +792,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     if (!composed||backdrop[0]!==model.width||backdrop[1]!==model.height||backdrop[2]!==model.dark||backdrop[3]!==devicePixelRatio||backdrop[4]!==!!gpu) {
       backdrop=[model.width,model.height,model.dark,devicePixelRatio,!!gpu];
       const boxes=paintBoxes(model);
-      if (gpu) gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background);
+      // A clear backdrop with nothing on it needs no full-size surface.
+      const clear=composed&&!boxes.length&&(initial.material||initial.background?.[3]===0);
+      if (gpu&&clear) { gpu.draw(1,1,model.dark,boxes,[0,0,0,0]); canvas.style.visibility='hidden'; }
+      else if (gpu) { canvas.style.visibility=''; gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background); }
       else paintFallback(fallback,boxes);
     }
     graphics?.draw(model);
@@ -741,8 +805,17 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   }
   function useFallback(reason) {
     if (disposed) return;
+    const lost=!!gpu;
     graphics?.destroy();
-    if (graphics) {
+    if (graphics&&composed&&!standalone) {
+      // A canvas that held a WebGPU context takes no other, so a new one shows the frame.
+      const old=controls[0], flat=old.cloneNode(false);
+      flat.dataset.renderer='2d';
+      old.replaceWith(flat);
+      controls[0]=flat;
+      const tiles=createTilePresenter(()=>module.HEAPU8.buffer,flat);
+      graphics={advance(){},draw:m=>tiles.draw(m.nodes[0]),destroy(){}};
+    } else if (graphics) {
       graphics=null;
       const alert=make('div');
       alert.setAttribute('role','alert');
@@ -755,6 +828,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     canvas.hidden=true;
     view.dataset.renderer='css';
     paint();
+    // A page that can mount again may get a new device.
+    if (lost&&onLost) onLost(reason);
   }
   try { gpu=await createRenderer(canvas,useFallback); view.dataset.renderer='webgpu'; view.dataset.adapter=gpu.vendor; }
   catch (error) {
@@ -793,6 +868,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     // once per refresh, even for high-rate mice. Deliver the final position
     // before release. Discrete actions and ordinary gesture streams stay synchronous.
     if (composed&&i!==0) {
+      if (sheet?.active) sheet.sync();
       const kind=model.nodes[i]?.min;
       // Entering and leaving only tell where the pointer is. While the page
       // scrolls under it, the latest place waits until the motion ends.
@@ -817,7 +893,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     // A wheel burst can update only the destination. Keep the animation
     // clock advancing even when a new wheel event precedes every refresh.
     if(composed&&i!==0&&value!==9) paintedAt=performance.now();
-    const target=composed&&i!==0&&value===1?model.nodes[i]?.accessibility:null;
+    const target=composed&&i!==0&&(value===1||value===20)?model.nodes[i]?.accessibility:null;
     if (target?.href&&!target.disabled) openLink(target.href);
     render(event(i,value,text));
   };
@@ -869,7 +945,14 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   // Embedded scenes move at most 60 times a second, half as often while the page
   // scrolls, and slower on machines where each pose costs much.
   // Under a finger they hold their pose, so every refresh goes to the scroll.
-  const scenePace=now=>Math.max(now-touchedAt<200?200:now-wheeledAt<250?30:15,Math.min(100,sceneCost*6));
+  // Scenes on a sheet travel with it and keep moving, at up to 30 poses a second on touch screens.
+  const scenePace=now=>Math.max(sheet?.active?(coarse?30:15):now-touchedAt<200?200:now-wheeledAt<250?30:coarse?30:15,Math.min(100,sceneCost*6));
+  // A scene that the browser scrolled out of view waits there.
+  const inSight=l=>{
+    if (!l.ride||!l.above||!sheet?.active) return true;
+    const y=sheet.offset;
+    return l.above[1]+l.above[3]>y&&l.above[1]<y+sheet.at[4];
+  };
   function moveScenes(now,show) {
     sceneAt=now;
     const start=performance.now();
@@ -879,7 +962,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   function animateScenes() {
     if (motion||sceneWait||disposed) return;
     const scenes=standalone&&model.nodes.some(n=>n.scene?.moving);
-    if (!scenes&&!model.layers.some(l=>l.scene?.moving)) return;
+    if (!scenes&&!model.layers.some(l=>l.scene?.moving&&inSight(l))) return;
     const wait=composed&&!scenes?sceneAt+scenePace(performance.now())-performance.now():0;
     if (wait>20) {
       sceneWait=setTimeout(()=>{sceneWait=0;animateScenes();},wait-10);
@@ -956,12 +1039,78 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     }
     return again;
   }
+  // Targets of a sheet sit in its content. True when every target must be placed again.
+  let seated=false, under=null;
+  function placeSheet(nodes,before) {
+    const next=nodes[0].canvas.frame.sheet;
+    if (!next) {
+      if (!seated) return false;
+      seated=false;
+      sheet.hide();
+      updateWords([], [0,0,0,0]);
+      wordList=null;
+      let at=labels;
+      for (let i=1;i<controls.length;i++) {
+        const el=controls[i];
+        if (!el||nodes[i].parent>=0) continue;
+        el.rider=false;
+        if (at.nextSibling!==el) at.after(el);
+        at=el;
+      }
+      sheet.box.remove();
+      guard(true);
+      seatedFrom=seatedTo=-1; riders=false; rideWas=null;
+      return true;
+    }
+    const entered=!seated;
+    if (entered) {
+      seated=true;
+      touch?.stop();
+      guard(false);
+      // Below the targets that come after it, above the surface of the page.
+      under=nodes[1]?.min===1&&controls[1]?controls[1]:labels;
+      if (rideBox.isConnected) rideBox.remove();
+      under.after(sheet.box);
+      riders=false; seatedFrom=seatedTo=-1; rideWas=null; loose.length=0;
+    }
+    sheet.show(next);
+    updateWords(next.labels,next.at);
+    const list=entered||!before||!model.changed?null:model.changed;
+    if (list&&!list.some(i=>!!nodes[i].ride!==!!before[i].ride)) return false;
+    // Walk backwards so each target goes before the next one of its parent.
+    let inner=null, outer=null;
+    for (let i=controls.length-1;i>0;i--) {
+      const el=controls[i];
+      if (!el||nodes[i].parent>=0) continue;
+      if (nodes[i].ride) {
+        el.rider=true;
+        if (el.parentNode!==sheet.targets||el.nextSibling!==inner) sheet.targets.insertBefore(el,inner);
+        inner=el;
+      } else {
+        el.rider=false;
+        const want=el===under?sheet.box:outer;
+        if (el.parentNode!==view||el.nextSibling!==want) view.insertBefore(el,want);
+        outer=el;
+      }
+    }
+    return entered;
+  }
   function seat(el,c) {
     const away=c.ride&&!riders;
     el.dx=away?model.ride[4]:0;
     el.dy=away?model.ride[5]:0;
   }
+  // Moving a focused field blurs it, and the frame that follows waits for this one.
+  let drawing=false, queued=null;
   function render(next) {
+    if (drawing) { queued=next; return; }
+    drawing=true;
+    try {
+      draw(next);
+      while (queued&&!disposed) { const later=queued; queued=null; draw(later); }
+    } finally { drawing=false; queued=null; }
+  }
+  function draw(next) {
     const previous=synced?model:null;
     model=next;
     synced=true;
@@ -976,7 +1125,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       view.style.width=px(model.width);
       view.style.height=px(model.height);
     }
-    const reseat=composed&&placeRide(model.nodes,previous&&previous.nodes===shownNodes&&!!previous.ride===!!model.ride?previous.nodes:null);
+    let reseat=sheet?placeSheet(model.nodes,previous&&previous.nodes===shownNodes?previous.nodes:null):false;
+    if (!seated) reseat=(composed&&placeRide(model.nodes,previous&&previous.nodes===shownNodes&&!!previous.ride===!!model.ride?previous.nodes:null))||reseat;
     // Only the controls the runtime changed need a look, unless frames were skipped.
     const only=composed&&previous&&!glass&&!reseat&&next.changed&&previous.nodes===shownNodes?next.changed:null;
     shownNodes=next.nodes;
@@ -986,9 +1136,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       const c=model.nodes[i];
       const el=controls[i];
       const prev=previous?.nodes[i];
-      if (el?.target) seat(el,c);
+      if (el?.target&&!seated) seat(el,c);
+      else if (el?.target) el.dx=el.dy=0;
       if (composed&&prev===c&&c.kind!==64) {
-        if (reseat&&el?.target&&!el.hidden) moveTarget(el,c);
+        if (reseat&&(el?.target||el?.slides)&&!el.hidden) moveTarget(el,c);
         continue;
       }
       if (composed&&prev&&el?.slides&&prev.text===c.text&&prev.color===c.color&&prev.accessibility?.name===c.accessibility?.name&&
@@ -1030,7 +1181,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       if (!el.hidden) moveTarget(el,model.nodes[i]);
     }
     // A frame of the page carries the next pose of its scenes.
-    if (composed&&!standalone&&graphics&&next.layers.some(l=>l.scene?.moving)) {
+    if (composed&&!standalone&&graphics&&next.layers.some(l=>l.scene?.moving&&inSight(l))) {
       const now=performance.now();
       if (now-sceneAt>=scenePace(now)) moveScenes(now,layers=>{model={...model,layers};});
     }
@@ -1072,6 +1223,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     fonts.forEach(f=>document.fonts.add(f));
     if (initial.nodes.some(c=>c.scene||c.canvas))
       graphics=await createGraphics(gpu,module,initial.nodes,controls,painters,invalidate,initial.layers,()=>send(0)(13));
+    if (sheet) graphics?.seat?.(sheet.scenes);
     root.replaceChildren(view);
     if (root.id==='app') document.title=initial.title;
     if (!viewport) root.style.width=px(initial.width);
@@ -1112,6 +1264,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   function cleanup() {
     disposed=true;
     touch?.stop();
+    sheet?.destroy();
     bridge?.stop();
     cancelAnimationFrame(motion);
     clearTimeout(sceneWait);

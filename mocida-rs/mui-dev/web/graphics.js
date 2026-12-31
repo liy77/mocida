@@ -456,12 +456,48 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
   const backing=surfaces.get(backingAt);
   if (backing&&embedded.length) backing.overlay=await overlayPipeline(gpu);
   let lifted=[];
+  // Scenes on a sheet that the browser scrolls get a canvas of their own there.
+  const riders=[];
+  let seat=null;
+  function ride(s,i,layer) {
+    let r=riders[i];
+    if (!layer.ride||!layer.above||!seat) {
+      if (r?.el.parentNode) r.el.remove();
+      if (r) r.stale=true;
+      return;
+    }
+    if (!r) {
+      const el=document.createElement('canvas');
+      el.setAttribute('aria-hidden','true');
+      const ctx=el.getContext('webgpu');
+      ctx.configure({device:gpu.device,format:gpu.format,alphaMode:'premultiplied',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_DST});
+      r=riders[i]={el,ctx,stale:true,at:''};
+    }
+    const [x,y,w,h,cx,cy,cw,ch,opacity]=layer.above;
+    const at=layer.above.join();
+    if (at!==r.at) {
+      r.at=at;
+      const cut=[cy-y,x+w-cx-cw,y+h-cy-ch,cx-x].map(v=>Math.max(0,v));
+      Object.assign(r.el.style,{transform:`translate(${x}px,${y}px)`,width:w+'px',height:h+'px',opacity:String(opacity),
+        clipPath:cut.some(v=>v>0.5)?`inset(${cut.map(v=>v+'px').join(' ')})`:'none'});
+    }
+    if (r.el.parentNode!==seat) { seat.append(r.el); r.stale=true; }
+    const fresh=s.present(layer);
+    if (!fresh&&!r.stale) return;
+    r.stale=false;
+    const image=s.output();
+    if (r.el.width!==image.width||r.el.height!==image.height) { r.el.width=image.width; r.el.height=image.height; }
+    const encoder=gpu.device.createCommandEncoder();
+    encoder.copyTextureToTexture({texture:image},{texture:r.ctx.getCurrentTexture()},[image.width,image.height]);
+    gpu.device.queue.submit([encoder.finish()]);
+  }
   function lift(model) {
     const next=[];
     let moved=false;
     embedded.forEach((s,i)=>{
       const layer=model.layers[i];
-      if (!layer.above) return;
+      ride(s,i,layer);
+      if (!layer.above||layer.ride) return;
       moved=s.present(layer)||moved;
       next.push({texture:s.output(),at:layer.above});
     });
@@ -478,6 +514,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
     return moved;
   }
   return {
+    seat(el) { seat=el; },
     advance(model) {
       if (scenes(model)&&backing) backing.redraw(model.nodes[backingAt],model.signals);
     },
@@ -488,7 +525,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
         else s.draw(model.nodes[i],model.signals);
       }
     },
-    destroy() { disposed=true;for (const s of embedded) s.destroy();for (const s of surfaces.values()) s.destroy(); surfaces.clear(); }
+    destroy() { disposed=true;for (const r of riders) if (r) { r.ctx.unconfigure(); r.el.remove(); }for (const s of embedded) s.destroy();for (const s of surfaces.values()) s.destroy(); surfaces.clear(); }
   };
 }
 
@@ -556,6 +593,13 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
   // Whether the WASM slot holds what `output` shows.
   let read=true,kept,spare,keptTick,packed,layout=scene?.effects?.layout;
   const slots=[];
+  // Offscreen targets keep one view, so Safari's GPU process gets fewer of them per frame.
+  const views=new WeakMap();
+  const viewOf=t=>{
+    let v=views.get(t);
+    if (!v) views.set(t,v=t.createView());
+    return v;
+  };
   function blendLayers(encoder,target,size,node) {
     const layers=this.layers;
     if (!layers?.length||!this.overlay) return;
@@ -625,9 +669,8 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
         if (key===lastSignals) return;
         lastSignals=key;
       }
-      // A scene shown on its own texture follows the display density. A read-back
-      // stays at one pixel per logical unit, because that path copies w by h.
-      const d=offscreen&&!into?1:Math.min(backingDensity(devicePixelRatio,coarse),limit/w,limit/h,Math.sqrt(4194304/(w*h)));
+      // The runtime already sizes embedded scenes at the display density.
+      const d=offscreen?1:Math.min(backingDensity(devicePixelRatio,coarse),limit/w,limit/h,Math.sqrt(4194304/(w*h)));
       const frame=node.canvas?.frame;
       // A frame drawn at the display density is presented pixel for pixel.
       const exact=frame&&!offscreen&&frame.width>w&&frame.width<=limit&&frame.height<=limit;
@@ -765,10 +808,11 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
       }
       const encoder=device.createCommandEncoder();
       const target=output||ctx.getCurrentTexture();
+      const shownView=t=>t===target&&!output?t.createView():viewOf(t);
       const pass=encoder.beginRenderPass({colorAttachments:[{
-        view:msaa.createView(),resolveTarget:layer?undefined:(source||target).createView(),
+        view:viewOf(msaa),resolveTarget:layer?undefined:shownView(source||target),
         clearValue:scene?scene.clear.map(x=>x/255):[0,0,0,0],loadOp:'clear',storeOp:layer?'store':'discard'
-      }],depthStencilAttachment:scene?{view:depth.createView(),depthClearValue:1,
+      }],depthStencilAttachment:scene?{view:viewOf(depth),depthClearValue:1,
         depthLoadOp:'clear',depthStoreOp:post?'store':'discard'}:undefined});
       pass.setPipeline(pipe);
       pass.setBindGroup(0,group);
@@ -804,7 +848,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
       if(post) for(const [i,stage] of post.entries()) {
         const dest=i+1===post.length?target:(i%2?source:ping);
         const screen=encoder.beginRenderPass({colorAttachments:[{
-          view:dest.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]
+          view:shownView(dest),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]
         }]});
         screen.setPipeline(stage);
         screen.setBindGroup(0,postGroup[i]);

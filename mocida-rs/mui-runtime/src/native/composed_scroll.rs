@@ -315,13 +315,43 @@ impl Frame {
         self.record.clean.clear();
         Some((areas, now.first, area, dy as i32))
     }
+    /// The one colour that lies under all of `area`, a logical rect, when nothing else does.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native::composed) fn plain_ground(&self, area: Rect) -> Option<u32> {
+        let area = self.px(area);
+        if !self.record.base.is_empty() || !holds(self.whole_area(), area) {
+            return None;
+        }
+        let mut ground = self.record.background;
+        for op in self.record.ops.iter().filter(|op| meets(op.area, area)) {
+            let Act::Shape { ink, .. } = &op.act else { return None };
+            if !op.plain_over(area) || ink.fill >> 24 != 255 || ink.opacity < 1. {
+                return None;
+            }
+            ground = ink.fill;
+        }
+        (ground == 0 || ground >> 24 == 255).then_some(ground)
+    }
+    /// How many calls and labels the frame holds so far.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native::composed) fn mark(&self) -> (usize, usize) {
+        (self.record.ops.len(), self.labels.len())
+    }
+    /// Whether anything drawn since `mark` lies over `area`, a logical rect.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native::composed) fn covered_since(&self, calls: usize, labels: usize, area: Rect) -> bool {
+        let px = self.px(area);
+        self.record.ops.iter().skip(calls).any(|op| meets(op.area, px) || op.reads.is_some_and(|(r, _)| meets(r, px)))
+            || self.labels.iter().skip(labels).any(|l| l.under(area))
+            || self.has_sprites()
+    }
     /// Records where browser layer `layer` goes, without its pixels yet.
     #[cfg(feature = "webgpu")]
     pub(in crate::native::composed) fn layer_placeholder(&mut self, layer: usize, r: Rect, clip: Rect, pixels: &[u32], w: usize, h: usize, opacity: f32) {
         let (r, clip) = (self.px(r), self.px(clip));
         let at = self.record.ops.len();
         // A frame drawn at once cannot lift, so it draws the pixels now.
-        let data = if self.record.direct { Rc::new(pixels.to_vec()) } else { Rc::default() };
+        let data = if self.record.direct && !self.lifted_at_once() { Rc::new(pixels.to_vec()) } else { Rc::default() };
         self.put(Act::Blit { r, clip, data, w, h, opacity }, r.intersection(clip));
         if self.record.ops.len() == at + 1 {
             self.record.layers.push((layer, at));
@@ -353,7 +383,7 @@ impl Frame {
     pub(in crate::native::composed) fn lift_layers(&mut self) -> Vec<(usize, Result<Rect, usize>)> {
         let layers = std::mem::take(&mut self.record.layers);
         let ops = &self.record.ops;
-        let direct = self.record.direct;
+        let direct = self.record.direct && !self.lifted_at_once();
         let free: Vec<bool> = layers
             .iter()
             .map(|&(_, at)| {
