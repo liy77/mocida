@@ -5,6 +5,10 @@ All notable changes to this monorepo.
 ## [Unreleased] — visual & layout polish
 
 ### Added
+- Faster startup for the browser host: `prepare` compiles the runtime and opens WebGPU before the
+  document arrives, later mounts reuse the compiled runtime, and `mount` accepts packed `assets`,
+  a custom bridge `fetcher`, `awaitReply`, `deferScenes` and `gpu: false`. GPU pipelines compile in
+  parallel and once per device. A mounted view offers `set(values, cmd)` and `scrollTo(y)`.
 - `python build.py serve` (`mocida/tools/mui-serve.mjs`): development server for browser builds,
   limited to this computer unless `--allow` admits networks or `--tunnel` opens a Cloudflare quick tunnel.
   `--tunnel-approve` admits tunnel devices one by one from the host computer.

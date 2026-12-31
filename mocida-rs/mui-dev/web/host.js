@@ -1,7 +1,8 @@
 import createModule from './mui-web.js';
 import {createRenderer} from './gpu.js';
 
-import {createGraphics, createTilePresenter} from './graphics.js';
+import {createGraphics, createTilePresenter, warmGraphics} from './graphics.js';
+import {wasmCompiler, heldAssets, assetLimit, ASSETS_LIMIT, declaredFonts, within} from './startup.js';
 import {createBridge} from './bridge.js';
 import {createTouchScroll, keepsTouch, backingDensity, unfoldLabels, createSheet} from './touch.js';
 
@@ -367,13 +368,78 @@ function composedTarget(el,c,send) {
 // Each mount owns an isolated WASM module, signal environment and GPU device.
 export const assetVersion = new URL(import.meta.url).search;
 
-export async function mount(root, source, {painters={},onSignals,onLost,documentFlow=false,viewport=false,nativeScroll}={}) {
+// Pages gives all parts of the renderer one content revision.
+const locateFile=file=>new URL(file, import.meta.url).href + assetVersion;
+const compileWasm=wasmCompiler(locateFile('mui_web.wasm'));
+const quiet=work=>{ work.catch(()=>{}); return work; };
+
+// Every mount after the first reuses the compiled runtime.
+async function startModule(wasm) {
+  let compiled;
+  try { compiled=await compileWasm(wasm); }
+  catch { return createModule({locateFile}); }
+  let fail;
+  const failed=new Promise((_,reject)=>{ fail=reject; });
+  return Promise.race([failed,createModule({locateFile, instantiateWasm(imports,done) {
+    WebAssembly.instantiate(compiled,imports).then(instance=>done(instance,compiled),fail);
+    return {};
+  }})]);
+}
+
+// Opens the GPU device on a canvas of its own. A loss before the mount is kept for it.
+function startRenderer(warm) {
+  const canvas=make('canvas');
+  const held={canvas, lost:null, onLost:reason=>{ held.lost=reason??'lost'; }};
+  held.ready=quiet(createRenderer(canvas,reason=>held.onLost(reason)));
+  if (warm) held.ready.then(gpu=>warmGraphics(gpu,warm),()=>{});
+  return held;
+}
+
+// Begins what a mount needs while the page still fetches its document.
+// Pass the result to one mount as `prepared`. `gpu` tells whether WebGPU opened.
+// `wasm` is the runtime already requested; `gpu: false` skips WebGPU;
+// `scenes` compiles the pipelines of embedded scenes ahead, with the `passes` given.
+export function prepare({wasm,gpu=true,scenes=false,passes=[]}={}) {
+  const renderer=gpu?startRenderer({scenes,passes}):null;
+  const held={
+    module:quiet(startModule(wasm)),
+    renderer,
+    gpu:renderer?renderer.ready.then(()=>true,()=>false):Promise.resolve(false),
+    used:false,
+    release() {
+      if (held.used) return;
+      held.used=true;
+      renderer?.ready.then(g=>g.destroy(),()=>{});
+    },
+  };
+  return held;
+}
+
+export async function mount(root, source, {painters={},onSignals,onLost,documentFlow=false,viewport=false,nativeScroll,
+  prepared=null,assets=null,fetcher,awaitReply=0,deferScenes=false,gpu:useGpu=true}={}) {
   if (source.includes('\0') || new TextEncoder().encode(source).length>512*1024)
     throw Error('Expected a UTF-8 MUI document up to 512 KiB without NUL bytes');
-  // Pages gives all parts of the renderer one content revision.
-  const module=await createModule({
-    locateFile: file => new URL(file, import.meta.url).href + assetVersion
-  });
+  const early=prepared&&!prepared.used?prepared:null;
+  if (early) early.used=true;
+  const renderer=!useGpu?null:early?early.renderer:startRenderer();
+  if (early?.renderer&&!useGpu) early.renderer.ready.then(g=>g.destroy(),()=>{});
+  const dropGpu=()=>renderer?.ready.then(g=>g.destroy(),()=>{});
+  const holding=heldAssets(assets);
+  const faces=new Map();
+  const font=([family,path])=>{
+    const key=family+'\n'+path;
+    if (!faces.has(key)) faces.set(key,quiet((async()=>{
+      const url=new URL(path,document.baseURI);
+      if (url.origin!==location.origin||/[%?#\\]/.test(path)) throw Error('Invalid MUI font URL');
+      const bytes=(await holding)(path);
+      return new FontFace(family,bytes||'url("'+url.href+'")').load();
+    })()));
+    return faces.get(key);
+  };
+  for (const face of declaredFonts(source)) font(face);
+  let module;
+  try { module=await (early?early.module:startModule()); }
+  catch (error) { dropGpu(); throw error; }
   // After the first frame the runtime lists only the controls that changed,
   // [x,y,w,h] for those that only moved (a fifth 1 when they ride the Scroll),
   // null for signals and labels held already and true for scene effects held already.
@@ -417,46 +483,58 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
   };
   const event=call('event',['number','number','string']);
   const resize=call('resize',['number','number']);
-  const paths=call('resources',['string'])(source);
-  module.FS.mkdirTree('/mui');
   let total=0;
   const base=new URL('.',document.baseURI).href;
-  const assets=paths.map(path=>{
-    const url=new URL(path,document.baseURI);
-    if (url.origin!==location.origin||!url.href.startsWith(base))
-      throw Error('Invalid MUI asset URL');
-    return [path,url];
-  });
+  const keep=(path,bytes)=>{
+    const file='/mui/'+path;
+    module.FS.mkdirTree(file.slice(0,file.lastIndexOf('/')));
+    module.FS.writeFile(file,bytes);
+  };
   async function load([path,url]) {
     const res=await fetch(url,{redirect:'error'});
     if (!res.ok) throw Error(path+' HTTP '+res.status);
-    const limit=/\.wgsl$/i.test(path)?65536:/\.glb$/i.test(path)?8388608:2097152;
+    const limit=assetLimit(path);
     const reader=res.body.getReader(), parts=[];
     let length=0;
     while (true) {
       const {done,value}=await reader.read();
       if (done) break;
       length+=value.length; total+=value.length;
-      if (length>limit||total>33554432) {await reader.cancel();throw Error('MUI asset too large');}
+      if (length>limit||total>ASSETS_LIMIT) {await reader.cancel();throw Error('MUI asset too large');}
       parts.push(value);
     }
     const bytes=new Uint8Array(length);
     let at=0;
     for (const part of parts) { bytes.set(part,at); at+=part.length; }
-    const file='/mui/'+path;
-    module.FS.mkdirTree(file.slice(0,file.lastIndexOf('/')));
-    module.FS.writeFile(file,bytes);
+    keep(path,bytes);
   }
-  // Assets arrive together, a few at a time.
-  let nextAsset=0;
-  await Promise.all(Array.from({length:Math.min(8,assets.length)},async()=>{
-    while (nextAsset<assets.length) await load(assets[nextAsset++]);
-  }));
   const density=module.cwrap('mui_density',null,['number']);
   const coarse=matchMedia('(pointer: coarse)').matches;
   const ratio=()=>backingDensity(devicePixelRatio,coarse);
-  density(ratio());
-  const initial=call('mount',['string'])(source);
+  let initial;
+  try {
+    const paths=call('resources',['string'])(source);
+    module.FS.mkdirTree('/mui');
+    const held=await holding;
+    const missing=[];
+    for (const path of paths) {
+      const url=new URL(path,document.baseURI);
+      if (url.origin!==location.origin||!url.href.startsWith(base))
+        throw Error('Invalid MUI asset URL');
+      const bytes=held(path);
+      if (!bytes) { missing.push([path,url]); continue; }
+      total+=bytes.length;
+      if (bytes.length>assetLimit(path)||total>ASSETS_LIMIT) throw Error('MUI asset too large');
+      keep(path,bytes);
+    }
+    // Assets arrive together, a few at a time.
+    let nextAsset=0;
+    await Promise.all(Array.from({length:Math.min(8,missing.length)},async()=>{
+      while (nextAsset<missing.length) await load(missing[nextAsset++]);
+    }));
+    density(ratio());
+    initial=call('mount',['string'])(source);
+  } catch (error) { dropGpu(); throw error; }
   // The runtime sends whole labels until a host says it reads runs, so a host
   // left in a browser cache by an earlier release still shows its text.
   if (initial.runs) event(0,17,'');
@@ -467,11 +545,9 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
     Object.assign(initial,first);
   }
   const view=make('div',initial.dark?'mui dark':'mui');
-  const fonts=await Promise.all(initial.fonts.map(async ([family,path])=>{
-    const url=new URL(path,document.baseURI);
-    if (url.origin!==location.origin||/[%?#\\]/.test(path)) throw Error('Invalid MUI font URL');
-    return new FontFace(family,'url("'+url.href+'")').load();
-  }));
+  let fonts;
+  try { fonts=await Promise.all(initial.fonts.map(font)); }
+  catch (error) { dropGpu(); throw error; }
   if (initial.background) view.style.background='rgb('+initial.background.slice(0,3).join(',')+')';
   // The same portable optical recipes used by Win32, GTK and AppKit.
   // WASM owns a bounded scratch tile. Copy it before the next call.
@@ -492,7 +568,7 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
     tile(background,-1);
     view.append(background);
   }
-  const canvas=make('canvas'), fallback=make('div','paint');
+  const canvas=renderer?renderer.canvas:make('canvas'), fallback=make('div','paint');
   canvas.setAttribute('aria-hidden','true');
   view.append(canvas,fallback);
   let model=initial, gpu, graphics, raf, disposed=false;
@@ -803,7 +879,7 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
   function invalidate() {
     if (!raf&&!disposed) raf=requestAnimationFrame(()=>{raf=0;graphics?.draw(model);});
   }
-  function useFallback(reason) {
+  function useFallback(reason,expected=false) {
     if (disposed) return;
     const lost=!!gpu;
     graphics?.destroy();
@@ -822,7 +898,7 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
       alert.textContent='WebGPU indisponível. Recarregue para restaurar os gráficos.';
       root.before(alert);
     }
-    console.warn('MocidaUI: using CSS fallback', reason);
+    if (!expected) console.warn('MocidaUI: using CSS fallback', reason);
     gpu?.destroy();
     gpu=null;
     canvas.hidden=true;
@@ -831,11 +907,17 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
     // A page that can mount again may get a new device.
     if (lost&&onLost) onLost(reason);
   }
-  try { gpu=await createRenderer(canvas,useFallback); view.dataset.renderer='webgpu'; view.dataset.adapter=gpu.vendor; }
+  try {
+    if (!renderer) throw Error('WebGPU turned off by the page');
+    gpu=await renderer.ready;
+    if (renderer.lost!==null) { gpu.destroy(); gpu=null; throw Error(renderer.lost); }
+    renderer.onLost=useFallback;
+    view.dataset.renderer='webgpu'; view.dataset.adapter=gpu.vendor;
+  }
   catch (error) {
     // A flat form can keep functioning in CSS. A 3D scene needs a device.
     if (initial.layers?.length || initial.nodes.some(c=>c.scene)) throw error;
-    useFallback(error.message);
+    useFallback(error.message,!useGpu);
   }
 
   function flushWheel() {
@@ -1222,12 +1304,16 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
     });
     fonts.forEach(f=>document.fonts.add(f));
     if (initial.nodes.some(c=>c.scene||c.canvas))
-      graphics=await createGraphics(gpu,module,initial.nodes,controls,painters,invalidate,initial.layers,()=>send(0)(13));
+      graphics=await createGraphics(gpu,module,initial.nodes,controls,painters,invalidate,initial.layers,()=>send(0)(13),
+        deferScenes?error=>useFallback(error?.message||String(error)):null);
     if (sheet) graphics?.seat?.(sheet.scenes);
     root.replaceChildren(view);
     if (root.id==='app') document.title=initial.title;
     if (!viewport) root.style.width=px(initial.width);
     let laid='';
+    // Frames stay unseen while the first reply of the bridge is awaited.
+    let waiting=false;
+    const show=next=>{ if (waiting) model=next; else render(next); };
     const layout=()=>{
       const w=viewport?Math.round(innerWidth):Math.round(root.clientWidth)||initial.width;
       const h=viewport?Math.round(innerHeight):initial.height;
@@ -1236,23 +1322,57 @@ export async function mount(root, source, {painters={},onSignals,onLost,document
       if (key===laid) return;
       laid=key;
       density(ratio());
-      render(resize(w,h));
+      show(resize(w,h));
     };
     const observer=new ResizeObserver(()=>{
       if (!viewport&&Math.max(initial.minWidth,Math.round(root.clientWidth))!==model.width) layout();
     });
+    waiting=!!initial.bridge&&awaitReply>0;
     layout();
     observer.observe(root);
     window.addEventListener('resize',layout);
+    let command=0;
     if (initial.bridge) {
+      const take=call('bridge_take',[]);
       bridge=createBridge(initial.bridge,{
-        take:call('bridge_take',[]),
+        take:()=>{
+          const started=take();
+          if (command) { started.request={...started.request,cmd:command}; command=0; }
+          return started;
+        },
         reply:call('bridge_reply',['string','string']),
-        render,
+        render:show,
+        ...(fetcher?{fetcher}:{}),
       });
-      bridge.start();
+      const first=bridge.start();
+      if (waiting) {
+        await within(first,awaitReply);
+        waiting=false;
+        render(model);
+      }
     }
-    return {resize:(w,h)=>{ laid=''; render(resize(w,h)); }, destroy(){
+    return {resize:(w,h)=>{ laid=''; render(resize(w,h)); },
+      // Writes signals as a bridge reply would and may send a command after them.
+      // Refused while a request is under way.
+      set(values,cmd=0) {
+        if (disposed||!bridge||model.signals[initial.bridge.cmd.replace(/_cmd$/,'_busy')]||model.signals[initial.bridge.cmd]) return false;
+        show(call('bridge_reply',['string','string'])(JSON.stringify({state:values}),''));
+        if (cmd>0) { command=cmd; bridge.start(); }
+        return true;
+      },
+      // Scrolls the page to an offset in CSS pixels.
+      scrollTo(y) {
+        if (disposed||!composed) return;
+        if (sheet?.active) { sheet.box.scrollTop=y; sheet.sync(); return; }
+        const area=model.nodes[1];
+        if (area?.min!==1) return;
+        const x=Math.round(area.x+area.w/2), at=Math.round(area.y+area.h/2);
+        // The runtime only moves by steps, so the offset is counted from the top.
+        event(1,9,x+','+at+',-10000000,2');
+        const {changed,...next}=event(1,9,x+','+at+','+Math.max(0,Math.round(y))+',2');
+        render(next);
+      },
+      destroy(){
       disposed=true; observer.disconnect(); window.removeEventListener('resize',layout);
       view.querySelectorAll('video').forEach(video=>{video.pause();video.removeAttribute('src');video.load();});
       cleanup();

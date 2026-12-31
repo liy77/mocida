@@ -81,6 +81,49 @@ to lay out a particular size and `view.destroy()` before replacing the mount.
 Each instance owns one document and one WebAssembly module. The sample shell
 adapts to narrow windows down to the form's minimum width.
 
+## Faster startup
+
+`prepare` begins compiling the runtime and opening the WebGPU device while the
+page still fetches its document. Hand the result to one mount:
+
+```js
+import {mount, prepare} from './host.js';
+const prepared = prepare({scenes: true});
+const source = await (await fetch('app.mui')).text();
+const view = await mount(container, source, {prepared, viewport: true, awaitReply: 3000, deferScenes: true});
+```
+
+`prepared.gpu` resolves to whether WebGPU opened, so a page can choose a
+document without 3D scenes. `prepared.release()` frees a preparation that will
+not be used. `prepare` accepts `wasm` (a `Response`, bytes or a promise of
+either that the page already requested), `gpu: false`, `scenes: true` to compile
+the pipelines of lit embedded scenes ahead and `passes`, the sources of custom
+`PostProcess` fragments. Every mount on the page reuses the compiled runtime,
+and each device compiles a pipeline once. Declared fonts and the GPU device
+load while the document mounts.
+
+`mount` also accepts:
+
+- `assets`: files the page already holds, as a `Map`, an object or an asset
+  pack, directly or behind a promise. Files it lacks, or all of them when the
+  pack fails, are fetched one by one. The usual size limits apply.
+- `fetcher`: replaces `fetch` for bridge requests, for example to answer the
+  first one with a reply requested earlier.
+- `awaitReply`: milliseconds to hold the first frame until the first bridge
+  reply arrives.
+- `deferScenes`: shows the first frame before the pipelines of embedded scenes
+  are ready. A failure there falls back as a lost device does.
+- `gpu: false`: uses the fallback renderer without asking for a device.
+
+An asset pack starts with the length of its index as a little-endian 32-bit
+integer, followed by the JSON index `[["path", length], ...]` and the bytes of
+each file in the same order. `readPack` in `startup.js` reads it.
+
+`view.set(values, cmd)` writes signals as a bridge reply would and then sends
+`cmd` when it is above zero. It returns `false` while a request is under way.
+`view.scrollTo(y)` moves the page to an offset of `y` CSS pixels. Together they let a page show its own first screen and hand over what
+the visitor did there.
+
 ## Scenes and Canvas
 
 Open [the studio](http://localhost:8765/?studio) after starting the server.
@@ -533,7 +576,7 @@ The document limit is 512 KiB. Existing SDL builds keep their own renderer.
 With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
-It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling, label runs, adapter requests and the 2D presenter. It checks rendered pixels, signal events,
+It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling, label runs, adapter requests and the 2D presenter. `node --test mocida/tools/check-mui-startup.mjs` checks startup preparation, asset packs and shared pipelines. It checks rendered pixels, signal events,
 responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)

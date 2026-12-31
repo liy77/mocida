@@ -359,54 +359,90 @@ export function createTilePresenter(heap,el,makeImage=(w,h)=>new ImageData(w,h))
   }};
 }
 
+// Pipelines of one device compile once, side by side.
+const compiled=new WeakMap();
+function once(gpu,key,build) {
+  let held=compiled.get(gpu.device);
+  if (!held) compiled.set(gpu.device,held=new Map());
+  let made=held.get(key);
+  if (!made) {
+    held.set(key,made=Promise.resolve().then(build));
+    made.catch(()=>held.delete(key));
+  }
+  return made;
+}
+const plainPipe=(gpu,scene)=>once(gpu,scene?'mesh':'vector',()=>pipeline(gpu.device,gpu.format,scene));
+const overlayOf=gpu=>once(gpu,'overlay',()=>overlayPipeline(gpu));
+function postPipe(gpu,code) {
+  const {device,format}=gpu;
+  const shared=once(gpu,'post',()=>({
+    module:device.createShaderModule({code:effectsPost}),
+    layout:device.createPipelineLayout({bindGroupLayouts:[device.createBindGroupLayout({entries:[
+      {binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},
+      {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},
+      {binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
+      {binding:3,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'depth',multisampled:true}}
+    ]})]})
+  }));
+  return once(gpu,'post:'+(code||''),async()=>{
+    const {module,layout}=await shared;
+    const fragment=code?device.createShaderModule({code}):module;
+    return device.createRenderPipelineAsync({layout,
+      vertex:{module,entryPoint:'full'},
+      fragment:{module:fragment,entryPoint:'finish',targets:[{format}]}});
+  });
+}
+const litPipe=(gpu,scene,transparent)=>once(gpu,JSON.stringify(['lit',transparent,scene.vertexShader||'',scene.fragmentShader||'']),
+  ()=>pipeline(gpu.device,gpu.format,true,scene,transparent));
+
+// Starts compiling what a composed page with embedded lit scenes will need.
+// `passes` lists the sources of custom PostProcess fragments.
+export function warmGraphics(gpu,{scenes=false,passes=[]}={}) {
+  const work=[plainPipe(gpu,false)];
+  if (scenes) {
+    const lit={effects:true};
+    work.push(litPipe(gpu,lit,false),litPipe(gpu,lit,true),postPipe(gpu,''),overlayOf(gpu),...passes.map(code=>postPipe(gpu,code)));
+  }
+  return Promise.allSettled(work);
+}
+
 // Each viewport has its own WebGPU presentation context, all on one device.
 // Animated meshes expose a revision and fresh WASM slices for each pose.
-export async function createGraphics(gpu,module,nodes,elements,painters,invalidate,layers=[],publish) {
+// With `later`, embedded scenes join after the first frame; `later(error)` hears of a failure.
+export async function createGraphics(gpu,module,nodes,elements,painters,invalidate,layers=[],publish,later=null) {
   const surfaces=new Map();
   const types=[...new Set(nodes.filter(c=>c.scene||c.canvas).map(c=>!!c.scene))];
   if ((layers.length||types.includes(true))&&!gpu) throw Error('A cena 3D precisa de um dispositivo WebGPU ativo.');
   const pipes=new Map();
-  if (gpu) for (const scene of types) pipes.set(scene,await pipeline(gpu.device,gpu.format,scene));
+  if (gpu) await Promise.all(types.map(async scene=>pipes.set(scene,await plainPipe(gpu,scene))));
   const custom=async scene=>{
     if (!scene?.effects) return scene?.vertexShader||scene?.fragmentShader
       ? pipeline(gpu.device,gpu.format,true,scene) : pipes.get(!!scene);
-    const {device,format}=gpu;
-    const solid=await pipeline(device,format,true,scene);
-    const blend=await pipeline(device,format,true,scene,true);
-    let post;
-    if(scene.effects.post) {
-      const module=device.createShaderModule({code:effectsPost});
-      const layout=device.createPipelineLayout({bindGroupLayouts:[device.createBindGroupLayout({entries:[
-        {binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}},
-        {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{}},
-        {binding:2,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
-        {binding:3,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'depth',multisampled:true}}
-      ]})]});
-      const stages=new Map();
-      post=[];
-      for(const stage of scene.effects.passes) {
-        if(!stages.has(stage.fragment)){
-          const fragment=stage.fragment?device.createShaderModule({code:stage.fragment}):module;
-          stages.set(stage.fragment,await device.createRenderPipelineAsync({layout,
-            vertex:{module,entryPoint:'full'},
-            fragment:{module:fragment,entryPoint:'finish',targets:[{format}]}}));
-        }
-        post.push(stages.get(stage.fragment));
-      }
-    }
+    const [solid,blend,post]=await Promise.all([
+      litPipe(gpu,scene,false),
+      litPipe(gpu,scene,true),
+      scene.effects.post?Promise.all(scene.effects.passes.map(stage=>postPipe(gpu,stage.fragment))):undefined,
+    ]);
     return {solid,blend,post};
   };
   const nodePipes=gpu?await Promise.all(nodes.map(c=>custom(c.scene))):[];
   const embedded=[];
-  let disposed=false,busy=false,latest;
+  let disposed=false,busy=false,latest,seen=null;
   for (const layer of layers) {
-    const pipe=await custom(layer.scene)||await pipeline(gpu.device,gpu.format,true);
     const id=layer.canvas?.id;
     if (id&&(!Object.hasOwn(painters,id)||typeof painters[id]!=='function'))
       throw Error('Canvas sem painter registrado: '+id);
-    const paint=(node,signals)=>paintCanvas(node,painters[id],signals,invalidate,null);
-    embedded.push(surface(gpu,module,{},layer.scene,pipe,paint,true));
   }
+  const layerPipes=Promise.all(layers.map(async layer=>await custom(layer.scene)||await plainPipe(gpu,true)));
+  // Surfaces read the heap as it is now, so late ones take the newest pose.
+  const embed=(built,now)=>now.forEach((layer,i)=>{
+    const id=layers[i].canvas?.id;
+    const paint=(node,signals)=>paintCanvas(node,painters[id],signals,invalidate,null);
+    embedded.push(surface(gpu,module,{},layer.scene,built[i],paint,true));
+  });
+  const deferred=!!later&&layers.length>0&&layers.every(l=>l.scene);
+  if (deferred) layerPipes.catch(()=>{});
+  else embed(await layerPipes,layers);
   // Never retain WASM typed arrays across an asynchronous GPU readback.
   // If input/resize arrived while mapping, render its newer snapshot next.
   async function compose(model) {
@@ -454,7 +490,13 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
   // Scenes that nothing covers are blended over the backing by the GPU.
   const backingAt=nodes.findIndex(c=>c.canvas?.frame);
   const backing=surfaces.get(backingAt);
-  if (backing&&embedded.length) backing.overlay=await overlayPipeline(gpu);
+  if (backing&&embedded.length) backing.overlay=await overlayOf(gpu);
+  if (deferred) Promise.all([layerPipes,backing?overlayOf(gpu):null]).then(([built,overlay])=>{
+    if (disposed) return;
+    embed(built,seen?seen.layers:layers);
+    if (backing) backing.overlay=overlay;
+    if (seen) { invalidate(); }
+  }).catch(error=>{ if (!disposed) later(error); });
   let lifted=[];
   // Scenes on a sheet that the browser scrolls get a canvas of their own there.
   const riders=[];
@@ -507,6 +549,7 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
     return moved;
   }
   function scenes(model) {
+    if (deferred) seen=model;
     if (!embedded.length||disposed) return false;
     const moved=lift(model);
     if (model.layers.some(l=>l.w&&l.h&&!l.above)) compose(model).catch(error=>{if (!disposed) console.error(error);});
