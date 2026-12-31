@@ -1124,6 +1124,9 @@ void UITextArea_DispatchMouseMotion(UIChildren* children, float x, float y) {
         UITextArea* ta = AsTextArea(w);
         if (ta) {
             if (!ta->mouseSelecting) continue;
+            // Match wheel / mouse-down: don't extend selection or drag scroll
+            // thumbs while an overlay occludes this widget.
+            if (!UIWidget_EventOcclusionAllows(w)) continue;
             if (ta->mouseSelecting == 2 || ta->mouseSelecting == 3) {
                 if (w->height && *w->height > 0.0f) {
                     const float lineH = ta->fontSize * ta->lineSpacing;
