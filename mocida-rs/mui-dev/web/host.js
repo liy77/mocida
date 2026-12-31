@@ -3,7 +3,7 @@ import {createRenderer} from './gpu.js';
 
 import {createGraphics} from './graphics.js';
 import {createBridge} from './bridge.js';
-import {createTouchScroll, keepsTouch} from './touch.js';
+import {createTouchScroll, keepsTouch, backingDensity} from './touch.js';
 
 const color = n => '#' + ((n << 8 | n >>> 24) >>> 0).toString(16).padStart(8,'0');
 const px = n => n + 'px';
@@ -47,8 +47,28 @@ function paintBoxes(model) {
   return boxes;
 }
 
+// Rebuilds the labels of a frame. A row [first,count,dy,clipped] reuses held labels moved down by dy.
+function unfoldLabels(held,rows) {
+  const out=[];
+  for (const row of rows) {
+    if (typeof row[0]!=='number') { out.push(row); continue; }
+    const [first,count,dy,clipped]=row;
+    for (let k=first;k<first+count;k++) {
+      const old=held[k];
+      if (!dy) { out.push(old); continue; }
+      const l=old.slice();
+      l[2]+=dy;
+      if (clipped&&l.length>7) l[10]+=dy;
+      out.push(l);
+    }
+  }
+  return out;
+}
+
+const PRESS_DELAY=90; // ms a finger rests before its target shows the press
+
 function pointer(el,initial,send) {
-  let down=null,dragging=false,held=false,timer;
+  let down=null,dragging=false,held=false,timer,waiting=false;
   const gesture=initial.kind===35;
   // Pooled composed targets change their accepted events between frames.
   const c={get value(){return (el.pointerModel||initial).value},get max(){return (el.pointerModel||initial).max},get min(){return (el.pointerModel||initial).min}};
@@ -64,16 +84,23 @@ function pointer(el,initial,send) {
     send(n,gesture?[...xy,...delta(e),dir].join(','):c.value?xy.join(','):'');
   }
   el.style.touchAction='none';
-  el.onpointerenter=e=>emit(gesture?8:3,e);
-  el.onpointerleave=e=>emit(gesture?9:4,e);
+  // A finger on a composed target may be about to scroll: it hovers nothing and
+  // presses only once it rests or lifts.
+  const finger=e=>!gesture&&e.pointerType==='touch'&&el.target&&!keepsTouch(el);
+  const press=()=>{ if (waiting) { waiting=false; clearTimeout(timer); emit(2,down); } };
+  el.onpointerenter=e=>{ if (gesture||e.pointerType!=='touch'||!el.target) emit(gesture?8:3,e); };
+  el.onpointerleave=e=>{ if (gesture||e.pointerType!=='touch'||!el.target) emit(gesture?9:4,e); };
   el.onpointerdown=e=>{
     if (!e.isPrimary||e.button) return;
     down=e; el.setPointerCapture(e.pointerId);
-    if (!gesture) emit(2,e);
+    if (finger(e)) {
+      if (el.dataset.action!=='scroll'&&accepts(2)) { waiting=true; timer=setTimeout(press,PRESS_DELAY); }
+    } else if (!gesture) emit(2,e);
     else if (accepts(3)) timer=setTimeout(()=>{held=true;emit(3,e);},c.min);
   };
   const direct=()=>el.dataset.action==='drag'||el.dataset.action==='slider';
   el.onpointermove=e=>{
+    if (down&&finger(down)) return;
     if (!gesture&&(!down||!direct())) emit(5,e);
     if (!down||down.pointerId!==e.pointerId||(!gesture&&!(c.max&0x1c0))) return;
     if (!dragging&&Math.hypot(...delta(e))>=(gesture?c.max:direct()?1:4)) {
@@ -84,6 +111,14 @@ function pointer(el,initial,send) {
   function finish(e,cancel) {
     if (!down||down.pointerId!==e.pointerId) return;
     clearTimeout(timer);
+    if (finger(down)) {
+      const pressed=!waiting&&el.dataset.action!=='scroll'&&!!accepts(2);
+      if (!cancel&&document.elementFromPoint(e.clientX,e.clientY)===el) {
+        press(); emit(1,e); emit(4,e);
+      } else if (pressed) emit(4,e);
+      waiting=false; down=null; dragging=false; held=false;
+      return;
+    }
     if (dragging) {
       if (!cancel&&direct()) emit(7,e);
       emit(gesture?6:8,e);
@@ -94,7 +129,12 @@ function pointer(el,initial,send) {
     else if (!gesture) emit(4,e);
     down=null; dragging=false; held=false;
   }
-  el.release=()=>{ if (down) finish(down,true); };
+  // The touch scroll that follows clears a press that was already shown.
+  el.release=()=>{
+    if (!down) return;
+    if (finger(down)) { clearTimeout(timer); waiting=false; down=null; return; }
+    finish(down,true);
+  };
   el.onpointerup=e=>finish(e,false);
   el.onlostpointercapture=el.onpointercancel=e=>finish(e,true);
   if (gesture) el.ondblclick=e=>emit(2,e);
@@ -241,7 +281,7 @@ function moveTarget(el,c) {
 
 function sync(el,c,send) {
   if (!el) return;
-  if (el.target) moveTarget(el,c); else place(el,c);
+  if (el.target||el.slides) moveTarget(el,c); else place(el,c);
   if (c.accessibility) {
     const {value,min,max}=c.accessibility;
     const role=c.accessibility.role;
@@ -372,7 +412,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           changed.push(i);
           if (Array.isArray(n)) nodes[i]={...known[i],x:n[0],y:n[1],w:n[2],h:n[3],ride:n[4]===1};
           else {
-            if (n.canvas?.frame?.labels===null) n.canvas.frame.labels=known[i].canvas.frame.labels;
+            const f=n.canvas?.frame;
+            if (f) f.labels=f.labels===null?known[i].canvas.frame.labels:unfoldLabels(known[i].canvas.frame.labels,f.labels);
             nodes[i]=n;
           }
         }
@@ -424,7 +465,9 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     while (nextAsset<assets.length) await load(assets[nextAsset++]);
   }));
   const density=module.cwrap('mui_density',null,['number']);
-  density(devicePixelRatio||1);
+  const coarse=matchMedia('(pointer: coarse)').matches;
+  const ratio=()=>backingDensity(devicePixelRatio,coarse);
+  density(ratio());
   const initial=call('mount',['string'])(source);
   const view=make('div',initial.dark?'mui dark':'mui');
   const fonts=await Promise.all(initial.fonts.map(async ([family,path])=>{
@@ -461,7 +504,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   const labels=make('div','labels');
   let tick,motion,paintedAt=-Infinity;
   let touch=null;
-  let wheel=0,wheelX=0,wheelY=0,wheelPrecise=false,wheeledAt=-Infinity,hover=null;
+  let wheel=0,wheelX=0,wheelY=0,wheelPrecise=false,wheeledAt=-Infinity,hover=null,touchedAt=-Infinity,settle=0;
   if (composed) {
     labels.style.pointerEvents='none';
     if (initial.nodes[1]?.kind===71) {
@@ -492,26 +535,23 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
         scroll:(x,y,dy)=>{
           if (disposed||model.nodes[1]?.min!==1) return false;
           const before=model.nodes[0].canvas.frame.tick;
-          wheeledAt=performance.now();
-          // A precise wheel step glides while text fields show; a drag never does.
-          if (model.nodes.some(n=>n.kind===5&&n.w>1&&n.h>1)) {
-            render(event(1,2,x+','+y));
-            render(event(1,7,x+','+(y-dy)));
-            event(1,8,'');
-          } else render(event(1,9,x+','+y+','+dy+',1'));
+          wheeledAt=touchedAt=paintedAt=performance.now();
+          render(event(1,9,x+','+y+','+dy+',2'));
           return model.nodes[0].canvas.frame.tick!==before;
         },
       });
-      const spot=e=>{
-        const b=view.getBoundingClientRect();
-        return [Math.round((e.clientX-b.left)*model.width/(b.width||1)),Math.round((e.clientY-b.top)*model.height/(b.height||1))];
+      // The view stays put while a finger is down, so it is measured once per touch.
+      let box=null;
+      const spot=(e,fresh)=>{
+        if (fresh||!box) box=view.getBoundingClientRect();
+        return [Math.round((e.clientX-box.left)*model.width/(box.width||1)),Math.round((e.clientY-box.top)*model.height/(box.height||1))];
       };
       view.addEventListener('pointerdown',e=>{
         if (e.pointerType!=='touch') { touch.stop(); return; }
         if (!e.isPrimary) return;
         swallowed=caught=false;
         if (keepsTouch(e.target,document.activeElement)) { touch.stop(); return; }
-        if (touch.down(e.pointerId,...spot(e),e.timeStamp,e.target)) { swallowed=caught=true; e.stopPropagation(); }
+        if (touch.down(e.pointerId,...spot(e,true),e.timeStamp,e.target)) { swallowed=caught=true; e.stopPropagation(); }
       },true);
       view.addEventListener('pointermove',e=>{
         if (e.pointerType!=='touch') return;
@@ -549,10 +589,13 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
   function placeLabel(label,l,group,own) {
     const was=label.was, s=label.style;
     const lx=l[1]-group.x, ly=l[2]-group.y-group.at;
-    if (lx!==label.x||ly!==label.y) {
+    if (Math.abs(lx-label.x)<1e-3&&Math.abs(ly-label.y)<1e-3) {
+      if (was===l) return;
+    } else {
       s.transform=`translate(${lx}px,${ly}px)`;
       label.x=lx; label.y=ly;
     }
+    if (was===l) return;
     if (!was||was[0]!==l[0]) label.line.textContent=l[0];
     if (!was||was[3]!==l[3]) s.fontSize=px(l[3]);
     const face=typeof l[l.length-1]==='string'?l[l.length-1]:'';
@@ -679,15 +722,14 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     shownLabels=used;
   }
   const groupId=crypto.randomUUID?.() || Math.random().toString(36).slice(2);
-  let backdrop='';
+  let backdrop=[];
   function paint() {
     // Embedded documents let CSS lay out real form controls. Only custom
     // graphics need a GPU pass, with their own transparent presentation.
     if (documentFlow) { graphics?.draw(model); return; }
     // A composed frame covers the page, so its backdrop only follows the size.
-    const key=composed?[model.width,model.height,model.dark,devicePixelRatio,!!gpu].join():'';
-    if (!composed||key!==backdrop) {
-      backdrop=key;
+    if (!composed||backdrop[0]!==model.width||backdrop[1]!==model.height||backdrop[2]!==model.dark||backdrop[3]!==devicePixelRatio||backdrop[4]!==!!gpu) {
+      backdrop=[model.width,model.height,model.dark,devicePixelRatio,!!gpu];
       const boxes=paintBoxes(model);
       if (gpu) gpu.draw(model.width,model.height,model.dark,boxes,initial.material?[0,0,0,0]:initial.background);
       else paintFallback(fallback,boxes);
@@ -785,7 +827,8 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     if(wheel) {
       const before=model.nodes[0].canvas.frame.tick;
       flushWheel();
-      if(!tick&&(model.nodes[0].value||hover||pendingMove)) tick=requestAnimationFrame(nextFrame);
+      if(!tick&&(hover||pendingMove)) tick=requestAnimationFrame(nextFrame);
+      else schedule();
       // A glide already under way only took the new destination.
       if(model.nodes[0].canvas.frame.tick!==before) return;
       cancelAnimationFrame(tick); tick=0;
@@ -802,16 +845,31 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     }
     if(pendingMove) {flushMove(); return;}
     if(!model.nodes[0].value) return;
+    if(model.nodes[0].canvas.frame.settle) { schedule(); return; }
     // Browsers dispatch pointer moves just before rAF. The pointer event
     // already advanced the clock and presented a frame in that interval.
     if(timestamp-paintedAt<5) tick=requestAnimationFrame(nextFrame);
     else send(0)(10);
   }
+  // A scrolled page that only waits to rest asks for that one frame when it is due.
+  function schedule() {
+    if (tick||disposed||!model.nodes[0].value) return;
+    const wait=model.nodes[0].canvas.frame.settle;
+    if (!wait) { tick=requestAnimationFrame(nextFrame); return; }
+    clearTimeout(settle);
+    settle=setTimeout(()=>{
+      settle=0;
+      if (disposed||tick||!model.nodes[0].value) return;
+      if (touch?.active&&performance.now()-touchedAt<180) { schedule(); return; }
+      send(0)(10);
+    },wait+4);
+  }
   let sceneAt=-Infinity, sceneCost=0, sceneWait=0;
   const standalone=initial.nodes.some(n=>n.scene);
   // Embedded scenes move at most 60 times a second, half as often while the page
   // scrolls, and slower on machines where each pose costs much.
-  const scenePace=now=>Math.max(now-wheeledAt<250?30:15,Math.min(100,sceneCost*6));
+  // Under a finger they hold their pose, so every refresh goes to the scroll.
+  const scenePace=now=>Math.max(now-touchedAt<200?200:now-wheeledAt<250?30:15,Math.min(100,sceneCost*6));
   function moveScenes(now,show) {
     sceneAt=now;
     const start=performance.now();
@@ -912,8 +970,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     animateScenes();
     if (composed) {
       updateLabels(model.nodes[0].canvas.frame);
-      if (model.nodes[0].value&&!tick)
-        tick=requestAnimationFrame(nextFrame);
+      schedule();
     }
     if (!previous||previous.width!==model.width||previous.height!==model.height) {
       view.style.width=px(model.width);
@@ -932,6 +989,13 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       if (el?.target) seat(el,c);
       if (composed&&prev===c&&c.kind!==64) {
         if (reseat&&el?.target&&!el.hidden) moveTarget(el,c);
+        continue;
+      }
+      if (composed&&prev&&el?.slides&&prev.text===c.text&&prev.color===c.color&&prev.accessibility?.name===c.accessibility?.name&&
+          prev.accessibility?.disabled===c.accessibility?.disabled&&prev.accessibility?.role===c.accessibility?.role) {
+        const hidden=c.w<=1&&c.h<=1;
+        if (el.hidden!==hidden) el.hidden=hidden;
+        if (!hidden) moveTarget(el,c);
         continue;
       }
       if (composed&&prev&&c.kind===71&&prev.min===c.min&&prev.max===c.max&&prev.value===c.value&&
@@ -984,6 +1048,10 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
           el.onfocus=()=>send(i)(11,'1');
           el.onblur=()=>send(i)(11,'0');
         }
+        if (composed&&c.kind===5) {
+          el.slides=true;
+          el.classList.add('slides');
+        }
         if (composed&&c.kind===71) {
           el.target=true;
           el.classList.add('target');
@@ -1007,10 +1075,16 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     root.replaceChildren(view);
     if (root.id==='app') document.title=initial.title;
     if (!viewport) root.style.width=px(initial.width);
+    let laid='';
     const layout=()=>{
-      density(devicePixelRatio||1);
-      render(viewport?resize(Math.round(innerWidth),Math.round(innerHeight))
-        :resize(Math.round(root.clientWidth)||initial.width,initial.height));
+      const w=viewport?Math.round(innerWidth):Math.round(root.clientWidth)||initial.width;
+      const h=viewport?Math.round(innerHeight):initial.height;
+      const key=w+','+h+','+ratio();
+      // Mobile browsers repeat resize events while their toolbars move.
+      if (key===laid) return;
+      laid=key;
+      density(ratio());
+      render(resize(w,h));
     };
     const observer=new ResizeObserver(()=>{
       if (!viewport&&Math.max(initial.minWidth,Math.round(root.clientWidth))!==model.width) layout();
@@ -1026,7 +1100,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
       });
       bridge.start();
     }
-    return {resize:(w,h)=>render(resize(w,h)), destroy(){
+    return {resize:(w,h)=>{ laid=''; render(resize(w,h)); }, destroy(){
       disposed=true; observer.disconnect(); window.removeEventListener('resize',layout);
       view.querySelectorAll('video').forEach(video=>{video.pause();video.removeAttribute('src');video.load();});
       cleanup();
@@ -1041,6 +1115,7 @@ export async function mount(root, source, {painters={},onSignals,documentFlow=fa
     bridge?.stop();
     cancelAnimationFrame(motion);
     clearTimeout(sceneWait);
+    clearTimeout(settle);
     cancelAnimationFrame(tick);
     cancelAnimationFrame(raf);
     graphics?.destroy(); gpu?.destroy();

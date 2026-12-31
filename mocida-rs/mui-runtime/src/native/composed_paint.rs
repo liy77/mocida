@@ -48,6 +48,12 @@ pub(in crate::native) struct Frame {
     /// The browser host can show scenes above the backing.
     #[cfg(feature = "webgpu")]
     pub(super) lifts: bool,
+    /// Milliseconds until a scrolled page at rest needs its last frame; 0 when frames are due now.
+    #[cfg(feature = "webgpu")]
+    pub(super) settle_in: u32,
+    /// The labels the browser holds.
+    #[cfg(feature = "webgpu")]
+    held: Vec<Label>,
     lenses: HashMap<usize, liquid::Lens>,
     // Scratch for the next glass capture. No previous pixels are sampled.
     glass_pixels: Vec<u32>,
@@ -79,6 +85,132 @@ pub(super) struct Label {
     /// A styled paragraph with its link color; replaces `text`.
     pub rich: Option<(Rc<rich::Rich>, u32)>,
 }
+/// A label as the browser receives it.
+#[cfg(feature = "webgpu")]
+fn write_row(out: &mut Vec<u8>, l: &Label) {
+    use std::io::Write;
+    out.push(b'[');
+    let _ = serde_json::to_writer(&mut *out, &l.text);
+    let n = |out: &mut Vec<u8>, v: f32| {
+        out.push(b',');
+        let _ = serde_json::to_writer(out, &v);
+    };
+    let (x, y) = l.place();
+    n(out, x);
+    n(out, y);
+    n(out, l.size);
+    let _ = write!(out, ",{},{}", l.color, l.bold);
+    if let Some((r, c, a)) = l.layout {
+        n(out, r.w);
+        n(out, r.h);
+        let _ = write!(out, ",{a}");
+        for v in [c.x, c.y, c.w, c.h] {
+            n(out, v);
+        }
+    }
+    out.push(b',');
+    let _ = serde_json::to_writer(&mut *out, &l.font);
+    out.push(b']');
+}
+
+#[cfg(feature = "webgpu")]
+fn alike_rows(a: &[Label], b: &[Label]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.moved(b, 0.).is_some())
+}
+
+/// Writes `now` as runs of the labels in `held` and whole rows for the rest.
+#[cfg(feature = "webgpu")]
+fn write_rows(out: &mut Vec<u8>, held: &[Label], now: &[Label]) {
+    use std::io::Write;
+    // Sums of these stay exact on both sides.
+    let exact = |v: f32| v.abs() < 16384. && (v * 64.).fract() == 0.;
+    let find = |l: &Label, from: usize, hint: f32| -> Option<(usize, f32, bool)> {
+        let near = (from..held.len().min(from + 12)).chain(from.saturating_sub(12)..from.min(held.len()));
+        for k in near {
+            let old = &held[k];
+            if old.text != l.text {
+                continue;
+            }
+            let (a, b) = (old.place().1, l.place().1);
+            if !exact(a) || !exact(b) {
+                if a == b && old.moved(l, 0.).is_some() {
+                    return Some((k, 0., false));
+                }
+                continue;
+            }
+            let dy = if hint != 0. && b == a + hint { hint } else { b - a };
+            if let Some(clipped) = old.moved(l, dy) {
+                return Some((k, dy, clipped));
+            }
+        }
+        None
+    };
+    out.push(b'[');
+    let (mut i, mut from, mut hint) = (0, 0, 0.);
+    while i < now.len() {
+        if i > 0 {
+            out.push(b',');
+        }
+        let Some((k, dy, clipped)) = find(&now[i], from, hint) else {
+            write_row(out, &now[i]);
+            i += 1;
+            continue;
+        };
+        let mut count = 1;
+        while k + count < held.len() && i + count < now.len() {
+            let (old, l) = (&held[k + count], &now[i + count]);
+            let fits = (dy == 0. || exact(old.place().1)) && old.carried(l, dy, clipped);
+            if !fits {
+                break;
+            }
+            count += 1;
+        }
+        let _ = write!(out, "[{k},{count},");
+        let _ = serde_json::to_writer(&mut *out, &dy);
+        let _ = write!(out, ",{}]", u8::from(clipped));
+        if dy != 0. {
+            hint = dy;
+        }
+        i += count;
+        from = k + count;
+    }
+    out.push(b']');
+}
+
+#[cfg(feature = "webgpu")]
+impl Label {
+    fn place(&self) -> (f32, f32) {
+        self.layout.map_or((self.x, self.y), |(r, ..)| (r.x, r.y))
+    }
+    /// Whether `b` shows this label `dy` lower, its clip moving along when `clipped`.
+    fn carried(&self, b: &Label, dy: f32, clipped: bool) -> bool {
+        let (p, q) = (self.place(), b.place());
+        let down = |a: Rect, b: Rect, dy: f32| a.x == b.x && a.w == b.w && a.h == b.h && a.y + dy == b.y;
+        p.0 == q.0
+            && p.1 + dy == q.1
+            && (self.size, self.color, self.bold) == (b.size, b.color, b.bold)
+            && self.text == b.text
+            && self.font == b.font
+            && match (self.layout, b.layout) {
+                (None, None) => true,
+                (Some((r, c, a)), Some((s, e, z))) => {
+                    a == z && down(r, s, dy) && down(c, e, if clipped { dy } else { 0. })
+                }
+                _ => false,
+            }
+    }
+    /// Whether the clip moves along when `b` shows this label `dy` lower.
+    fn moved(&self, b: &Label, dy: f32) -> Option<bool> {
+        if self.carried(b, dy, false) {
+            Some(false)
+        } else if dy != 0. && self.carried(b, dy, true) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
 impl Label {
     /// Whether both draw the same.
     fn alike(&self, b: &Label) -> bool {
@@ -958,7 +1090,7 @@ impl Ink {
                 .unwrap_or(0),
             end: color(el, "gradientTo"),
             mid: color(el, "gradientMid"),
-            direction: keyword(el, "gradientDir"),
+            direction: keyword(el, "gradientDir").into_owned(),
             corners: ["radiusTL", "radiusTR", "radiusBR", "radiusBL"].map(|k| lit(el, k, r)),
             stroke: color(el, "borderColor").unwrap_or(0),
             width: lit(el, "borderWidth", 0.),
@@ -1250,6 +1382,9 @@ impl Frame {
         }
         let mut frame = json!({"width":self.width,"height":self.height,"pixels":self.pixels.as_ptr() as usize,
             "dirty":self.dirty_cells(),"shift":self.shift_cells(),"why":self.record.shift_note,"tick":self.tick});
+        if self.settle_in > 0 {
+            frame["settle"] = Value::from(self.settle_in);
+        }
         frame["labels"] = Value::Array(labels);
         let mut out = serde_json::Map::new();
         out.insert("frame".into(), frame);
@@ -1263,14 +1398,21 @@ impl Frame {
     fn shift_cells(&self) -> Option<[i32; 5]> {
         self.record.shift.map(|(a, dy)| [a.x as i32, a.y as i32, a.w as i32, a.h as i32, dy])
     }
+    /// Notes that the browser received the labels of this frame.
+    #[cfg(feature = "webgpu")]
+    pub(in crate::native) fn hold_labels(&mut self) {
+        self.held.clone_from(&self.labels);
+    }
     /// The tick of this frame.
     #[cfg(feature = "webgpu")]
     pub(in crate::native) fn frame_tick(&self) -> u64 {
         self.tick
     }
-    /// Writes what `packet` holds as JSON, without labels when `labels` is false.
+    /// Writes what `packet` holds as JSON, without labels when `labels` is false. Labels the
+    /// browser holds come as runs `[first, count, dy, clipped]`: `count` held labels from `first`,
+    /// moved down by `dy`, with their clips when `clipped` is 1.
     #[cfg(feature = "webgpu")]
-    pub(in crate::native) fn write_packet(&self, out: &mut Vec<u8>, labels: bool) {
+    pub(in crate::native) fn write_packet(&mut self, out: &mut Vec<u8>, labels: bool) {
         use std::io::Write;
         let _ = write!(out, "{{\"frame\":{{\"width\":{},\"height\":{},\"pixels\":{},\"tick\":{},\"dirty\":",
             self.width, self.height, self.pixels.as_ptr() as usize, self.tick);
@@ -1278,39 +1420,15 @@ impl Frame {
         out.extend_from_slice(b",\"shift\":");
         let _ = serde_json::to_writer(&mut *out, &self.shift_cells());
         let _ = write!(out, ",\"why\":[{},{},{},{}]", self.record.shift_note[0], self.record.shift_note[1], self.record.shift_note[2], self.record.shift_note[3]);
+        if self.settle_in > 0 {
+            let _ = write!(out, ",\"settle\":{}", self.settle_in);
+        }
         out.extend_from_slice(b",\"labels\":");
-        if !labels {
+        if !labels || alike_rows(&self.held, &self.labels) {
             out.extend_from_slice(b"null");
         } else {
-            out.push(b'[');
-            for (i, l) in self.labels.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                out.push(b'[');
-                let _ = serde_json::to_writer(&mut *out, &l.text);
-                let n = |out: &mut Vec<u8>, v: f32| {
-                    out.push(b',');
-                    let _ = serde_json::to_writer(out, &v);
-                };
-                let (x, y) = l.layout.map_or((l.x, l.y), |(r, ..)| (r.x, r.y));
-                n(out, x);
-                n(out, y);
-                n(out, l.size);
-                let _ = write!(out, ",{},{}", l.color, l.bold);
-                if let Some((r, c, a)) = l.layout {
-                    n(out, r.w);
-                    n(out, r.h);
-                    let _ = write!(out, ",{a}");
-                    for v in [c.x, c.y, c.w, c.h] {
-                        n(out, v);
-                    }
-                }
-                out.push(b',');
-                let _ = serde_json::to_writer(&mut *out, &l.font);
-                out.push(b']');
-            }
-            out.push(b']');
+            write_rows(out, &self.held, &self.labels);
+            self.held.clone_from(&self.labels);
         }
         out.extend_from_slice(b"}}");
     }
@@ -2578,7 +2696,7 @@ impl Frame {
             "" | "liquid" | "liquid-glass" | "frost" | "acrylic" => 1,
             _ => return Err(format!("unsupported material {effect}")),
         };
-        let alloy = match keyword(el, "metalPreset").as_str() {
+        let alloy = match &*keyword(el, "metalPreset") {
             "gold" => 1,
             "gunmetal" => 2,
             "rose" => 3,

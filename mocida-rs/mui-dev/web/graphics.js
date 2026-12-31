@@ -1,4 +1,7 @@
 import {paintCanvas} from './painter.js';
+import {backingDensity} from './touch.js';
+
+const coarse=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches;
 
 // Projection rows follow native/scene3d/scene.cpp, including the down-positive
 // Y axis, near clipping and affine parallax in logical units.
@@ -282,23 +285,78 @@ struct Out { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
 
 // Shared composition tiles are BGRA in the WASM heap. Consume them before
 // calling the runtime again so memory growth cannot detach a pending upload.
-function compositionTile(module,frame,fallback,node) {
+function compositionTile(module,frame,node) {
   const {width:w,height:h,pixels}=frame;
   const bytes=module.HEAPU8.subarray(pixels,pixels+w*h*4);
-  if (fallback) {
-    fallback.width=w; fallback.height=h;
-    const rgb=new Uint8ClampedArray(bytes);
-    for (let i=0;i<rgb.length;i+=4) {
-      const b=rgb[i]; rgb[i]=rgb[i+2]; rgb[i+2]=b;
-    }
-    fallback.getContext('2d').putImageData(new ImageData(rgb,w,h),0,0);
-    return;
-  }
   // The frame may hold several backing pixels per logical pixel.
   const vertex=(u,v)=>[u*node.w,v*node.h,1,1,1,1,u,v];
   const data=new Float32Array([0,1,2,0,2,3].flatMap(i=>vertex(+(i===1||i===2),+(i>1))));
   return {data,batches:[{first:0,count:6,clip:[0,0,node.w,node.h]}],
     glyphs:{width:w,height:h,data:bytes,frame:true}};
+}
+
+// Copies BGRA pixels of one area into RGBA, a whole pixel at a time.
+export function swizzle(src,dst,width,x,y,w,h) {
+  for (let j=y;j<y+h;j++) {
+    for (let i=j*width+x,end=i+w;i<end;i++) {
+      const p=src[i];
+      dst[i]=(p&0xff00ff00)|((p&0xff)<<16)|((p>>>16)&0xff);
+    }
+  }
+}
+
+// Moves the pixels of an area down by dy.
+export function shiftPixels(buf,width,x,y,w,h,dy) {
+  const step=Math.abs(dy);
+  if (step>=h) return;
+  const from=(dy<0?y+step:y)*width+x, to=(dy<0?y:y+step)*width+x, rows=h-step;
+  if (w===width) { buf.copyWithin(to,from,from+rows*width); return; }
+  for (let k=0;k<rows;k++) {
+    const at=(dy<0?k:rows-1-k)*width;
+    buf.copyWithin(to+at,from+at,from+at+w);
+  }
+}
+
+// Without WebGPU a 2D canvas keeps the last frame. Scrolled content moves in a
+// copy held here, and only the areas painted since then are converted.
+export function createTilePresenter(heap,el,makeImage=(w,h)=>new ImageData(w,h)) {
+  let image,dst,ctx,kept;
+  return {destroy(){}, draw(node) {
+    const frame=node.canvas.frame, {width:w,height:h,tick}=frame;
+    let whole=!frame.dirty||tick!==kept+1;
+    if (!image||image.width!==w||image.height!==h||el.width!==w||el.height!==h) {
+      el.width=w; el.height=h;
+      ctx=el.getContext('2d');
+      image=makeImage(w,h);
+      dst=new Uint32Array(image.data.buffer,image.data.byteOffset,w*h);
+      whole=true;
+    } else if (tick===kept) return;
+    kept=tick;
+    const src=new Uint32Array(heap(),frame.pixels,w*h);
+    if (whole) {
+      swizzle(src,dst,w,0,0,w,h);
+      ctx.putImageData(image,0,0);
+      return;
+    }
+    const clip=([x,y,u,v])=>{
+      const x0=Math.max(0,x), y0=Math.max(0,y);
+      return [x0,y0,Math.min(w,x+u)-x0,Math.min(h,y+v)-y0];
+    };
+    let moved=null;
+    if (frame.shift) {
+      moved=clip(frame.shift);
+      if (moved[2]>0&&moved[3]>0) shiftPixels(dst,w,...moved,frame.shift[4]);
+      else moved=null;
+    }
+    for (const area of frame.dirty) {
+      const [x,y,u,v]=clip(area);
+      if (u<=0||v<=0) continue;
+      swizzle(src,dst,w,x,y,u,v);
+      if (moved&&x>=moved[0]&&y>=moved[1]&&x+u<=moved[0]+moved[2]&&y+v<=moved[1]+moved[3]) continue;
+      ctx.putImageData(image,0,0,x,y,u,v);
+    }
+    if (moved) ctx.putImageData(image,0,0,...moved);
+  }};
 }
 
 // Each viewport has its own WebGPU presentation context, all on one device.
@@ -387,8 +445,9 @@ export async function createGraphics(gpu,module,nodes,elements,painters,invalida
     if (id&&typeof painter!=='function') throw Error('Canvas sem painter registrado: '+id);
     const el=elements[i];
     el.dataset.renderer=gpu?'webgpu':'2d';
+    if (!gpu&&c.canvas?.frame) { surfaces.set(i,createTilePresenter(()=>module.HEAPU8.buffer,el)); return; }
     const paint=(node,signals)=>node.canvas?.frame
-      ? compositionTile(module,node.canvas.frame,gpu?null:el,node)
+      ? compositionTile(module,node.canvas.frame,node)
       : paintCanvas(node,painter,signals,invalidate,gpu?null:el);
     surfaces.set(i,gpu?surface(gpu,module,el,c.scene,nodePipes[i],paint,false,canvasLayers[i]):{draw:paint,destroy(){}});
   });
@@ -568,7 +627,7 @@ function surface({device,format},module,el,scene,pipe,paint,offscreen=false,laye
       }
       // A scene shown on its own texture follows the display density. A read-back
       // stays at one pixel per logical unit, because that path copies w by h.
-      const d=offscreen&&!into?1:Math.min(devicePixelRatio,limit/w,limit/h,Math.sqrt(4194304/(w*h)));
+      const d=offscreen&&!into?1:Math.min(backingDensity(devicePixelRatio,coarse),limit/w,limit/h,Math.sqrt(4194304/(w*h)));
       const frame=node.canvas?.frame;
       // A frame drawn at the display density is presented pixel for pixel.
       const exact=frame&&!offscreen&&frame.width>w&&frame.width<=limit&&frame.height<=limit;

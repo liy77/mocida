@@ -4,17 +4,17 @@ use super::paint::alpha;
 use super::*;
 
 pub(super) fn uses_material(el: &Element) -> bool {
-    (el.name == "Button" && matches!(keyword(el, "variant").as_str(), "glass" | "glassprominent"))
+    (el.name == "Button" && matches!(&*keyword(el, "variant"), "glass" | "glassprominent"))
     || matches!(
-        keyword(el, "material").as_str(),
+        &*keyword(el, "material"),
         "liquid-glass" | "liquid-metal" | "liquid" | "metal"
     ) || (el.name != "Glass"
         && matches!(
-            keyword(el, "effect").as_str(),
+            &*keyword(el, "effect"),
             "liquid-glass" | "liquid-metal"
         ))
         || (el.name == "Glass"
-            && matches!(keyword(el, "effect").as_str(), "metal" | "liquid-metal"))
+            && matches!(&*keyword(el, "effect"), "metal" | "liquid-metal"))
         || (el.name == "Glass"
             && [
                 "flow",
@@ -81,16 +81,14 @@ pub(super) fn state(el: &Element, env: &Env) -> bool {
         return radios::equality(el).is_some_and(|(n, _, v)| env.get(n) == Some(v.as_str()));
     }
     let k = switch_key(el);
-    env.get(&signal(el, k))
+    env.get(&signal_ref(el, k))
         .map_or_else(|| flag(el, k), |s| s != "0")
 }
 pub(super) fn enabled(el: &Element, env: &Env) -> bool {
-    style::bool_prop(el, "enabled").unwrap_or_else(|| env.get(&signal(el, "enabled")) != Some("0"))
+    style::bool_prop(el, "enabled").unwrap_or_else(|| env.get(&signal_ref(el, "enabled")) != Some("0"))
 }
 fn face_of(el: &Element) -> String {
-    style::string_prop(el, "font")
-        .or_else(|| style::string_prop(el, "fontFamily"))
-        .unwrap_or_default()
+    face(el)
 }
 
 fn caption(
@@ -177,11 +175,16 @@ impl<'a> Interaction<'a> {
                 fill(frame, r, clip, radius, alpha(ink, opacity * lit));
             }
             let text = alpha(ink, opacity * if flat.enabled { 1. } else { 0.48 });
+            // Invisible captions only name the button for assistive technology.
+            if self.browser && ink >> 24 == 0 && ink != AUTO_INK {
+                return Ok(true);
+            }
+            let font = item.paint.get().map(|s| s.face.clone()).unwrap_or_default();
             if let Some(lead) = flat.lead {
                 let area = Rect::new(r.x + lead, r.y, (r.w - lead).max(1.), r.h);
-                caption(frame, clip, &item.label, area, item.size, text, false, face_of(el));
+                caption(frame, clip, &item.label, area, item.size, text, false, font);
             } else {
-                caption(frame, clip, &item.label, r, item.size, text, true, face_of(el));
+                caption(frame, clip, &item.label, r, item.size, text, true, font);
             }
             return Ok(true);
         }
@@ -229,7 +232,7 @@ impl<'a> Interaction<'a> {
         }
         let material = motion::material(ev, el);
         let glass_button = name == "Button" && !matches!(material.as_str(), "metal" | "liquid-metal")
-            && matches!(keyword(el, "variant").as_str(), "glass" | "glassprominent");
+            && matches!(&*keyword(el, "variant"), "glass" | "glassprominent");
         let default_glass = material.is_empty() && !glass_button
             && matches!(
                 name,

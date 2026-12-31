@@ -387,12 +387,15 @@ Scroll(width: Window.width, height: Window.height) {
 The browser host reports `devicePixelRatio` to the composed renderer. Shapes,
 images and embedded `Scene3D` layers are drawn at that density, up to 3x and
 within a budget of about four million pixels per frame. Layout and input stay
-in CSS pixels.
+in CSS pixels. On devices whose main pointer is a finger (`pointer: coarse`)
+the backing stops at 2x; text stays in the DOM at the full density.
 
 ## Dimension functions
 
 Sizes accept `min(a, b)`, `max(a, b)` and `floor(v)`, so a grid can count
-the columns that fit: `floor(Window.width / 240)`.
+the columns that fit: `floor(Window.width / 240)`. Window metrics, signals
+and conditions may share one expression:
+`height: Window.height - (open > 0 ? 60 : 0)`.
 
 ## Frame updates
 
@@ -402,7 +405,10 @@ what changed: `changed` lists `[index, control]` pairs, a control that only
 moved travels as `[x, y, w, h]`, and signals, labels and scenes the host
 already holds are left out. A label is `[text, x, y, size, color, bold]` and,
 when it is laid out, the box, alignment and clip; the family from `font` is
-always the last field, empty when the control uses the host default. Signals carry a stamp, so a frame whose signals
+always the last field, empty when the control uses the host default. In later
+frames a row `[first, count, dy, clipped]` reuses `count` labels the host
+holds from index `first`, moved down by `dy`, together with their clips when
+`clipped` is 1. A frame that shows the same labels sends `null`. Signals carry a stamp, so a frame whose signals
 were not written skips comparing them. The
 host redraws the backdrop and uploads the composed frame only when they
 change, and an animated embedded scene advances without laying out the page
@@ -413,6 +419,8 @@ The GPU keeps the last composed frame, and only the areas painted since then
 are uploaded; narrow areas are packed into contiguous rows first. An embedded `Scene3D` that nothing lies over is blended over
 that frame by the GPU instead of being read back into the backing store.
 Scenes that are covered keep the read-back path, and hidden scenes pause.
+The 2D fallback keeps the last frame in the same way and converts only the
+areas that changed.
 
 ## Scrolling
 
@@ -431,12 +439,23 @@ content, and those targets are placed relative to that origin, so scrolling
 moves a single element. While a page
 scrolls in the browser, hover effects hold still and `animateIn: slide`
 content that scrolls into view appears in place; entrances still play when a
-page opens.
+page opens. When only the frame at rest is missing, `settle` gives the
+milliseconds until it is due, and the host waits instead of ticking on every
+refresh. Clickable groups outside the view only keep their place among the
+targets, and flat buttons whose caption color is fully transparent send no
+label; the caption still names the button for assistive technology.
 
 On touch screens a vertical swipe scrolls even when it starts on a button, a
 hovering card, a clickable group or an unfocused text field, and that press
 does not click. A flick keeps gliding, and touching the page stops the glide.
 Sliders, segmented controls and `MouseArea` drags keep their own gesture.
+
+A finger never triggers hover. A press shows after 90 ms or on release, so a
+swipe that starts at once draws no pressed state. The host sends the wheel
+event `"x,y,dy,2"`, which moves the content directly and clears the pointer.
+Text fields follow the content by transform and keep their focus. Embedded
+scenes hold their pose while a finger scrolls, and a press on a glide that is
+nearly over still clicks.
 
 ```js
 import {createTouchScroll} from './touch.js';
@@ -469,7 +488,7 @@ The document limit is 512 KiB. Existing SDL builds keep their own renderer.
 With playwright-core available to Node, run
 `node mocida/tools/check-mui-web.cjs` after building the sample.
 The test uses Edge on Windows or a Chromium executable at CHROMIUM_PATH.
-It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling. It checks rendered pixels, signal events,
+It needs a WebGPU-capable adapter. `node --test mocida/tools/check-mui-bridge.mjs` checks the API bridge client and `node --test mocida/tools/check-mui-serve.mjs` checks the development server. `node --test mocida/tools/check-mui-touch.mjs` checks touch scrolling and the 2D presenter. It checks rendered pixels, signal events,
 responsive layout and a second run with WebGPU disabled. It mounts all 64 example documents and checks that the custom Canvas and the 3D frame respond to their shared signal.
 
 The [composed layouts](PARITY.md#composed-layouts-on-windows-and-the-web)

@@ -110,7 +110,7 @@ impl<'a> Interaction<'a> {
             return key(el);
         }
         let next = self.matched.len() + 1;
-        *self.matched.entry((keyword(el, "glassNamespace"), id)).or_insert(next)
+        *self.matched.entry((keyword(el, "glassNamespace").into_owned(), id.into_owned())).or_insert(next)
     }
     pub(super) fn spring(&mut self, el: &Element, lane: u8, target: f32, ms: f32) -> f32 {
         self.springs.entry((key(el), lane)).or_default().advance(

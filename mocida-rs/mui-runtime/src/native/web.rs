@@ -232,6 +232,7 @@ fn changes(form: &Form<'_>, out: &mut Vec<u8>) {
         for canvas in &form.canvases {
             if let Some(tick) = model["nodes"][canvas.web_index()]["canvas"]["frame"]["tick"].as_u64() {
                 LABELS.with(|l| l.set(Some(tick)));
+                canvas.hold_web();
             }
         }
         serde_json::to_writer(out, &model).unwrap();
@@ -808,7 +809,9 @@ mod tests {
         let config = crate::window_config(&doc, "Test");
         let mut form = Form::structure_for(&doc, &config, Some(Path::new("/mui")), true).unwrap();
         form.layout(800, 600);
-        assert_eq!(first_frame(&form), whole(&form));
+        let first = first_frame(&form);
+        assert_eq!(first, whole(&form));
+        let held = first["nodes"][0]["canvas"]["frame"]["labels"].as_array().unwrap().clone();
         let again = next(&form);
         assert_eq!(again["changed"].as_array().unwrap().len(), 1);
         assert!(again["signals"].is_null());
@@ -828,8 +831,9 @@ mod tests {
         let frame = change(&opened, 0)["canvas"]["frame"].clone();
         assert!(frame["labels"].is_array());
         let expected = whole(&form)["nodes"][0]["canvas"]["frame"].clone();
-        assert_eq!(frame["labels"].as_array().unwrap().len(), expected["labels"].as_array().unwrap().len());
-        for (a, b) in frame["labels"].as_array().unwrap().iter().zip(expected["labels"].as_array().unwrap()) {
+        let rows = unfold(&held, &frame["labels"]);
+        assert_eq!(rows.len(), expected["labels"].as_array().unwrap().len());
+        for (a, b) in rows.iter().zip(expected["labels"].as_array().unwrap()) {
             let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
             assert_eq!(a.len(), b.len());
             for (a, b) in a.iter().zip(b) {
@@ -840,6 +844,120 @@ mod tests {
             }
         }
         SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    /// The labels a browser rebuilds from the ones it holds and the runs of a later frame.
+    fn unfold(held: &[Value], rows: &Value) -> Vec<Value> {
+        let Some(rows) = rows.as_array() else { return held.to_vec() };
+        let mut out = Vec::new();
+        for row in rows {
+            let Some(first) = row[0].as_u64() else {
+                out.push(row.clone());
+                continue;
+            };
+            let (first, count, dy) = (first as usize, row[1].as_u64().unwrap() as usize, row[2].as_f64().unwrap());
+            for old in &held[first..first + count] {
+                let mut l = old.clone();
+                l[2] = json!(l[2].as_f64().unwrap() + dy);
+                if row[3] == 1 && l.as_array().unwrap().len() > 7 {
+                    l[10] = json!(l[10].as_f64().unwrap() + dy);
+                }
+                out.push(l);
+            }
+        }
+        out
+    }
+
+    fn scrolling(rows: &str, height: &str) -> Form<'static> {
+        let source = page(r#"Mesh3D(shape: "box", z: -100, scale: 20)"#).replace(
+            r##"Text("page", color: #ffffff)"##,
+            &format!("Scroll(width: 400, height: {height}) {{ VStack(width: 400) {{ {rows} }} }}"),
+        );
+        let doc: &'static Document = Box::leak(Box::new(mui_syntax::parse(&source)));
+        let config = crate::window_config(doc, "Test");
+        let mut form = Form::structure_for(doc, &config, Some(Path::new("/mui")), true).unwrap();
+        form.layout(800, 600);
+        form
+    }
+
+    fn rows_of(form: &Form<'_>) -> Vec<Value> {
+        whole(form)["nodes"][0]["canvas"]["frame"]["labels"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn scrolled_labels_travel_as_runs() {
+        let rows: String = (0..40)
+            .map(|i| format!(r##"Text("Line {i}", color: #ffffff, height: 30) Button("Go {i}", variant: "flat", width: 200, height: 40)"##))
+            .collect();
+        let mut form = scrolling(&rows, "300");
+        let mut held = first_frame(&form)["nodes"][0]["canvas"]["frame"]["labels"].as_array().unwrap().clone();
+        for dy in [10, 25, -7, 120, -60] {
+            form.event(1, 9, &format!("20,20,{dy},2")).unwrap();
+            let frame = change(&next(&form), 0)["canvas"]["frame"].clone();
+            let sent = frame["labels"].as_array().expect("moved labels");
+            assert!(sent.iter().any(|r| r[0].is_u64() && r[2].as_f64() == Some(-dy as f64)), "{sent:?}");
+            assert!(sent.len() < held.len() + 8);
+            held = unfold(&held, &frame["labels"]);
+            let expected = rows_of(&form);
+            assert_eq!(held.len(), expected.len());
+            for (a, b) in held.iter().zip(&expected) {
+                for (a, b) in a.as_array().unwrap().iter().zip(b.as_array().unwrap()) {
+                    match (a.as_f64(), b.as_f64()) {
+                        (Some(a), Some(b)) => assert!((a - b).abs() < 1e-3, "{a} {b}"),
+                        _ => assert_eq!(a, b),
+                    }
+                }
+            }
+        }
+        // A frame that shows the same labels sends none.
+        form.refresh_composed().unwrap();
+        assert!(change(&next(&form), 0)["canvas"]["frame"]["labels"].is_null());
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn a_finger_scrolls_without_hover_and_says_when_to_settle() {
+        let rows: String = (0..20)
+            .map(|i| format!(r##"VStack(width: 300, height: 60, hoverBackground: #ff0000, transition: 200, onClick: {{ open = 1 }}) {{ Text("Card {i}", color: #ffffff) }}"##))
+            .collect();
+        let mut form = scrolling(&rows, "300");
+        let before = first_frame(&form);
+        assert!(before["nodes"][0]["canvas"]["frame"].get("settle").is_none());
+        let card = (0..form.controls.len()).find(|&i| form.composed_target(i).is_some_and(|t| t.1 == 5)).expect("a card");
+        form.event(card, 2, "20,20").unwrap();
+        form.event(1, 9, "20,20,200,2").unwrap();
+        let after = next(&form);
+        assert_eq!(after["ride"][5].as_f64().unwrap(), before["ride"][5].as_f64().unwrap() - 200.);
+        let settle = change(&after, 0)["canvas"]["frame"]["settle"].as_u64().expect("only the settling frame is due");
+        assert!((1..=181).contains(&settle));
+        // Cards that came into view keep their order and their targets.
+        let names: Vec<String> = (0..form.controls.len())
+            .filter_map(|i| form.composed_accessibility(i))
+            .filter_map(|a| a["name"].as_str().map(str::to_owned))
+            .collect();
+        let cards: Vec<usize> = names.iter().filter_map(|n| n.strip_prefix("Card ")?.parse().ok()).collect();
+        assert!(cards.contains(&4) && cards.windows(2).all(|w| w[0] + 1 == w[1]), "{names:?}");
+        std::thread::sleep(std::time::Duration::from_millis(settle + 20));
+        form.event(0, 10, "").unwrap();
+        assert_eq!(form.controls[0].value, 0);
+        SENT.with(|sent| sent.borrow_mut().clear());
+    }
+
+    #[test]
+    fn sizes_may_mix_the_window_and_conditions() {
+        let rows: String = (0..40).map(|i| format!(r##"Text("Line {i}", color: #ffffff, height: 30)"##)).collect();
+        let mut form = scrolling(&rows, "Window.height - 60 - (open == 1 ? 60 : 0)");
+        assert_eq!(form.composed_ride().unwrap()[3], 540.);
+        form.update("open".into(), "1".into()).unwrap();
+        form.refresh_composed().unwrap();
+        assert_eq!(form.composed_ride().unwrap()[3], 480.);
+    }
+
+    #[test]
+    fn invisible_captions_stay_accessible() {
+        let form = scrolling(r##"Button("Hidden", variant: "flat", color: #00000000, width: 200, height: 40)"##, "300");
+        assert!(!rows_of(&form).iter().any(|l| l[0] == "Hidden"));
+        assert!((0..form.controls.len()).filter_map(|i| form.composed_accessibility(i)).any(|a| a["name"] == "Hidden"));
     }
 
     fn next(form: &Form<'_>) -> Value {

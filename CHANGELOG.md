@@ -49,6 +49,9 @@ All notable changes to this monorepo.
 - `focusItem: -1` of a `Scroll` glides to the end of its content on each `focusTick`.
 
 ### Changed
+- Lighter scrolling in composed browser views: touch screens draw the backing at up to 2x, moved labels
+  travel as runs, a resting scroll waits for one settling frame, and offscreen clickable groups are skipped.
+- The 2D fallback of composed views shifts scrolled pixels and converts only the changed areas.
 - Composed native views repaint only the areas that changed since the last
   frame. `MOCIDA_FULL_REPAINT=1` draws every frame whole, to compare.
   Still panels under what moves are kept, not drawn again on each frame. A frame
@@ -67,6 +70,8 @@ All notable changes to this monorepo.
 - `filterBlur` no longer draws a frost veil — real blur of painted pixels.
 
 ### Fixed
+- Touch scrolling no longer leaves hover effects animating or hides text fields while they move.
+- Sizes that mix window metrics with conditions on signals, such as `Window.height - (open > 0 ? 60 : 0)`.
 - Text fields in a composed `Scroll` no longer turn white while it moves (Win32): their text is part of
   the frame until they rest, and their windows come back together, already painted. Scrolling past
   many fields now moves on every refresh of the screen.

@@ -11863,7 +11863,7 @@ impl Env {
 /// Find a prop by name. (Typed extraction lives in `mui_syntax::style`; this
 /// is only for props the runtime inspects structurally, like `onClick`.)
 fn find_prop<'a>(el: &'a Element, name: &str) -> Option<&'a Prop> {
-    el.props.iter().find(|p| p.name == name)
+    mui_syntax::style::prop(el, name)
 }
 
 /// `colors: [#a, #b, …]` for multi-stop widget fill gradients.

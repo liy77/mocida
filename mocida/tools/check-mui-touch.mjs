@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createTouchScroll, keepsTouch} from '../../mocida-rs/mui-dev/web/touch.js';
+import {createTouchScroll, keepsTouch, backingDensity} from '../../mocida-rs/mui-dev/web/touch.js';
+import {createTilePresenter, shiftPixels} from '../../mocida-rs/mui-dev/web/graphics.js';
 
 function rig(limit = Infinity) {
   const r = {at: 0, began: 0, queue: [], now: 0};
@@ -66,4 +67,64 @@ test('only targets with their own drag keep the gesture', () => {
   const input = {tagName: 'INPUT', type: 'text', dataset: {}};
   assert.equal(keepsTouch(input, null), false);
   assert.ok(keepsTouch(input, input));
+});
+
+test('a slow glide lets the next press click and a release waits for the next frame', () => {
+  const r = rig();
+  r.touch.down(1, 50, 500, 0);
+  r.touch.move(1, 50, 480, 16);
+  r.touch.move(1, 50, 440, 32);
+  assert.equal(r.touch.active, true);
+  r.touch.up(1, 32);
+  assert.equal(r.at, 0);
+  r.run();
+  assert.ok(r.at > 40);
+  r.run(80);
+  assert.equal(r.touch.active, true);
+  assert.equal(r.touch.down(2, 50, 300, r.now), false);
+  assert.equal(r.touch.active, false);
+});
+
+test('touch screens draw the backing at up to 2x', () => {
+  assert.equal(backingDensity(3, true), 2);
+  assert.equal(backingDensity(1.5, true), 1.5);
+  assert.equal(backingDensity(3, false), 3);
+  assert.equal(backingDensity(0, true), 1);
+});
+
+test('shifted pixels move both ways inside their area', () => {
+  const grid = () => Uint32Array.from({length: 12}, (_, i) => i);
+  let a = grid();
+  shiftPixels(a, 3, 1, 0, 2, 4, -1);
+  assert.deepEqual([...a], [0, 4, 5, 3, 7, 8, 6, 10, 11, 9, 10, 11]);
+  a = grid();
+  shiftPixels(a, 3, 1, 0, 2, 4, 1);
+  assert.deepEqual([...a], [0, 1, 2, 3, 1, 2, 6, 4, 5, 9, 7, 8]);
+  a = grid();
+  shiftPixels(a, 3, 0, 0, 3, 4, 2);
+  assert.deepEqual([...a], [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
+});
+
+test('the 2D presenter converts only what changed', () => {
+  const w = 4, h = 6, src = new Uint32Array(w * h), shown = new Uint32Array(w * h), puts = [];
+  const el = {width: 0, height: 0, getContext: () => ({putImageData(img, _, __, x = 0, y = 0, u = w, v = h) {
+    puts.push([x, y, u, v]);
+    const px = new Uint32Array(img.data.buffer);
+    for (let j = y; j < y + v; j++) for (let i = x; i < x + u; i++) shown[j * w + i] = px[j * w + i];
+  }})};
+  const p = createTilePresenter(() => src.buffer, el, (width, height) => ({width, height, data: new Uint8ClampedArray(width * height * 4)}));
+  const draw = (tick, dirty, shift = null) => p.draw({canvas: {frame: {width: w, height: h, pixels: 0, tick, dirty, shift}}});
+  const check = () => src.forEach((c, i) => assert.equal(shown[i], ((c & 0xff00ff00) | ((c & 0xff) << 16) | ((c >>> 16) & 0xff)) >>> 0));
+  src.forEach((_, i) => { src[i] = 0xff102030 + i * 0x030201; });
+  draw(1, null); check();
+  draw(1, null);
+  assert.equal(puts.length, 1);
+  src[5] = 0x80ff0000;
+  draw(2, [[1, 1, 1, 1]]); check();
+  assert.deepEqual(puts[1], [1, 1, 1, 1]);
+  shiftPixels(src, w, 0, 1, w, 5, -2);
+  src.fill(0xff0000ff, 16);
+  draw(3, [[0, 4, 4, 2]], [0, 1, 4, 5, -2]); check();
+  src.fill(0xff00ff00);
+  draw(9, []); check();
 });

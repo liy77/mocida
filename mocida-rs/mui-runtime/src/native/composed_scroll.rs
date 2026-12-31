@@ -241,15 +241,23 @@ impl Frame {
         }
         let scale = self.scale;
         let key_of = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| (v * 8.).round() as i32);
-        let mut places: Vec<([i32; 4], usize)> =
-            from.iter().enumerate().filter_map(|(i, op)| Some((key_of(below(op.place(scale)?)), i))).collect();
-        places.sort_unstable();
+        // Calls mostly keep their order, so the index is only built when one does not.
+        let mut places: Option<Vec<([i32; 4], usize)>> = None;
         let mut kept = vec![false; from.len()];
         let mut next = 0;
         let mut missed = 0;
         let mut disordered = 0;
         for op in to {
             let found = op.place(scale).and_then(|r| {
+                if from.get(next).is_some_and(|old| old.shifted(op, dy, scale)) {
+                    return Some(next);
+                }
+                let places = places.get_or_insert_with(|| {
+                    let mut places: Vec<([i32; 4], usize)> =
+                        from.iter().enumerate().filter_map(|(i, op)| Some((key_of(below(op.place(scale)?)), i))).collect();
+                    places.sort_unstable();
+                    places
+                });
                 let key = key_of(r);
                 let at = places.partition_point(|&p| p < (key, next));
                 places[at..].iter().take_while(|p| p.0 == key).map(|p| p.1).find(|&i| !kept[i] && from[i].shifted(op, dy, scale))
@@ -261,7 +269,7 @@ impl Frame {
                 }
                 None => {
                     missed += 1;
-                    if from.iter().enumerate().any(|(i, old)| !kept[i] && old.shifted(op, dy, scale)) {
+                    if cfg!(test) && from.iter().enumerate().any(|(i, old)| !kept[i] && old.shifted(op, dy, scale)) {
                         disordered += 1;
                     }
                     add(&mut areas, op.area);

@@ -325,7 +325,7 @@ fn measure<'a>(item: &Item<'a>, origin: (f32, f32), marks: &mut Vec<Mark<'a>>) -
     let name = el.name.as_str();
     let button = name == "Button";
     if button {
-        if !matches!(keyword(el, "variant").as_str(), "row" | "flat") {
+        if !matches!(&*keyword(el, "variant"), "row" | "flat") {
             return None;
         }
     } else if !matches!(name, "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer" | "Image" | "Divider" | "Ring") {

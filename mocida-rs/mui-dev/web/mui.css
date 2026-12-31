@@ -35,6 +35,10 @@ body { margin:0; background:#e7ecf2; }
 .mui .sheet { position:absolute; left:0; top:0; width:0; height:0; will-change:transform; }
 .mui .label { position:absolute; left:0; top:0; white-space:pre; line-height:1.25; align-items:center; contain:layout style; }
 .mui .target { left:0; top:0; contain:strict; }
+.mui .slides { left:0; top:0; }
+@media (pointer:coarse) {
+  .mui [data-action] { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
+}
 .mui .ride { position:absolute; left:0; top:0; overflow:hidden; contain:strict; pointer-events:none; }
 .mui .ride .sheet { will-change:auto; }
 .mui .ride .target { pointer-events:auto; }

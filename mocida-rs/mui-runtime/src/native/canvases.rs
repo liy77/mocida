@@ -726,10 +726,16 @@ impl Entry {
     pub(super) fn write_web(&self, out: &mut Vec<u8>, held: &mut Option<u64>) -> bool {
         let program = self.program.borrow();
         let Program::Composite(frame) = &*program else { return false };
-        let frame = frame.borrow();
+        let mut frame = frame.borrow_mut();
         let tick = Some(frame.frame_tick());
         frame.write_packet(out, std::mem::replace(held, tick) != tick);
         true
+    }
+    /// Notes that the browser received the labels of the whole frame.
+    pub(super) fn hold_web(&self) {
+        if let Program::Composite(frame) = &*self.program.borrow() {
+            frame.borrow_mut().hold_labels();
+        }
     }
     pub(super) fn web(&self, controls: &[ffi::UINativeControl]) -> (usize, serde_json::Value) {
         use serde_json::{json, Value};

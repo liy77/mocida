@@ -1,7 +1,8 @@
 //! Layout for styled, overlapping subtrees. Stock buttons and editors remain
 //! real controls. A shared backing layer holds clipped decorations and labels.
 use super::*;
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use mui_syntax::ast::Prop;
+use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 #[path = "composed_controls.rs"]
 mod materials;
 #[path = "composed_motion.rs"]
@@ -132,11 +133,12 @@ fn sides(el: &Element, key: &str) -> Edges {
 pub(super) fn flag(el: &Element, key: &str) -> bool {
     style::bool_prop(el, key) == Some(true)
 }
-fn keyword(el: &Element, key: &str) -> String {
-    style::enum_member(el, key)
-        .or_else(|| style::string_prop(el, key))
-        .unwrap_or_default()
-        .to_ascii_lowercase()
+/// Whether a wheel event "x,y,dy,2" comes from a finger on a touch screen.
+fn touched(text: &str) -> bool {
+    text.ends_with(",2") && text.bytes().filter(|&b| b == b',').count() == 3
+}
+fn keyword<'a>(el: &'a Element, key: &str) -> Cow<'a, str> {
+    style::keyword(el, key)
 }
 fn packed(c: style::Rgba) -> u32 {
     u32::from_be_bytes([c.a, c.r, c.g, c.b])
@@ -243,13 +245,14 @@ const FOCUS_GLIDE: f32 = 360.;
 const FOCUS_GLOW: f32 = 1700.;
 
 fn color(el: &Element, key: &str) -> Option<u32> {
-    let value = &find_prop(el, key)?.value;
+    let prop = find_prop(el, key)?;
+    let value = &prop.value;
     if let PropValue::Expr(e) = value {
         if matches!(&e.kind, ExprKind::Ident(n) if n == "auto") {
             return Some(AUTO_INK);
         }
     }
-    if let Some(c) = style::color_prop(el, key) {
+    if let Some(c) = style::color_value(prop) {
         return Some(packed(c));
     }
     let PropValue::Expr(e) = value else {
@@ -277,8 +280,12 @@ fn lit(el: &Element, key: &str, default: f32) -> f32 {
 }
 /// A number that may be bound to a signal (`max: effortMax`), read with the current values.
 fn live(el: &Element, key: &str, default: f32, env: &Env) -> f32 {
-    let values = style::ReactiveEnv { signals: (*env.vars).clone() };
-    style::f32_prop_reactive(el, key, Some(&values))
+    let Some(prop) = find_prop(el, key) else { return default };
+    style::f32_prop(el, key)
+        .or_else(|| match &prop.value {
+            PropValue::Expr(e) => style::eval_dim_value(e, &env.vars),
+            _ => None,
+        })
         .filter(|x| x.is_finite())
         .unwrap_or(default)
 }
@@ -385,8 +392,11 @@ fn glyph_em(ch: char) -> f32 {
 }
 /// Font family requested by a control, or empty for the host default.
 fn face(el: &Element) -> String {
-    style::string_prop(el, "font")
-        .or_else(|| style::string_prop(el, "fontFamily"))
+    face_ref(el).into_owned()
+}
+fn face_ref(el: &Element) -> Cow<'_, str> {
+    style::string_ref(el, "font")
+        .or_else(|| style::string_ref(el, "fontFamily"))
         .unwrap_or_default()
 }
 
@@ -534,7 +544,17 @@ struct Comfort {
 }
 impl Eval<'_> {
     fn number(&self, el: &Element, k: &str, default: f32) -> f32 {
-        if let Some(s) = style::string_prop(el, k) {
+        match find_prop(el, k) {
+            Some(prop) => self.number_of(prop, default),
+            None => default.clamp(-32767., 32767.),
+        }
+    }
+    /// `number` of a prop already found.
+    fn number_of(&self, prop: &Prop, default: f32) -> f32 {
+        if let PropValue::Expr(Expr { kind: ExprKind::Literal(Literal::Int(n)), .. }) = &prop.value {
+            return (*n as f32).clamp(-32767., 32767.);
+        }
+        if let Some(s) = style::string_value(prop) {
             if let Some(v) = s.strip_suffix("vw").and_then(|n| n.trim().parse::<f32>().ok()) {
                 if let Some(w) = self.dims.window_w {
                     return (w * v / 100.).clamp(-32767., 32767.);
@@ -546,10 +566,17 @@ impl Eval<'_> {
                 }
             }
         }
-        style::f32_prop_reactive(el, k, Some(&self.values))
-            .or_else(|| style::dim_prop(el, k, &self.dims))
-            .or_else(|| match &find_prop(el, k)?.value {
-                PropValue::Expr(e) => self.mixed_dim(e),
+        style::f32_value(prop, Some(&self.values))
+            .or_else(|| style::dim_value(prop, &self.dims))
+            .or_else(|| match &prop.value {
+                PropValue::Expr(e) => self.mixed_dim(e).or_else(|| match e.kind {
+                    // Conditions and comparisons that read the window too. A bare
+                    // `true` keeps the default its reader chose.
+                    ExprKind::Binary { .. } | ExprKind::Ternary { .. } | ExprKind::Call { .. } | ExprKind::NullCoalesce { .. } => {
+                        style::eval_dim_mixed(e, &self.dims, &self.values.signals)
+                    }
+                    _ => None,
+                }),
                 _ => None,
             })
             .filter(|n| n.is_finite())
@@ -561,9 +588,12 @@ impl Eval<'_> {
         match &e.kind {
             ExprKind::Ident(name) => self.values.signals.get(name)?.parse().ok(),
             ExprKind::Binary { op, lhs, rhs } => {
+                use mikasa_syntax::expr::BinOp;
+                if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+                    return None;
+                }
                 let a = self.mixed_dim(lhs)?;
                 let b = self.mixed_dim(rhs)?;
-                use mikasa_syntax::expr::BinOp;
                 match op {
                     BinOp::Add => Some(a + b),
                     BinOp::Sub => Some(a - b),
@@ -588,23 +618,26 @@ impl Eval<'_> {
         }
     }
     fn dim(&self, el: &Element, k: &str, available: f32) -> Option<f32> {
-        find_prop(el, k)?;
-        if let Some(s) = style::string_prop(el, k) {
-            if let Some(v) = s.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()) {
-                return Some((v * available / 100.).clamp(0., 32767.));
+        let prop = find_prop(el, k)?;
+        if !matches!(&prop.value, PropValue::Expr(Expr { kind: ExprKind::Literal(Literal::Int(_)), .. })) {
+            if let Some(s) = style::string_value(prop) {
+                if let Some(v) = s.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()) {
+                    return Some((v * available / 100.).clamp(0., 32767.));
+                }
             }
         }
-        Some(self.number(el, k, available).max(0.))
+        Some(self.number_of(prop, available).max(0.))
     }
     fn text(&self, el: &Element, k: &str) -> String {
-        if let Some(PropValue::Expr(e)) = find_prop(el, k).map(|p| &p.value) {
+        let Some(prop) = find_prop(el, k) else { return String::new() };
+        if let PropValue::Expr(e) = &prop.value {
             if let ExprKind::Ident(name) = &e.kind {
                 if let Some(value) = self.env.get(name) {
                     return value.to_owned();
                 }
             }
         }
-        keyword(el, k)
+        keyword(el, k).into_owned()
     }
     fn expand<'a>(
         &mut self,
@@ -737,6 +770,23 @@ struct DrawStyle {
     rich: bool,
     auto_ink: bool,
     shimmer: bool,
+    /// Whether the element is a group that takes clicks, and its font.
+    group: bool,
+    face: String,
+    /// The corner radius, and what an Image draws.
+    radius: f32,
+    image: Option<Box<ImageLook>>,
+}
+/// What an Image reads from its props on every frame.
+struct ImageLook {
+    src: String,
+    clicks: bool,
+    blur: usize,
+    auto: bool,
+    fit: String,
+    turn: f32,
+    turns: bool,
+    spin: f32,
 }
 /// The authored look of a `variant: "flat"` button.
 #[derive(Clone, Copy)]
@@ -760,7 +810,7 @@ struct Shade {
 }
 impl Shade {
     fn of(el: &Element, key: &str) -> Option<Self> {
-        let s = style::parse_css_shadow(&style::string_prop(el, key)?)?;
+        let s = style::parse_css_shadow(&style::string_ref(el, key)?)?;
         Some(Shade { dx: s.dx, dy: s.dy, spread: s.spread, blur: s.blur, color: packed(s.color) })
     }
 }
@@ -785,6 +835,8 @@ impl DrawStyle {
         }
         let has = |k: &str| find_prop(el, k).is_some();
         let text = el.name == "Text";
+        let radius = lit(el, "radius", 0.);
+        let word = |k: &str| if text { keyword(el, k) } else { Cow::Borrowed("") };
         let control = matches!(el.name.as_str(),
             "Button" | "Input" | "TextField" | "TextInput" | "Slider" | "Toggle" | "Switch" | "Checkbox" | "Radio" |
             "RadioButton" | "ProgressBar" | "SegmentedControl") || has("material") || has("effect");
@@ -804,19 +856,19 @@ impl DrawStyle {
                 plain: !has("glassTransition") && !has("glassEffectID"),
             }),
             clips: el.name == "Scroll" || keyword(el, "overflow") == "clip",
-            clip_radius: lit(el, "clipRadius", lit(el, "radius", 0.)).max(0.),
+            clip_radius: lit(el, "clipRadius", radius).max(0.),
             hover_scale: lit(el, "hoverScale", 1.),
             transition: style::f32_prop(el, "transition").filter(|x| x.is_finite()),
             eased: lit(el, "transitionEase", 0.) == 2.,
             delay: lit(el, "delay", 0.),
             fade_in: lit(el, "fadeIn", 0.),
             color: if text { color(el, "color") } else { None },
-            align: match if text { keyword(el, "align") } else { String::new() }.as_str() {
+            align: match &*word("align") {
                 "center" => Align::Middle,
                 "right" => Align::End,
                 _ => Align::Start,
             },
-            v_align: match if text { keyword(el, "vAlign") } else { String::new() }.as_str() {
+            v_align: match &*word("vAlign") {
                 "center" | "middle" => Align::Middle,
                 "bottom" => Align::End,
                 _ => Align::Start,
@@ -831,7 +883,20 @@ impl DrawStyle {
             hover: color(el, "hoverBackground"),
             tracks_hover: find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some(),
             flow: lit(el, "borderFlow", 0.),
-            animate_in: keyword(el, "animateIn"),
+            animate_in: keyword(el, "animateIn").into_owned(),
+            group: group_click(el) && el.name != "Image",
+            face: if text || el.name == "Button" { face(el) } else { String::new() },
+            radius,
+            image: (el.name == "Image").then(|| Box::new(ImageLook {
+                src: style::string_prop(el, "src").or_else(|| style::string_prop(el, "source")).unwrap_or_default(),
+                clicks: has("onClick"),
+                blur: ev.number(el, "blur", 0.).clamp(0., 64.).round() as usize,
+                auto: color(el, "tint").or_else(|| color(el, "color")) == Some(AUTO_INK),
+                fit: style::enum_member(el, "fillMode").unwrap_or_default(),
+                turn: lit(el, "rotation", 0.),
+                turns: has("hoverRotate"),
+                spin: lit(el, "spin", 0.),
+            })),
             flat_button: el.name == "Button"
                 && keyword(el, "variant") == "flat"
                 && !el.props.iter().any(|p| matches!(p.name.as_str(),
@@ -930,7 +995,7 @@ impl<'a> Item<'a> {
             ) {
                 return Err(format!("unsupported composed element {}", el.name));
             }
-            only(
+            supported(
                 el,
                 &[
                     "id",
@@ -1171,7 +1236,7 @@ impl<'a> Item<'a> {
             return Err("invalid composed label".into());
         }
         let size = ev
-            .number(el, "size", ev.number(el, "fontSize", 15.))
+            .number(el, "size", if find_prop(el, "fontSize").is_some() { ev.number(el, "fontSize", 15.) } else { 15. })
             .clamp(1., 512.)
             * if el.name == "Text" { ev.comfort.text } else { 1. };
         let bold = flag(el, "bold") || keyword(el, "weight") == "bold";
@@ -1240,13 +1305,13 @@ impl<'a> Item<'a> {
         let mut plain = (button || matches!(el.name.as_str(),
             "VStack" | "HStack" | "ZStack" | "Stack" | "Grid" | "Text" | "Rectangle" | "Spacer" | "Image" | "Divider"))
             && !self.sticky
-            && (button || find_prop(el, "onClick").is_none())
+            && (button || find_prop(el, "onClick").is_none() || group_click(el))
             && !el.props.iter().any(|p| matches!(p.name.as_str(),
                 "onEscape" | "onRightClick" | "modal" | "interactive" | "scale" | "rotation" | "textShadow" | "rich" |
                 "reflect" | "filterBlur" | "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" |
                 "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition"));
         let mut reach = 16.;
-        if let Some(s) = style::string_prop(el, "shadow").and_then(|s| style::parse_css_shadow(&s)) {
+        if let Some(s) = style::string_ref(el, "shadow").and_then(|s| style::parse_css_shadow(&s)) {
             reach += s.dy.abs() + s.blur.abs() + s.spread.abs();
         }
         let grow = lit(el, "hoverScale", 1.);
@@ -1276,22 +1341,22 @@ impl<'a> Item<'a> {
     fn collect_resting(&self, origin: (f32, f32), out: &mut Vec<(&'a Element, String, Rect, i32)>) {
         let el = self.el;
         let r = self.rect.offset(origin.0, origin.1);
-        let kind = if el.name == "Button" {
-            7
-        } else if group_click(el) {
-            5
-        } else if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
-            4
-        } else {
-            0
-        };
-        if kind != 0 {
-            out.push((el, self.label.clone(), r, kind));
+        if el.name == "Button" {
+            out.push((el, self.label.clone(), r, 7));
+            return;
         }
-        if kind != 7 {
-            for child in &self.children {
-                child.collect_resting((r.x, r.y), out);
-            }
+        // Text and pictures out of view leave no target behind.
+        if el.name == "Text" || el.name == "Image" {
+            return;
+        }
+        if find_prop(el, "hoverScale").is_some() || find_prop(el, "hoverBackground").is_some() {
+            out.push((el, self.label.clone(), r, 4));
+        }
+        if group_click(el) {
+            out.push((el, self.label.clone(), r, 5));
+        }
+        for child in &self.children {
+            child.collect_resting((r.x, r.y), out);
         }
     }
     /// How wide the note is, with its delivery marks.
@@ -1481,7 +1546,7 @@ impl<'a> Item<'a> {
                     }
                     c.rect.x = pos + a;
                     let slack = extent - c.rect.h - b - e;
-                    c.rect.y = b + match axis.as_str() {
+                    c.rect.y = b + match &*axis {
                         "end" | "bottom" => slack,
                         "start" | "top" | "stretch" => 0.,
                         _ => slack * 0.5,
@@ -1495,7 +1560,7 @@ impl<'a> Item<'a> {
                     c.fill_width(ev, extent, high);
                     c.reach_edge(extent - a - d);
                     let slack = extent - a - d - c.rect.w;
-                    c.rect.x = a + match axis.as_str() {
+                    c.rect.x = a + match &*axis {
                         "center" => slack * 0.5,
                         "trailing" | "end" => slack,
                         _ => 0.,
@@ -1536,7 +1601,7 @@ impl<'a> Item<'a> {
                 },
                 "Text" => {
                     let mode = if flag(el, "wrap") {
-                        "word".to_owned()
+                        Cow::Borrowed("word")
                     } else {
                         keyword(el, "wrap")
                     };
@@ -1646,12 +1711,35 @@ impl<'a> Item<'a> {
 }
 
 fn signal(el: &Element, k: &str) -> String {
-    if let Some(PropValue::Expr(e)) = find_prop(el, k).map(|p| &p.value) {
+    signal_ref(el, k).into_owned()
+}
+fn signal_ref<'a>(el: &'a Element, k: &str) -> Cow<'a, str> {
+    let Some(prop) = find_prop(el, k) else { return Cow::Borrowed("") };
+    if let PropValue::Expr(e) = &prop.value {
         if let ExprKind::Ident(name) = &e.kind {
-            return name.clone();
+            return Cow::Borrowed(name);
         }
     }
-    style::string_prop(el, k).unwrap_or_default()
+    style::string_value(prop).unwrap_or_default()
+}
+/// `only` for the long list of props a composed element accepts, which every layout checks.
+fn supported(el: &Element, names: &[&'static str]) -> Result<(), String> {
+    if el.key.is_some() || !el.positionals_rest.is_empty() {
+        return only(el, names);
+    }
+    thread_local! {
+        static SET: RefCell<HashSet<&'static str>> = RefCell::default();
+    }
+    let fine = SET.with(|set| {
+        let mut set = set.borrow_mut();
+        if set.is_empty() {
+            set.extend(names.iter().copied());
+        }
+        el.props.iter().enumerate().all(|(i, p)| {
+            set.contains(p.name.as_str()) && !el.props[..i].iter().any(|q| q.name.len() == p.name.len() && q.name == p.name)
+        })
+    });
+    if fine { Ok(()) } else { only(el, names) }
 }
 struct Hit<'a> {
     el: &'a Element,
@@ -1921,7 +2009,7 @@ fn target_kind(name: &str) -> i32 {
 fn padded(el: &Element, side: &str) -> bool {
     find_prop(el, "padding").is_some()
         || find_prop(el, "paddingX").is_some()
-        || find_prop(el, &format!("padding{side}")).is_some()
+        || find_prop(el, if side == "Left" { "paddingLeft" } else { "paddingRight" }).is_some()
 }
 /// A group, label or picture with `onClick` is one pointer target for its whole box.
 fn group_click(el: &Element) -> bool {
@@ -2035,8 +2123,8 @@ fn reserve_targets<'a>(
                 n += usize::from(
                     flag(el, "pointerLight")
                         || find_prop(el, "interactive").is_some()
-                        || matches!(keyword(el, "effect").as_str(), "metal" | "liquid-metal")
-                        || matches!(keyword(el, "material").as_str(), "metal" | "liquid-metal"),
+                        || matches!(&*keyword(el, "effect"), "metal" | "liquid-metal")
+                        || matches!(&*keyword(el, "material"), "metal" | "liquid-metal"),
                 );
                 *mouse += n * repeat;
                 if target {
@@ -2269,6 +2357,10 @@ impl<'a> Interaction<'a> {
     /// An editor that moves is parked too, until it rests: moving its window along would show the
     /// system's white or another field's text for a moment, and cost a good part of each frame.
     fn carry_editors(&mut self, frame: &mut Frame, ev: &Eval) {
+        // A browser moves its fields along with the page, and hiding one would close the keyboard.
+        if self.browser {
+            return;
+        }
         let mut placed = HashMap::with_capacity(self.editors.len());
         let mut count: HashMap<usize, usize> = HashMap::new();
         let mut moving = Vec::new();
@@ -2623,6 +2715,15 @@ impl<'a> Interaction<'a> {
             dy -= goal - from;
         }
     }
+    /// A finger drags the content: it follows at once and leaves no hover behind.
+    fn touch(&mut self, x: f32, y: f32, dy: f32) {
+        self.wheel_at = (x, y);
+        self.pointer = None;
+        self.previous = None;
+        self.pressed = false;
+        self.active = 0;
+        self.drag(x, y, dy);
+    }
     /// Moves the areas under the pointer right away.
     fn drag(&mut self, x: f32, y: f32, mut dy: f32) {
         self.wheeled = Some(Instant::now());
@@ -2648,8 +2749,8 @@ impl<'a> Interaction<'a> {
         let el = item.el;
         if flag(el, "pointerLight")
             || find_prop(el, "interactive").is_some()
-            || matches!(keyword(el, "effect").as_str(), "metal" | "liquid-metal")
-            || matches!(keyword(el, "material").as_str(), "metal" | "liquid-metal")
+            || matches!(&*keyword(el, "effect"), "metal" | "liquid-metal")
+            || matches!(&*keyword(el, "material"), "metal" | "liquid-metal")
         {
             self.target(item, r, 6);
         }
@@ -2800,7 +2901,7 @@ impl<'a> Interaction<'a> {
             scale += (style.hover_scale - scale) * hover;
         }
         // Register the group before its children so a nested control still wins the hit.
-        if group_click(el) && el.name != "Image" {
+        if style.group {
             let id = self.target(item, r, 5);
             if self.browser {
                 self.hits[id - 1].visible = r.intersection(clip);
@@ -2871,13 +2972,14 @@ impl<'a> Interaction<'a> {
             r = Rect::new(r.x - dx * 0.5, r.y - dy * 0.5, r.w + dx, r.h + dy);
         }
         if let Some(s) = style.shadow {
-            let mut ink = Ink::flat(s.color, lit(el, "radius", 0.));
+            let mut ink = Ink::flat(s.color, style.radius);
             ink.blur = s.blur;
             ink.opacity = opacity;
             ink.rotation = lit(el, "rotation", 0.) % 360.;
             frame.shape(r.offset(s.dx, s.dy).inset(-s.spread), clip, &ink);
         }
-        let mut ink = style.ink.clone();
+        let bare = el.name == "Text" && style.ink.fill == 0 && !style.reflect && style.hover.is_none();
+        let mut ink = if bare { Ink::default() } else { style.ink.clone() };
         ink.opacity = opacity;
         if el.name != "Text" || ink.fill != 0 {
             if ink.opacity > 0. && (ink.fill >> 24 != 0 || ink.end.is_some_and(|c| c >> 24 != 0)) {
@@ -3016,7 +3118,7 @@ impl<'a> Interaction<'a> {
                                 y,
                                 size: item.size,
                                 bold: item.bold,
-                                font: face(el),
+                                font: style.face.clone(),
                                 color: paint::alpha(c, opacity),
                             })
                         };
@@ -3227,12 +3329,13 @@ impl<'a> Interaction<'a> {
                 self.target(item, r, 5);
             }
             "Image" => {
-                let src = image_source(el, &item.label);
-                if find_prop(el, "onClick").is_some() {
+                let Some(look) = style.image.as_deref() else { return Ok(()) };
+                let src: &str = if look.src.is_empty() { &item.label } else { &look.src };
+                if look.clicks {
                     let id = self.target(item, r, 5);
                     self.hits[id - 1].visible = r.intersection(clip);
                 }
-                let cached = self.pictures.get(&src).cloned();
+                let cached = self.pictures.get(src).cloned();
                 let shown = ((r.w * frame.scale).ceil().max(0.) as usize, (r.h * frame.scale).ceil().max(0.) as usize);
                 let picture = if let Some(old) = cached {
                     if let Some(path) = old.source_path.as_deref() {
@@ -3249,23 +3352,23 @@ impl<'a> Interaction<'a> {
                     }
                 } else if !src.is_empty() {
                     let p = image_file(&src);
-                    if p.is_file() { self.picture(&src, &p, shown) } else { None }
+                    if p.is_file() { self.picture(src, &p, shown) } else { None }
                 } else {
                     None
                 };
                 if let Some(mut picture) = picture {
                     picture.drawn.set(self.frame_no);
-                    let blur = ev.number(el, "blur", 0.).clamp(0., 64.).round() as usize;
+                    let blur = look.blur;
                     if blur > 0 {
                         picture = picture.blurred(blur);
                     }
-                    if color(el, "tint").or_else(|| color(el, "color")) == Some(AUTO_INK) {
+                    if look.auto {
                         picture = picture.tinted(frame.probe(r, self.dark, auto_ink));
                     }
                     let (pw, ph) = picture.size();
-                    let fit = style::enum_member(el, "fillMode").unwrap_or_default();
+                    let fit = look.fit.as_str();
                     let mut clip = clip;
-                    let area = if matches!(fit.as_str(), "stretch" | "scale") {
+                    let area = if matches!(fit, "stretch" | "scale") {
                         r
                     } else if fit == "cover" {
                         clip = clip.intersection(r);
@@ -3275,22 +3378,22 @@ impl<'a> Interaction<'a> {
                         let k = (r.w / pw).min(r.h / ph);
                         Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
                     };
-                    let mut turn = lit(el, "rotation", 0.);
-                    if find_prop(el, "hoverRotate").is_some() {
+                    let mut turn = look.turn;
+                    if look.turns {
                         let reach = lit(el, "hoverReach", 12.).max(0.);
                         let zone = Rect::new(r.x - reach, r.y - reach, r.w + reach * 2., r.h + reach * 2.);
                         let over = self.pointer.is_some_and(|(x, y)| zone.contains(x, y));
                         let ms = lit(el, "transition", 520.);
                         turn += self.spring(el, 41, if over { 1. } else { 0. }, ms) * lit(el, "hoverRotate", 0.);
                     }
-                    let spin = lit(el, "spin", 0.);
+                    let spin = look.spin;
                     if spin != 0. && r.intersection(clip).w > 0. {
                         turn += (self.elapsed * spin / 1000.) % 360.;
                         self.animate = true;
                     }
                     let shape = if fit == "cover" { r } else { area };
                     if picture.moves() && blur == 0 && turn == 0. && !ev.comfort.still {
-                        let rounded = lit(el, "radius", 0.);
+                        let rounded = style.radius;
                         if rounded > 0. {
                             frame.push_mask(shape, rounded.min(shape.w.min(shape.h) * 0.5));
                         }
@@ -3299,7 +3402,7 @@ impl<'a> Interaction<'a> {
                             frame.masks.pop();
                         }
                     } else {
-                        let rounded = lit(el, "radius", 0.);
+                        let rounded = style.radius;
                         // Text under a picture that lets some of it through is seen through it.
                         if opacity < 1. || turn != 0. || !picture.solid() {
                             frame.sink(shape.intersection(clip));
@@ -3568,7 +3671,7 @@ impl<'a> Composition<'a> {
         }
         let (w, h) = (width as f32, height as f32);
         // Values on their way (`tween`) differ from the signals, so the frame after them copies again.
-        let repaint = self.only_repaints(env, width, height);
+        let repaint = self.stamp != stamp && self.only_repaints(env, width, height);
         let mut values = std::mem::take(&mut self.values);
         let known = self.stamp.take() == stamp || same(&values.signals);
         if !known {
@@ -3593,7 +3696,7 @@ impl<'a> Composition<'a> {
         if ev.number(self.root, "reduceMotion", 0.) == 0. {
             let took = self.tweened.elapsed().as_secs_f32() * 1000.;
             let span = lit(self.root, "tweenMs", 240.).max(1.);
-            for name in style::string_prop(self.root, "tween").unwrap_or_default().split_whitespace() {
+            for name in style::string_ref(self.root, "tween").unwrap_or_default().split_whitespace() {
                 let Some(goal) = env.vars.get(name).and_then(|v| v.parse::<f32>().ok()) else { continue };
                 let t = self.tweens.entry(name.to_owned()).or_insert((goal, goal, span));
                 if t.1 != goal {
@@ -3737,6 +3840,14 @@ impl<'a> Composition<'a> {
             s.shown = s.shown % 512 + 1;
         }
         s.settling = scrolling && !s.animate && !again && s.glides.is_empty();
+        #[cfg(feature = "webgpu")]
+        {
+            frame.settle_in = if s.settling && s.browser && !frame.has_sprites() {
+                s.wheeled.map_or(0, |t| 181u32.saturating_sub(t.elapsed().as_millis() as u32).max(1))
+            } else {
+                0
+            };
+        }
         s.animate |= scrolling || again;
         s.sprites = frame.has_sprites();
         s.links = std::mem::take(&mut frame.links);
@@ -4009,7 +4120,9 @@ impl<'a> Form<'a> {
         let s = &mut layer.state;
         let animate = if s.animate { 1 } else if s.sprites { 2 } else { 0 };
         let shown = s.shown;
-        let mut map = vec![0; count];
+        let mut map = std::mem::take(&mut s.map);
+        map.clear();
+        map.resize(count, 0);
         let mut used = vec![false; s.natives.len()];
         let mut next = 0;
         for (i, hit) in s.hits.iter().enumerate() {
@@ -4033,21 +4146,23 @@ impl<'a> Form<'a> {
             };
             map[control] = i + 1;
         }
-        let placed: Vec<Option<(&'a Element, i32, Rect, String)>> = map
+        // Only the controls in use are copied; the idle rest of the pool is passed over below.
+        let placed: Vec<(usize, &'a Element, i32, Rect, String)> = map
             .iter()
-            .map(|&h| {
+            .enumerate()
+            .filter_map(|(index, &h)| {
                 h.checked_sub(1).map(|h| {
                     let hit = &s.hits[h];
-                    (hit.el, hit.kind, hit.visible, if hit.kind < 0 { hit.label.clone() } else { String::new() })
+                    (index, hit.el, hit.kind, hit.visible, if hit.kind < 0 { hit.label.clone() } else { String::new() })
                 })
             })
             .collect();
         let pool_start = s.pool_start;
         let mut rebind = Vec::new();
         for (slot, assigned) in s.pool.iter_mut().enumerate() {
-            let key = placed[pool_start + slot]
-                .as_ref()
-                .map_or((0, 0), |(el, kind, ..)| (element_key(el), *kind));
+            let key = map[pool_start + slot]
+                .checked_sub(1)
+                .map_or((0, 0), |h| (element_key(s.hits[h].el), s.hits[h].kind));
             if *assigned != key {
                 *assigned = key;
                 rebind.push(pool_start + slot);
@@ -4055,14 +4170,15 @@ impl<'a> Form<'a> {
         }
         s.map = map;
         let lifted = s.lifted.clone();
+        let find = |index: usize| placed.binary_search_by_key(&index, |p| p.0).ok().map(|i| &placed[i]);
         let base = &mut self.controls[0];
         base.width = self.client_width;
         base.height = self.client_height;
         base.value = animate;
         base.fontSize = shown;
         for index in rebind {
-            let binding = match &placed[index] {
-                Some((el, kind, ..)) => self.mouse_binding(*el, *kind).map_err(|e| {
+            let binding = match find(index) {
+                Some((_, el, kind, ..)) => self.mouse_binding(*el, *kind).map_err(|e| {
                     eprintln!("mui-native: {e}");
                     "invalid composed control"
                 })?,
@@ -4070,9 +4186,11 @@ impl<'a> Form<'a> {
             };
             self.slots[index].binding = binding;
         }
-        for (index, target) in placed.iter().enumerate().skip(1) {
+        let mut ahead = placed.iter().skip_while(|p| p.0 == 0).peekable();
+        for index in 1..count {
             let mouse = self.controls[index].kind == ffi::UI_NATIVE_MOUSE_AREA.0 as i32;
-            let Some((el, kind, visible, label)) = target else {
+            let target = ahead.next_if(|p| p.0 == index);
+            let Some((_, el, kind, visible, label)) = target else {
                 let c = &mut self.controls[index];
                 if mouse {
                     c.minimum = 0;
@@ -4099,7 +4217,7 @@ impl<'a> Form<'a> {
                     Some(ink) if ink >> 24 == 255 => ink,
                     _ => 0,
                 };
-                let name = signal(el, "value");
+                let name = signal_ref(el, "value");
                 let updated = self.env.get(&name).unwrap_or("");
                 let slot = &mut self.slots[index];
                 if slot.text.as_bytes() != updated.as_bytes() {
@@ -4560,6 +4678,10 @@ impl<'a> Form<'a> {
                         }
                         return Ok(true);
                     }
+                    (1, 9) if s.browser && touched(text) => {
+                        let delta = coords.next().unwrap_or(0.);
+                        s.touch(x, y, delta);
+                    }
                     (1, 9) => {
                         let gliding = !s.glides.is_empty();
                         let delta = coords.next().unwrap_or(0.);
@@ -4676,7 +4798,7 @@ impl<'a> Form<'a> {
                 if code == 4 && matches!(kind, 5 | 6) {
                     s.pressed = false;
                 }
-                if code == 4 {
+                if code == 4 || kind == 1 && code == 9 && s.browser && touched(text) {
                     s.pointer = None;
                 } else if text.contains(',') {
                     s.pointer = Some((x, y));
