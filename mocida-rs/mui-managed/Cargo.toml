@@ -9,9 +9,20 @@ description = "Mikasa managed AOT compiler and runtime with MocidaUI linked in"
 [workspace]
 
 [dependencies]
-mikasa-managed = { path = "../../../mikasa/crates/mikasa-managed" }
+mikasa-managed = { path = "../../../mikasa/crates/mikasa-managed", default-features = false }
 mui-runtime = { path = "../mui-runtime", features = ["native-scene3d", "desktop-glass"] }
 mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
+
+[features]
+default = ["services"]
+# A program built through LLVM links only the services it imports.
+services = ["mikasa-managed/services"]
+gpu = ["mikasa-managed/gpu"]
+image = ["mikasa-managed/image"]
+pdf = ["mikasa-managed/pdf"]
+db = ["mikasa-managed/db"]
+quic = ["mikasa-managed/quic"]
+lean = ["mikasa-managed/lean"]
 
 [profile.release]
 lto = "thin"
