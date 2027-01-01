@@ -335,7 +335,7 @@ fn measure<'a>(item: &Item<'a>, origin: (f32, f32), marks: &mut Vec<Mark<'a>>) -
         "onClick" | "ticks" => !button && !(name == "Image" && p.name == "onClick"),
         "onEscape" | "modal" | "interactive" | "scale" | "hoverScale" | "rotation" | "shadow" | "textShadow" | "rich"
         | "reflect" | "filterBlur" | "animateIn" | "fadeIn" | "onEnd" | "pointerLight" | "material" | "effect" | "spin"
-        | "hoverRotate" | "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition" | "glassStyle" => true,
+        | "gaze" | "blink" | "hoverRotate" | "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition" | "glassStyle" => true,
         _ => false,
     }) {
         return None;

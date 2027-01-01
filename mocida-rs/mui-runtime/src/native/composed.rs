@@ -5,6 +5,8 @@ use mui_syntax::ast::Prop;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 #[path = "composed_controls.rs"]
 mod materials;
+#[path = "composed_gaze.rs"]
+mod gaze;
 #[path = "composed_motion.rs"]
 mod motion;
 #[path = "composed_paint.rs"]
@@ -790,6 +792,8 @@ struct ImageLook {
     turn: f32,
     turns: bool,
     spin: f32,
+    gaze: f32,
+    blink: bool,
 }
 /// The authored look of a `variant: "flat"` button.
 #[derive(Clone, Copy)]
@@ -899,6 +903,8 @@ impl DrawStyle {
                 turn: lit(el, "rotation", 0.),
                 turns: has("hoverRotate"),
                 spin: lit(el, "spin", 0.),
+                gaze: lit(el, "gaze", 0.).clamp(0., 64.),
+                blink: lit(el, "blink", 0.) > 0.,
             })),
             flat_button: el.name == "Button"
                 && keyword(el, "variant") == "flat"
@@ -1079,6 +1085,8 @@ impl<'a> Item<'a> {
                     "rotation",
                     "hoverRotate",
                     "hoverReach",
+                    "gaze",
+                    "blink",
                     "spin",
                     "hoverScale",
                     "hoverBackground",
@@ -1285,7 +1293,8 @@ impl<'a> Item<'a> {
             && !self.el.props.iter().any(|p| matches!(p.name.as_str(),
                 "onEscape" | "onRightClick" | "onClick" | "hoverBackground" | "hoverScale" | "interactive" |
                 "scale" | "rotation" | "shadow" | "textShadow" | "rich" | "reflect" | "filterBlur" | "animateIn" | "fadeIn" |
-                "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" | "borderFlow" | "shimmer"));
+                "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" | "borderFlow" | "shimmer" |
+                "gaze" | "blink"));
         let inside = inside || self.el.name == "Scroll";
         for child in &mut self.children {
             let extent = child.measure_rows(inside);
@@ -1312,7 +1321,7 @@ impl<'a> Item<'a> {
             && !el.props.iter().any(|p| matches!(p.name.as_str(),
                 "onEscape" | "onRightClick" | "modal" | "interactive" | "scale" | "rotation" | "textShadow" | "rich" |
                 "reflect" | "filterBlur" | "onEnd" | "pointerLight" | "material" | "effect" | "spin" | "hoverRotate" |
-                "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition"));
+                "borderFlow" | "shimmer" | "glassEffectID" | "glassTransition" | "gaze" | "blink"));
         let mut reach = 16.;
         if let Some(s) = style::string_ref(el, "shadow").and_then(|s| style::parse_css_shadow(&s)) {
             reach += s.dy.abs() + s.blur.abs() + s.spread.abs();
@@ -3391,6 +3400,19 @@ impl<'a> Interaction<'a> {
                         let k = (r.w / pw).min(r.h / ph);
                         Rect::new(r.x + (r.w - pw * k) * 0.5, r.y + (r.h - ph * k) * 0.5, pw * k, ph * k)
                     };
+                    let mut area = area;
+                    if look.gaze > 0. || look.blink {
+                        let center = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                        let seen = gaze::Gazer::look(motion::key(el), center, look.gaze, look.blink, frame.scale);
+                        area.x += seen.offset().0;
+                        area.y += seen.offset().1;
+                        if seen.closed() {
+                            let open = area.h;
+                            area.h *= 0.12;
+                            area.y += (open - area.h) * 0.5;
+                        }
+                        frame.gazers.push(seen);
+                    }
                     let mut turn = look.turn;
                     if look.turns {
                         let reach = lit(el, "hoverReach", 12.).max(0.);

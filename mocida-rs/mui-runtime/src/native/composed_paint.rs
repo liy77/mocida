@@ -26,6 +26,7 @@ pub(in crate::native) struct Frame {
     pub(super) labels: Vec<Label>,
     /// Moving pictures, drawn over the pixels each time the frame is painted.
     sprites: Vec<Sprite>,
+    pub(super) gazers: Vec<super::gaze::Gazer>,
     /// Moving pictures that this frame holds in its pixels, below other things.
     sunk: Vec<Rc<Picture>>,
     /// Clickable text and where it leads.
@@ -1171,6 +1172,7 @@ impl Frame {
         self.glass.clear();
         self.labels.clear();
         self.sprites.clear();
+        self.gazers.clear();
         self.sunk.clear();
         self.links.clear();
         Ok(())
@@ -1187,12 +1189,12 @@ impl Frame {
             && self.labels.iter().all(|l| l.draw(p, 0., 0., 1.))
     }
     pub(super) fn has_sprites(&self) -> bool {
-        !self.sprites.is_empty() || !self.sunk.is_empty()
+        !self.sprites.is_empty() || !self.sunk.is_empty() || !self.gazers.is_empty()
     }
     /// What the clock asks of the moving pictures: 0 nothing yet, 1 another paint,
     /// 2 another frame, because one of them lies under something else.
     pub(super) fn sprites_due(&self) -> i32 {
-        if self.sunk.iter().any(|p| p.due()) {
+        if self.sunk.iter().any(|p| p.due()) || self.gazers.iter().any(|g| g.due(self.scale)) {
             2
         } else {
             i32::from(self.sprites.iter().any(|s| s.picture.due()))

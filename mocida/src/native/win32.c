@@ -1344,6 +1344,20 @@ static int editor_place(NativeHost *h, int index, RECT *box) {
     return GetClientRect(h->window, &all) && IntersectRect(&seen, &all, box);
 }
 
+/* Whether `box` covers the place of an editor that is about to leave the view. */
+static int over_leaving_editor(NativeHost *h, const RECT *box) {
+    for (int i = 1; i < h->view->count; ++i) {
+        const NativeItem *item = &h->items[i];
+        RECT next, old, both;
+        if (!item->placeAfterFrame || !item->hwnd || !item->devicePlaced || editor_place(h, i, &next)) continue;
+        SetRect(&old, item->devicePlacement.left, item->devicePlacement.top,
+                item->devicePlacement.left + item->devicePlacement.right,
+                item->devicePlacement.top + item->devicePlacement.bottom);
+        if (IntersectRect(&both, &old, box)) return 1;
+    }
+    return 0;
+}
+
 /* Moves the editors that waited for a frame, all at once: those that come into view (`in`) or those
  * that leave it. The ones that come have their finished picture waiting in that place: the canvas
  * shows above it until the window is there, so at no moment does the window show what was left
@@ -1397,7 +1411,9 @@ static void move_editors(NativeHost *h, int in) {
         item->placeAfterFrame = 0;
         if (in) {
             RedrawWindow(item->hwnd, NULL, NULL, RDW_VALIDATE | RDW_NOERASE | RDW_NOFRAME);
-            item->underHash = composed_under_hash(h, item->hwnd);
+            /* Where another editor is leaving, what it left behind is still on the screen:
+             * `refresh_composed_editors` then paints this one again. */
+            item->underHash = over_leaving_editor(h, &box) ? 0 : composed_under_hash(h, item->hwnd);
         }
     }
 }
