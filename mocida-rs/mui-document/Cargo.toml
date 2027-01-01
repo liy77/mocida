@@ -10,8 +10,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
-mikasa-syntax = { path = "../../../mikasa/crates/mikasa-syntax" }
+mui-syntax = { git = "https://github.com/liy77/mikasa" }
+mikasa-syntax = { git = "https://github.com/liy77/mikasa" }
 serde_json = "1"
 
 [profile.release]

@@ -9,9 +9,9 @@ description = "Mikasa managed AOT compiler and runtime with MocidaUI linked in"
 [workspace]
 
 [dependencies]
-mikasa-managed = { path = "../../../mikasa/crates/mikasa-managed", default-features = false }
+mikasa-managed = { git = "https://github.com/liy77/mikasa", default-features = false }
 mui-runtime = { path = "../mui-runtime", features = ["native-scene3d", "desktop-glass"] }
-mui-syntax = { path = "../../../mikasa/crates/mui-syntax" }
+mui-syntax = { git = "https://github.com/liy77/mikasa" }
 
 [features]
 default = ["services"]
