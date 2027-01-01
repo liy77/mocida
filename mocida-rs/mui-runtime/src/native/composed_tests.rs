@@ -1209,6 +1209,8 @@ fn a_stack_click_covers_its_labels_and_a_padded_button_fits_its_text() {
     f.event(group, 2, "20,16").unwrap();
     f.event(group, 1, "20,16").unwrap();
     assert_eq!(f.env.get("home"), Some("1"));
+    // Only the browser host reads the accessibility tree.
+    #[cfg(feature = "webgpu")]
     assert_eq!(f.composed_accessibility(group).unwrap()["name"], "NexusLLM Noyevel");
     let button = target(&f, 7);
     assert!(f.controls[button].width < 160, "padding is part of the button width");

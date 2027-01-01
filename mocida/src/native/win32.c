@@ -2222,6 +2222,12 @@ static int incoming_paste(HWND owner);
 static int incoming_drop(HDROP drop);
 static void drop_release(HWND window);
 
+/* Whether focus arriving now shows its ring: a click focuses a button without drawing one around it,
+ * as `:focus-visible` does on the web; the keyboard still gets it. */
+static int ring_focus(void) {
+    return GetKeyState(VK_LBUTTON) >= 0 && GetKeyState(VK_RBUTTON) >= 0;
+}
+
 static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
                                    UINT_PTR token, DWORD_PTR context) {
     NativeItem *item = (NativeItem *)context;
@@ -2231,7 +2237,8 @@ static LRESULT CALLBACK tree_keys(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     if (msg == WM_SETFOCUS) scroll_focus(item);
     if (composed_view(h) && !(h->view->flags & UI_NATIVE_PROBE) &&
         (msg == WM_SETFOCUS || msg == WM_KILLFOCUS))
-        pointer_payload(item, 11, msg == WM_SETFOCUS ? "1" : "0");
+        pointer_payload(item, 11, msg == WM_SETFOCUS &&
+            (kind == UI_NATIVE_INPUT || kind == UI_NATIVE_TEXTAREA || ring_focus()) ? "1" : "0");
     const UINativeControl *c = &h->view->controls[item->index];
     if (kind == UI_NATIVE_INPUT && c->assetPath && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
         LRESULT result = DefSubclassProc(w, msg, wp, lp);
@@ -2784,7 +2791,7 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
             wp == VK_END || (wp >= VK_LEFT && wp <= VK_DOWN))) return DLGC_WANTMESSAGE;
         if (msg == WM_LBUTTONDOWN) SetFocus(w);
         if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
-            pointer_payload(item, 11, msg == WM_SETFOCUS ? "1" : "0");
+            pointer_payload(item, 11, msg == WM_SETFOCUS && ring_focus() ? "1" : "0");
         if (msg == WM_KEYDOWN && (action == 3 || action == 7) && (wp == VK_SPACE || wp == VK_RETURN)) {
             if (!(lp & (1L << 30))) pointer_payload(item, 1, NULL);
             return 0;

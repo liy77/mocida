@@ -288,6 +288,34 @@ static int fillPolygon(void *context, const UICanvasPoint *points, size_t count,
     return 1;
 }
 
+/* The middle between the cap height of the first line and the baseline of the last one, from the top
+ * of the layout. Centering on it keeps a label's baseline where it is whatever its letters are:
+ * centering the ink box instead lifts words with descenders above their neighbours. */
+static bool cap_middle(IDWriteTextLayout *layout, float size, float *middle) {
+    DWRITE_LINE_METRICS lines[64];
+    UINT32 count = 0, index = 0;
+    wchar_t family[128];
+    BOOL exists = FALSE;
+    ComPtr<IDWriteFontCollection> fonts;
+    ComPtr<IDWriteFontFamily> members;
+    ComPtr<IDWriteFont> font;
+    if (FAILED(layout->GetLineMetrics(lines, UINT32(_countof(lines)), &count)) || !count ||
+        FAILED(layout->GetFontCollection(fonts.GetAddressOf())) || !fonts ||
+        FAILED(layout->GetFontFamilyName(family, UINT32(_countof(family)))) ||
+        FAILED(fonts->FindFamilyName(family, &index, &exists)) || !exists ||
+        FAILED(fonts->GetFontFamily(index, members.GetAddressOf())) ||
+        FAILED(members->GetFirstMatchingFont(layout->GetFontWeight(), DWRITE_FONT_STRETCH_NORMAL,
+                                             DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf()))) return false;
+    DWRITE_FONT_METRICS metrics;
+    font->GetMetrics(&metrics);
+    if (!metrics.designUnitsPerEm || !metrics.capHeight) return false;
+    const float cap = size * float(metrics.capHeight) / float(metrics.designUnitsPerEm);
+    float above = 0;
+    for (UINT32 i = 0; i + 1 < count; ++i) above += lines[i].height;
+    *middle = (lines[0].baseline - cap + above + lines[count - 1].baseline) * 0.5f;
+    return true;
+}
+
 static int drawTextBox(void *context, const char *text, const char *family,
                        float size, float x, float y, float w, float h,
                        float cx, float cy, float cw, float ch, int alignment, uint32_t rgba) {
@@ -351,14 +379,19 @@ static int drawTextBox(void *context, const char *text, const char *family,
         if (FAILED(s.write->CreateTextLayout(s.text->data(), UINT32(textChars - 1),
                 s.format->Get(), w, h, t.layout.GetAddressOf()))) return 0;
         if (alignment != 0) {
-            t.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             if (alignment == 2) t.layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            // Balance the visible glyphs, including accents, inside the actual control.
+            // A private-use glyph is an icon that fills its em box: its ink is what has to balance.
+            const wchar_t initial = s.text->data()[0];
+            float middle = 0;
+            const bool by_cap = !(initial >= 0xE000 && initial <= 0xF8FF) &&
+                                cap_middle(t.layout.Get(), size, &middle);
+            if (!by_cap) t.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             DWRITE_OVERHANG_METRICS ink;
             if (SUCCEEDED(t.layout->GetOverhangMetrics(&ink))) {
                 if (alignment == 2) t.dx = (ink.left - ink.right) * 0.5f;
-                t.dy = (ink.top - ink.bottom) * 0.5f;
+                if (!by_cap) t.dy = (ink.top - ink.bottom) * 0.5f;
             }
+            if (by_cap) t.dy = h * 0.5f - middle;
         }
         line(t);
         try {

@@ -3113,6 +3113,10 @@ impl<'a> Interaction<'a> {
                                 (Rect::new(inner.x + x - r.x - (r.w - w) * 0.5, inner.y + y - (r.y + t), inner.w, inner.h), clip, 2)
                             } else if centered {
                                 (Rect::new(inner.x + x - r.x - (r.w - w) * 0.5, y, inner.w, step), clip, 2)
+                            } else if middle && item.lines.len() == 1 {
+                                // A middle-aligned line is centred by the painter on its capitals,
+                                // like a button's caption, whatever its horizontal alignment.
+                                (Rect::new(x, inner.y + y - (r.y + t), (clip.x + clip.w - x).max(1.), inner.h), clip, 1)
                             } else if line.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
                                 // An icon's glyph fills its em box: centred on the line, it sits level with the text beside it.
                                 (Rect::new(x, y, (clip.x + clip.w - x).max(1.), step), clip, 1)

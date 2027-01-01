@@ -233,7 +233,11 @@ impl<'a> Interaction<'a> {
         let material = motion::material(ev, el);
         let glass_button = name == "Button" && !matches!(material.as_str(), "metal" | "liquid-metal")
             && matches!(&*keyword(el, "variant"), "glass" | "glassprominent");
-        let default_glass = material.is_empty() && !glass_button
+        // A field that authors its own `background` (`#00000000` inside a composer, a solid search
+        // box) is that surface; the default glass over it would hide the colour that was asked for.
+        let own_surface = matches!(name, "Input" | "TextField" | "TextInput")
+            && (find_prop(el, "background").is_some() || find_prop(el, "fill").is_some());
+        let default_glass = material.is_empty() && !glass_button && !own_surface
             && matches!(
                 name,
                 "Button"
@@ -385,6 +389,9 @@ impl<'a> Interaction<'a> {
                         layout: Some((r, r.intersection(clip), 1)),
                     });
                     r.x + 34.
+                } else if find_prop(el, "paddingLeft").is_some() {
+                    // A row with an authored gutter, for an icon of its own.
+                    r.x + ev.number(el, "paddingLeft", 12.)
                 } else {
                     // Compact action buttons have no leading checkmark gutter.
                     let width = line_width(&item.label, item.size, item.bold);
