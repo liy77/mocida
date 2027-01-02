@@ -39,6 +39,7 @@ struct UISignal {
     } val;                     /**< Current signal value. */
     UISubscription* subs;      /**< Head of the subscription linked list. */
     int notifying;             /**< Reentrancy guard - blocks recursive Set during dispatch. */
+    int pending_notify;        /**< Set* during notify defers a second pass. */
     int pending_reap;          /**< >0 if any subscription was tombstoned during notify. */
 };
 
@@ -68,11 +69,17 @@ static void uisig_reap(UISignal* s) {
 }
 
 static void uisig_notify(UISignal* s) {
-    if (s->notifying) return; /* drop recursive notifications */
-    s->notifying = 1;
-    for (UISubscription* it = s->subs; it; it = it->next) {
-        if (!it->dead) it->cb(s, it->userdata);
+    if (s->notifying) {
+        s->pending_notify = 1;
+        return;
     }
+    s->notifying = 1;
+    do {
+        s->pending_notify = 0;
+        for (UISubscription* it = s->subs; it; it = it->next) {
+            if (!it->dead) it->cb(s, it->userdata);
+        }
+    } while (s->pending_notify);
     s->notifying = 0;
     if (s->pending_reap) uisig_reap(s);
 }

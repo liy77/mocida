@@ -943,11 +943,35 @@ static void UIWidget_FocusApply(UIWidget* widget, int focused) {
 }
 
 static int UIWidget_ChildrenHave(UIChildren* children, const UIWidget* target);
+static int UIWidget_ChildrenHaveData(UIChildren* children, const void* data);
+static int UIWidget_SubtreeHasData(UIWidget* w, const void* data);
 
 // Recursively searches a live subtree for the exact widget pointer `target`,
 // comparing by identity ONLY. `target` is never dereferenced, so this is safe
 // to call with a possibly-freed cached pointer — the tree nodes we walk (`w`)
 // are live, but `target` may be a stale address.
+static int UIWidget_SubtreeHasData(UIWidget* w, const void* data) {
+    if (!w) return 0;
+    if (w->data == data) return 1;
+    if (!w->data) return 0;
+    UIWidgetBase* base = (UIWidgetBase*)w->data;
+    const char* t = base->__widget_type;
+    if (!t) return 0;
+    if (strcmp(t, UI_WIDGET_STACK) == 0)     return UIWidget_ChildrenHaveData(((UIStack*)base)->items, data);
+    if (strcmp(t, UI_WIDGET_GLASS) == 0)     return UIWidget_ChildrenHaveData(((UIGlass*)base)->items, data);
+    if (strcmp(t, UI_WIDGET_GRID) == 0)      return UIWidget_ChildrenHaveData(((UIGrid*)base)->items, data);
+    if (strcmp(t, UI_WIDGET_RECTANGLE) == 0) return UIWidget_ChildrenHaveData((UIChildren*)((UIRectangle*)base)->children, data);
+    if (strcmp(t, UI_WIDGET_SCROLL) == 0)    return UIWidget_SubtreeHasData(((UIScroll*)base)->content, data);
+    return 0;
+}
+
+static int UIWidget_ChildrenHaveData(UIChildren* children, const void* data) {
+    if (!children) return 0;
+    for (int i = 0; i < children->count; i++)
+        if (UIWidget_SubtreeHasData(children->children[i], data)) return 1;
+    return 0;
+}
+
 static int UIWidget_SubtreeHas(UIWidget* w, const UIWidget* target) {
     if (!w) return 0;
     if (w == target) return 1;
@@ -970,15 +994,21 @@ static int UIWidget_ChildrenHave(UIChildren* children, const UIWidget* target) {
     return 0;
 }
 
-// 1 if `widget` is still present in the active window's live tree. Used to
-// confirm a cached focus pointer hasn't been freed by a tree rebuild before we
-// touch it: blurring/focusing a stale widget runs FocusApply → strcmp on freed
-// memory (ACCESS_VIOLATION). Pointer-identity only — `widget` is not read.
-static int UIWidget_IsLive(const UIWidget* widget) {
+// Pointer-identity only — `widget` / `data` are not dereferenced (safe with stale
+// cached pointers). Walks the active window's live tree.
+
+int UIWidget_IsLive(const UIWidget* widget) {
     if (!widget) return 0;
     UIWindow* win = UIWindow_GetActive();
     if (!win || !win->children) return 0;
     return UIWidget_ChildrenHave(win->children, widget);
+}
+
+int UIWidget_IsLiveData(const void* widgetData) {
+    if (!widgetData) return 0;
+    UIWindow* win = UIWindow_GetActive();
+    if (!win || !win->children) return 0;
+    return UIWidget_ChildrenHaveData(win->children, widgetData);
 }
 
 UIWidget* UIWidget_SetFocus(UIWidget* widget, int focused) {

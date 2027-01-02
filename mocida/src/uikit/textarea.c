@@ -590,11 +590,16 @@ static void HistoryPush(char*** stack, int** carets, int* len, int* cap,
                         const char* text, int caret) {
     if (*len >= *cap) {
         int nc = *cap ? *cap * 2 : 32;
-        *stack  = (char**)realloc(*stack,  (size_t)nc * sizeof(char*));
-        *carets = (int*)  realloc(*carets, (size_t)nc * sizeof(int));
+        char** ns = (char**)realloc(*stack,  (size_t)nc * sizeof(char*));
+        int*   ncrt = (int*)  realloc(*carets, (size_t)nc * sizeof(int));
+        if (!ns || !ncrt) return;
+        *stack = ns;
+        *carets = ncrt;
         *cap = nc;
     }
-    (*stack)[*len]  = _strdup(text ? text : "");
+    char* snap = _strdup(text ? text : "");
+    if (!snap) return;
+    (*stack)[*len]  = snap;
     (*carets)[*len] = caret;
     (*len)++;
     if (*len > UI_TA_UNDO_MAX) {        // cap depth: drop the oldest snapshot
