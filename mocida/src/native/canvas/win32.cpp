@@ -5,6 +5,7 @@
 
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dxgi1_6.h>
 #include <dwrite_3.h>
 #include <appmodel.h>
@@ -180,6 +181,7 @@ struct CanvasFrame {
     /* Where the picture of the whole frame goes, when the target keeps one. */
     ComPtr<ID2D1Bitmap> *ground;
     uint64_t *groundGeneration;
+    bool translucent; /* the target keeps alpha */
 };
 
 struct UIWin32Canvas {
@@ -196,6 +198,11 @@ struct UIWin32Canvas {
     float fontSize = 0;
     HWND window = nullptr;
     bool inFrame = false;
+    /* The window has a system backdrop that the composed chain lets through. */
+    bool translucent = false;
+    ComPtr<IDCompositionDevice> compositor;
+    ComPtr<IDCompositionTarget> composition;
+    ComPtr<IDCompositionVisual> visual;
     bool soft = false; /* draws on the CPU: small pictures that are read back at once */
     TextLines lines;
     /* The swap chain of UIWin32Canvas_Present and what draws in it. */
@@ -434,7 +441,8 @@ static int blit(void *context, const uint32_t *pixels, uint32_t w, uint32_t h,
     }
     ComPtr<ID2D1Bitmap> bitmap;
     const auto props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                          alpha || s.translucent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
     if (FAILED(s.target->CreateBitmap(D2D1::SizeU(w, h), pixels, 4 * w, props,
                                       bitmap.GetAddressOf()))) return 0;
     s.target->DrawBitmap(bitmap.Get(), D2D1::RectF(x, y, x + dw, y + dh));
@@ -709,10 +717,13 @@ static HRESULT draw(UIWin32Canvas *c, ID2D1RenderTarget *target,
             i = c->lines.frame - i->second.used > 128 ? c->lines.kept.erase(i) : std::next(i);
     CanvasFrame frame = {c->factory.Get(), c->write.Get(), target, brush.Get(),
                          &c->path, &c->points, &c->format, &c->text, c->font,
-                         &c->fontSize, &c->lines, ground, &c->groundGeneration};
+                         &c->fontSize, &c->lines, ground, &c->groundGeneration,
+                         c->translucent && target == c->flipTarget.Get()};
     UICanvasPainter painter = {extent.width, extent.height, &frame, &operations};
     target->BeginDraw();
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    /* The picture keeps its own alpha, so nothing of the frame before may stay under it. */
+    if (frame.translucent) target->Clear(D2D1::ColorF(0, 0.0f));
     c->inFrame = true;
     const int painted = paint(&painter, context);
     c->inFrame = false;
@@ -825,7 +836,46 @@ static void drop_flip(UIWin32Canvas *c) {
     }
     c->gpu.Reset();
     c->device.Reset();
+    c->visual.Reset();
+    c->composition.Reset();
+    if (c->compositor) c->compositor->Commit();
+    c->compositor.Reset();
     c->flipW = c->flipH = c->stagingW = c->stagingH = 0;
+}
+
+/* What GDI left in the window would show through a translucent chain: black is clear to DWM. */
+static void clear_under(HWND window) {
+    RECT client;
+    HDC dc = GetDC(window);
+    if (!dc) return;
+    if (GetClientRect(window, &client))
+        FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    ReleaseDC(window, dc);
+}
+
+/* A window chain is opaque to DWM. One with alpha reaches the screen through DirectComposition,
+ * which lets the window's system backdrop show where the picture is translucent. */
+static HRESULT compose_flip(UIWin32Canvas *c, IDXGIFactory2 *make, IDXGIDevice *dxgi, HWND window,
+                            DXGI_SWAP_CHAIN_DESC1 want) {
+    typedef HRESULT(WINAPI * Create)(IDXGIDevice *, REFIID, void **);
+    static const HMODULE library = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto create = library
+        ? reinterpret_cast<Create>(reinterpret_cast<void *>(GetProcAddress(library, "DCompositionCreateDevice")))
+        : nullptr;
+    if (!create) return E_NOTIMPL;
+    want.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    want.Scaling = DXGI_SCALING_STRETCH;
+    HRESULT hr;
+    if (FAILED(hr = make->CreateSwapChainForComposition(c->device.Get(), &want, nullptr, &c->chain)) ||
+        FAILED(hr = create(dxgi, __uuidof(IDCompositionDevice),
+                           reinterpret_cast<void **>(c->compositor.ReleaseAndGetAddressOf()))) ||
+        FAILED(hr = c->compositor->CreateTargetForHwnd(window, TRUE, &c->composition)) ||
+        FAILED(hr = c->compositor->CreateVisual(&c->visual)) ||
+        FAILED(hr = c->visual->SetContent(c->chain.Get())) ||
+        FAILED(hr = c->composition->SetRoot(c->visual.Get())) ||
+        FAILED(hr = c->compositor->Commit())) return hr;
+    clear_under(window);
+    return S_OK;
 }
 
 static HRESULT make_flip(UIWin32Canvas *c, HWND window, UINT w, UINT h) {
@@ -868,7 +918,10 @@ static HRESULT make_flip(UIWin32Canvas *c, HWND window, UINT w, UINT h) {
     want.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     want.BufferCount = 2;
     want.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    if (FAILED(hr = make->CreateSwapChainForHwnd(c->device.Get(), window, &want, nullptr, nullptr, &c->chain))) return hr;
+    if (c->translucent) {
+        if (FAILED(hr = compose_flip(c, make.Get(), dxgi.Get(), window, want))) return hr;
+    } else if (FAILED(hr = make->CreateSwapChainForHwnd(c->device.Get(), window, &want, nullptr, nullptr,
+                                                         &c->chain))) return hr;
     make->MakeWindowAssociation(window, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
     c->flipWindow = window;
     c->flipW = w;
@@ -964,13 +1017,15 @@ static HRESULT present(UIWin32Canvas *c, UINT w, UINT h, float dpi, UICanvasPain
         c->flipH = h;
         c->stagedCount = 0;
         c->ground.Reset();
+        if (c->translucent) clear_under(c->flipWindow);
     }
     // D3D11 keeps buffer zero stable across Present. Release both references
     // before ResizeBuffers and rebuild the D2D view when the DPI changes.
     if (!c->flipBitmap || c->flipDpi != dpi) {
         ComPtr<IDXGISurface> surface;
         const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                c->translucent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
         c->flipBitmap.Reset();
         if (FAILED(hr = c->chain->GetBuffer(0, IID_PPV_ARGS(c->flipBuffer.ReleaseAndGetAddressOf()))) ||
             FAILED(hr = c->flipBuffer.As(&surface)) ||
@@ -999,7 +1054,9 @@ int UIWin32Canvas_PresentPaced(UIWin32Canvas *c, HWND window, unsigned dpi, UICa
         client.right <= 0 || client.bottom <= 0) return 0;
     const UINT w = UINT(client.right), h = UINT(client.bottom);
     const bool first = c->flipWindow != window;
-    if (first) drop_flip(c);
+    const bool translucent = GetPropW(GetAncestor(window, GA_ROOT), L"MocidaAcrylic") != nullptr;
+    if (first || translucent != c->translucent) drop_flip(c);
+    c->translucent = translucent;
     /* A device that is gone (driver update, another GPU) is made again at once. */
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!c->chain && FAILED(make_flip(c, window, w, h))) {

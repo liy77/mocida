@@ -27,6 +27,8 @@ pub(in crate::native) struct Frame {
     /// Moving pictures, drawn over the pixels each time the frame is painted.
     sprites: Vec<Sprite>,
     pub(super) gazers: Vec<super::gaze::Gazer>,
+    /// Where the window's acrylic shows through, and how much of the paint stays over it.
+    pub(super) veils: Vec<(Rect, u8)>,
     /// Moving pictures that this frame holds in its pixels, below other things.
     sunk: Vec<Rc<Picture>>,
     /// Clickable text and where it leads.
@@ -1173,6 +1175,7 @@ impl Frame {
         self.labels.clear();
         self.sprites.clear();
         self.gazers.clear();
+        self.veils.clear();
         self.sunk.clear();
         self.links.clear();
         Ok(())

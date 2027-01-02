@@ -7,6 +7,8 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 mod materials;
 #[path = "composed_gaze.rs"]
 mod gaze;
+#[path = "composed_acrylic.rs"]
+mod acrylic;
 #[path = "composed_motion.rs"]
 mod motion;
 #[path = "composed_paint.rs"]
@@ -1087,6 +1089,7 @@ impl<'a> Item<'a> {
                     "hoverReach",
                     "gaze",
                     "blink",
+                    "backdrop",
                     "spin",
                     "hoverScale",
                     "hoverBackground",
@@ -2999,6 +3002,9 @@ impl<'a> Interaction<'a> {
         let bare = el.name == "Text" && style.ink.fill == 0 && !style.reflect && style.hover.is_none();
         let mut ink = if bare { Ink::default() } else { style.ink.clone() };
         ink.opacity = opacity;
+        if el.name == "Rectangle" && keyword(el, "backdrop") == "acrylic" {
+            acrylic::veil(frame, r.intersection(clip), &mut ink);
+        }
         if el.name != "Text" || ink.fill != 0 {
             if ink.opacity > 0. && (ink.fill >> 24 != 0 || ink.end.is_some_and(|c| c >> 24 != 0)) {
                 let cover = r.intersection(clip);
@@ -3894,6 +3900,7 @@ impl<'a> Composition<'a> {
         // Only what changed since the last frame is painted.
         let again = frame.finish()?;
         resolve_auto_ink(&mut frame, s.dark);
+        acrylic::settle(&mut frame);
         if frame.differs() || sheet_differs {
             s.shown = s.shown % 512 + 1;
         }
@@ -4014,6 +4021,7 @@ impl<'a> Form<'a> {
         collect_pictures(&root.children, &self.assets, &mut layer.state.pictures)?;
         #[cfg(any(feature = "native-scene3d", feature = "webgpu"))]
         viewports::Layer::collect(root, self, &mut layer.state.layers)?;
+        acrylic::prepare(root);
         layer.render(&self.env, cfg.width, cfg.height)?;
         if has_occluding_glass(&root.children) {
             paint::warm_print();

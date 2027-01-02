@@ -478,9 +478,14 @@ static int pixels(const NativeHost *h, int value) {
     return MulDiv(value, (int)h->dpi, 96);
 }
 
+static int acrylicWanted; /* see UINative_WindowAcrylic */
+
 static DWORD window_style(const NativeHost *h) {
+    /* DWM gives its system backdrops only to windows with a caption; a custom title bar still
+     * covers it (WM_NCCALCSIZE). */
     return h->options.customTitlebar
-        ? WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        ? WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+          (acrylicWanted ? WS_CAPTION : 0)
         : WS_OVERLAPPEDWINDOW;
 }
 
@@ -527,6 +532,11 @@ static void paint_paper_at(NativeHost *h, HDC dc, POINT origin) {
     RECT parent;
     GetClientRect(h->window, &parent);
     OffsetRect(&parent, origin.x, origin.y);
+    if (GetPropW(h->window, L"MocidaAcrylic")) {
+        /* Black is clear to DWM: the backdrop shows wherever the composed picture lets it. */
+        FillRect(dc, &parent, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        return;
+    }
     if (h->highContrast) {
         FillRect(dc, &parent, GetSysColorBrush(COLOR_WINDOW));
         return;
@@ -2905,9 +2915,45 @@ static LRESULT CALLBACK mouse_area_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(w, msg, wp, lp);
 }
 
+/* Lets the system's acrylic show where the composed picture of the window is translucent.
+ * Asked before the window exists, it is set up before the first frame: a window that once
+ * had an opaque swap chain keeps showing it under a translucent one. 0 when this system or
+ * this window has none: paint it opaque then. */
+int UINative_WindowAcrylic(void) {
+    HWND window = runningWindow;
+    if (mocida_native_reduce()) return 0;
+    if (!window) return acrylicWanted = 1;
+    if (GetPropW(window, L"MocidaAcrylic")) return 1;
+    if (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_LAYERED) return 0;
+    const BOOL dark = TRUE;
+    const int transient = 3; /* DWMSBT_TRANSIENTWINDOW */
+    DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    if (FAILED(DwmSetWindowAttribute(window, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &transient, sizeof(transient))))
+        return 0;
+    const MARGINS sheet = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(window, &sheet);
+    /* The sheet would show the caption DWM draws: no color, title or icon of its own. */
+    const DWORD none = 0xFFFFFFFE; /* DWMWA_COLOR_NONE */
+    DwmSetWindowAttribute(window, 35 /* DWMWA_CAPTION_COLOR */, &none, sizeof(none));
+    typedef HRESULT(WINAPI * Theme)(HWND, int, PVOID, DWORD);
+    HMODULE themes = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    Theme theme = themes ? (Theme)(void *)GetProcAddress(themes, "SetWindowThemeAttribute") : NULL;
+    const DWORD hide[2] = {0x3, 0x3}; /* WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON, and that mask */
+    if (theme) theme(window, 1 /* WTA_NONCLIENT */, (PVOID)hide, sizeof(hide));
+    SetPropW(window, L"MocidaAcrylic", (HANDLE)1);
+    /* The caption it has now is covered like the rest of the frame. */
+    SetWindowPos(window, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return 1;
+}
+
 static int canvas_frame(const UICanvasPainter *p, void *data) {
     NativeItem *item = (NativeItem *)data;
-    const int ok = mocida_native_canvas_paint(p, item->host->view, &item->host->canvases[item->index]);
+    const UINativeCanvasBinding *binding = &item->host->canvases[item->index];
+    /* The paper that goes under a canvas would be what shows through an acrylic one. */
+    const int ok = item->index == 0 && GetPropW(item->host->window, L"MocidaAcrylic")
+        ? binding->paint(p, binding->userData)
+        : mocida_native_canvas_paint(p, item->host->view, binding);
     item->canvasRejected = !ok;
     return ok;
 }
@@ -3516,6 +3562,7 @@ int mocida_native_platform_run(const UINativeView *view, const UINativeContainer
     h.ready = 1;
     runningWindow = h.window;
     if (view->onPoll && !(view->flags & UI_NATIVE_PROBE)) pollWindow = h.window;
+    if (acrylicWanted) UINative_WindowAcrylic();
     layout(&h);
     sync_modal(&h);
     if (view->flags & UI_NATIVE_PROBE) {
