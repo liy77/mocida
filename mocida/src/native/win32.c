@@ -1376,6 +1376,8 @@ static void move_editors(NativeHost *h, int in) {
     const UINT quiet = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
     HDC to = NULL, mem = NULL;
     HDWP batch = NULL;
+    RECT left[32];
+    int leaving = 0;
     for (int pass = 0; pass < 2; ++pass) {
         for (int i = 1; i < h->view->count; ++i) {
             NativeItem *item = &h->items[i];
@@ -1387,6 +1389,11 @@ static void move_editors(NativeHost *h, int in) {
                 if (!batch) batch = BeginDeferWindowPos(32);
                 if (batch) batch = DeferWindowPos(batch, item->hwnd, NULL, box.left, box.top, w, high, quiet);
                 if (!batch) SetWindowPos(item->hwnd, NULL, box.left, box.top, w, high, quiet);
+                if (!in && item->devicePlaced && leaving < 32) {
+                    SetRect(&left[leaving++], item->devicePlacement.left, item->devicePlacement.top,
+                            item->devicePlacement.left + item->devicePlacement.right,
+                            item->devicePlacement.top + item->devicePlacement.bottom);
+                }
                 item->placedBounds = (RECT){c->x, c->y, c->width, c->height};
                 item->devicePlacement = (RECT){box.left, box.top, w, high};
                 item->devicePlaced = 1;
@@ -1412,6 +1419,14 @@ static void move_editors(NativeHost *h, int in) {
         if (pass == 0 && to) GdiFlush();
     }
     if (batch) EndDeferWindowPos(batch);
+    /* What GDI drew for an editor stays on the window after it leaves and shows through a
+     * translucent surface, such as an acrylic sidebar: transparent black clears it. */
+    if (leaving) {
+        HDC dc = GetDCEx(h->window, NULL, DCX_CACHE);
+        for (int i = 0; dc && i < leaving; ++i)
+            PatBlt(dc, left[i].left, left[i].top, left[i].right - left[i].left, left[i].bottom - left[i].top, BLACKNESS);
+        if (dc) ReleaseDC(h->window, dc);
+    }
     if (mem) DeleteDC(mem);
     if (to) ReleaseDC(h->window, to);
     for (int i = 1; i < h->view->count; ++i) {
