@@ -1124,6 +1124,9 @@ void UITextArea_DispatchMouseMotion(UIChildren* children, float x, float y) {
         UITextArea* ta = AsTextArea(w);
         if (ta) {
             if (!ta->mouseSelecting) continue;
+            /* Only the focused area should extend a text selection; minimap /
+             * scrollbar drags are gated by mouseSelecting 2/3 on that widget. */
+            if (ta->mouseSelecting == 1 && !ta->focused) continue;
             if (ta->mouseSelecting == 2 || ta->mouseSelecting == 3) {
                 if (w->height && *w->height > 0.0f) {
                     const float lineH = ta->fontSize * ta->lineSpacing;

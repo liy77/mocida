@@ -3253,6 +3253,7 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
     /* Non-const: realloc failure below falls back to the soft path. */
     int tryGpuFill = wantGpu;
     int nTri = 0;
+    int triCapHit = 0;
     int hasTranslucent = 0;
     for (int mi = 0; mi < scene->meshCount; mi++) {
         UIMesh3D* m = &SCENE_MESH(scene, mi);
@@ -3297,7 +3298,10 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
                                          : m->vertexCount / 3;
         if (triCount <= 0) continue;
         for (int t = 0; t < triCount; t++) {
-            if (nTri >= UI_SCENE_MAX_GLOBAL_TRIS) break;
+            if (nTri >= UI_SCENE_MAX_GLOBAL_TRIS) {
+                triCapHit = 1;
+                break;
+            }
             uint32_t i0, i1, i2;
             if (m->indices && m->indexCount >= (t + 1) * 3) {
                 i0 = m->indices[t * 3 + 0];
@@ -3329,6 +3333,16 @@ void UIScene3D_Render(UIScene3D* scene, SDL_Renderer* renderer,
             order[nTri].translucent = translucent;
             hasTranslucent |= translucent;
             nTri++;
+        }
+        if (triCapHit) break;
+    }
+    if (triCapHit) {
+        static int triCapLogged = 0;
+        if (!triCapLogged) {
+            UI_WARN(UI_CAT_RENDER,
+                    "Scene3D: global triangle batch capped at %d; distant geometry may not draw",
+                    UI_SCENE_MAX_GLOBAL_TRIS);
+            triCapLogged = 1;
         }
     }
 

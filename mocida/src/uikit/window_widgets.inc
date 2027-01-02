@@ -1548,21 +1548,7 @@ static void RenderWidget_Text(UIWindow* window, UIWidget* el,
                         if (twid->__linesLen >= twid->__linesCap) {
                             int newCap = twid->__linesCap * 2;
                             if (newCap < twid->__linesLen + 1) newCap = twid->__linesLen + 8;
-                            twid->__lineTextures        = (SDL_Texture**)realloc(twid->__lineTextures,        newCap * sizeof(SDL_Texture*));
-                            twid->__lineStarts          = (int*)         realloc(twid->__lineStarts,          newCap * sizeof(int));
-                            twid->__lineLengths         = (int*)         realloc(twid->__lineLengths,         newCap * sizeof(int));
-                            twid->__lineCharOffsets     = (int**)        realloc(twid->__lineCharOffsets,     newCap * sizeof(int*));
-                            twid->__lineCharOffsetsLen  = (int*)         realloc(twid->__lineCharOffsetsLen,  newCap * sizeof(int));
-                            twid->__lineIsSoft          = (int*)         realloc(twid->__lineIsSoft,          newCap * sizeof(int));
-                            for (int z = twid->__linesCap; z < newCap; z++) {
-                                twid->__lineTextures[z]       = NULL;
-                                twid->__lineStarts[z]         = 0;
-                                twid->__lineLengths[z]        = 0;
-                                twid->__lineCharOffsets[z]    = NULL;
-                                twid->__lineCharOffsetsLen[z] = 0;
-                                twid->__lineIsSoft[z]         = 0;
-                            }
-                            twid->__linesCap = newCap;
+                            if (!UITextGrowWrappedLines(twid, newCap)) break;
                         }
 
                         const int li     = twid->__linesLen;
@@ -3751,6 +3737,65 @@ static float TA_GapInLine(const UITextArea* ta, int segStart, int b) {
     return g;
 }
 
+// Grow the parallel line-layout arrays for a TextArea. On OOM leaves every
+// array pointer unchanged and returns 0 (caller must not bump linesLen).
+static int TA_TextAreaGrowLines(UITextArea* ta, int newCap) {
+    if (!ta || newCap <= ta->linesCap) return 1;
+    SDL_Texture** nt = (SDL_Texture**)realloc(ta->lineTextures,
+                                              (size_t)newCap * sizeof(SDL_Texture*));
+    int* ns  = (int*)realloc(ta->lineStarts,          (size_t)newCap * sizeof(int));
+    int* nl  = (int*)realloc(ta->lineLengths,         (size_t)newCap * sizeof(int));
+    int** no = (int**)realloc(ta->lineCharOffsets,    (size_t)newCap * sizeof(int*));
+    int* nol = (int*)realloc(ta->lineCharOffsetsLen,  (size_t)newCap * sizeof(int));
+    int* nsoft = (int*)realloc(ta->lineIsSoft,        (size_t)newCap * sizeof(int));
+    if (!nt || !ns || !nl || !no || !nol || !nsoft) return 0;
+    ta->lineTextures       = nt;
+    ta->lineStarts         = ns;
+    ta->lineLengths        = nl;
+    ta->lineCharOffsets    = no;
+    ta->lineCharOffsetsLen = nol;
+    ta->lineIsSoft         = nsoft;
+    for (int z = ta->linesCap; z < newCap; z++) {
+        ta->lineTextures[z]       = NULL;
+        ta->lineStarts[z]         = 0;
+        ta->lineLengths[z]        = 0;
+        ta->lineCharOffsets[z]    = NULL;
+        ta->lineCharOffsetsLen[z] = 0;
+        ta->lineIsSoft[z]         = 0;
+    }
+    ta->linesCap = newCap;
+    return 1;
+}
+
+// Same as TA_TextAreaGrowLines for UIText's mirrored __line* fields.
+static int UITextGrowWrappedLines(UIText* twid, int newCap) {
+    if (!twid || newCap <= twid->__linesCap) return 1;
+    SDL_Texture** nt = (SDL_Texture**)realloc(twid->__lineTextures,
+                                              (size_t)newCap * sizeof(SDL_Texture*));
+    int* ns  = (int*)realloc(twid->__lineStarts,          (size_t)newCap * sizeof(int));
+    int* nl  = (int*)realloc(twid->__lineLengths,         (size_t)newCap * sizeof(int));
+    int** no = (int**)realloc(twid->__lineCharOffsets,    (size_t)newCap * sizeof(int*));
+    int* nol = (int*)realloc(twid->__lineCharOffsetsLen,  (size_t)newCap * sizeof(int));
+    int* nsoft = (int*)realloc(twid->__lineIsSoft,        (size_t)newCap * sizeof(int));
+    if (!nt || !ns || !nl || !no || !nol || !nsoft) return 0;
+    twid->__lineTextures       = nt;
+    twid->__lineStarts         = ns;
+    twid->__lineLengths        = nl;
+    twid->__lineCharOffsets    = no;
+    twid->__lineCharOffsetsLen = nol;
+    twid->__lineIsSoft         = nsoft;
+    for (int z = twid->__linesCap; z < newCap; z++) {
+        twid->__lineTextures[z]       = NULL;
+        twid->__lineStarts[z]         = 0;
+        twid->__lineLengths[z]        = 0;
+        twid->__lineCharOffsets[z]    = NULL;
+        twid->__lineCharOffsetsLen[z] = 0;
+        twid->__lineIsSoft[z]         = 0;
+    }
+    twid->__linesCap = newCap;
+    return 1;
+}
+
 // Build (lazily) the glyph texture + per-char offset table for a single visual
 // line `li`, if not already built. Cheap no-op when already cached. `font` is the
 // logical-metrics font, `rfont` the g_textSS× rasterization font. Used by the
@@ -3786,10 +3831,14 @@ static void TA_EnsureLineBuilt(UIWindow* window, UITextArea* ta,
         // Fold inline gaps into the offsets so caret / click / selection and
         // GetByteScreenPos account for the reserved space (draw splits to match).
         ta->lineCharOffsets[li][0] = (int)(TA_GapInLine(ta, segStart, segStart) + 0.5f);
+        int xPx = ta->lineCharOffsets[li][0];
         for (int k = 1; k < need; k++) {
-            int w = 0, h = 0;
-            TTF_GetStringSize(font, ta->text + segStart, (size_t)k, &w, &h);
-            ta->lineCharOffsets[li][k] = w + (int)(TA_GapInLine(ta, segStart, segStart + k) + 0.5f);
+            int charW = 0, h = 0;
+            TTF_GetStringSize(font, ta->text + segStart + (k - 1), 1, &charW, &h);
+            xPx += charW;
+            xPx += (int)(TA_GapInLine(ta, segStart, segStart + k)
+                       - TA_GapInLine(ta, segStart, segStart + k - 1) + 0.5f);
+            ta->lineCharOffsets[li][k] = xPx;
         }
     }
 }
@@ -4038,21 +4087,7 @@ static void RenderWidget_TextArea(UIWindow* window, UIWidget* el,
                     if (ta->linesLen >= ta->linesCap) {
                         int newCap = ta->linesCap * 2;
                         if (newCap < ta->linesLen + 1) newCap = ta->linesLen + 8;
-                        ta->lineTextures        = (SDL_Texture**)realloc(ta->lineTextures,        newCap * sizeof(SDL_Texture*));
-                        ta->lineStarts          = (int*)         realloc(ta->lineStarts,          newCap * sizeof(int));
-                        ta->lineLengths         = (int*)         realloc(ta->lineLengths,         newCap * sizeof(int));
-                        ta->lineCharOffsets     = (int**)        realloc(ta->lineCharOffsets,     newCap * sizeof(int*));
-                        ta->lineCharOffsetsLen  = (int*)         realloc(ta->lineCharOffsetsLen,  newCap * sizeof(int));
-                        ta->lineIsSoft          = (int*)         realloc(ta->lineIsSoft,          newCap * sizeof(int));
-                        for (int z = ta->linesCap; z < newCap; z++) {
-                            ta->lineTextures[z]       = NULL;
-                            ta->lineStarts[z]         = 0;
-                            ta->lineLengths[z]        = 0;
-                            ta->lineCharOffsets[z]    = NULL;
-                            ta->lineCharOffsetsLen[z] = 0;
-                            ta->lineIsSoft[z]         = 0;
-                        }
-                        ta->linesCap = newCap;
+                        if (!TA_TextAreaGrowLines(ta, newCap)) break;
                     }
 
                     const int li = ta->linesLen;
