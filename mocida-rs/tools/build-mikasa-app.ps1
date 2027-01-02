@@ -19,7 +19,7 @@ $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 & (Join-Path $PSScriptRoot 'use-local-mikasa.ps1')
 
 Push-Location $env:MIKASA_SOURCE
-cargo build --release -p mikasa-managed
+cargo build --release -p mikasa
 Pop-Location
 if ($LASTEXITCODE) { throw 'The Mikasa compiler did not build.' }
 $targets = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:MIKASA_SOURCE 'target' }
@@ -59,6 +59,6 @@ $arguments += '-Wl,/MANIFEST:EMBED', "-Wl,/MANIFESTDEPENDENCY:type='win32' name=
 $env:MIKASA_LINK_ARGS = $arguments -join ';'
 $env:MIKASA_RT_INIT = 'mikasa_ui_register'
 $env:MIKASA_RT_LIB = Join-Path $hostTarget 'release/mui_managed.lib'
-& (Join-Path $targets 'release/mikasa-managed.exe') build-llvm $Source $Output
+& (Join-Path $targets 'release/mikasa.exe') build --backend llvm $Source -o $Output
 if ($LASTEXITCODE) { throw 'The program did not build.' }
 "$Output  $((Get-Item $Output).Length) bytes"
