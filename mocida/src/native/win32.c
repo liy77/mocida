@@ -67,6 +67,7 @@ typedef struct NativeItem {
     HBRUSH brush;
     uint64_t brushRevision;
     uint64_t underHash; /* composed pixels behind an editor at its last repaint */
+    int stale;          /* its pixels did not survive a minimize */
     RECT wantedBounds;  /* where the last composed frame has a MouseArea */
     RECT underRect;     /* where `under` holds them, when it does not hold the whole frame */
     int index, hover, fontPx, scrollPos[2], wheelRemainder[2], canvasRejected, frameTimer;
@@ -394,7 +395,7 @@ struct NativeHost {
     HWND flipSurface; /* holds the swap chain of a host-composited view */
     HDWP batch[8];
     HWND batchParent[8];
-    int batching, batchCount, batchFailed, layoutPending;
+    int batching, batchCount, batchFailed, layoutPending, minimized;
     int placeStill;      /* frames in a row that moved no MouseArea */
     int placeLate;       /* MouseAreas wait for the content above them to stop moving */
     ULONGLONG placeTime; /* when they were last put in place */
@@ -1468,15 +1469,17 @@ static void refresh_composed_editors(NativeHost *h) {
             item->placeAfterFrame = 0;
             continue;
         }
-        if (h->view->controls[i].minimum && !item->placeAfterFrame) continue; /* its own text is under it */
+        if (h->view->controls[i].minimum && !item->placeAfterFrame && !item->stale) continue; /* its own text is under it */
         const int moved = item->placeAfterFrame;
         item->placeAfterFrame = 0;
         const uint64_t hash = composed_under_hash(h, item->hwnd);
-        if (!moved && (!hash || hash == item->underHash)) {
+        /* One that is out of the view now keeps the mark until it is back. */
+        if (!moved && !item->stale && (!hash || hash == item->underHash)) {
             paint_waiting(item->hwnd);
             continue;
         }
         item->underHash = hash;
+        item->stale = 0;
         RedrawWindow(item->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
     }
 }
@@ -1570,7 +1573,9 @@ static void apply_zoom(NativeHost *h) {
 static void layout(NativeHost *h) {
     RECT bounds;
     GetClientRect(h->window, &bounds);
-    if (bounds.right <= 0 || bounds.bottom <= 0) return;
+    /* A minimized window keeps a sliver of a client area: a layout for it would send the editors
+     * across the window, where what they draw stays after it is restored. */
+    if (IsIconic(h->window) || bounds.right <= 0 || bounds.bottom <= 0) return;
     apply_zoom(h);
     contentDpi = h->dpi;
     h->underValid = 0;
@@ -1888,6 +1893,7 @@ static int moving_frame_changed(const NativeHost *h) {
 
 /* Moves only the composed targets whose frame changed. */
 static void place_composed_now(NativeHost *h, int areas) {
+    if (IsIconic(h->window)) return; /* the layout on restore places them */
     const int batch = !h->batching;
     if (batch) begin_batch(h);
     for (int i = 1; i < h->view->count; ++i) {
@@ -2453,6 +2459,14 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) window_maximized = wp == SIZE_MAXIMIZED;
+        /* What the editors had drawn is gone after a minimize, though what is behind them did not
+         * change: the next composed frame paints them again. */
+        if (wp == SIZE_MINIMIZED) {
+            h->minimized = 1;
+        } else if (h->ready && h->minimized) {
+            h->minimized = 0;
+            for (int i = 1; i < h->view->count; ++i) h->items[i].stale = 1;
+        }
         /* A maximize or a drag delivers sizes in bursts; lay out once for the latest. */
         if (h->ready && wp != SIZE_MINIMIZED && !h->layoutPending)
             h->layoutPending = PostMessageW(window, WM_LAYOUT, 0, 0);
