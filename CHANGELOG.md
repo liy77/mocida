@@ -5,6 +5,7 @@ All notable changes to this monorepo.
 ## [Unreleased] — visual & layout polish
 
 ### Added
+- A composed `Image` draws a PNG data URL (`data:image/png;base64,...`, up to 96 KiB), including one held in a signal. Other data URLs stay refused.
 - Faster startup for the browser host: `prepare` compiles the runtime and opens WebGPU before the
   document arrives, later mounts reuse the compiled runtime, and `mount` accepts packed `assets`,
   a custom bridge `fetcher`, `awaitReply`, `deferScenes` and `gpu: false`. GPU pipelines compile in

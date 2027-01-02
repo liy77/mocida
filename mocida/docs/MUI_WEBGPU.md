@@ -379,7 +379,7 @@ cookies. The server answers `{"state": {...}}` with new values for declared
 signals. The reply is applied as a whole; an unknown signal rejects it and
 sets `api_error`.
 
-The path must be an absolute path on the same origin. Up to 64 input signals
+The path must be an absolute path on the same origin. Up to 96 input signals
 of 64 KiB each are sent, replies are limited to 256 KiB and requests time out
 after 30 seconds. A reply to a nonzero command may include `"redirect"` with
 an HTTPS address, such as a hosted checkout, or an address on the same
@@ -398,6 +398,12 @@ HStack(gap: 6, alignment: center, onClick: { page = 0 }) {
   Image("brand/mark.png", width: 26, height: 26)
   Text("NexusLLM", size: 18, weight: bold)
 }
+```
+
+A composed `Image` also accepts a PNG data URL, `data:image/png;base64,...`, up to 96 KiB. The picture is decoded from that text. Other `data:` sources and remote addresses are refused. A signal may hold the data URL, so a page can show a freshly drawn image without writing a file.
+
+```mui
+Image("${qr}", width: 196, height: 196)
 ```
 
 ## External links in composed views

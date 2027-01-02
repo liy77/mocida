@@ -381,7 +381,7 @@ fn natural_size(src: &str) -> Option<(f32, f32)> {
     if let Some(hit) = NATURAL.with(|n| n.borrow().get(src).copied()) {
         return Some(hit);
     }
-    let size = paint::Picture::measure(&image_file(src))?;
+    let size = paint::Picture::measure_inline(src).or_else(|| paint::Picture::measure(&image_file(src)))?;
     NATURAL.with(|n| n.borrow_mut().insert(src.to_owned(), size));
     Some(size)
 }
@@ -2235,7 +2235,8 @@ pub(super) fn picture_paths(nodes: &[Node], out: &mut Vec<String>) {
                         _ => String::new(),
                     };
                     let src = image_source(el, &label);
-                    if !src.is_empty() && !out.contains(&src) {
+                    // A data URL is already in the document; the host does not fetch it.
+                    if !src.is_empty() && !src.starts_with("data:") && !out.contains(&src) {
                         out.push(src);
                     }
                 }
@@ -2269,8 +2270,12 @@ fn collect_pictures(
                     };
                     let src = image_source(el, &label);
                     if !src.is_empty() && !out.contains_key(&src) {
-                        let path = assets.resolve_image(&src)?;
-                        out.insert(src, Rc::new(paint::Picture::decode(&path)?));
+                        if let Some(picture) = paint::Picture::decode_inline(&src) {
+                            out.insert(src, Rc::new(picture?));
+                        } else {
+                            let path = assets.resolve_image(&src)?;
+                            out.insert(src, Rc::new(paint::Picture::decode(&path)?));
+                        }
                     }
                 }
                 collect_pictures(&el.children, assets, out)?;
@@ -2292,6 +2297,24 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
 /// Memory the pictures may take before those out of view for a while are let go.
 const PICTURES_KEPT: usize = 256 << 20;
 impl<'a> Interaction<'a> {
+    /// A PNG data URL, decoded once and kept under that source.
+    fn inline_picture(&mut self, src: &str) -> Option<Rc<paint::Picture>> {
+        if self.broken.contains_key(src) {
+            return None;
+        }
+        let decoded = paint::Picture::decode_inline(src)?;
+        match decoded {
+            Ok(picture) => {
+                let picture = Rc::new(picture);
+                self.pictures.insert(src.to_owned(), picture.clone());
+                Some(picture)
+            }
+            Err(_) => {
+                self.broken.insert(src.to_owned(), None);
+                None
+            }
+        }
+    }
     /// The picture of a file that is not in memory. A small one is decoded now, while the frame has
     /// time for it; any other one comes from the loading threads, a few frames later.
     fn picture(&mut self, src: &str, path: &std::path::Path, shown: (usize, usize)) -> Option<Rc<paint::Picture>> {
@@ -3379,8 +3402,12 @@ impl<'a> Interaction<'a> {
                         Some(old)
                     }
                 } else if !src.is_empty() {
-                    let p = image_file(&src);
-                    if p.is_file() { self.picture(src, &p, shown) } else { None }
+                    if let Some(picture) = self.inline_picture(src) {
+                        Some(picture)
+                    } else {
+                        let p = image_file(&src);
+                        if p.is_file() { self.picture(src, &p, shown) } else { None }
+                    }
                 } else {
                     None
                 };
@@ -4882,5 +4909,42 @@ impl<'a> Form<'a> {
         }
         self.refresh_composed()?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod inline_png_tests {
+    fn base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    #[test]
+    fn png_data_url_decodes_and_other_sources_stay_paths() {
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 2, 1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 255]).unwrap();
+        }
+        let url = format!("data:image/png;base64,{}", base64(&png));
+        let picture = super::paint::Picture::decode_inline(&url).unwrap().unwrap();
+        assert_eq!(picture.size(), (2., 1.));
+        assert_eq!(super::paint::Picture::measure_inline(&url), Some((2., 1.)));
+        assert!(super::paint::Picture::decode_inline("brand/mark.png").is_none());
+        assert!(super::paint::Picture::decode_inline("data:image/png;base64,!!!!").unwrap().is_err());
+        assert!(super::paint::Picture::decode_inline("data:text/plain;base64,AAAA").is_none());
     }
 }

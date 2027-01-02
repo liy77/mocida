@@ -333,6 +333,87 @@ pub(super) struct Picture {
     pub(super) source_path: Option<std::path::PathBuf>,
     reel: Option<std::sync::Arc<std::sync::Mutex<Reel>>>,
 }
+/// Pixels of a PNG, expanded to 8-bit samples.
+fn png_pixels(input: impl std::io::BufRead, name: &str) -> Result<(Vec<u32>, usize, usize), String> {
+    let mut decoder = png::Decoder::new(input);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|_| format!("unsupported PNG: {name}"))?;
+    let (w, h) = (reader.info().width as usize, reader.info().height as usize);
+    if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
+        return Err(format!("empty or oversized PNG: {name}"));
+    }
+    let mut data = vec![0; reader.output_buffer_size()];
+    let out = reader.next_frame(&mut data).map_err(|_| format!("unsupported PNG: {name}"))?;
+    let channels = out.color_type.samples();
+    let pixels = data[..out.buffer_size()]
+        .chunks_exact(channels)
+        .take(w * h)
+        .map(|p| {
+            let (r, g, b, a) = match *p {
+                [v] => (v, v, v, 255),
+                [v, a] => (v, v, v, a),
+                [r, g, b] => (r, g, b, 255),
+                [r, g, b, a, ..] => (r, g, b, a),
+                _ => (0, 0, 0, 0),
+            };
+            let pre = |c: u8| (u32::from(c) * u32::from(a) + 127) / 255;
+            u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
+        })
+        .collect();
+    Ok((pixels, w, h))
+}
+/// Longest `data:image/png;base64` source an Image may carry.
+const INLINE_PNG_LIMIT: usize = 96 * 1024;
+/// Bytes of a PNG data URL, or nothing when `src` is an ordinary path.
+pub(super) fn inline_png_bytes(src: &str) -> Option<Result<Vec<u8>, String>> {
+    const HEAD: &str = "data:image/png;base64,";
+    let body = src.strip_prefix(HEAD)?;
+    if src.len() > INLINE_PNG_LIMIT {
+        return Some(Err("PNG data URL is too large".into()));
+    }
+    Some(decode_base64(body).ok_or_else(|| "invalid PNG data URL".into()))
+}
+/// Standard base64. Padding is required and other characters are refused.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() || text.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let bytes = text.as_bytes();
+    for chunk in bytes.chunks_exact(4) {
+        let mut vals = [0u8; 4];
+        let mut pad = 0;
+        for (i, b) in chunk.iter().enumerate() {
+            vals[i] = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' if i >= 2 => {
+                    pad += 1;
+                    0
+                }
+                _ => return None,
+            };
+        }
+        if pad > 0 && chunk[3] != b'=' {
+            return None;
+        }
+        if pad == 2 && chunk[2] != b'=' {
+            return None;
+        }
+        let n = (u32::from(vals[0]) << 18) | (u32::from(vals[1]) << 12) | (u32::from(vals[2]) << 6) | u32::from(vals[3]);
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    if out.starts_with(b"\x89PNG") { Some(out) } else { None }
+}
 /// What a file holds, before it belongs to the drawing thread.
 struct Loaded {
     pixels: Vec<u32>,
@@ -641,32 +722,31 @@ impl Loaded {
             return Ok(Self { stamp, ..Self::new(pixels, w, h, path) });
         }
         let file = std::fs::File::open(path).map_err(|_| format!("cannot read image: {name}"))?;
-        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().map_err(|_| format!("unsupported PNG: {name}"))?;
-        let (w, h) = (reader.info().width as usize, reader.info().height as usize);
-        if w == 0 || h == 0 || w.saturating_mul(h) > 16_777_216 {
-            return Err(format!("empty or oversized PNG: {name}"));
-        }
-        let mut data = vec![0; reader.output_buffer_size()];
-        let out = reader.next_frame(&mut data).map_err(|_| format!("unsupported PNG: {name}"))?;
-        let channels = out.color_type.samples();
-        let pixels = data[..out.buffer_size()]
-            .chunks_exact(channels)
-            .take(w * h)
-            .map(|p| {
-                let (r, g, b, a) = match *p {
-                    [v] => (v, v, v, 255),
-                    [v, a] => (v, v, v, a),
-                    [r, g, b] => (r, g, b, 255),
-                    [r, g, b, a, ..] => (r, g, b, a),
-                    _ => (0, 0, 0, 0),
-                };
-                let pre = |c: u8| (u32::from(c) * u32::from(a) + 127) / 255;
-                u32::from(a) << 24 | pre(r) << 16 | pre(g) << 8 | pre(b)
-            })
-            .collect();
-        Ok(Self { stamp, ..Self::new(pixels, w, h, path) })
+        let (pixels, width, height) = png_pixels(std::io::BufReader::new(file), &name.to_string())?;
+        Ok(Self {
+            pixels,
+            width,
+            height,
+            stamp,
+            path: Some(path.to_path_buf()),
+            reel: None,
+            solid: None,
+            reduced: false,
+        })
+    }
+    /// A PNG held in memory, such as the bytes of a data URL.
+    fn read_png(bytes: &[u8]) -> Result<Self, String> {
+        let (pixels, width, height) = png_pixels(std::io::Cursor::new(bytes), "data URL")?;
+        Ok(Self {
+            pixels,
+            width,
+            height,
+            stamp: None,
+            path: None,
+            reel: None,
+            solid: None,
+            reduced: false,
+        })
     }
     /// A short clip, played without sound and over again.
     fn film(path: &std::path::Path, side: u32) -> Result<Self, String> {
@@ -840,6 +920,20 @@ impl Picture {
     }
     pub(super) fn decode(path: &std::path::Path) -> Result<Self, String> {
         Loaded::read(path).map(Self::from)
+    }
+    /// A PNG carried by the image source itself.
+    pub(super) fn decode_inline(src: &str) -> Option<Result<Self, String>> {
+        Some(inline_png_bytes(src)?.and_then(|bytes| Loaded::read_png(&bytes).map(Self::from)))
+    }
+    /// Width and height of a PNG data URL.
+    pub(super) fn measure_inline(src: &str) -> Option<(f32, f32)> {
+        let bytes = inline_png_bytes(src)?.ok()?;
+        if bytes.len() < 24 {
+            return None;
+        }
+        let n = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as f32;
+        let size = (n(16), n(20));
+        (size.0 >= 1. && size.1 >= 1.).then_some(size)
     }
     /// About how much memory it holds.
     pub(super) fn bytes(&self) -> usize {

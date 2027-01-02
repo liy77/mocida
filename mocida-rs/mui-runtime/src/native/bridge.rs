@@ -6,7 +6,7 @@
 use super::*;
 
 pub(super) const MAX_VALUE: usize = 64 * 1024;
-const MAX_INPUTS: usize = 64;
+const MAX_INPUTS: usize = 96;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Bridge {
@@ -266,6 +266,26 @@ mod tests {
             .unwrap();
         assert_eq!(f.env.get("count"), Some("2"));
         assert!(!f.env.get("api_error").unwrap().is_empty());
+    }
+
+    #[test]
+    fn bridge_accepts_96_inputs_and_rejects_97() {
+        let names = |n: usize| (0..n).map(|i| format!("s{i}")).collect::<Vec<_>>().join(" ");
+        let signals = |n: usize| (0..n).map(|i| format!("mut s{i} = signal(0)")).collect::<Vec<_>>().join("\n");
+        let ok = format!(
+            "App() {{\n width: 800\n height: 400\n minWidth: 320\n entry: Test\n}}\nview Test() {{\n {}\n mut api = bridge(\"/ui/sync\", \"{}\")\n Text(\"ok\")\n}}",
+            signals(96),
+            names(96)
+        );
+        let bad = format!(
+            "App() {{\n width: 800\n height: 400\n minWidth: 320\n entry: Test\n}}\nview Test() {{\n {}\n mut api = bridge(\"/ui/sync\", \"{}\")\n Text(\"ok\")\n}}",
+            signals(97),
+            names(97)
+        );
+        let cfg = crate::window_config(&mui_syntax::parse(&ok), "Test");
+        assert!(Form::prepare(&mui_syntax::parse(&ok), &cfg).is_ok());
+        let cfg = crate::window_config(&mui_syntax::parse(&bad), "Test");
+        assert!(Form::prepare(&mui_syntax::parse(&bad), &cfg).is_err());
     }
 
     #[test]
