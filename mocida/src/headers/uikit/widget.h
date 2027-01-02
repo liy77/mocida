@@ -358,6 +358,11 @@ UIWidget* UIWidget_SetFocus(UIWidget* widget, int focused);
 /** True when this widget currently has keyboard focus. */
 int       UIWidget_IsFocused(const UIWidget* widget);
 
+/** 1 while `widget` is still in the active window tree (identity compare only). */
+int       UIWidget_IsLive(const UIWidget* widget);
+/** Same for a widget data block (e.g. the UIText* stored in UIWidget::data). */
+int       UIWidget_IsLiveData(const void* widgetData);
+
 /**
  * Returns the widget that currently has keyboard focus, or NULL when
  * no widget is focused. Pointer is borrowed; do not free.

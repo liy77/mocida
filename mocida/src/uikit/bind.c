@@ -83,12 +83,13 @@ static const char* uibind_format(char* out, size_t cap,
 static void uibind_text_string_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
     const char* v = UISignal_GetString(s);
-    if (b->target && v) UIText_SetText((UIText*)b->target, (char*)v);
+    if (b->target && v && UIWidget_IsLiveData(b->target))
+        UIText_SetText((UIText*)b->target, (char*)v);
 }
 
 static void uibind_text_format_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (!b->target || !b->aux) return;
+    if (!b->target || !b->aux || !UIWidget_IsLiveData(b->target)) return;
     char buf[256];
     UIText_SetText((UIText*)b->target,
                    (char*)uibind_format(buf, sizeof(buf), s, b->aux));
@@ -96,7 +97,7 @@ static void uibind_text_format_cb(UISignal* s, void* ud) {
 
 static void uibind_button_format_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (!b->target || !b->aux) return;
+    if (!b->target || !b->aux || !UIWidget_IsLiveData(b->target)) return;
     char buf[256];
     UIButton_SetText((UIButton*)b->target,
                      uibind_format(buf, sizeof(buf), s, b->aux));
@@ -104,22 +105,26 @@ static void uibind_button_format_cb(UISignal* s, void* ud) {
 
 static void uibind_visible_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (b->target) ((UIWidget*)b->target)->visible = UISignal_GetInt(s) ? 1 : 0;
+    UIWidget* w = (UIWidget*)b->target;
+    if (w && UIWidget_IsLive(w)) w->visible = UISignal_GetInt(s) ? 1 : 0;
 }
 
 static void uibind_opacity_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (b->target) ((UIWidget*)b->target)->opacity = UISignal_GetFloat(s);
+    UIWidget* w = (UIWidget*)b->target;
+    if (w && UIWidget_IsLive(w)) w->opacity = UISignal_GetFloat(s);
 }
 
 static void uibind_x_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (b->target) ((UIWidget*)b->target)->x = UISignal_GetFloat(s);
+    UIWidget* w = (UIWidget*)b->target;
+    if (w && UIWidget_IsLive(w)) w->x = UISignal_GetFloat(s);
 }
 
 static void uibind_y_cb(UISignal* s, void* ud) {
     UIBinding* b = (UIBinding*)ud;
-    if (b->target) ((UIWidget*)b->target)->y = UISignal_GetFloat(s);
+    UIWidget* w = (UIWidget*)b->target;
+    if (w && UIWidget_IsLive(w)) w->y = UISignal_GetFloat(s);
 }
 
 /* ------------------------------------------------------------------ */
